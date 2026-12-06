@@ -244,6 +244,26 @@ pub fn is_reserved_org(org: &str) -> bool {
     org.starts_with('_')
 }
 
+/// How long the shared `/webhooks/forgejo` endpoint keeps taking
+/// deliveries after the upgrade that gave each Forgejo connection its own
+/// endpoint and secret (migration 0125, flow audit M1): seven days. Anyone
+/// holding the old server-wide secret can sign a delivery for a repository
+/// whose hook has not moved, so that endpoint closes at a fixed time
+/// whether or not every hook has moved.
+pub const SHARED_HOOK_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// When the shared `/webhooks/forgejo` endpoint closes
+/// ([`ForgeConnectionStore::shared_hook_cutoff`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedHookCutoff {
+    /// Unix ms: [`SHARED_HOOK_GRACE_MS`] after migration 0125 ran.
+    pub closes_at: i64,
+    /// The same time as a date for people, in UTC (`2026-12-13 14:05 UTC`).
+    pub closes_on: String,
+    /// Whether it has passed, by the store's clock.
+    pub closed: bool,
+}
+
 /// A webhook delivery as the store holds it
 /// ([`ForgeConnectionStore::delivery_record`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,6 +518,15 @@ pub trait ForgeConnectionStore: Send + Sync {
         forge: ForgeKind,
         delivery_id: &str,
     ) -> Result<Option<DeliveryRecord>, RegistryError>;
+
+    /// When the shared `/webhooks/forgejo` endpoint closes (flow audit M1):
+    /// [`SHARED_HOOK_GRACE_MS`] after the migration that gave each Forgejo
+    /// connection its own endpoint ran, by the store's clock. `None` when the
+    /// store keeps no migration history (the in-memory test store): there
+    /// the endpoint does not close.
+    async fn shared_hook_cutoff(&self) -> Result<Option<SharedHookCutoff>, RegistryError> {
+        Ok(None)
+    }
 
     /// Unix-ms of the most recent delivery recorded for `forge`, if any — a
     /// liveness signal for the Settings connection health readout (ADR-0060).

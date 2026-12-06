@@ -274,11 +274,46 @@ pub struct OrgRepoDto {
     /// May the caller enable or disable it here? Needs Administer on the
     /// connection's org, and a connection not managed by configuration.
     pub can_change: bool,
-    /// An enabled Forgejo repository whose webhook still posts to the shared
-    /// `/webhooks/forgejo`, signed with the server-wide secret, because it
-    /// has not moved to its connection's own endpoint and secret yet.
-    /// Register webhook moves it.
-    pub webhook_not_moved: bool,
+    /// Is its connection managed by configuration? Then Enable, Disable and
+    /// Register webhook are refused here, and the server registers or moves
+    /// the repository's webhook at each start.
+    pub managed_by_config: bool,
+    /// Where an enabled Forgejo repository's webhook posts, as the server
+    /// last recorded it; `null` for a GitHub repository (the App has one
+    /// webhook for all of them) and for one not enabled.
+    pub webhook: Option<RepoWebhookDto>,
+}
+
+/// Where an enabled Forgejo repository's webhook posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoWebhookDto {
+    /// Its connection's own endpoint, signed with the connection's secret.
+    Own,
+    /// The shared `/webhooks/forgejo`, signed with the server-wide secret:
+    /// enabled before each connection had its own secret, and not moved
+    /// yet. While that endpoint is open, anyone holding the secret can start
+    /// Runs in it (`shared_webhook_open`); otherwise its deliveries are
+    /// refused.
+    Shared,
+    /// No webhook recorded (flow audit L22): enabled by an older server
+    /// during a rolling upgrade, or its registration failed when it was
+    /// enabled. Its events start no Run until its webhook is registered.
+    Missing,
+}
+
+impl RepoWebhookDto {
+    /// What an enabled repository's binding records, for a Forgejo one.
+    fn of(kind: scarab_forge::ForgeKind, hook: Option<scarab_forge::RepoHook>) -> Option<Self> {
+        if kind != scarab_forge::ForgeKind::Forgejo {
+            return None;
+        }
+        Some(match hook {
+            Some(scarab_forge::RepoHook::Own) => RepoWebhookDto::Own,
+            Some(scarab_forge::RepoHook::Shared) => RepoWebhookDto::Shared,
+            None => RepoWebhookDto::Missing,
+        })
+    }
 }
 
 /// A connection of the org that could not list its repositories, and why.
@@ -304,6 +339,15 @@ pub struct OrgReposPageDto {
     /// Connections whose repositories could not be listed. Their enabled
     /// repositories are still in the list; the ones not enabled are not.
     pub unlisted: Vec<UnlistedConnectionDto>,
+    /// Does `/webhooks/forgejo` take deliveries: `SCARAB_FORGEJO_WEBHOOK_SECRET`
+    /// is set and the endpoint has not closed? A repository whose `webhook`
+    /// is `shared` is then a security exposure (flow audit M1): anyone
+    /// holding the secret can sign a push for it and start a Run there.
+    pub shared_webhook_open: bool,
+    /// Unix ms: when `/webhooks/forgejo` closes, or closed, seven days after
+    /// the upgrade that gave each Forgejo connection its own endpoint; after
+    /// it, a delivery there is refused with 410. `null` when unknown.
+    pub shared_webhook_closes_at: Option<i64>,
 }
 
 /// The repositories of an org, one page at a time: every enabled one (a
@@ -356,6 +400,7 @@ pub(crate) async fn org_repos(
         .map_err(registry)?
         .into_iter()
         .collect();
+    let cutoff = connections.shared_hook_cutoff().await.map_err(registry)?;
 
     // May the caller bind and unbind through `conn` for this org? The same
     // rule the bind and unbind endpoints apply, so a row never offers an
@@ -394,7 +439,8 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
-                    webhook_not_moved: resolved.hook == Some(scarab_forge::RepoHook::Shared),
+                    managed_by_config: config_owned.contains(&conn.id),
+                    webhook: RepoWebhookDto::of(conn.kind, resolved.hook),
                 },
             );
         }
@@ -449,7 +495,8 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
-                    webhook_not_moved: false,
+                    managed_by_config: config_owned.contains(&conn.id),
+                    webhook: None,
                 });
         }
     }
@@ -488,6 +535,12 @@ pub(crate) async fn org_repos(
         per_page,
         can_administer,
         unlisted,
+        shared_webhook_open: st
+            .forgejo_webhook_secret
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+            && !cutoff.as_ref().is_some_and(|c| c.closed),
+        shared_webhook_closes_at: cutoff.map(|c| c.closes_at),
     }))
 }
 

@@ -250,25 +250,38 @@ Its token needs permission to manage the repository's hooks. **Register webhook*
 are refused for such a connection, so a registration that failed is tried again only at the next
 start.
 
+An enabled Forgejo repository with no hook recorded (an older server enabled it during a rolling
+upgrade, or registering its hook failed when it was enabled) gets no Runs. The org's
+**Repositories** page marks it "no webhook", and each start logs a warning that lists it. Press
+**Register webhook** on it.
+
 #### Hooks from before each connection had its own secret
 
 Before, every Forgejo hook posted to `/webhooks/forgejo`, signed with the one server-wide
-`SCARAB_FORGEJO_WEBHOOK_SECRET` (`secrets.forgejoWebhookSecret`). At startup, one server replica
-moves each such hook: it registers the hook on the connection's own endpoint and deletes the old
-one, and logs each step with the connection id. Until a repository's hook has moved,
-`/webhooks/forgejo` still takes that repository's deliveries with the old secret; once it has
-moved, it refuses them. With the old secret unset or empty, `/webhooks/forgejo` refuses every
-delivery. A push made while a repository's hook moves reaches both endpoints; the second copy is
-answered as a duplicate and starts no Run.
+`SCARAB_FORGEJO_WEBHOOK_SECRET` (`secrets.forgejoWebhookSecret`). At startup, the server replicas
+take turns under a lease to move each such hook: one registers the hook on the connection's own
+endpoint and deletes the old one, and logs each step with the connection id. Until a
+repository's hook has moved, `/webhooks/forgejo` still takes that repository's deliveries with
+the old secret; once it has moved, it refuses them. With the old secret unset or empty,
+`/webhooks/forgejo` refuses every delivery. A push made while a repository's hook moves reaches
+both endpoints; the second copy is answered as a duplicate and starts no Run.
+
+**`/webhooks/forgejo` closes seven days after the upgrade**, counted from when migration 0125
+ran. After that it answers every delivery with 410, records the delivery and logs a warning with
+the repository it names; the delivery starts no Run. Every Forgejo host the old secret was given
+to can sign a delivery for a repository whose hook has not moved, and the closing date bounds
+how long. The org's **Repositories** page and each start's warning give the date.
 
 If the server cannot reach a Forgejo at startup, that connection's hooks stay on
-`/webhooks/forgejo` and keep working, a warning names the connection, and the move is tried
-again at the next start, at a re-sync of the connection, and by **Register webhook**. At each
-start the server logs a warning that lists, per connection, the repositories whose hook has not
-moved, and the org's **Repositories** page marks each such repository. Every Forgejo host the old
-secret was given to can still sign a delivery for those repositories, so treat the old secret as
-known to them. Once no repository is listed, remove `secrets.forgejoWebhookSecret` (or set
-`SCARAB_FORGEJO_WEBHOOK_SECRET` to nothing).
+`/webhooks/forgejo` and keep working until it closes, a warning names the connection, and the
+move is tried again at the next start, at a re-sync of the connection, and by **Register
+webhook**. At each start every replica logs a warning that lists, per connection, the
+repositories whose hook has not moved; while `/webhooks/forgejo` is open the warning calls this
+a security exposure. The org's **Repositories** page marks each such repository "security
+exposure". Fix what stops the move before the closing date, most often a token that may not
+manage the repository's hooks, and press **Register webhook** (for a connection declared in
+`scarab.connections`, fix its token and restart). Once no repository is listed, remove
+`secrets.forgejoWebhookSecret` (or set `SCARAB_FORGEJO_WEBHOOK_SECRET` to nothing).
 
 During a rolling upgrade, the first new server moves the hooks while older servers still take
 requests. An older server answers `/webhooks/forgejo/<connection id>` with 404, and Forgejo does
@@ -291,7 +304,8 @@ delivery is missing and no Run twice. The forge's delivery log shows the answer:
 | 202 | Runs were created; the body lists their ids. `earlier` lists what an earlier try of the same delivery decided | Nothing |
 | 200 | Nothing started: `{"ignored": "<reason>"}` (for example `no matching pipeline`, or `duplicate delivery` when every Pipeline is already decided), or `refused` lists the Pipelines that were refused | Nothing |
 | 400 | A Pipeline file does not compile (the text says why; its check is posted as failed), the body is not an event Scarab reads, or the delivery has no id header (with forge connections configured) | Fix the Pipeline and push again; a hand-made request needs the forge's delivery id header |
-| 401 | The signature does not match the webhook secret, or (Forgejo) the URL names no Forgejo connection | GitHub: check the secret on both sides. Forgejo: press **Register webhook** on the repository |
+| 401 | The signature does not match the webhook secret, the signature header is missing, or (Forgejo) the URL names no Forgejo connection. Logged at most once a minute, with a count | GitHub: check the secret on both sides. Forgejo: press **Register webhook** on the repository |
+| 410 | (Forgejo) The hook posts to `/webhooks/forgejo`, which closed seven days after the upgrade | Press **Register webhook** on the repository |
 | 409 | Another try of this delivery is running, on this server replica or another, or a Run of it is still being created. The lease of a try lasts 10 minutes | Redeliver it later |
 | 502 | The forge could not be read (three tries, 0.5 and 2 seconds apart), or a Pipeline was left undecided: its file could not be read, or its Run could not be created. The body lists `run_ids`, `refused`, `earlier` and `undecided` | Redeliver it from the forge's webhook page |
 | 503 | 64 deliveries were already running and none ended within 10 seconds. Nothing was recorded | Redeliver it later |
@@ -313,7 +327,10 @@ On a redelivery:
   replacement, and rerun, retry and gate actions on it answer 409.
 
 GitHub's Redeliver sends the same id, so it repairs the delivery. A Forgejo Replay sends a new
-id: Scarab treats it as a new delivery and starts its Runs again. Neither forge redelivers on
+id: Scarab treats it as a new delivery and starts its Runs again, except for a repository whose
+hook is moving off `/webhooks/forgejo` (see [Forgejo webhooks](#forgejo-webhooks)): there a
+delivery with the same payload as one received within the hour, or as one that did not finish,
+counts as a copy of it. Neither forge redelivers on
 its own, so a delivery answered 502 or 409 waits until someone redelivers it (GitHub keeps
 deliveries for 3 days).
 

@@ -413,24 +413,37 @@ async fn ingest_event(
         };
         match bound {
             None => {
+                tracing::info!(
+                    delivery = %delivery_id,
+                    endpoint = endpoint.name(),
+                    repo = %format!("{}/{}", repo.owner, repo.name),
+                    "a delivery named a repository that is not enabled; ignored"
+                );
                 return (
                     Ok((
                         StatusCode::OK,
                         Json(serde_json::json!({ "ignored": "repository not enabled" })),
                     )),
                     true,
-                )
+                );
             }
             // The connection no longer reaches it (the App's installation
             // stopped covering it): no forge read could succeed.
             Some(r) if r.unreachable_since.is_some() => {
+                tracing::info!(
+                    delivery = %delivery_id,
+                    endpoint = endpoint.name(),
+                    connection = %r.connection.id,
+                    repo = %format!("{}/{}", repo.owner, repo.name),
+                    "a delivery named a repository its connection no longer reaches; ignored"
+                );
                 return (
                     Ok((
                         StatusCode::OK,
                         Json(serde_json::json!({ "ignored": "repository unreachable" })),
                     )),
                     true,
-                )
+                );
             }
             Some(r) => connection_id = Some(r.connection.id),
         }
@@ -773,7 +786,7 @@ pub(crate) async fn github_webhook(
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok());
     scarab_forge_github::verify_signature(secret, body.as_ref(), sig)
-        .map_err(|_| ApiError::Unauthorized)?;
+        .map_err(|_| bad_signature("/webhooks/github"))?;
 
     let payload: serde_json::Value = serde_json::from_slice(body.as_ref())
         .map_err(|e| ApiError::BadRequest(format!("invalid JSON: {e}")))?;
@@ -826,7 +839,8 @@ async fn github_delivery(
     let event = match scarab_forge_github::normalize(delivery) {
         Ok(e) => e,
         // Acknowledge-and-ignore events we don't act on (ping, unsupported).
-        Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => {
+        Err(scarab_forge::ForgeError::UnsupportedEvent(what)) => {
+            ignored_event(scarab_forge::ForgeKind::GitHub, &delivery.id, &what);
             return (
                 Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
                 true,
@@ -834,6 +848,7 @@ async fn github_delivery(
         }
         // A supported event that starts nothing (a closed pull request, ...).
         Err(scarab_forge::ForgeError::Ignored(why)) => {
+            ignored_event(scarab_forge::ForgeKind::GitHub, &delivery.id, &why);
             return (
                 Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": why })))),
                 true,
@@ -889,8 +904,9 @@ async fn finish_delivery(
 /// audit A1). It verifies with `SCARAB_FORGEJO_WEBHOOK_SECRET` (401 for
 /// everything when unset or empty) and takes a delivery only for a repository whose
 /// hook has not moved to its connection's own endpoint yet; the server's
-/// start moves them.
-#[utoipa::path(post, path = "/webhooks/forgejo", summary = "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature, or no server-wide Forgejo secret"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
+/// start moves them. Seven days after the upgrade it closes and answers 410
+/// ([`refuse_after_shared_cutoff`]).
+#[utoipa::path(post, path = "/webhooks/forgejo", summary = "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified); closes seven days after the upgrade", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature, or no server-wide Forgejo secret"), (status = 410, description = "the endpoint closed seven days after the upgrade; register the repository's webhook again"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
 pub(crate) async fn forgejo_webhook(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -901,7 +917,87 @@ pub(crate) async fn forgejo_webhook(
         .clone()
         .filter(|s| !s.is_empty())
         .ok_or(ApiError::Unauthorized)?;
+    refuse_unshaped_forgejo_delivery(&st, &headers)?;
     forgejo_delivery(st, &secret, headers, body, Endpoint::ForgejoShared).await
+}
+
+/// The shared endpoint closes [`SHARED_HOOK_GRACE_MS`](scarab_forge::SHARED_HOOK_GRACE_MS)
+/// after the upgrade that gave each Forgejo connection its own endpoint
+/// (flow audit M1, owner decision): anyone holding the old server-wide secret
+/// can sign a delivery for a repository whose hook has not moved, so it
+/// stops taking deliveries at a fixed time whether or not every hook moved.
+/// After that a verified delivery is recorded as finished in the delivery
+/// registry, logged with the repository it names (flow audit C16), and
+/// answered 410, which Forgejo shows on the hook's delivery list. With no
+/// registry wired (dev) the endpoint does not close.
+async fn refuse_after_shared_cutoff(
+    st: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(), ApiError> {
+    let Some(connections) = st.connections.as_ref() else {
+        return Ok(());
+    };
+    let registry = |e: scarab_forge::RegistryError| ApiError::Db(DbError::Other(e.to_string()));
+    let Some(cutoff) = connections.shared_hook_cutoff().await.map_err(registry)? else {
+        return Ok(());
+    };
+    if !cutoff.closed {
+        return Ok(());
+    }
+    let delivery_id = forgejo_delivery_id(headers);
+    let repo = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|p| {
+            let owner = p
+                .pointer("/repository/owner/login")
+                .or_else(|| p.pointer("/repository/owner/username"))?
+                .as_str()?
+                .to_string();
+            let name = p.pointer("/repository/name")?.as_str()?.to_string();
+            Some(format!("{owner}/{name}"))
+        })
+        .unwrap_or_else(|| "(none named)".into());
+    let begun = connections
+        .begin_delivery_try(
+            scarab_forge::ForgeKind::Forgejo,
+            &delivery_id,
+            scarab_engine::UNFINISHED_CREATION_BOUND_MS,
+        )
+        .await
+        .map_err(registry)?;
+    if let scarab_forge::DeliveryTry::First { token, .. }
+    | scarab_forge::DeliveryTry::Again { token, .. } = begun
+    {
+        connections
+            .end_delivery_try(scarab_forge::ForgeKind::Forgejo, &delivery_id, &token, true)
+            .await
+            .map_err(registry)?;
+    }
+    tracing::warn!(
+        delivery = %delivery_id,
+        repo = %repo,
+        closed_on = %cutoff.closes_on,
+        "a delivery reached /webhooks/forgejo after it closed; refused with 410. Register the \
+         repository's webhook again so it posts to its connection's endpoint"
+    );
+    Err(ApiError::Gone(format!(
+        "/webhooks/forgejo closed on {}: each Forgejo connection has its own endpoint now, \
+         /webhooks/forgejo/<connection id>. Register this repository's webhook again from its \
+         Settings tab in Scarab so it posts there",
+        cutoff.closes_on
+    )))
+}
+
+/// What both Forgejo endpoints refuse before the signature is checked
+/// (flow audit L24): a post without a signature of the right shape is 401,
+/// and one without a delivery id 400. Any 64 hex digits pass the shape.
+fn refuse_unshaped_forgejo_delivery(st: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let signature = forgejo_signature(headers);
+    if !signature.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(ApiError::Unauthorized);
+    }
+    require_delivery_id(st, &forgejo_delivery_id(headers))
 }
 
 /// Inbound Forgejo webhook ingest for one connection (ADR-0046, flow audit
@@ -922,11 +1018,7 @@ pub(crate) async fn forgejo_connection_webhook(
     // of the database or the secret store. Any 64 hex digits pass this, so
     // the secret itself comes from a cache
     // ([`HookSecretCache`](crate::state::HookSecretCache)).
-    let signature = forgejo_signature(&headers);
-    if !signature.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return Err(ApiError::Unauthorized);
-    }
-    require_delivery_id(&st, &forgejo_delivery_id(&headers))?;
+    refuse_unshaped_forgejo_delivery(&st, &headers)?;
     let secret = match st.hook_secrets.get(&connection) {
         Some(secret) => secret,
         None => {
@@ -968,7 +1060,8 @@ async fn connection_hook_secret(st: &AppState, id: &str) -> Result<Option<String
 
 /// A Forgejo delivery: verify it with `secret`, then do its work as
 /// [`endpoint`](Endpoint) allows. Same replay guard, same canonical
-/// vocabulary downstream as GitHub's.
+/// vocabulary downstream as GitHub's. The caller has refused a delivery
+/// with no signature or no id ([`refuse_unshaped_forgejo_delivery`]).
 async fn forgejo_delivery(
     st: AppState,
     secret: &[u8],
@@ -978,7 +1071,10 @@ async fn forgejo_delivery(
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let sig = forgejo_signature(&headers);
     scarab_forge_forgejo::verify_signature(secret, body.as_ref(), sig)
-        .map_err(|_| ApiError::Unauthorized)?;
+        .map_err(|_| bad_signature(endpoint.name()))?;
+    if matches!(endpoint, Endpoint::ForgejoShared) {
+        refuse_after_shared_cutoff(&st, &headers, &body).await?;
+    }
 
     let payload: serde_json::Value = serde_json::from_slice(body.as_ref())
         .map_err(|e| ApiError::BadRequest(format!("invalid JSON: {e}")))?;
@@ -997,7 +1093,6 @@ async fn forgejo_delivery(
         payload,
     };
 
-    require_delivery_id(&st, &delivery.id)?;
     let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
         let kind = endpoint.kind();
@@ -1023,14 +1118,20 @@ async fn forgejo_delivery(
             Ok((event, binding)) => {
                 ingest_event(&st, event, &endpoint, binding, try_.as_ref()).await
             }
-            Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => (
-                Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
-                true,
-            ),
-            Err(scarab_forge::ForgeError::Ignored(why)) => (
-                Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": why })))),
-                true,
-            ),
+            Err(scarab_forge::ForgeError::UnsupportedEvent(what)) => {
+                ignored_event(kind, &delivery.id, &what);
+                (
+                    Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
+                    true,
+                )
+            }
+            Err(scarab_forge::ForgeError::Ignored(why)) => {
+                ignored_event(kind, &delivery.id, &why);
+                (
+                    Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": why })))),
+                    true,
+                )
+            }
             Err(e) => (Err(ApiError::BadRequest(e.to_string())), true),
         };
         end_delivery_try(&st, try_.as_ref(), finished).await;
@@ -1133,6 +1234,51 @@ async fn moving_hook_try_id(
 /// tag pushed again at the same commit), runs. Measured by the store's
 /// clock.
 const HOOK_MOVE_COPY_WINDOW_MS: i64 = 60 * 60 * 1000;
+
+/// Log a verified delivery of an event that starts nothing (flow audit
+/// C16): its row in the delivery registry records that it came, and this
+/// line why it did nothing.
+fn ignored_event(forge: scarab_forge::ForgeKind, delivery_id: &str, why: &str) {
+    tracing::info!(
+        forge = forge.as_str(),
+        delivery = %delivery_id,
+        reason = %why,
+        "webhook delivery ignored: the event starts nothing"
+    );
+}
+
+/// When a bad signature was last logged (unix seconds), and how many came
+/// since.
+static BAD_SIGNATURE_LOGGED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BAD_SIGNATURES_UNLOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The answer to a delivery whose signature does not verify, logged (flow
+/// audit C16) at most once a minute, with a count of the ones not logged
+/// since: the post is unauthenticated, so nothing is stored for it and a
+/// flood of them does not flood the log.
+fn bad_signature(endpoint: &str) -> ApiError {
+    use std::sync::atomic::Ordering;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let last = BAD_SIGNATURE_LOGGED_AT.load(Ordering::Relaxed);
+    if now >= last + 60
+        && BAD_SIGNATURE_LOGGED_AT
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        let unlogged = BAD_SIGNATURES_UNLOGGED.swap(0, Ordering::Relaxed);
+        tracing::warn!(
+            endpoint,
+            unlogged_since_last = unlogged,
+            "a webhook delivery's signature did not verify; refused with 401 (a forge with an \
+             old or wrong secret, or a forged post)"
+        );
+    } else {
+        BAD_SIGNATURES_UNLOGGED.fetch_add(1, Ordering::Relaxed);
+    }
+    ApiError::Unauthorized
+}
 
 /// A Forgejo delivery's signature header (`X-Forgejo-Signature`, or
 /// Gitea's).

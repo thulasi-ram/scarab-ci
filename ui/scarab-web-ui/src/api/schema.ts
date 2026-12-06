@@ -5393,6 +5393,12 @@ export interface components {
             enabled: boolean;
             /** @description That connection's forge kind: `github` | `forgejo`. */
             kind: string;
+            /**
+             * @description Is its connection managed by configuration? Then Enable, Disable and
+             *     Register webhook are refused here, and the server registers or moves
+             *     the repository's webhook at each start.
+             */
+            managed_by_config: boolean;
             name: string;
             owner: string;
             /** @description The Project's name when enabled (the repo name). */
@@ -5407,12 +5413,11 @@ export interface components {
              */
             unreachable_since?: number | null;
             /**
-             * @description An enabled Forgejo repository whose webhook still posts to the shared
-             *     `/webhooks/forgejo`, signed with the server-wide secret, because it
-             *     has not moved to its connection's own endpoint and secret yet.
-             *     Register webhook moves it.
+             * @description Where an enabled Forgejo repository's webhook posts, as the server
+             *     last recorded it; `null` for a GitHub repository (the App has one
+             *     webhook for all of them) and for one not enabled.
              */
-            webhook_not_moved: boolean;
+            webhook?: null | components["schemas"]["RepoWebhookDto"];
         };
         /** @description `GET /v1/orgs/{org}/repos` response: one page of the org's repositories. */
         OrgReposPageDto: {
@@ -5426,6 +5431,20 @@ export interface components {
             per_page: number;
             /** @description This page, sorted by name. */
             repos: components["schemas"]["OrgRepoDto"][];
+            /**
+             * Format: int64
+             * @description Unix ms: when `/webhooks/forgejo` closes, or closed, seven days after
+             *     the upgrade that gave each Forgejo connection its own endpoint; after
+             *     it, a delivery there is refused with 410. `null` when unknown.
+             */
+            shared_webhook_closes_at?: number | null;
+            /**
+             * @description Does `/webhooks/forgejo` take deliveries: `SCARAB_FORGEJO_WEBHOOK_SECRET`
+             *     is set and the endpoint has not closed? A repository whose `webhook`
+             *     is `shared` is then a security exposure (flow audit M1): anyone
+             *     holding the secret can sign a push for it and start a Run there.
+             */
+            shared_webhook_open: boolean;
             /** @description How many repositories match the query, across every page. */
             total: number;
             /**
@@ -6751,6 +6770,11 @@ export interface components {
          * @description An allowed read on a connection: method + path pattern (`*` = one
          *     segment) + the query keys it may carry.
          */
+        /**
+         * @description Where an enabled Forgejo repository's webhook posts.
+         * @enum {string}
+         */
+        RepoWebhookDto: "own" | "shared" | "missing";
         RequestRuleDto: {
             method: string;
             path: string;

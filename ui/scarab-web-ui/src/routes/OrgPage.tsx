@@ -17,9 +17,18 @@
 import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
 import { A, useParams, useSearchParams } from "@solidjs/router";
 import { bindRepo, listOrgRepos, listRuns, type OrgRepo } from "../api/client";
-import { HOOK_NOT_MOVED_NOTE, UNREACHABLE_NOTE, clampPage, orgRunStats, pageCount, pageSpan } from "../org-page";
+import {
+  UNREACHABLE_NOTE,
+  clampPage,
+  orgRunStats,
+  pageCount,
+  pageSpan,
+  sharedEndpoint,
+  webhookNote,
+} from "../org-page";
 import { FIRST_ORG_SECTION, decodeParam, orgHref } from "../settings-nav";
 import { me } from "../session";
+import { absTime } from "../fmt";
 import BusyButton, { useBusy } from "../components/BusyButton";
 import DisableRepository from "../components/DisableRepository";
 import Doodle from "../components/Doodle";
@@ -54,6 +63,10 @@ export default function OrgPage() {
       listOrgRepos(k.org, { page: k.page, perPage: PER_PAGE, q: k.q, connection: k.connection }),
   );
   const [runs] = createResource(org, (o) => listRuns(RUNS_LIMIT, o));
+  // Whether the shared Forgejo endpoint takes deliveries, and when it closes:
+  // what each row's webhook note says.
+  const shared = (page: { shared_webhook_open: boolean; shared_webhook_closes_at?: number | null }) =>
+    sharedEndpoint(page.shared_webhook_open, page.shared_webhook_closes_at, Date.now(), absTime);
   const stats = () => orgRunStats(runs() ?? [], org(), Date.now(), RUNS_LIMIT);
 
   const total = () => repos()?.total ?? 0;
@@ -263,10 +276,12 @@ export default function OrgPage() {
                         unreachable
                       </Pill>
                     </Show>
-                    <Show when={r.webhook_not_moved}>
-                      <Pill tone="warn" look="dashed" title={HOOK_NOT_MOVED_NOTE}>
-                        webhook not moved
-                      </Pill>
+                    <Show when={webhookNote(r, shared(p()))}>
+                      {(w) => (
+                        <Pill tone={w().exposure ? "danger" : "warn"} look="dashed" title={w().note}>
+                          {w().tag}
+                        </Pill>
+                      )}
                     </Show>
                     <span class="rr-coord mono" title={`through connection ${r.connection_id}`}>
                       {r.kind}
@@ -308,10 +323,15 @@ export default function OrgPage() {
                         <Icon icon="alert-triangle" size={12} /> {UNREACHABLE_NOTE}
                       </span>
                     </Show>
-                    <Show when={r.webhook_not_moved}>
-                      <span class="repo-unreachable-note org-repo-note">
-                        <Icon icon="alert-triangle" size={12} /> {HOOK_NOT_MOVED_NOTE}
-                      </span>
+                    <Show when={webhookNote(r, shared(p()))}>
+                      {(w) => (
+                        <span
+                          class="repo-unreachable-note org-repo-note"
+                          role={w().exposure ? "alert" : undefined}
+                        >
+                          <Icon icon="alert-triangle" size={12} /> {w().note}
+                        </span>
+                      )}
                     </Show>
                     <Show when={notes()[rowKey(r)]}>
                       {(text) => (

@@ -1570,8 +1570,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     });
     // Forgejo hooks still on the shared `/webhooks/forgejo` move to their
-    // connection's own endpoint and secret (flow audit A1): once, under a
-    // lease, on whichever replica takes it.
+    // connection's own endpoint and secret (flow audit A1): under a lease,
+    // each replica in turn, and each warns of what is left (flow audit L23).
     scarab_server::forgejo_hook_move::spawn_hook_move(scarab_server::forgejo_hook_move::HookMove {
         db: db.clone(),
         connections: pg.clone(),
@@ -1579,6 +1579,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         adapters: registry_forge.clone(),
         public_url: config.public_url.clone(),
         owner: replica_id.clone(),
+        shared_secret_set: config.forgejo_webhook_secret.is_some(),
     });
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.

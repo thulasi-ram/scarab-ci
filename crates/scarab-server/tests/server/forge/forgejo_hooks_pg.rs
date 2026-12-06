@@ -32,7 +32,9 @@ use scarab_forge::{
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::forge_router::RegistryForge;
-use scarab_server::forgejo_hook_move::{spawn_hook_move, HookMove, HOOK_MOVE_LEASE};
+use scarab_server::forgejo_hook_move::{
+    spawn_hook_move, HookMove, HookMoveReport, HOOK_MOVE_LEASE,
+};
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
@@ -385,6 +387,11 @@ impl Stack {
     /// The server's startup move, run to its end: per connection, the
     /// repositories whose hook it left on the shared endpoint.
     async fn move_hooks(&self) -> BTreeMap<String, Vec<RepoRef>> {
+        self.move_hooks_report().await.not_moved
+    }
+
+    /// The server's startup move, run to its end, as `replica-a`.
+    async fn move_hooks_report(&self) -> HookMoveReport {
         spawn_hook_move(HookMove {
             db: self.pg.clone(),
             connections: self.pg.clone(),
@@ -392,10 +399,10 @@ impl Stack {
             adapters: self.registry.clone(),
             public_url: PUBLIC_URL.into(),
             owner: "replica-a".into(),
+            shared_secret_set: true,
         })
         .await
         .unwrap()
-        .not_moved
     }
 }
 
@@ -653,18 +660,38 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     assert_eq!(s.runs().await, 1);
 
-    let not_moved = s.move_hooks().await;
+    // Enabled by an older server during the rollout: no hook recorded,
+    // and the move leaves it alone (its connection is not config-owned).
+    let unhooked = RepoRef {
+        owner: "acme".into(),
+        name: "lib".into(),
+    };
+    s.pg.bind_repo("forgejo-old", &unhooked, "acme", "lib")
+        .await
+        .unwrap();
+
+    let report = s.move_hooks_report().await;
     // What the start's warning lists (review RT-L2): only the one it could
-    // not move.
+    // not move, and the one with no hook (flow audit L22).
     assert_eq!(
-        not_moved,
+        report.not_moved,
         BTreeMap::from([("forgejo-down".to_string(), vec![down.clone()])])
     );
-    // The org's repositories page says which hook has not moved.
-    for (org, repo, want) in [("acme", "app", false), ("globex", "site", true)] {
+    assert_eq!(
+        report.no_hook,
+        BTreeMap::from([("forgejo-old".to_string(), vec![unhooked.clone()])])
+    );
+    // The org's repositories page says where each hook posts, and that the
+    // shared endpoint is open (flow audit M1, L22).
+    for (org, repo, want) in [
+        ("acme", "app", "own"),
+        ("acme", "lib", "missing"),
+        ("globex", "site", "shared"),
+    ] {
         let (st, b) = s.call("GET", &format!("/v1/orgs/{org}/repos"), None).await;
         assert_eq!(st, StatusCode::OK, "{b}");
         let page: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(page["shared_webhook_open"], true, "{b}");
         let row = page["repos"]
             .as_array()
             .unwrap()
@@ -672,7 +699,8 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
             .find(|r| r["name"] == repo)
             .unwrap_or_else(|| panic!("{b}"))
             .clone();
-        assert_eq!(row["webhook_not_moved"], want, "{row}");
+        assert_eq!(row["webhook"], want, "{row}");
+        assert_eq!(row["managed_by_config"], false, "{row}");
     }
 
     let secret = s
@@ -687,7 +715,10 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     );
     assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
     let recorded = s.pg.repo_hooks("forgejo-old").await.unwrap();
-    assert_eq!(recorded, vec![(app.clone(), Some(RepoHook::Own))]);
+    assert_eq!(
+        recorded,
+        vec![(app.clone(), Some(RepoHook::Own)), (unhooked.clone(), None)]
+    );
     // The move records when it moved the hook, which opens the hour its
     // endpoint takes the move's id.
     let moved = s.pg.resolve(&app).await.unwrap().unwrap();
@@ -740,6 +771,68 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     let made = stub.lock().unwrap().next_id;
     s.move_hooks().await;
     assert_eq!(stub.lock().unwrap().next_id, made, "no hook made again");
+    s.tdb.cleanup().await;
+}
+
+/// A replica that starts while another holds the move's lease waits for
+/// it, then runs the pass and reports the hooks left on the shared
+/// endpoint, so each start warns (flow audit L23). Before, it returned at
+/// once and warned of nothing.
+#[tokio::test]
+async fn a_replica_that_waits_for_the_lease_still_reports_hooks_left_on_the_shared_endpoint() {
+    let Some(s) = stack().await else { return };
+    let site = RepoRef {
+        owner: "globex".into(),
+        name: "site".into(),
+    };
+    s.pg.put_connection(&ForgeConnection {
+        id: "forgejo-down".into(),
+        kind: ForgeKind::Forgejo,
+        // Nothing listens on port 9 here.
+        base_url: "http://127.0.0.1:9".into(),
+        credential_ref: "forgejo-down-credential".into(),
+        org: Some("globex".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    s.pg.bind_repo("forgejo-down", &site, "globex", "site")
+        .await
+        .unwrap();
+    s.pg.set_repo_hook("forgejo-down", &site, RepoHook::Shared)
+        .await
+        .unwrap();
+
+    // Another replica is moving the hooks.
+    s.pg.lease(HOOK_MOVE_LEASE, "replica-x", 60_000)
+        .await
+        .unwrap();
+    let waiting = spawn_hook_move(HookMove {
+        db: s.pg.clone(),
+        connections: s.pg.clone(),
+        secrets: s.secrets.clone(),
+        adapters: s.registry.clone(),
+        public_url: PUBLIC_URL.into(),
+        owner: "replica-b".into(),
+        shared_secret_set: true,
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "it waits for the lease");
+
+    s.pg.release_lease(HOOK_MOVE_LEASE, "replica-x")
+        .await
+        .unwrap();
+    let report = tokio::time::timeout(std::time::Duration::from_secs(30), waiting)
+        .await
+        .expect("it runs once the lease is free")
+        .unwrap();
+    assert!(report.led, "{report:?}");
+    assert_eq!(
+        report.not_moved,
+        BTreeMap::from([("forgejo-down".to_string(), vec![site])])
+    );
     s.tdb.cleanup().await;
 }
 
@@ -822,6 +915,7 @@ async fn a_mover_that_loses_its_lease_mid_move_and_its_successor_leave_one_hook_
             adapters: s.registry.clone(),
             public_url: PUBLIC_URL.into(),
             owner: owner.into(),
+            shared_secret_set: true,
         })
     };
 
@@ -1237,6 +1331,132 @@ async fn unsigned_and_repeated_bad_posts_do_not_read_the_secret_each_time() {
         .send(push(&own, secret.as_bytes(), "acme", "app", "real-1"))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    s.tdb.cleanup().await;
+}
+
+/// The shared endpoint closes seven days after migration 0125 ran (flow
+/// audit M1, owner decision). Before, it takes a signed delivery for a
+/// repository whose hook has not moved; after, the same delivery is
+/// answered 410 naming the date, is recorded as finished, and starts no
+/// Run, and the org page says the endpoint is closed. The connection's own
+/// endpoint is not affected.
+#[tokio::test]
+async fn the_shared_endpoint_closes_seven_days_after_the_upgrade() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "acme",
+            "app",
+            "early-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(s.runs().await, 1);
+    let (_, b) = s.call("GET", "/v1/orgs/acme/repos", None).await;
+    let page: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(page["shared_webhook_open"], true, "{b}");
+    let closes_at = page["shared_webhook_closes_at"].as_i64().expect("known");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let week = 7 * 24 * 60 * 60 * 1000;
+    assert!(
+        (closes_at - (now_ms + week)).abs() < 10 * 60 * 1000,
+        "a week from the migration: {closes_at} vs {now_ms}"
+    );
+
+    // Eight days later.
+    sqlx::query(
+        "UPDATE _sqlx_migrations SET installed_on = installed_on - interval '8 days'
+         WHERE version = 125",
+    )
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "acme",
+            "app",
+            "late-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::GONE, "{body}");
+    assert!(body.contains("/webhooks/forgejo closed on "), "{body}");
+    assert!(body.contains("UTC"), "{body}");
+    assert_eq!(s.runs().await, 1, "no Run after the cutoff");
+    let recorded =
+        s.pg.delivery_record(ForgeKind::Forgejo, "late-1")
+            .await
+            .unwrap()
+            .expect("the refused delivery is recorded");
+    assert!(recorded.finished, "{recorded:?}");
+    // A wrong signature is still 401, and records nothing.
+    let (st, _) = s
+        .send(push("/webhooks/forgejo", b"wrong", "acme", "app", "late-2"))
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(s
+        .pg
+        .delivery_record(ForgeKind::Forgejo, "late-2")
+        .await
+        .unwrap()
+        .is_none());
+    let (_, b) = s.call("GET", "/v1/orgs/acme/repos", None).await;
+    let page: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(page["shared_webhook_open"], false, "{b}");
+
+    // The connection's endpoint still takes the repository's deliveries
+    // once its hook has moved.
+    s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
+    let (st, body) = s
+        .send(forgejo_event(
+            &format!("/webhooks/forgejo/{id}"),
+            secret.as_bytes(),
+            "push",
+            "own-1",
+            &payload(json!({ "ref": "refs/heads/main", "after": "c0ffee9" })),
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    s.tdb.cleanup().await;
+}
+
+/// Both Forgejo endpoints answer a delivery with no delivery id 400, and
+/// one with no signature 401, before the signature is checked (flow audit
+/// L24): the shared endpoint verified first and answered 401.
+#[tokio::test]
+async fn both_forgejo_endpoints_refuse_a_delivery_with_no_id_before_its_signature() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    let own = format!("/webhooks/forgejo/{id}");
+    for uri in [own.as_str(), "/webhooks/forgejo"] {
+        let mut no_id = push(uri, b"wrong", "acme", "app", "unused");
+        no_id.headers_mut().remove("x-forgejo-delivery");
+        let (st, body) = s.send(no_id).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        let mut unsigned = push(uri, SHARED_SECRET, "acme", "app", "u-1");
+        unsigned.headers_mut().remove("x-forgejo-signature");
+        let (st, body) = s.send(unsigned).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{uri}: {body}");
+    }
     s.tdb.cleanup().await;
 }
 

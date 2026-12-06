@@ -1165,11 +1165,15 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `workspace.extraVolumes` / `workspace.extraVolumeMounts` | `[]` / `[]` | the same for the workspace Pod; Pod template only, never `volumeClaimTemplates` |
 
 See `values.yaml` for every value. Every value maps to a `SCARAB_*` env var
-read by `crates/scarab-server/src/base/config/`. Webhook verification binds a secret
-per forge endpoint: `SCARAB_GITHUB_WEBHOOK_SECRET` for `/webhooks/github`
-and `SCARAB_FORGEJO_WEBHOOK_SECRET` for `/webhooks/forgejo`. Both render from
-dedicated values (`secrets.githubWebhookSecret` / `secrets.forgejoWebhookSecret`),
-or supply them as keys of your own `secrets.existingSecret`.
+read by `crates/scarab-server/src/base/config/`. `SCARAB_GITHUB_WEBHOOK_SECRET`
+(`secrets.githubWebhookSecret`) verifies `/webhooks/github`. Each Forgejo
+connection has its own webhook secret, kept in the secret store, and its hooks
+post to `/webhooks/forgejo/<connection id>`. `SCARAB_FORGEJO_WEBHOOK_SECRET`
+(`secrets.forgejoWebhookSecret`) verifies only the old shared `/webhooks/forgejo`,
+for hooks not yet moved to their connection's endpoint; that endpoint closes
+seven days after the upgrade to 0.14.0, so unset the value once no start lists
+a repository whose hook has not moved. Supply either as a key of your own
+`secrets.existingSecret` instead.
 
 ## References
 

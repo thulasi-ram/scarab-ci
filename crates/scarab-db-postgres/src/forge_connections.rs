@@ -384,6 +384,33 @@ impl ForgeConnectionStore for PostgresDb {
         delivery::end_delivery_try(self.pool(), forge, delivery_id, token, finished).await
     }
 
+    async fn shared_hook_cutoff(
+        &self,
+    ) -> Result<Option<scarab_forge::SharedHookCutoff>, RegistryError> {
+        // Migration 0125 gave each Forgejo connection its own endpoint; the
+        // shared one closes a fixed time after it ran (flow audit M1). A
+        // revert deletes its row, so running it again starts a new window.
+        let row = sqlx::query(&format!(
+            "WITH m AS (
+                 SELECT installed_on + make_interval(secs => $1::double precision / 1000) AS closes
+                 FROM _sqlx_migrations WHERE version = 125 AND success)
+             SELECT (EXTRACT(EPOCH FROM closes) * 1000)::BIGINT AS closes_at,
+                    to_char(closes AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS closes_on,
+                    (EXTRACT(EPOCH FROM closes) * 1000)::BIGINT <= {NOW_MS} AS closed
+             FROM m",
+            NOW_MS = delivery::NOW_MS,
+        ))
+        .bind(scarab_forge::SHARED_HOOK_GRACE_MS)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(row.map(|r| scarab_forge::SharedHookCutoff {
+            closes_at: r.get::<i64, _>("closes_at"),
+            closes_on: r.get::<String, _>("closes_on"),
+            closed: r.get::<bool, _>("closed"),
+        }))
+    }
+
     async fn last_delivery_at(&self, forge: ForgeKind) -> Result<Option<i64>, RegistryError> {
         let row = sqlx::query("SELECT max(at) AS at FROM webhook_deliveries WHERE forge = $1")
             .bind(forge.as_str())

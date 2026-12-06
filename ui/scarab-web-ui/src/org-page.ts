@@ -89,13 +89,107 @@ export function paginate<T>(items: readonly T[], page: number, perPage: number):
   return items.slice(start, start + perPage);
 }
 
+/** What the webhook note reads from an org page row. */
+export interface WebhookRowLike {
+  webhook?: "own" | "shared" | "missing" | null;
+  managed_by_config: boolean;
+}
+
+/** The tag and line shown beside an enabled Forgejo repository whose webhook needs attention. */
+export interface WebhookNote {
+  tag: string;
+  note: string;
+  /** Anyone holding the old server-wide secret can start runs in it. */
+  exposure: boolean;
+}
+
+/** The shared `/webhooks/forgejo` endpoint, as the org page's list reports it. */
+export interface SharedEndpoint {
+  /** It takes deliveries: the old secret is set and it has not closed. */
+  open: boolean;
+  /** Its closing time has passed. */
+  closed: boolean;
+  /** When it closes or closed, for people; null when unknown. */
+  closesOn: string | null;
+}
+
+/** The shared endpoint from the list's `shared_webhook_open` and `shared_webhook_closes_at`. */
+export function sharedEndpoint(
+  open: boolean,
+  closesAt: number | null | undefined,
+  now: number,
+  fmt: (ms: number) => string,
+): SharedEndpoint {
+  return {
+    open,
+    closed: closesAt != null && closesAt <= now,
+    closesOn: closesAt != null ? fmt(closesAt) : null,
+  };
+}
+
+/**
+ * The webhook note for an org page row, or null when its webhook posts to its
+ * connection's own endpoint (or it is a GitHub repository, or not enabled).
+ *
+ * A webhook still on the shared `/webhooks/forgejo` is a security exposure
+ * while that endpoint is open: the admin of any Forgejo host given the old
+ * server-wide secret can sign a push for the repository. The endpoint closes
+ * seven days after the upgrade; closed, or with the secret unset, it refuses
+ * everything, so the repository's pushes start nothing. A repository with no
+ * webhook recorded starts nothing either. A connection managed by
+ * configuration has no Register webhook: the server registers or moves its
+ * webhooks at each start.
+ */
+export function webhookNote(row: WebhookRowLike, shared: SharedEndpoint): WebhookNote | null {
+  const retry = row.managed_by_config
+    ? "Its connection is managed by configuration, so the server tries again at each start; the server log says why it failed, often a token that may not manage the repository's hooks."
+    : "Register webhook on the repository's Settings tab";
+  switch (row.webhook) {
+    case "shared":
+      if (shared.open) {
+        const until = shared.closesOn
+          ? ` The shared endpoint closes on ${shared.closesOn}; after that this repository's pushes start no runs until its webhook moves.`
+          : "";
+        return {
+          tag: "security exposure",
+          exposure: true,
+          note:
+            "Security exposure: this repository's webhook still posts to the shared endpoint, /webhooks/forgejo, which accepts any push signed with the old server-wide secret. The admin of any Forgejo host given that secret can start runs here until the webhook moves." +
+            until +
+            " " +
+            (row.managed_by_config
+              ? retry
+              : `${retry} moves it. Once no repository is marked, the operator unsets SCARAB_FORGEJO_WEBHOOK_SECRET.`),
+        };
+      }
+      return {
+        tag: "webhook not moved",
+        exposure: false,
+        note:
+          "This repository's webhook still posts to the shared endpoint, /webhooks/forgejo, which " +
+          (shared.closed
+            ? `closed on ${shared.closesOn} and refuses every delivery`
+            : "refuses every delivery while the server-wide secret is unset") +
+          ", so its pushes start no runs. " +
+          (row.managed_by_config ? retry : `${retry} moves it.`),
+      };
+    case "missing":
+      return {
+        tag: "no webhook",
+        exposure: false,
+        note:
+          "No webhook is recorded for this repository, so its pushes start no runs. " +
+          (row.managed_by_config ? retry : `${retry} registers one.`),
+      };
+    default:
+      return null;
+  }
+}
+
 /**
  * The line shown beside an unreachable repository: an enabled one whose
  * connection no longer reaches it. Its project is kept until an admin
  * disables it.
  */
-export const HOOK_NOT_MOVED_NOTE =
-  "Webhook not yet moved to this connection's own secret: it still posts to the shared endpoint, which any Forgejo host given the old server-wide secret can sign for. Register webhook on the repository's Settings tab moves it.";
-
 export const UNREACHABLE_NOTE =
   "The GitHub App no longer covers this repository, so its events are ignored and no run can start. Add it back to the App's installation on GitHub, or disable it to remove it from Scarab.";
