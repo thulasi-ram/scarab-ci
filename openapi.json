@@ -8164,7 +8164,7 @@
             }
           },
           "400": {
-            "description": "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"
+            "description": "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"
           },
           "403": {
             "description": "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created"
@@ -8509,7 +8509,7 @@
             }
           },
           "400": {
-            "description": "the pipeline failed to compile: each error with its fields",
+            "description": "the pipeline failed to compile: each error with its fields; or `name` is not a name, a file name or a path of a file directly under `.scarab/`",
             "content": {
               "application/json": {
                 "schema": {
@@ -12081,7 +12081,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The forge's immutable id of the account the connection serves (a\nGitHub installation's `account.id`), recorded from its installation\ndelivery; `null` until one arrives, and for every other kind.",
+            "description": "The forge's immutable id of the account the connection serves: a\nGitHub installation's `account.id`, recorded from its installation\ndelivery, or the Forgejo org (or user) its org names, read from\nForgejo with the connection's credential. `null` until recorded.",
             "minimum": 0
           },
           "account_login": {
@@ -12089,7 +12089,7 @@
               "string",
               "null"
             ],
-            "description": "That account's login, for display: refreshed on every installation\ndelivery, so a renamed account shows its current name. Never what\ndecides which Org the connection may serve (`account_id` does).\n`null` until a delivery records it, and for every other kind."
+            "description": "That account's login, for display: refreshed on every installation\ndelivery, and each time a Forgejo connection reads its account, so a\nrenamed account shows its current name. Never what decides which Org\nthe connection may serve (`account_id` does). `null` until recorded."
           },
           "base_url": {
             "type": "string",

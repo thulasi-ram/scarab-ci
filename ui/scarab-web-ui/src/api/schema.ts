@@ -3717,16 +3717,17 @@ export interface components {
         ConnectionDto: {
             /**
              * Format: int64
-             * @description The forge's immutable id of the account the connection serves (a
-             *     GitHub installation's `account.id`), recorded from its installation
-             *     delivery; `null` until one arrives, and for every other kind.
+             * @description The forge's immutable id of the account the connection serves: a
+             *     GitHub installation's `account.id`, recorded from its installation
+             *     delivery, or the Forgejo org (or user) its org names, read from
+             *     Forgejo with the connection's credential. `null` until recorded.
              */
             account_id?: number | null;
             /**
              * @description That account's login, for display: refreshed on every installation
-             *     delivery, so a renamed account shows its current name. Never what
-             *     decides which Org the connection may serve (`account_id` does).
-             *     `null` until a delivery records it, and for every other kind.
+             *     delivery, and each time a Forgejo connection reads its account, so a
+             *     renamed account shows its current name. Never what decides which Org
+             *     the connection may serve (`account_id` does). `null` until recorded.
              */
             account_login?: string | null;
             /** @description The API base URL the adapter talks to (GHES / a self-hosted Forgejo). */
@@ -14412,7 +14413,7 @@ export interface operations {
                     "application/json": components["schemas"]["CreateRunResponse"];
                 };
             };
-            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created */
+            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14598,7 +14599,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineInterfaceResponse"];
                 };
             };
-            /** @description the pipeline failed to compile: each error with its fields */
+            /** @description the pipeline failed to compile: each error with its fields; or `name` is not a name, a file name or a path of a file directly under `.scarab/` */
             400: {
                 headers: {
                     [name: string]: unknown;
