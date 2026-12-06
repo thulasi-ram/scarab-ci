@@ -538,7 +538,8 @@ The server reads `requires:` before the rest of the file, so it refuses by versi
 the library uses syntax that server cannot parse, such as a field added in the version the
 library requires. The check runs wherever a server reads a library: fetching and installing it,
 creating a Run that invokes it (`lib:` or `file:`), `scarab validate` and the policy test. A
-library with no `requires:` works on any version.
+library with no `requires:` works on any version. Scarab 0.13.2 and earlier do not know
+`requires:` and refuse such a library with a parse error ("unknown field `requires`").
 
 `scarab` is the only key. Another key under `requires:`, or a value that is not a semver
 requirement, is a compile error. A Pipeline file cannot set `requires:`.
