@@ -590,7 +590,7 @@ pub struct Requires {
 /// Why the library `src` cannot be used on this server, read from its
 /// `requires:` alone: its `scarab` range excludes this version, or
 /// `requires:` is malformed. The text follows the library's name ("library
-/// `x` needs Scarab >=0.14.0; this Scarab is 0.13.2").
+/// `x` needs Scarab >=0.15.0; this Scarab is 0.14.0").
 ///
 /// `None` when the file has no `requires:`, when it is in range, or when the
 /// file is not YAML at all (the strict parse reports that). The version is

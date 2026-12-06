@@ -531,10 +531,11 @@ The value is a [semver requirement](https://docs.rs/semver/1/semver/struct.Versi
 such as `">=0.14.0"` or `">=0.14, <2"`. Quote it: unquoted, `>=0.14.0` starts a YAML block
 scalar and the file does not parse.
 
-A server outside the range refuses the library and names both versions:
+A server outside the range refuses the library and names both versions. A library that requires
+`">=0.15.0"`, on Scarab 0.14.0:
 
 ```
-library `scarab-ci::image::build` needs Scarab >=0.14.0; this Scarab is 0.13.2
+library `scarab-ci::image::build` needs Scarab >=0.15.0; this Scarab is 0.14.0
 ```
 
 The server reads `requires:` before the rest of the file, so it refuses by version even when
