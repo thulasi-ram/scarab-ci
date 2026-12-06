@@ -400,6 +400,13 @@ scarab-cli         generated-from-OpenAPI CLI
 6. **The Data Depot is a cache.** Nothing on its volume may be irreplaceable; anything that
    makes it a system of record is a defect (ADR-0066). Guarantee what cannot be recreated,
    degrade what can.
+7. **One field, one meaning in a request.** When a request carries both what the user
+   chose and an exact pin, they are two fields, as `ref` (the branch or tag chosen) and
+   `sha` (the commit pinned) are on dispatch. A request body with a key the server does not
+   read is refused with 400. Each web UI flow that reaches admission, secrets, approvals or
+   step-up has a file of the exact bodies it sends in `ui/scarab-web-ui/src/fixtures/`: a
+   vitest checks the UI sends them, and a server test posts them and checks the outcome,
+   so a change on either side fails a test.
 
 ---
 
