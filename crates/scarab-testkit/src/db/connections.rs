@@ -10,9 +10,14 @@ impl InMemoryState {
         conn: &scarab_forge::ForgeConnection,
     ) -> Result<(), scarab_forge::RegistryError> {
         // Mirrors Postgres: a known account id and login survive a writer
-        // that does not know them.
+        // that does not know them, unless a Forgejo connection's org changed
+        // (its account is the one the org names).
         let mut conn = conn.clone();
-        if let Some(prev) = self.forge_connections.get(&conn.id) {
+        if let Some(prev) = self
+            .forge_connections
+            .get(&conn.id)
+            .filter(|prev| conn.kind == scarab_forge::ForgeKind::GitHub || prev.org == conn.org)
+        {
             if conn.account_id.is_none() {
                 conn.account_id = prev.account_id;
             }

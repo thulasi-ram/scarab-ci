@@ -47,21 +47,44 @@ pub struct ForgeConnection {
     pub installation_id: Option<u64>,
     /// The forge's immutable id of the account the connection serves: a
     /// GitHub installation's `account.id`, recorded from its installation
-    /// delivery (git-bug 19b0a45). A login can be renamed and then taken by
-    /// someone else; this id cannot, so an installation joins an existing
-    /// Org only when a connection already serving it has the same id.
-    /// `None` = not known (every other kind, and rows from before it was
-    /// recorded).
+    /// delivery (git-bug 19b0a45), or the id of the Forgejo org (or user)
+    /// its `org` names, read from the forge with the connection's own
+    /// credential. A login can be renamed and then taken by someone else;
+    /// this id cannot, so an installation joins an existing Org only when a
+    /// connection already serving it has the same id, and a sign-in matches
+    /// a person's Forgejo orgs to the connection by it. A Forgejo
+    /// connection assigned to another org drops it ([`reassigned`]).
+    /// `None` = not known (rows from before it was recorded, and a Forgejo
+    /// connection whose forge could not be read yet).
     #[serde(default)]
     pub account_id: Option<u64>,
-    /// The account's login (a GitHub installation's `account.login`), for
-    /// display only. Updated on every installation delivery, so a renamed
-    /// account shows its current name. Never used to decide anything: a login
-    /// can be renamed and then taken by someone else, so the org check uses
-    /// `account_id`. `None` = not known yet (every other kind, and rows from
-    /// before it was recorded).
+    /// The account's login (a GitHub installation's `account.login`, a
+    /// Forgejo account's name as the forge last answered for `account_id`).
+    /// Updated on every installation delivery, and when a Forgejo
+    /// connection's account is read again, so a renamed account shows its
+    /// current name. Never used to decide anything when `account_id` is
+    /// known: a login can be renamed and then taken by someone else. `None`
+    /// = not known yet.
     #[serde(default)]
     pub account_login: Option<String>,
+}
+
+/// Connection `conn` assigned to Org `org`. A Forgejo connection's account
+/// is the one its org names, so a new org drops the old account's id and
+/// login, to be read again from the forge. A GitHub connection's account is
+/// its installation's, whatever the org.
+pub fn reassigned(conn: ForgeConnection, org: &str) -> ForgeConnection {
+    let moved = conn.org.as_deref() != Some(org) && conn.kind != ForgeKind::GitHub;
+    ForgeConnection {
+        org: Some(org.to_string()),
+        account_id: if moved { None } else { conn.account_id },
+        account_login: if moved {
+            None
+        } else {
+            conn.account_login.clone()
+        },
+        ..conn
+    }
 }
 
 /// The GitHub App installation id a `github-install-<id>` connection id
@@ -602,10 +625,10 @@ pub trait ForgeConnectionStore: Send + Sync {
         Ok(())
     }
 
-    /// Record the forge account on connection `id` from an installation
-    /// delivery: its login always (it may have been renamed), its id when the
-    /// delivery carries one (a known id is never cleared). Leaves the other
-    /// fields alone. No-op for a missing connection.
+    /// Record the forge account on connection `id`, from an installation
+    /// delivery or from the forge: its login always (it may have been
+    /// renamed), its id when known (a known id is never cleared). Leaves the
+    /// other fields alone. No-op for a missing connection.
     async fn set_connection_account(
         &self,
         id: &str,
@@ -689,10 +712,7 @@ pub trait ForgeConnectionStore: Send + Sync {
         if let Some(reason) = decide(&view) {
             return Ok(Err(reason));
         }
-        let assigned = ForgeConnection {
-            org: Some(org.to_string()),
-            ..view.conn
-        };
+        let assigned = reassigned(view.conn, org);
         self.put_connection(&assigned).await?;
         self.record_org(org).await?;
         Ok(Ok(assigned))

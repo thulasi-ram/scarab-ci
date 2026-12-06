@@ -19,6 +19,7 @@ use crate::auth::{authenticate, Caller};
 use crate::base::connections_config;
 use crate::base::connections_config::{connection_adapter, connection_credential};
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::forge_account::record_forgejo_account;
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
 use crate::state::AppState;
 
@@ -200,14 +201,15 @@ pub struct ConnectionDto {
     /// The GitHub App installation this connection is (`github-install-<n>`);
     /// `null` for every other kind.
     pub installation_id: Option<u64>,
-    /// The forge's immutable id of the account the connection serves (a
-    /// GitHub installation's `account.id`), recorded from its installation
-    /// delivery; `null` until one arrives, and for every other kind.
+    /// The forge's immutable id of the account the connection serves: a
+    /// GitHub installation's `account.id`, recorded from its installation
+    /// delivery, or the Forgejo org (or user) its org names, read from
+    /// Forgejo with the connection's credential. `null` until recorded.
     pub account_id: Option<u64>,
     /// That account's login, for display: refreshed on every installation
-    /// delivery, so a renamed account shows its current name. Never what
-    /// decides which Org the connection may serve (`account_id` does).
-    /// `null` until a delivery records it, and for every other kind.
+    /// delivery, and each time a Forgejo connection reads its account, so a
+    /// renamed account shows its current name. Never what decides which Org
+    /// the connection may serve (`account_id` does). `null` until recorded.
     pub account_login: Option<String>,
 }
 
@@ -812,6 +814,9 @@ pub(crate) async fn resync_connection(
     // connection-scoped question, and a connection whose registry drifted to
     // empty has no repo left to route through.
     let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await?;
+    // The account the connection serves, read again: a Forgejo org renamed
+    // since shows its new login, under the id recorded.
+    record_account_or_warn(&st, &conn).await;
 
     let reported = match forge.list_accessible_repos().await {
         Ok(repos) => repos,
@@ -913,6 +918,28 @@ pub(crate) async fn resync_connection(
 
 fn moved_repo(moved: &[String], repo: &scarab_forge::RepoRef) -> bool {
     moved.contains(&format!("{}/{}", repo.owner, repo.name))
+}
+
+/// Read the Forgejo account `conn` serves from the forge, with the
+/// connection's own credential, and record its id and login
+/// ([`record_forgejo_account`]). A failure is logged and changes nothing
+/// else: a sign-in that needs the id reads it again.
+async fn record_account_or_warn(st: &AppState, conn: &scarab_forge::ForgeConnection) {
+    if conn.kind != scarab_forge::ForgeKind::Forgejo {
+        return;
+    }
+    let Some(connections) = st.connections.as_ref() else {
+        return;
+    };
+    let Ok(adapter) =
+        connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    else {
+        tracing::warn!(connection = %conn.id, "no forge adapter to read the connection's Forgejo account with; a sign-in reads it later");
+        return;
+    };
+    if let Err(why) = record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn).await {
+        tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
+    }
 }
 
 /// Register `repo`'s hook during a re-sync; a failure is logged, and the
@@ -1164,7 +1191,10 @@ pub(crate) async fn create_connection(
         })
         .await;
     let refusal = match assigned {
-        Ok(Ok(_)) => None,
+        Ok(Ok(conn)) => {
+            record_account_or_warn(&st, &conn).await;
+            None
+        }
         Ok(Err(reason)) => Some(ApiError::Conflict(reason)),
         Err(e) => Some(registry(e)),
     };
@@ -1254,10 +1284,14 @@ pub(crate) async fn assign_connection_org(
             .assign_connection_org(&id, &org, &|view| admin_assign_refusal(view, &org))
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-        if let Err(reason) = outcome {
-            return Err(ApiError::Conflict(format!(
-                "connection `{id}` cannot serve org `{org}`: {reason}"
-            )));
+        match outcome {
+            // A Forgejo connection serves the account its new org names.
+            Ok(assigned) => record_account_or_warn(&st, &assigned).await,
+            Err(reason) => {
+                return Err(ApiError::Conflict(format!(
+                    "connection `{id}` cannot serve org `{org}`: {reason}"
+                )))
+            }
         }
     }
     Ok(Json(ConnectionOrgDto { id, org }))

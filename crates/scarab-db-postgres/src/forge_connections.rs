@@ -24,7 +24,10 @@ impl ForgeConnectionStore for PostgresDb {
         }
         // A known account id and login are kept when the writer does not know
         // them (boot provisioning, the connection form): they are facts about
-        // the forge account, recorded only from an installation delivery.
+        // the forge account, recorded from an installation delivery (GitHub)
+        // or read from the forge with the connection's credential (Forgejo).
+        // A Forgejo connection's account is the one its org names, so when
+        // its org changes the old account's id and login go with it.
         sqlx::query(
             "INSERT INTO forge_connections
                  (id, kind, base_url, credential_ref, org, installation_id, account_id,
@@ -36,8 +39,18 @@ impl ForgeConnectionStore for PostgresDb {
                  credential_ref = EXCLUDED.credential_ref,
                  org = EXCLUDED.org,
                  installation_id = EXCLUDED.installation_id,
-                 account_id = COALESCE(EXCLUDED.account_id, forge_connections.account_id),
-                 account_login = COALESCE(EXCLUDED.account_login, forge_connections.account_login)",
+                 account_id = CASE
+                     WHEN EXCLUDED.kind <> 'github'
+                          AND forge_connections.org IS DISTINCT FROM EXCLUDED.org
+                     THEN EXCLUDED.account_id
+                     ELSE COALESCE(EXCLUDED.account_id, forge_connections.account_id)
+                 END,
+                 account_login = CASE
+                     WHEN EXCLUDED.kind <> 'github'
+                          AND forge_connections.org IS DISTINCT FROM EXCLUDED.org
+                     THEN EXCLUDED.account_login
+                     ELSE COALESCE(EXCLUDED.account_login, forge_connections.account_login)
+                 END",
         )
         .bind(&conn.id)
         .bind(conn.kind.as_str())
@@ -596,22 +609,29 @@ impl ForgeConnectionStore for PostgresDb {
         if let Some(reason) = decide(&view) {
             return Ok(Err(reason));
         }
-        sqlx::query("UPDATE forge_connections SET org = $2 WHERE id = $1")
-            .bind(id)
-            .bind(org)
-            .execute(&mut *tx)
-            .await
-            .map_err(reg_err)?;
+        // A Forgejo connection's account is the one its org names: a new org
+        // is another account, read again from the forge.
+        sqlx::query(
+            "UPDATE forge_connections
+                SET org = $2,
+                    account_id = CASE WHEN kind <> 'github' AND org IS DISTINCT FROM $2
+                                      THEN NULL ELSE account_id END,
+                    account_login = CASE WHEN kind <> 'github' AND org IS DISTINCT FROM $2
+                                         THEN NULL ELSE account_login END
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(org)
+        .execute(&mut *tx)
+        .await
+        .map_err(reg_err)?;
         sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
             .bind(org)
             .execute(&mut *tx)
             .await
             .map_err(reg_err)?;
         tx.commit().await.map_err(reg_err)?;
-        Ok(Ok(ForgeConnection {
-            org: Some(org.to_string()),
-            ..view.conn
-        }))
+        Ok(Ok(scarab_forge::reassigned(view.conn, org)))
     }
 
     async fn config_owned_connection_ids(&self) -> Result<Vec<String>, RegistryError> {

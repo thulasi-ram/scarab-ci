@@ -7,6 +7,8 @@ pub mod config;
 pub mod connections_config;
 /// The error every handler answers with.
 pub mod error;
+/// The forge account a Forgejo connection serves, by its immutable id.
+pub(crate) mod forge_account;
 pub mod forge_router;
 pub mod library_fetch;
 pub mod metrics;

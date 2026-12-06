@@ -211,7 +211,8 @@ reports in `skipped`, so the UI does not offer Re-sync on it.
 
 Each row names the forge account: its login and immutable id, and for GitHub the installation
 id, as the last `installation` delivery recorded them (the login follows a rename on the next
-delivery; a row no delivery has reached since the upgrade shows neither). A global admin assigns
+delivery; a row no delivery has reached since the upgrade shows neither). A Forgejo connection
+names the account as it last read it from Forgejo. A global admin assigns
 it there with **Assign to an organization**, or makes a new org from it with **Create a new
 organization from it**, whose name starts as the account's login. Both call `PUT /v1/connections/{id}/org` with
 `{ "org": "<name>" }`; a name no org has yet creates the org. It asks for step-up confirmation and
@@ -393,10 +394,14 @@ checks the person's login (`GET /orgs/{org}/members/{login}`), which needs the A
 Organization permission **Members: read**; the login provider needs no extra scope. Until an
 installation approves that permission, GitHub answers `403`, sign-in still works, and whatever an
 earlier sign-in recorded for that org stays. On Forgejo, Scarab lists the person's orgs with their
-own token (`GET /api/v1/user/orgs`) and matches them to the connection by login: if the Forgejo
-org is renamed and someone creates a new org under the old name, that org's members are listed
-while the connection names the old login. A connection to a user account lists its owner only when it has
-recorded the account's id. The row of someone with no role says when the forge last confirmed the
+own token (`GET /api/v1/user/orgs`) and matches them to the connection by the Forgejo org's id.
+The connection reads that id from Forgejo with its own credential (`GET /api/v1/orgs/{org}`, or
+`/api/v1/users/{name}` for a user account) when it is created or assigned to an org, at each
+re-sync, and at the first sign-in that needs it. Renaming the org on Forgejo changes nothing in
+Scarab. While Forgejo cannot be read with the connection's credential, an org listed under the
+connection's name counts, and an org not listed under it is taken as no answer: the row stays and
+nothing is taken away. A connection to a user account lists its owner once it has read the
+account's id. The row of someone with no role says when the forge last confirmed the
 membership ("last checked 3d ago"); a sign-in the forge did not answer for leaves that time as it
 was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing.
 
@@ -415,8 +420,9 @@ the org's Environments, and revokes their API tokens scoped to the org. Roles an
 stay. An Environment's only approver stays on its list, because an Environment with no approvers
 lets anyone with write approve. Each removal, and each approver kept, is a `left_org.` event in the
 org's security log. A failed or empty listing, and an org whose App installation is not recorded,
-take nothing away. With 5 or fewer GitHub org connections on a host, and on Forgejo, this happens
-only when the person signs in again: until then their tokens keep working.
+take nothing away, and so does a Forgejo org whose id the connection has not read. With 5 or
+fewer GitHub org connections on a host, and on Forgejo, this happens only when the person signs in
+again: until then their tokens keep working.
 
 **Grant role**, at the right of the list's header,
 grants an org role to anyone in a dialog. **Manage** on a row opens the person's page

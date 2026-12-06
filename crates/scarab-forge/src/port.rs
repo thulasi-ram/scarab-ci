@@ -25,6 +25,14 @@ pub struct HookRegistration {
     pub replaces: Vec<String>,
 }
 
+/// A forge account as the forge names it now: its immutable id and its
+/// current login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeAccount {
+    pub id: u64,
+    pub login: String,
+}
+
 /// Outbound port to a code forge, expressed as **forge-agnostic capabilities**
 /// (ADR-0046): resolve a ref to a commit, read a file/dir at a ref, post a
 /// status, ingest a normalized event, register a webhook, mint a scoped
@@ -131,6 +139,15 @@ pub trait ForgePort: Send + Sync {
     /// same reason `list_accessible_repos` does.
     async fn list_collaborators(&self, _repo: &RepoRef) -> Result<Vec<Collaborator>, ForgeError> {
         Err(ForgeError::Unsupported("listing repo collaborators".into()))
+    }
+
+    /// The account (an org, or a user) the forge names `login` now, asked
+    /// with this connection's own credential: what a connection records as
+    /// the account it serves, so a rename does not change which account that
+    /// is. A forge that sends a renamed account's old name on to the new one
+    /// answers with the new login. An `Err` means the forge did not say.
+    async fn account(&self, _login: &str) -> Result<ForgeAccount, ForgeError> {
+        Err(ForgeError::Unsupported("reading an account".into()))
     }
 
     /// Whether the forge account `user` (a login) is a member of the org

@@ -19,12 +19,15 @@
 //!   own token is not used, so the login provider needs no extra scope.
 //! - **Forgejo** `GET /api/v1/user/orgs` with the person's own token: an
 //!   OAuth2 token carries the person's full rights, so no scope is needed.
-//!   An org it lists is matched to a connection by the account's id when the
-//!   connection has one, else by login. No Forgejo connection records the
-//!   account id today, so Forgejo matches by login: after a Forgejo org is
-//!   renamed and someone creates a new org under the old name, that org's
-//!   members are listed on the Scarab org while the connection names the
-//!   old login. Being listed grants nothing.
+//!   An org it lists is matched to a connection by the account's immutable
+//!   id, which the connection records from the forge with its own
+//!   credential ([`crate::base::forge_account`]); a connection that has not
+//!   recorded it yet reads it first. Renaming the org on Forgejo changes
+//!   nothing: the person is still listed in an org with that id. When the id
+//!   cannot be read (the forge does not answer the connection's credential),
+//!   an org listed under the connection's login is a member, and a login
+//!   not listed is no answer (the org may have been renamed): the row is
+//!   kept, nothing is taken away, and the next sign-in asks again.
 //!
 //! Each connection is asked by its own kind, so one forge URL served by
 //! both kinds asks both.
@@ -33,7 +36,8 @@
 //! only when the connection knows the account's id and it is the person's:
 //! a login can pass to someone else after a rename, an id cannot. A GitHub
 //! connection without the id asks GitHub, which says `404` for a user
-//! account; a Forgejo one records nothing for the person's own account.
+//! account; a Forgejo one reads the id first (a user account's too), and
+//! without it does not list the person's own account.
 //!
 //! An org the forge did not answer for (a `403` because the installation
 //! has not approved Members: read, a redirect, an error, no answer within
@@ -68,6 +72,7 @@ use scarab_identity::{IdentityStore, ProviderIdentity};
 
 use super::left_org::{FoundBy, LeftOrg};
 use super::member_checks::{busy_host, listing_serves, members_unchecked};
+use crate::base::forge_account::record_forgejo_account;
 
 /// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
 /// one person belongs to.
@@ -338,7 +343,9 @@ impl ForgeOrgMemberships {
     /// Check `account` against every Forgejo connection in `served`, from
     /// one listing of the person's orgs made with their own `token` by
     /// `deadline`. Without an answer every one of those orgs is unknown,
-    /// except one whose connection serves the person's own account.
+    /// except one whose connection serves the person's own account. A
+    /// connection that has not recorded its account's id yet reads it first,
+    /// with its own credential ([`record_forgejo_account`]).
     async fn forgejo(
         &self,
         served: &[ForgeConnection],
@@ -350,31 +357,77 @@ impl ForgeOrgMemberships {
         if served.is_empty() {
             return Vec::new();
         }
-        let listed = match token {
-            None => Err(
-                "the provider issued no access token to list the person's Forgejo orgs".to_string(),
-            ),
-            Some(token) => {
-                match tokio::time::timeout_at(deadline, self.forgejo_user_orgs(forge_url, token))
+        let listing = async {
+            match token {
+                None => Err(
+                    "the provider issued no access token to list the person's Forgejo orgs"
+                        .to_string(),
+                ),
+                Some(token) => {
+                    match tokio::time::timeout_at(
+                        deadline,
+                        self.forgejo_user_orgs(forge_url, token),
+                    )
                     .await
-                {
-                    Ok(listed) => listed,
-                    Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                    {
+                        Ok(listed) => listed,
+                        Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                    }
                 }
             }
         };
+        let (listed, served) = tokio::join!(listing, self.forgejo_accounts(served, deadline));
         served
-            .iter()
-            .filter_map(|c| {
+            .into_iter()
+            .filter_map(|(c, unread)| {
                 let org = c.org.clone()?;
                 let answer = match &listed {
-                    _ if serves_own_account(c, account) => Ok(Said::Member),
-                    Ok(orgs) => Ok(said(in_listed_org(c, &org, orgs))),
+                    _ if serves_own_account(&c, account) => Ok(Said::Member),
+                    Ok(orgs) => in_listed_org(&c, &org, orgs, unread.as_deref()),
                     Err(why) => Err(why.clone()),
                 };
                 Some((org, answer))
             })
             .collect()
+    }
+
+    /// Each Forgejo connection in `served`, with the account id it has
+    /// recorded, read now ([`record_forgejo_account`]) when it had none. A
+    /// connection whose id is still unknown comes with why.
+    async fn forgejo_accounts(
+        &self,
+        served: &[ForgeConnection],
+        deadline: tokio::time::Instant,
+    ) -> Vec<(ForgeConnection, Option<String>)> {
+        let reads = served.iter().map(|c| async move {
+            if c.account_id.is_some() || c.org.is_none() {
+                return (c.clone(), None);
+            }
+            let read = async {
+                let adapter = self
+                    .adapters
+                    .adapter_for_connection(c)
+                    .await
+                    .map_err(|e| format!("no adapter for the connection: {e}"))?;
+                record_forgejo_account(self.connections.as_ref(), adapter.as_ref(), c).await
+            };
+            let read = match tokio::time::timeout_at(deadline, read).await {
+                Ok(read) => read,
+                Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+            };
+            match read {
+                Ok(Some(id)) => (
+                    ForgeConnection {
+                        account_id: Some(id),
+                        ..c.clone()
+                    },
+                    None,
+                ),
+                Ok(None) => (c.clone(), Some("the connection serves no org".into())),
+                Err(why) => (c.clone(), Some(why)),
+            }
+        });
+        futures::future::join_all(reads).await
     }
 
     /// Ask GitHub, with connection `c`'s installation token, whether
@@ -525,17 +578,31 @@ fn serves_own_account(c: &ForgeConnection, account: &ProviderIdentity) -> bool {
         .is_some_and(|id| account.external_id == id.to_string())
 }
 
-/// Is the person, a member of the forge `orgs` Forgejo listed, in Scarab
-/// org `org` through connection `c`? Yes when `c` serves one of those orgs.
-/// An org is matched by the account id when
-/// the connection knows it, else by the account's login, or the org's name
-/// when no login is recorded (see the module doc for what a rename does).
-fn in_listed_org(c: &ForgeConnection, org: &str, orgs: &[ForgeOrg]) -> bool {
-    match c.account_id {
-        Some(id) => orgs.iter().any(|o| o.id == Some(id)),
-        None => {
-            let login = c.account_login.as_deref().unwrap_or(org);
-            orgs.iter().any(|o| o.login.eq_ignore_ascii_case(login))
-        }
+/// What the forge `orgs` Forgejo listed for the person say about Scarab org
+/// `org`, served by connection `c`. With the account id the connection
+/// recorded, the person is a member when one of the orgs has that id, and
+/// not one otherwise: a rename does not change the id. Without it (the forge
+/// could not be read for it, `unread` says why), an org listed under the
+/// connection's login (or the org's name when no login is recorded) is a
+/// member, and a login not listed is no answer: the org may have been
+/// renamed, so nobody is taken as having left it.
+fn in_listed_org(
+    c: &ForgeConnection,
+    org: &str,
+    orgs: &[ForgeOrg],
+    unread: Option<&str>,
+) -> Result<Said, String> {
+    if let Some(id) = c.account_id {
+        return Ok(said(orgs.iter().any(|o| o.id == Some(id))));
     }
+    let login = c.account_login.as_deref().unwrap_or(org);
+    if orgs.iter().any(|o| o.login.eq_ignore_ascii_case(login)) {
+        return Ok(Said::Member);
+    }
+    Err(format!(
+        "the connection has not recorded the id of the Forgejo account `{login}` ({}), and \
+         the person's orgs do not list that login; a rename looks the same, so it is not \
+         taken as leaving",
+        unread.unwrap_or("not read yet")
+    ))
 }

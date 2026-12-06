@@ -1247,6 +1247,39 @@ impl ForgePort for ForgejoForge {
         ok_json(resp).await.map(|_| ())
     }
 
+    /// An org first, then a user: `/orgs/{name}` answers 404 for a user.
+    /// Forgejo answers a renamed account's old name with a redirect to the
+    /// new one, which is followed, so the answer names the account now.
+    async fn account(&self, login: &str) -> Result<scarab_forge::ForgeAccount, ForgeError> {
+        let name = scarab_forge::encode_url_component(login);
+        let org_url = self.url(&format!("/orgs/{name}"));
+        let org = self.send(|| self.client.get(&org_url)).await?;
+        let (body, keys) = if org.status() == reqwest::StatusCode::NOT_FOUND {
+            let user_url = self.url(&format!("/users/{name}"));
+            let user = ok_json(self.send(|| self.client.get(&user_url)).await?).await?;
+            (user, ["login", "username"])
+        } else {
+            (ok_json(org).await?, ["username", "name"])
+        };
+        let id = body
+            .get("id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| ForgeError::Api(format!("account `{login}`: id missing")))?;
+        let login = keys
+            .iter()
+            .find_map(|k| {
+                body.get(k)
+                    .and_then(Value::as_str)
+                    .filter(|l| !l.is_empty())
+            })
+            .ok_or_else(|| ForgeError::Api(format!("account `{login}`: login missing")))?;
+        Ok(scarab_forge::ForgeAccount {
+            id,
+            login: login.to_string(),
+        })
+    }
+
     /// Forgejo has no single "everyone with access" list, so this assembles
     /// one: explicit collaborators, plus — for an org-owned repo — the members
     /// of every team on it, or — for a user-owned repo — its owner. Each

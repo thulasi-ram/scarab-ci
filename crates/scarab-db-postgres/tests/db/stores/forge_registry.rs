@@ -701,3 +701,65 @@ async fn the_account_login_is_kept_and_follows_a_rename() {
         Some("acme-labs")
     );
 }
+
+/// A Forgejo connection serves the account its org names. Assigned to
+/// another org, the old account's id and login go (both through an assign
+/// and through a write that names the new org), so the new org's members
+/// are not matched against the old org's id. A write that keeps the org
+/// keeps them, and a GitHub connection keeps its installation's account
+/// whatever its org.
+#[tokio::test]
+async fn a_forgejo_connection_assigned_to_another_org_drops_the_old_account() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let account = |c: &ForgeConnection| (c.account_id, c.account_login.clone());
+    let acme = || (Some(500), Some("acme".to_string()));
+
+    db.put_connection(&forgejo_conn()).await.unwrap();
+    db.set_connection_account("codeberg-acme", Some(500), "acme")
+        .await
+        .unwrap();
+    db.put_connection(&forgejo_conn()).await.unwrap();
+    let c = db.get_connection("codeberg-acme").await.unwrap().unwrap();
+    assert_eq!(account(&c), acme(), "the same org keeps it");
+
+    let assigned = db
+        .assign_connection_org("codeberg-acme", "globex", &|_: &OrgAssignView| None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(account(&assigned), (None, None));
+    let c = db.get_connection("codeberg-acme").await.unwrap().unwrap();
+    assert_eq!(account(&c), (None, None), "an assign drops it");
+
+    db.set_connection_account("codeberg-acme", Some(600), "globex")
+        .await
+        .unwrap();
+    db.put_connection(&forgejo_conn()).await.unwrap();
+    let c = db.get_connection("codeberg-acme").await.unwrap().unwrap();
+    assert_eq!(
+        account(&c),
+        (None, None),
+        "a write naming another org drops it"
+    );
+
+    db.put_connection(&ForgeConnection {
+        account_id: Some(7),
+        account_login: Some("acme".into()),
+        ..github_conn()
+    })
+    .await
+    .unwrap();
+    let assigned = db
+        .assign_connection_org("gh-acme", "globex", &|_: &OrgAssignView| None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(account(&assigned), (Some(7), Some("acme".to_string())));
+    let c = db.get_connection("gh-acme").await.unwrap().unwrap();
+    assert_eq!(account(&c), (Some(7), Some("acme".to_string())));
+}
