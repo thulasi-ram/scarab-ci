@@ -518,6 +518,9 @@ function StorageEditor(props: {
       props.onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : `Could not set ${props.plugin.name}'s storage.`);
+      // A refusal (409) may come from storage another admin or an upgrade
+      // changed since the page read it: read it again, so the form shows it.
+      props.onChanged();
     }
   });
 
