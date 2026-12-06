@@ -69,6 +69,8 @@ struct StubState {
     /// Every hook request, in the order served: `GET acme/app`,
     /// `POST acme/app 901` (the hook made), `DELETE acme/app 900 204`.
     log: Vec<String>,
+    /// Every hook made, deleted or not.
+    made: Vec<StubHook>,
     /// Holds hook creates for one repository until the set number arrive.
     post_gate: Option<PostGate>,
 }
@@ -160,14 +162,13 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     let id = st.next_id;
                     st.log.push(format!("POST {repo} {id}"));
                     st.next_id += 1;
-                    st.hooks
-                        .entry(format!("{o}/{n}"))
-                        .or_default()
-                        .push(StubHook {
-                            id,
-                            url: body["config"]["url"].as_str().unwrap_or_default().into(),
-                            secret: body["config"]["secret"].as_str().map(str::to_string),
-                        });
+                    let made = StubHook {
+                        id,
+                        url: body["config"]["url"].as_str().unwrap_or_default().into(),
+                        secret: body["config"]["secret"].as_str().map(str::to_string),
+                    };
+                    st.made.push(made.clone());
+                    st.hooks.entry(repo).or_default().push(made);
                     (StatusCode::CREATED, axum::Json(json!({ "id": id }))).into_response()
                 }
                 (Method::DELETE, ["repos", o, n, "hooks", id]) => {
@@ -213,12 +214,51 @@ struct Stack {
     registry: Arc<RegistryForge>,
     /// Reads of a webhook secret through the server's secret store.
     hook_secret_reads: Arc<AtomicUsize>,
+    /// The order two first writes of a webhook secret take, once armed.
+    secret_race: Arc<SecretRace>,
 }
 
 /// The production secret store, counting the reads of webhook secrets.
 struct CountingSecrets {
     inner: Arc<scarab_secrets_postgres::PostgresSecrets>,
     hook_secret_reads: Arc<AtomicUsize>,
+    race: Arc<SecretRace>,
+}
+
+/// Puts two first writes of a connection's webhook secret in the order
+/// that splits them, once armed: both read it as absent before either
+/// writes, and the second writes only after the first has read back what
+/// it wrote.
+#[derive(Default)]
+struct SecretRace {
+    armed: std::sync::atomic::AtomicBool,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+    both_read: tokio::sync::Notify,
+    first_read_back: tokio::sync::Notify,
+}
+
+impl SecretRace {
+    /// Called after a read of a webhook secret.
+    async fn read(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.reads.fetch_add(1, Ordering::SeqCst) {
+            // The first two reads wait for each other.
+            0 => self.both_read.notified().await,
+            1 => self.both_read.notify_one(),
+            2 => self.first_read_back.notify_one(),
+            _ => {}
+        }
+    }
+
+    /// Called before a write of a webhook secret.
+    async fn write(&self) {
+        if self.armed.load(Ordering::SeqCst) && self.writes.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.first_read_back.notified().await;
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -228,17 +268,35 @@ impl SecretProvider for CountingSecrets {
         scope: &SecretScope,
         key: &str,
     ) -> Result<Secret, scarab_secrets::SecretError> {
-        if key.ends_with("-webhook-secret") {
+        let hook_secret = key.ends_with("-webhook-secret");
+        if hook_secret {
             self.hook_secret_reads.fetch_add(1, Ordering::SeqCst);
         }
-        self.inner.get(scope, key).await
+        let read = self.inner.get(scope, key).await;
+        if hook_secret {
+            self.race.read().await;
+        }
+        read
     }
     async fn put(
         &self,
         scope: &SecretScope,
         secret: Secret,
     ) -> Result<(), scarab_secrets::SecretError> {
+        if secret.key.ends_with("-webhook-secret") {
+            self.race.write().await;
+        }
         self.inner.put(scope, secret).await
+    }
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, scarab_secrets::SecretError> {
+        if secret.key.ends_with("-webhook-secret") {
+            self.race.write().await;
+        }
+        self.inner.put_if_absent(scope, secret).await
     }
     async fn list_scoped(
         &self,
@@ -363,9 +421,11 @@ async fn stack() -> Option<Stack> {
     let reads: Arc<dyn ForgePort> =
         Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
     let hook_secret_reads = Arc::new(AtomicUsize::new(0));
+    let secret_race = Arc::new(SecretRace::default());
     let counted = Arc::new(CountingSecrets {
         inner: secrets.clone(),
         hook_secret_reads: hook_secret_reads.clone(),
+        race: secret_race.clone(),
     });
     let app = router(
         AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), logs)
@@ -383,6 +443,7 @@ async fn stack() -> Option<Stack> {
         secrets,
         registry,
         hook_secret_reads,
+        secret_race,
     })
 }
 
@@ -1289,5 +1350,70 @@ async fn a_move_id_is_matched_for_an_hour_while_the_repo_stays_shared() {
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
     assert_eq!(s.runs().await, 2);
+    s.tdb.cleanup().await;
+}
+
+/// Two registrations of a repository whose connection has no webhook secret
+/// yet (one from before), at once: both read it as absent and each makes
+/// one. The first value stored is the one both sign their hook with, so the
+/// hook that stays carries the stored secret, whichever registration made
+/// it.
+/// Kills: a write that replaces a value another registration stored and
+/// signed a hook with (that hook, if it is the one kept, fails every
+/// delivery with 401 while the repository is marked moved).
+#[tokio::test]
+async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = "forgejo-old";
+    s.pg.put_connection(&ForgeConnection {
+        id: id.into(),
+        kind: ForgeKind::Forgejo,
+        base_url: base.clone(),
+        credential_ref: format!("{id}-credential"),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: format!("{id}-credential"),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.bind_repo(id, &app, "acme", "app").await.unwrap();
+    assert!(s.stored_secret(id).await.is_none());
+    s.secret_race.armed.store(true, Ordering::SeqCst);
+
+    let uri = format!("/v1/connections/{id}/repos/acme/app/webhook");
+    let ((st_a, a), (st_b, b)) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(s.call("POST", &uri, None), s.call("POST", &uri, None))
+    })
+    .await
+    .expect("both registrations end");
+    assert_eq!((st_a, st_b), (StatusCode::OK, StatusCode::OK), "{a} {b}");
+
+    let secret = s.stored_secret(id).await.unwrap();
+    let made = stub.lock().unwrap().made.clone();
+    assert_eq!(made.len(), 2, "{made:?}");
+    for hook in &made {
+        assert_eq!(hook.secret.as_deref(), Some(secret.as_str()), "{made:?}");
+    }
+    let hooks = hooks_of(&stub, "acme/app");
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
     s.tdb.cleanup().await;
 }

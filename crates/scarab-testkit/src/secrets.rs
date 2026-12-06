@@ -76,6 +76,20 @@ impl SecretProvider for FakeSecrets {
         Ok(())
     }
 
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        let mut values = self.values.lock().unwrap();
+        let slot = (matched(scope), secret.key);
+        if values.contains_key(&slot) {
+            return Ok(false);
+        }
+        values.insert(slot, (scope_key(scope), secret.value));
+        Ok(true)
+    }
+
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
         let sk = matched(scope);
         Ok(self

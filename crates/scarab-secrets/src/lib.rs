@@ -248,6 +248,25 @@ pub trait SecretProvider: Send + Sync {
     /// no value is defined at that precise scope (no fallback).
     async fn get(&self, scope: &SecretScope, key: &str) -> Result<Secret, SecretError>;
     async fn put(&self, scope: &SecretScope, secret: Secret) -> Result<(), SecretError>;
+    /// Store `secret` at `scope` only when the scope holds no value for its
+    /// key, and say whether this call stored it. What makes one value of a
+    /// generated secret stand when two callers make one at once: each reads
+    /// back what is stored and uses that.
+    ///
+    /// The default reads, then writes, so two callers at once may both
+    /// write and the later value stands; an adapter that can decide in one
+    /// step does.
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        match self.get(scope, &secret.key).await {
+            Ok(_) => Ok(false),
+            Err(SecretError::NotFound) => self.put(scope, secret).await.map(|()| true),
+            Err(e) => Err(e),
+        }
+    }
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError>;
     /// Delete a secret at `scope`. Idempotent: deleting an absent key is Ok.
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError>;

@@ -718,6 +718,39 @@ impl SecretProvider for PostgresSecrets {
         }
     }
 
+    /// One insert that does nothing when the scope holds the key, in this
+    /// spelling of its Project or another (the folded unique index), so two
+    /// callers at once store one value.
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        let (active_fp, active_key) = self.keys.active();
+        let scope_text = scope_key(scope);
+        let aad = row_aad(&scope_text, &secret.key);
+        let data_key: [u8; 32] = random_bytes();
+        let (ciphertext, value_nonce) = encrypt(&data_key, &secret.value, &aad)?;
+        let (wrapped_key, key_nonce) = encrypt(active_key, &data_key, &aad)?;
+        let written = sqlx::query(
+            "INSERT INTO secrets
+                 (scope, key, ciphertext, value_nonce, wrapped_key, key_nonce, key_id, wrapped_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&scope_text)
+        .bind(&secret.key)
+        .bind(ciphertext)
+        .bind(value_nonce)
+        .bind(wrapped_key)
+        .bind(key_nonce)
+        .bind(active_fp)
+        .execute(self.pool())
+        .await
+        .map_err(|e| SecretError::Backend(e.to_string()))?;
+        Ok(written.rows_affected() == 1)
+    }
+
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
         let rows = sqlx::query(&format!(
             "SELECT key FROM secrets WHERE {MATCHES_SCOPE} ORDER BY key"
