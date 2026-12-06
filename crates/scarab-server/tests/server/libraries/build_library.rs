@@ -298,6 +298,56 @@ async fn forge_credentials_reach_registry_auth_only_by_their_own_grant_and_never
     );
 }
 
+/// The push Step takes `registry_auth` from `push` (owner decision
+/// 2026-12-06). Routed to a profile that carries a registry credential,
+/// with `push: false` the Run is created and the Step stores neither the
+/// credential nor the profile, so it never runs with the profile's access;
+/// before, Run creation refused the profile on a Step without
+/// `registry_auth`. With `push: true` it stores both.
+#[tokio::test]
+async fn push_false_leaves_out_a_profile_that_carries_a_registry_credential() {
+    let placement: scarab_executor_k8s::PlacementConfig =
+        serde_json::from_value(serde_json::json!({
+            "profiles": [
+                { "name": "ecr-push", "registry_auth_only": true,
+                  "k8s": { "spec": { "serviceAccountName": "ecr-pusher" } } }
+            ]
+        }))
+        .unwrap();
+    for pushing in [false, true] {
+        let yaml = format!(
+            "on: {{ push: {{}} }}\nsteps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    \
+             placement_profiles: {{ push: [ecr-push] }}\n    \
+             with: {{ image: \"ghcr.io/acme/web:1\", push: {pushing} }}\n"
+        );
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml.as_str())
+            .with_commit("refs/heads/main", SHA);
+        let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
+        let db = InMemoryDb::new();
+        let ports = AdmissionPorts {
+            placement: Some(&placement),
+            ..AdmissionPorts::default()
+        }
+        .with_libraries(&libs);
+        let out = trigger_runs_from_event(&forge, &db, &FakeClock::new(1_000), ports, &push())
+            .await
+            .unwrap();
+        assert_eq!(out.runs.len(), 1, "push={pushing}: {:?}", out.refused);
+        let spec = stored(&db, &out.runs[0], "push").await;
+        assert_eq!(spec.registry_auth.is_some(), pushing, "push={pushing}");
+        assert_eq!(
+            spec.placement_profiles,
+            if pushing {
+                vec!["ecr-push".to_string()]
+            } else {
+                vec![]
+            },
+            "push={pushing}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Launch
 // ---------------------------------------------------------------------------
@@ -1309,11 +1359,12 @@ async fn two_platforms_need_both_trust_grants() {
 
 /// A build with `push` left at its default `false` (the check that a
 /// Dockerfile builds, which build-layout's one Step was used for too) still
-/// has its push Step, the only Step that asks for `registry_auth`, for one
-/// platform and for two. It needs only the build-sandbox trust: from a
-/// source the org does not trust with the registry credential, the push
-/// Step stores no library and launches with no credential. It renders
-/// `SCARAB_PUSH=false`, so it pushes nothing and writes no result.
+/// has its push Step, the only Step whose `registry_auth` is set (from
+/// `push`), for one platform and for two. It needs only the build-sandbox
+/// trust: Run creation decides `push: false`, so the push Step stores no
+/// registry credential config and asks for none (owner decision
+/// 2026-12-06). It renders `SCARAB_PUSH=false`, so it pushes nothing and
+/// writes no result.
 #[tokio::test]
 async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_for_a_credential() {
     let native = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    with: { image: ghcr.io/acme/web }\n";
@@ -1328,7 +1379,7 @@ async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_fo
         let credentialed: Vec<&str> = ir
             .steps
             .iter()
-            .filter(|s| s.registry_auth)
+            .filter(|s| s.registry_auth.asks())
             .map(|s| s.id.as_str())
             .collect();
         assert_eq!(credentialed, ["x/push"], "{yaml}");
@@ -1371,7 +1422,10 @@ async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_fo
         let push_id = StepId("x/push".into());
         let push_step = spec(&db, run.clone(), "push").await;
         assert_eq!(push_step.sandbox, None);
-        assert_eq!(push_step.registry_auth.as_ref().unwrap().library, None);
+        assert_eq!(
+            push_step.registry_auth, None,
+            "push: false asks for no credential"
+        );
         let rendered = scarab_engine::render::render_launch_spec(&db, &run, &push_id, push_step)
             .await
             .unwrap()

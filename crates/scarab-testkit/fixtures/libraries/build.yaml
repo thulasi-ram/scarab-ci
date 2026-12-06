@@ -82,20 +82,25 @@
 #              `image`'s tag and each extra tag. With two or more it pushes
 #              the index that joins them under `image`'s tag, tags each
 #              image <tag>-<architecture> (with `arch_tags`), then tags the
-#              index with each extra tag. It asks for `registry_auth: true`:
-#              Scarab mounts the Run's registry credential (the
-#              REGISTRY_AUTH secret at Repo scope, then Org scope, else the
-#              forge's own registry credential when the org trusts this
-#              source with forge credentials) at /scarab/registry/config.json
-#              and points DOCKER_CONFIG at it, when the org trusts this
-#              file's source with the registry credential. Without that
-#              trust the Step still runs, with no credential, and the Run
-#              page says it got none: with `push: false` it exits 0 as
-#              above, and with `push: true` the registry refuses an
-#              unauthenticated push. Scarab refuses a Run only for a
-#              `registry_auth` Step the repository wrote (in the Pipeline
-#              file or a `file:` library). The Step
-#              exists, and asks for the credential, whatever `push` is: a
+#              index with each extra tag. It asks for the registry
+#              credential only with `push: true` (`registry_auth:
+#              ${{ inputs.push }}`, decided when the Run is created): Scarab
+#              mounts the Run's registry credential (the REGISTRY_AUTH
+#              secret at Repo scope, then Org scope, else the forge's own
+#              registry credential when the org trusts this source with
+#              forge credentials) at /scarab/registry/config.json and points
+#              DOCKER_CONFIG at it, when the org trusts this file's source
+#              with the registry credential. Without that trust the Step
+#              still runs, with no credential, the Run page says it got
+#              none, and the registry refuses an unauthenticated push. With
+#              `push: false` the Step asks for no credential: it needs no
+#              registry trust, the Run page shows no notice, and a placement
+#              profile that carries a registry credential is left out. A
+#              `push` that is not known when the Run is created (a caller's
+#              template that reads `event` or `outputs`) counts as `true`.
+#              Scarab refuses a Run only for a `registry_auth` Step the
+#              repository wrote (in the Pipeline file or a `file:` library).
+#              The Step exists whatever `push` is, with no `when:`: a
 #              `when:` that skipped it would skip every Step that needs the
 #              invoke too, since `needs: [app]` reaches this Step. It runs
 #              no code from the repository. It receives only the build Steps'
@@ -183,9 +188,10 @@
 # in a build Step.
 #
 # An operator marks a profile that grants push access `registry_auth_only`.
-# Scarab applies it only to the push Step, and only when the launch found
-# that Step eligible for a credential (not a fork pull request, not locked
-# out, this library still trusted), whether or not a credential resolves;
+# Scarab applies it only to the push Step, only when that Step asks for the
+# credential (`push: true`), and only when the launch found it eligible for
+# one (not a fork pull request, not locked out, this library still
+# trusted), whether or not a credential resolves;
 # named on a build Step (through the list form, for one) it fails the
 # build. So route such a profile with the map form, as above.
 #
@@ -681,7 +687,7 @@ steps:
     # Steps the invoke needs.
     inputs: [build]
     image: gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
-    registry_auth: true
+    registry_auth: ${{ inputs.push }}
     # The image's default user is root. crane and busybox need no user of
     # their own, so the Step runs as uid 1000, the build Steps' uid. It
     # reads and cleans the workspace through the workspace group, as every

@@ -626,6 +626,11 @@ const BUILD_NAME: &str = "scarab-ci::image::build";
 
 /// The build library, pushing, in a Pipeline that names `environment`.
 fn build_yaml(environment: Option<&str>) -> String {
+    build_yaml_pushing(environment, true)
+}
+
+/// The build library with `push`, in a Pipeline that names `environment`.
+fn build_yaml_pushing(environment: Option<&str>, push: bool) -> String {
     let environment = environment
         .map(|e| format!("environment: {e}\n"))
         .unwrap_or_default();
@@ -638,7 +643,7 @@ on:
     invoke: lib:{BUILD_NAME}
     with:
       image: "ghcr.io/acme/web:${{{{ event.sha }}}}"
-      push: "true"
+      push: {push}
 "#
     )
 }
@@ -650,6 +655,16 @@ impl Stack {
     /// Install the build library in `acme` and trust its source for the
     /// build sandbox and with the registry credential.
     async fn install_build_library(&self) {
+        self.install_build_library_trusted(&[
+            TrustGrant::BuildSandbox,
+            TrustGrant::RegistryCredential,
+        ])
+        .await;
+    }
+
+    /// Install the build library in `acme` and trust its source with
+    /// `grants`.
+    async fn install_build_library_trusted(&self, grants: &[TrustGrant]) {
         use scarab_policy::library::{
             content_hash, LibraryStore, LibraryVersion, NewInstallation, Replaces,
         };
@@ -683,7 +698,7 @@ impl Stack {
             )
             .await
             .unwrap();
-        for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
+        for &grant in grants {
             self.libraries
                 .trust_source(&scarab_policy::library::TrustedSource {
                     org: "acme".into(),
@@ -748,6 +763,61 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
         rolled_up(&detail, "registry_credential", "not_trusted"),
         [PUSH_STEP]
     );
+}
+
+/// The build library from a source the org trusts for the build sandbox
+/// only (owner decision 2026-12-06). With `push: false` the push Step
+/// asks for no registry credential: it launches, and neither it nor the
+/// Run lists a registry credential withheld. With `push: true` it asks,
+/// and the Run page still says the library is not trusted with one.
+#[tokio::test]
+async fn a_build_with_push_false_asks_for_no_registry_credential() {
+    for pushing in [false, true] {
+        let s = Stack::new(
+            Store::InMemory,
+            &build_yaml_pushing(None, pushing),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        s.install_build_library_trusted(&[TrustGrant::BuildSandbox])
+            .await;
+        let run = s.trigger(&push()).await;
+        s.tick(&run, 4).await.unwrap();
+        let attempts =
+            s.db.attempts_of_step(&run, &scarab_engine::StepId(PUSH_STEP.into()))
+                .await
+                .unwrap();
+        let last = attempts.last().expect("the push Step launched");
+        assert_eq!(
+            last.failure, None,
+            "push={pushing}: {:?}",
+            last.failure_detail
+        );
+        let handle =
+            scarab_engine::ports::ExecHandle(format!("fake://{}/{PUSH_STEP}/{}", run.0, last.id.0));
+        let launched = s.backend.launched_spec(&handle).expect("launched");
+        assert_eq!(launched.registry_auth.is_some(), pushing, "push={pushing}");
+        let detail = s.detail(&run).await;
+        let registry: Vec<_> = step_withheld(&detail, PUSH_STEP)
+            .into_iter()
+            .filter(|(kind, _, _)| kind == "registry_credential")
+            .collect();
+        if pushing {
+            let why = reason(&detail, PUSH_STEP, "registry_credential", "not_trusted");
+            assert!(why.contains("not one the org trusts"), "{why}");
+            assert_eq!(
+                rolled_up(&detail, "registry_credential", "not_trusted"),
+                [PUSH_STEP]
+            );
+        } else {
+            assert!(registry.is_empty(), "{registry:?}");
+            assert!(
+                rolled_up(&detail, "registry_credential", "not_trusted").is_empty(),
+                "{detail}"
+            );
+        }
+    }
 }
 
 /// A library from a source the org has not trusted with the registry
