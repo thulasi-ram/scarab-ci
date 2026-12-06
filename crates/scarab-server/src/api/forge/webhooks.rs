@@ -1109,8 +1109,18 @@ async fn forgejo_delivery(
             }
             _ => None,
         };
-        let try_id = try_id.as_deref().unwrap_or(&delivery.id);
-        let try_ = match start_delivery_try(&st, kind, try_id).await? {
+        // On a connection's endpoint the delivery is recorded under an id
+        // scoped to the connection (flow audit 0.14.0 L28): the registry
+        // keys deliveries by forge and id, so a sender holding one
+        // connection's secret could otherwise record, ahead of it, the id of
+        // a delivery another connection's Forgejo will send, and have it
+        // answered as a duplicate.
+        let try_id = match (try_id, &endpoint) {
+            (Some(id), _) => id,
+            (None, Endpoint::ForgejoConnection(conn)) => format!("{conn}:{}", delivery.id),
+            (None, _) => delivery.id.clone(),
+        };
+        let try_ = match start_delivery_try(&st, kind, &try_id).await? {
             TryStart::Duplicate => return Ok(duplicate_delivery()),
             TryStart::Run(t) => t,
         };
