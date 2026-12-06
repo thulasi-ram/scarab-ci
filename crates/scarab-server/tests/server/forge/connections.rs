@@ -23,9 +23,7 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 use scarab_engine::stores::*;
-use scarab_forge::{
-    ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind, ForgePort, RepoRef,
-};
+use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
@@ -38,10 +36,10 @@ const CRED_REF: &str = "github-app";
 /// The server-wide secret the shared `/webhooks/forgejo` verifies with.
 const FORGEJO_WEBHOOK_SECRET: &[u8] = b"forgejo-hook-secret";
 
-struct Harness {
-    app: axum::Router,
+pub(super) struct Harness {
+    pub(super) app: axum::Router,
     db: Arc<InMemoryDb>,
-    rbac: Arc<InMemoryRbac>,
+    pub(super) rbac: Arc<InMemoryRbac>,
     secrets: Arc<FakeSecrets>,
     forge: Arc<FakeForge>,
 }
@@ -76,11 +74,15 @@ impl Harness {
 
 /// The `SCARAB_PUBLIC_URL` dev default — what a stack that configured none
 /// registers its hooks against.
-const DEV_PUBLIC_URL: &str = "http://localhost:8080";
+pub(super) const DEV_PUBLIC_URL: &str = "http://localhost:8080";
 
 /// A stack with one GitHub connection, auth+RBAC on, and a forge that either can
 /// or cannot enumerate repos. Public URL = the dev default.
-async fn harness(bound: &[(&str, &str)], forge: Arc<FakeForge>, seed_credential: bool) -> Harness {
+pub(super) async fn harness(
+    bound: &[(&str, &str)],
+    forge: Arc<FakeForge>,
+    seed_credential: bool,
+) -> Harness {
     harness_at(DEV_PUBLIC_URL, bound, forge, seed_credential).await
 }
 
@@ -97,7 +99,7 @@ async fn harness_at(
 
 /// The same stack with a connection-scoped adapter factory wired, which is
 /// what answers questions about the GitHub App itself.
-async fn harness_with_adapters(
+pub(super) async fn harness_with_adapters(
     public_url: &str,
     bound: &[(&str, &str)],
     forge: Arc<FakeForge>,
@@ -210,14 +212,14 @@ async fn harness_with_adapters(
     }
 }
 
-async fn body_bytes(resp: axum::response::Response) -> String {
+pub(super) async fn body_bytes(resp: axum::response::Response) -> String {
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-async fn login(app: &axum::Router, credential: &str) -> String {
+pub(super) async fn login(app: &axum::Router, credential: &str) -> String {
     let resp = app
         .clone()
         .oneshot(
@@ -239,7 +241,7 @@ async fn login(app: &axum::Router, credential: &str) -> String {
         .to_string()
 }
 
-fn authed(method: &str, uri: &str, session: &str) -> Request<Body> {
+pub(super) fn authed(method: &str, uri: &str, session: &str) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(uri)
@@ -520,364 +522,6 @@ async fn resync_on_an_adapter_that_cannot_enumerate_says_so() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-}
-
-// ---------------------------------------------------------------------------
-// App preflight (git-bug 90644c6): diff the App's granted permissions and
-// subscribed events against what Scarab needs.
-//
-// Both misconfigurations this covers fail SILENTLY today — an App with no event
-// subscription still delivers `installation`/`installation_repositories`, so the
-// connection registers itself and /v1/repos looks healthy while no run ever
-// triggers; an App without `statuses:write` 403s every status post while the run
-// goes green. Neither produces an error anyone sees, so the tests assert the gap
-// is NAMED, not merely that some health bit flipped.
-// ---------------------------------------------------------------------------
-
-/// A GitHub App configured the way the docs say.
-const HEALTHY_PERMISSIONS: &[(&str, &str)] = &[
-    ("metadata", "read"),
-    ("contents", "read"),
-    ("statuses", "write"),
-    ("pull_requests", "write"),
-    ("deployments", "write"),
-    ("members", "read"),
-];
-const HEALTHY_EVENTS: &[&str] = &["push", "pull_request", "release", "issue_comment"];
-
-async fn preflight(h: &Harness, session: &str) -> serde_json::Value {
-    let resp = h
-        .app
-        .clone()
-        .oneshot(authed("GET", "/v1/connections/gh/preflight", session))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    serde_json::from_str(&body_bytes(resp).await).unwrap()
-}
-
-/// The `(kind, name)` pairs the preflight reports as missing.
-fn gaps(report: &serde_json::Value) -> Vec<(String, String)> {
-    report["missing"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| {
-            (
-                g["kind"].as_str().unwrap().to_string(),
-                g["name"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn preflight_passes_a_fully_configured_app() {
-    let h = harness(
-        &[("acme", "web")],
-        Arc::new(FakeForge::new().with_capabilities(HEALTHY_PERMISSIONS, HEALTHY_EVENTS)),
-        true,
-    )
-    .await;
-    let root = login(&h.app, "root-code").await;
-
-    let report = preflight(&h, &root).await;
-    assert_eq!(report["status"], "ok");
-    assert_eq!(report["checked"], true);
-    assert!(report["unavailable_reason"].is_null());
-    assert_eq!(gaps(&report), Vec::<(String, String)>::new());
-    // What it saw is reported too, so an operator can compare against the App
-    // settings page — as names and levels, never as anything that authenticates.
-    assert!(report["subscribed_events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e == "push"));
-    assert!(report["granted_permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["name"] == "statuses" && p["level"] == "write"));
-
-    // The list points at the check rather than performing it — a live forge
-    // round-trip per row on every render of Settings is not a health readout.
-    let conns: serde_json::Value = serde_json::from_str(
-        &body_bytes(
-            h.app
-                .clone()
-                .oneshot(authed("GET", "/v1/connections", &root))
-                .await
-                .unwrap(),
-        )
-        .await,
-    )
-    .unwrap();
-    assert_eq!(conns[0]["supports_preflight"], true);
-}
-
-#[tokio::test]
-async fn preflight_names_the_trigger_events_an_unsubscribed_app_is_missing() {
-    // The App is granted everything and subscribed to NOTHING. Every other
-    // signal in the product says healthy: the installation registered itself,
-    // the credential resolves, /v1/repos lists the Project. No push will ever
-    // start a run.
-    let h = harness(
-        &[("acme", "web")],
-        Arc::new(FakeForge::new().with_capabilities(HEALTHY_PERMISSIONS, &[])),
-        true,
-    )
-    .await;
-    let root = login(&h.app, "root-code").await;
-
-    let report = preflight(&h, &root).await;
-    assert_eq!(report["status"], "degraded");
-    assert_eq!(report["checked"], true);
-    let missing = report["missing"].as_array().unwrap();
-    let required_events: Vec<&str> = missing
-        .iter()
-        .filter(|g| g["severity"] == "required")
-        .map(|g| g["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        required_events,
-        vec!["push", "pull_request"],
-        "the two events without which nothing ever triggers"
-    );
-    assert!(
-        missing.iter().all(|g| g["kind"] == "event"),
-        "permissions are fine — only the subscription is not"
-    );
-    // Each gap says what silently breaks, not just what is absent.
-    let push = missing.iter().find(|g| g["name"] == "push").unwrap();
-    assert!(
-        push["why"]
-            .as_str()
-            .unwrap()
-            .contains("no push starts a run"),
-        "{push}"
-    );
-}
-
-#[tokio::test]
-async fn preflight_reports_an_app_that_cannot_post_statuses() {
-    // Same App, minus `statuses`. Runs will go green and the forge will never
-    // show a check — the 403 happens deep in the status pipeline where nobody
-    // is looking.
-    let without_statuses: Vec<(&str, &str)> = HEALTHY_PERMISSIONS
-        .iter()
-        .copied()
-        .filter(|(name, _)| *name != "statuses")
-        .collect();
-    let h = harness(
-        &[("acme", "web")],
-        Arc::new(FakeForge::new().with_capabilities(&without_statuses, HEALTHY_EVENTS)),
-        true,
-    )
-    .await;
-    let root = login(&h.app, "root-code").await;
-
-    let report = preflight(&h, &root).await;
-    assert_eq!(report["status"], "degraded");
-    assert_eq!(
-        gaps(&report),
-        vec![("permission".to_string(), "statuses".to_string())]
-    );
-    assert_eq!(report["missing"][0]["level"], "write");
-    assert_eq!(report["missing"][0]["severity"], "required");
-}
-
-#[tokio::test]
-async fn preflight_says_unknown_rather_than_healthy_when_it_cannot_look() {
-    // The default FakeForge cannot introspect — the Forgejo/fixed-token
-    // situation. "I could not check" must never render as "you are fine", and
-    // the requirement list is still worth showing so the operator knows what to
-    // configure by hand.
-    let h = harness(&[("acme", "web")], Arc::new(FakeForge::new()), true).await;
-    let root = login(&h.app, "root-code").await;
-
-    let report = preflight(&h, &root).await;
-    assert_eq!(report["status"], "unknown");
-    assert_eq!(report["checked"], false);
-    assert!(report["unavailable_reason"]
-        .as_str()
-        .unwrap()
-        .contains("cannot report"));
-    assert_eq!(gaps(&report), Vec::<(String, String)>::new());
-    let required: Vec<&str> = report["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["name"].as_str().unwrap())
-        .collect();
-    assert!(
-        required.contains(&"statuses") && required.contains(&"push"),
-        "{required:?}"
-    );
-}
-
-#[tokio::test]
-async fn preflight_never_returns_credential_material_and_needs_administer() {
-    let h = harness(
-        &[("acme", "web")],
-        Arc::new(FakeForge::new().with_capabilities(HEALTHY_PERMISSIONS, HEALTHY_EVENTS)),
-        true,
-    )
-    .await;
-    let root = login(&h.app, "root-code").await;
-
-    let raw = body_bytes(
-        h.app
-            .clone()
-            .oneshot(authed("GET", "/v1/connections/gh/preflight", &root))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        !raw.contains("super-secret-pem") && !raw.contains("BEGIN PRIVATE KEY"),
-        "credential material leaked into the preflight payload: {raw}"
-    );
-
-    // Org-level act, same gate as the rest of the surface.
-    let viewer = login(&h.app, "viewer-code").await;
-    let resp = h
-        .app
-        .clone()
-        .oneshot(authed("GET", "/v1/connections/gh/preflight", &viewer))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-
-    // An unknown connection is a 404, not an "unknown" report.
-    let resp = h
-        .app
-        .clone()
-        .oneshot(authed("GET", "/v1/connections/nope/preflight", &root))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn preflight_of_a_connection_whose_credential_is_gone_says_so_without_asking_the_forge() {
-    // No credential = nothing to authenticate with. Reporting the App as
-    // healthy because a fake answered would be the exact lie this endpoint
-    // exists to stop.
-    let h = harness(
-        &[("acme", "web")],
-        Arc::new(FakeForge::new().with_capabilities(HEALTHY_PERMISSIONS, HEALTHY_EVENTS)),
-        false,
-    )
-    .await;
-    let root = login(&h.app, "root-code").await;
-
-    let report = preflight(&h, &root).await;
-    assert_eq!(report["status"], "unknown");
-    assert!(report["unavailable_reason"]
-        .as_str()
-        .unwrap()
-        .contains("does not resolve"));
-}
-
-// ---------------------------------------------------------------------------
-// The GitHub App's install page, for the Add forge connection dialog: a GitHub
-// connection is added by installing the App, and only the server can ask
-// GitHub which App it runs.
-// ---------------------------------------------------------------------------
-
-/// A server whose GitHub App is `app` (`None` = token mode, no App).
-struct GithubAppAdapters(Option<Arc<FakeForge>>);
-
-#[async_trait::async_trait]
-impl ForgeAdapters for GithubAppAdapters {
-    async fn adapter_for_connection(
-        &self,
-        _conn: &ForgeConnection,
-    ) -> Result<Arc<dyn ForgePort>, ForgeError> {
-        Err(ForgeError::Api("not used here".into()))
-    }
-
-    async fn github_app(&self) -> Result<Option<Arc<dyn ForgePort>>, ForgeError> {
-        Ok(self.0.clone().map(|f| f as Arc<dyn ForgePort>))
-    }
-}
-
-async fn github_app_info(
-    app: Option<Arc<FakeForge>>,
-    code: &str,
-) -> (StatusCode, serde_json::Value) {
-    let h = harness_with_adapters(
-        DEV_PUBLIC_URL,
-        &[],
-        Arc::new(FakeForge::new()),
-        true,
-        Some(Arc::new(GithubAppAdapters(app))),
-    )
-    .await;
-    if code == "orgadmin-code" {
-        h.rbac
-            .grant(
-                &Binding {
-                    subject: "orgadmin".into(),
-                    scope: Scope::Org("acme".into()),
-                    role: Role::Admin,
-                },
-                BindingOrigin::Native,
-            )
-            .await
-            .unwrap();
-    }
-    let session = login(&h.app, code).await;
-    let resp = h
-        .app
-        .clone()
-        .oneshot(authed("GET", "/v1/forges/github/app", &session))
-        .await
-        .unwrap();
-    let status = resp.status();
-    let body = body_bytes(resp).await;
-    (
-        status,
-        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
-    )
-}
-
-#[tokio::test]
-async fn the_github_app_install_page_comes_from_the_app_record() {
-    let app = FakeForge::new().with_app_page("https://github.com/apps/scarab-ci");
-    let (status, body) = github_app_info(Some(Arc::new(app)), "orgadmin-code").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["app_mode"], true);
-    assert_eq!(
-        body["install_url"],
-        "https://github.com/apps/scarab-ci/installations/new"
-    );
-    assert!(body["unavailable_reason"].is_null());
-}
-
-#[tokio::test]
-async fn without_a_github_app_there_is_no_install_page() {
-    let (status, body) = github_app_info(None, "root-code").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["app_mode"], false);
-    assert!(body["install_url"].is_null());
-}
-
-#[tokio::test]
-async fn an_app_github_cannot_describe_says_why() {
-    // An App whose `GET /app` fails: still App mode, no link, and a reason.
-    let (status, body) = github_app_info(Some(Arc::new(FakeForge::new())), "root-code").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["app_mode"], true);
-    assert!(body["install_url"].is_null());
-    assert!(body["unavailable_reason"].is_string());
-}
-
-#[tokio::test]
-async fn the_github_app_install_page_needs_administer() {
-    let app = FakeForge::new().with_app_page("https://github.com/apps/scarab-ci");
-    let (status, _) = github_app_info(Some(Arc::new(app)), "viewer-code").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 // ---------------------------------------------------------------------------

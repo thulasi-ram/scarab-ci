@@ -4,6 +4,7 @@ mod connections;
 mod credentials;
 mod forgejo_hooks_pg;
 mod fork;
+mod github_app;
 mod org_connections;
 mod org_connections_pg;
 mod router;
