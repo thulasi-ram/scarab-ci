@@ -394,19 +394,21 @@ pub fn render_inputs(
 
 /// Evaluate a guard (`when:`) of a library Step or gate at Run creation, in
 /// `scope` (ADR-0076): `inputs` are the scope's bound inputs, `matrix` its
-/// coordinate. No Step has run, so `outputs` is not readable, and an input
-/// bound to a caller's template that reads `outputs` is absent; the compiler
-/// refuses a guard that reads one.
+/// coordinate, and `event` the trigger's values, which a `when:` in the
+/// Pipeline file reads too. No Step has run, so `outputs` is not readable,
+/// and an input bound to a caller's template that reads `outputs` is absent;
+/// the compiler refuses a guard that reads one.
 pub(crate) fn guard_holds(
     expr: &str,
     scope: &Scope,
     params: &BTreeMap<String, Value>,
+    event: &Map<String, Value>,
 ) -> Result<bool, crate::PipelineError> {
     let bound = bind(
         Some(scope),
         &BTreeMap::new(),
         params,
-        &Map::new(),
+        event,
         None,
         Mode::Guard,
     )
@@ -418,15 +420,18 @@ pub(crate) fn guard_holds(
 
 /// Decide, at Run creation, each library Step whose `registry_auth` is
 /// `${{ inputs.<name> }}` ([`RegistryAuth::Input`]): the input's value in the
-/// Step's own scope, bound as for its `when:`s ([`guard_holds`]), with the
-/// Run's launch parameters `params`. Each such Step then holds
+/// Step's own scope, bound by the renderer the launch uses, with the Run's
+/// launch parameters `params`. Each such Step then holds
 /// [`RegistryAuth::Fixed`], which the Run stores and every later check reads.
 ///
 /// A value that is not known when the Run is created counts as `true`: an
-/// input bound to a caller's template that reads `outputs` or a trigger
-/// `event` field, or one that does not render. The Step then asks for the
-/// credential, as it did before the input form existed. Returns the ids of
-/// the Steps decided `false`.
+/// input bound, through any number of callers, to a template that reads
+/// `outputs` or `event`, or one that does not render. `event` counts as not
+/// known even though the trigger is: the launch renders the Step's `push`
+/// from the Run's checked facts, and a `false` decided from other values
+/// could leave a Step that pushes without the credential. The Step then
+/// asks for the credential, as it did before the input form existed.
+/// Returns the ids of the Steps decided `false`.
 pub fn decide_registry_auth(
     ir: &mut crate::PipelineIr,
     params: &BTreeMap<String, Value>,
@@ -443,7 +448,7 @@ pub fn decide_registry_auth(
                 params,
                 &Map::new(),
                 None,
-                Mode::Preview,
+                Mode::Decide,
             )
             .ok()
             .and_then(|bound| bound.inputs.get(&name).and_then(Value::as_bool)),
@@ -469,6 +474,20 @@ enum Mode {
     /// Run creation, for a preview: as for a guard, and a caller's template
     /// that does not render (the launch will refuse it) is left unknown.
     Preview,
+    /// Run creation, deciding a value the launch does not render again
+    /// ([`decide_registry_auth`]): as for a preview, and `event` has no
+    /// value, so a caller's template that reads it is left unknown. The
+    /// launch renders `event` from the Run's checked facts, which Run
+    /// creation does not have yet; a value decided from anything else could
+    /// differ from what the Step is given.
+    Decide,
+}
+
+impl Mode {
+    /// Whether a caller's template that does not render is left unknown.
+    fn leaves_unknown(self) -> bool {
+        matches!(self, Mode::Preview | Mode::Decide)
+    }
 }
 
 /// Which names of a scope have a value.
@@ -478,6 +497,8 @@ struct Known {
     inputs: Option<BTreeSet<String>>,
     /// Whether `outputs` and `run` have their values (only at launch).
     outputs: bool,
+    /// Whether `event` has its values (not when deciding at Run creation).
+    event: bool,
 }
 
 impl Known {
@@ -488,7 +509,8 @@ impl Known {
             return false;
         };
         reads.iter().all(|r| match r.var.as_str() {
-            "matrix" | "event" => true,
+            "matrix" => true,
+            "event" => self.event,
             "outputs" | "run" => self.outputs,
             "inputs" => match (&self.inputs, &r.first) {
                 (None, _) => true,
@@ -567,6 +589,7 @@ fn bind(
             known: Known {
                 inputs: None,
                 outputs: results.is_some(),
+                event: mode != Mode::Decide,
             },
             inputs: params.clone(),
         });
@@ -580,7 +603,7 @@ fn bind(
                 .any(|b| matches!(b.value, BoundValue::Template(_)));
             let caller = if !any_template {
                 None
-            } else if mode == Mode::Preview {
+            } else if mode.leaves_unknown() {
                 // A preview renders what it can and leaves the rest.
                 scope.caller.as_deref().and_then(|c| {
                     bind(Some(c), &BTreeMap::new(), params, event, launched, mode).ok()
@@ -629,7 +652,7 @@ fn bind(
                         values.insert(name.clone(), v);
                     }
                     // What the launch will refuse, a preview leaves unknown.
-                    Err(_) if mode == Mode::Preview => {}
+                    Err(_) if mode.leaves_unknown() => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -707,6 +730,7 @@ fn bind(
         known: Known {
             inputs: known_inputs,
             outputs: results.is_some(),
+            event: mode != Mode::Decide,
         },
         inputs,
     })

@@ -265,7 +265,7 @@ pub fn excluded_steps(
 /// library is decided by its [`guards`](StepSpec::guards), outermost first,
 /// each in the scope it was written in (ADR-0076): an invoke Step's `when` in
 /// the Pipeline file against `ctx`, any other in its library scope, where a
-/// caller's `with:` template renders with `params`.
+/// caller's `with:` template renders with `params` and `event` is `ctx`'s.
 pub fn excluded_steps_with_params(
     ir: &PipelineIr,
     ctx: &serde_json::Value,
@@ -295,6 +295,11 @@ fn guards_hold(
     ctx: &serde_json::Value,
     params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<bool, PipelineError> {
+    let empty = serde_json::Map::new();
+    let event = ctx
+        .get("event")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(&empty);
     for g in step.guards.iter().rev() {
         let scope = step
             .scope
@@ -310,7 +315,8 @@ fn guards_hold(
             // Written in the Pipeline file: the trigger context, as a
             // Pipeline Step's own `when` reads.
             ScopeInputs::Run => eval_when(&g.when, ctx)?.holds(),
-            ScopeInputs::Bound(_) => render::guard_holds(&g.when, scope, params)
+            // Written in a library: its scope, with the trigger's `event`.
+            ScopeInputs::Bound(_) => render::guard_holds(&g.when, scope, params, event)
                 .map_err(|e| PipelineError::Cel(format!("step `{}`: {e}", step.id)))?,
         };
         if !holds {

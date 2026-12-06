@@ -1084,3 +1084,42 @@ fn invoke_refs_lists_safe_fetchable_paths_only() {
         ]
     );
 }
+
+/// A library's `when:` reads the trigger's `event`, directly or through an
+/// input its caller binds to an `event` template, with the trigger's values,
+/// as a `when:` in the Pipeline file does. Before, Run creation read an
+/// empty `event`: `has(event.branch) && …` skipped the Step on `main`, a
+/// plain `event.branch` read refused the Run, and so did any input of the
+/// library bound to `${{ event.sha }}`, beside a `when:` that read none.
+#[test]
+fn a_library_when_reads_the_triggers_event() {
+    let go = "interface: { inputs: [{ name: go, type: boolean, required: false, default: false }, { name: tag, type: string, required: false, default: x, validate: 'value.matches(\"^[0-9a-f]+$|^x$\")' }] }\nsteps:\n  - { id: s, image: busybox, env: [[SCARAB_TAG, \"${{ inputs.tag }}\"]], when: inputs.go }\n";
+    let on_main = "has(event.branch) && event.branch == 'main'";
+    for (lib, with) in [
+        (go.to_string(), format!("{{ go: \"${{{{ {on_main} }}}}\" }}")),
+        (
+            format!("steps:\n  - {{ id: s, image: busybox, when: \"{on_main}\" }}\n"),
+            "{}".to_string(),
+        ),
+        (
+            "steps:\n  - { id: s, image: busybox, when: \"event.branch == 'main'\" }\n"
+                .to_string(),
+            "{}".to_string(),
+        ),
+        (
+            go.to_string(),
+            "{ go: true, tag: \"${{ event.sha }}\" }".to_string(),
+        ),
+    ] {
+        let caller = format!("steps:\n  - {{ id: c, invoke: file:l.yaml, with: {with} }}\n");
+        let ir = compile_with(&caller, &libs(&[("l.yaml", &lib)]));
+        let on = |branch: &str| {
+            let ctx = json!({ "event": { "branch": branch, "sha": "1234abcd" } });
+            excluded_steps_with_params(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
+        };
+        assert_eq!(on("main"), Ok(Vec::new()), "{with}: {lib}");
+        if !with.contains("tag") {
+            assert_eq!(on("dev"), Ok(vec!["c/s".to_string()]), "{with}: {lib}");
+        }
+    }
+}

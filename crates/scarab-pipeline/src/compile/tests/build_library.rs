@@ -980,11 +980,31 @@ fn a_registry_auth_input_not_known_at_run_creation_asks() {
         r#"{ push: "${{ inputs.go }}" }"#,
         r#"{ push: "${{ outputs.x.ok }}" }"#,
         r#"{ push: "${{ event.branch == 'main' }}" }"#,
+        // This one evaluates on an empty event without an error (to
+        // `false`), and to `true` at launch with the trigger's values.
+        r#"{ push: "${{ has(event.branch) && event.branch == 'main' }}" }"#,
     ] {
         let (step, off) = decided(with, json!({}));
         assert_eq!(step.registry_auth, RegistryAuth::Fixed(true), "{with}");
         assert!(off.is_empty(), "{with}: {off:?}");
     }
+
+    // A library that forwards its own `push` to the one that asks: the
+    // outer caller's `event` template is not known, so neither is `push`.
+    let outer = "interface:\n  inputs:\n    - { name: push, type: boolean, required: false, default: false }\nsteps:\n  - { id: inner, invoke: file:.scarab/lib/p.yaml, with: { push: \"${{ inputs.push }}\" } }\n";
+    let mut ir = compile_with(
+        "steps:\n  - { id: app, invoke: file:.scarab/lib/outer.yaml, with: { push: \"${{ has(event.branch) && event.branch == 'main' }}\" } }\n",
+        &libs(&[
+            (".scarab/lib/outer.yaml", outer),
+            (".scarab/lib/p.yaml", REGISTRY_AUTH_LIB),
+        ]),
+    );
+    let off = decide_registry_auth(&mut ir, &BTreeMap::new());
+    assert_eq!(
+        step_by_id(&ir, "app/inner/push").registry_auth,
+        RegistryAuth::Fixed(true)
+    );
+    assert!(off.is_empty(), "{off:?}");
 }
 
 /// A stored IR's bool reads unchanged, `false` is left out of it, and the
