@@ -267,8 +267,10 @@ async fn rt_a_member_ceiling_token_raises_no_admin_request() {
 
 /// ATTACK: an Org token addresses its Org by a case, whitespace or type
 /// variant (`ACME`, ` acme`, `acme\u{0}`, a number, an array) — the guard's
-/// pointer read vs the handler's typed read. SURVIVES: every variant is
-/// `outside_token_scope` (fail closed), and nothing is raised.
+/// pointer read vs the handler's typed read. SURVIVES: every string variant
+/// is `outside_token_scope` (fail closed); a non-string `org` is a body the
+/// handler refuses, so it is 400 before any passkey (flow audit 0.14.0 L45);
+/// and nothing is raised.
 #[tokio::test]
 async fn rt_org_spelling_variants_never_raise_a_request() {
     let h = harness();
@@ -291,9 +293,17 @@ async fn rt_org_spelling_variants_never_raise_a_request() {
                 &token,
             )
             .await;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{org}: {b}");
-        assert_eq!(b["code"], "outside_token_scope", "{org}: {b}");
+        if org.is_string() {
+            assert_eq!(st, StatusCode::FORBIDDEN, "{org}: {b}");
+            assert_eq!(b["code"], "outside_token_scope", "{org}: {b}");
+        } else {
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{org}: {b}");
+        }
     }
+    assert!(
+        h.mem_step_up().requests().is_empty(),
+        "no variant raised a request"
+    );
     // Duplicate keys: serde_json's Value keeps the LAST, a typed struct
     // refuses duplicates — the guard must not read "acme" for a body the
     // handler reads otherwise. Either way nothing may execute.
