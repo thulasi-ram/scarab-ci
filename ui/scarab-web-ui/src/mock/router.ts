@@ -311,10 +311,13 @@ export function route(pathname: string, search: string, method: string, body = "
         { status: 400 },
       );
     }
-    const entry = mockCatalog.find((c) => c.name === name);
+    // Named by its bare name or, as "New run with these inputs" names it, by
+    // its file's path, as the server reads it.
+    const bare = name.replace(/^\.scarab\//, "").replace(/\.ya?ml$/, "");
+    const entry = mockCatalog.find((c) => c.name === name || c.name === bare);
     if (!entry || entry.error) return new Response(`no pipeline "${name}"`, { status: 404 });
     const sha = (!/^[0-9a-f]{7,40}$/.test(ref) && mockMovedSha()) || MOCK_PIPELINE_SHA;
-    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[name] ?? [] });
+    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[entry.name] ?? [] });
   }
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/dispatch$/.test(p) && method === "POST") {
     return mockDispatch(body);
