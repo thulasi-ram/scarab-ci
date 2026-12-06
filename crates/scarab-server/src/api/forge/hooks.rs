@@ -58,7 +58,7 @@ pub(crate) async fn webhook_secret(
 ///
 /// The connection's create makes it, and the startup move makes it for a
 /// connection from before (or one an older server created during a rolling
-/// upgrade). It is stored only when none is
+/// upgrade). It is stored only when none is, or the one stored is empty
 /// ([`put_if_absent`](SecretProvider::put_if_absent)), and what is stored is
 /// read back and returned, so two callers making one at once (two
 /// registrations of a repository from before) both sign with the first

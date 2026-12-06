@@ -82,11 +82,13 @@ impl SecretProvider for FakeSecrets {
         secret: Secret,
     ) -> Result<bool, SecretError> {
         let mut values = self.values.lock().unwrap();
-        let slot = (matched(scope), secret.key);
-        if values.contains_key(&slot) {
+        let slot = values
+            .entry((matched(scope), secret.key))
+            .or_insert_with(|| (scope_key(scope), Vec::new()));
+        if !slot.1.is_empty() {
             return Ok(false);
         }
-        values.insert(slot, (scope_key(scope), secret.value));
+        slot.1 = secret.value;
         Ok(true)
     }
 

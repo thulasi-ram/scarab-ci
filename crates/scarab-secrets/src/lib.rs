@@ -249,9 +249,11 @@ pub trait SecretProvider: Send + Sync {
     async fn get(&self, scope: &SecretScope, key: &str) -> Result<Secret, SecretError>;
     async fn put(&self, scope: &SecretScope, secret: Secret) -> Result<(), SecretError>;
     /// Store `secret` at `scope` only when the scope holds no value for its
-    /// key, and say whether this call stored it. What makes one value of a
-    /// generated secret stand when two callers make one at once: each reads
-    /// back what is stored and uses that.
+    /// key, or holds an empty one, and say whether this call stored it. What
+    /// makes one value of a generated secret stand when two callers make one
+    /// at once: each reads back what is stored and uses that. An empty
+    /// value counts as none, as a reader of a generated secret takes it, so
+    /// the caller has a value to read back.
     ///
     /// The default reads, then writes, so two callers at once may both
     /// write and the later value stands; an adapter that can decide in one
@@ -262,7 +264,8 @@ pub trait SecretProvider: Send + Sync {
         secret: Secret,
     ) -> Result<bool, SecretError> {
         match self.get(scope, &secret.key).await {
-            Ok(_) => Ok(false),
+            Ok(stored) if !stored.value.is_empty() => Ok(false),
+            Ok(_) => self.put(scope, secret).await.map(|()| true),
             Err(SecretError::NotFound) => self.put(scope, secret).await.map(|()| true),
             Err(e) => Err(e),
         }

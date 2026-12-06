@@ -1130,3 +1130,64 @@ async fn the_sql_fold_agrees_with_project_folded() {
     secrets.migrate().await.unwrap();
     tdb.cleanup().await;
 }
+
+/// `put_if_absent` stores a value where the scope holds none for its key,
+/// or holds an empty one, and keeps any other: a server reads an empty
+/// generated secret (a webhook secret) as none, so a write that kept it
+/// would leave the caller with no value to read back. An empty value stored
+/// under another spelling of the Project is replaced under that row's own
+/// spelling, so it still opens.
+/// Kills: an insert that does nothing over an empty row (the caller reads
+/// back no value); a replace sealed under the typed spelling (the row no
+/// longer opens).
+#[tokio::test]
+async fn put_if_absent_fills_an_absent_or_empty_value_and_keeps_any_other() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let secrets = PostgresSecrets::with_master(tdb.pool.clone(), [7u8; 32]);
+    secrets.migrate().await.unwrap();
+    let secret = |value: &str| Secret {
+        key: "TOKEN".into(),
+        value: value.as_bytes().to_vec(),
+    };
+    let value_at = |scope: SecretScope| {
+        let secrets = &secrets;
+        async move { secrets.get(&scope, "TOKEN").await.unwrap().value }
+    };
+
+    assert!(secrets
+        .put_if_absent(&repo_scope("app"), secret("first"))
+        .await
+        .unwrap());
+    assert!(!secrets
+        .put_if_absent(&repo_scope("app"), secret("second"))
+        .await
+        .unwrap());
+    assert_eq!(value_at(repo_scope("app")).await, b"first");
+
+    secrets.put(&repo_scope("api"), secret("")).await.unwrap();
+    assert!(secrets
+        .put_if_absent(&repo_scope("api"), secret("filled"))
+        .await
+        .unwrap());
+    assert_eq!(value_at(repo_scope("api")).await, b"filled");
+
+    secrets
+        .put(&repo_scope("Web-API"), secret(""))
+        .await
+        .unwrap();
+    assert!(secrets
+        .put_if_absent(&repo_scope("web-api"), secret("filled"))
+        .await
+        .unwrap());
+    assert_eq!(value_at(repo_scope("Web-API")).await, b"filled");
+    assert_eq!(value_at(repo_scope("web-api")).await, b"filled");
+    assert_eq!(
+        secrets.list_scoped(&repo_scope("web-api")).await.unwrap(),
+        vec!["TOKEN".to_string()]
+    );
+
+    tdb.cleanup().await;
+}

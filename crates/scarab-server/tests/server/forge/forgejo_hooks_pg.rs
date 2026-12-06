@@ -1361,15 +1361,15 @@ async fn a_move_id_is_matched_for_an_hour_while_the_repo_stays_shared() {
 /// Kills: a write that replaces a value another registration stored and
 /// signed a hook with (that hook, if it is the one kept, fails every
 /// delivery with 401 while the repository is marked moved).
-#[tokio::test]
-async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored() {
-    let Some(s) = stack().await else { return };
-    let (base, stub) = stub_forgejo(&[]).await;
+/// A Forgejo connection `forgejo-old` of `acme` on `base`, made as a server
+/// before connections had their own webhook secrets made it (with none),
+/// and `acme/app` bound through it; the connection's id.
+async fn connection_from_before(s: &Stack, base: &str) -> &'static str {
     let id = "forgejo-old";
     s.pg.put_connection(&ForgeConnection {
         id: id.into(),
         kind: ForgeKind::Forgejo,
-        base_url: base.clone(),
+        base_url: base.into(),
         credential_ref: format!("{id}-credential"),
         org: Some("acme".into()),
         installation_id: None,
@@ -1395,6 +1395,14 @@ async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored
         name: "app".into(),
     };
     s.pg.bind_repo(id, &app, "acme", "app").await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = connection_from_before(&s, &base).await;
     assert!(s.stored_secret(id).await.is_none());
     s.secret_race.armed.store(true, Ordering::SeqCst);
 
@@ -1412,6 +1420,47 @@ async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored
     for hook in &made {
         assert_eq!(hook.secret.as_deref(), Some(secret.as_str()), "{made:?}");
     }
+    let hooks = hooks_of(&stub, "acme/app");
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+    s.tdb.cleanup().await;
+}
+
+/// A connection whose stored webhook secret is empty has none (a
+/// zero-length HMAC key is no secret), so registering a hook stores a new
+/// one in its place and signs the hook with it.
+/// Kills: a first write that does nothing over the empty value
+/// (registration then reads back no secret and fails, and no hook is
+/// made).
+#[tokio::test]
+async fn registering_a_hook_replaces_an_empty_stored_webhook_secret() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = connection_from_before(&s, &base).await;
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: format!("{id}-webhook-secret"),
+                value: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (st, b) = s
+        .call(
+            "POST",
+            &format!("/v1/connections/{id}/repos/acme/app/webhook"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+
+    let secret = s.stored_secret(id).await.unwrap();
+    assert!(!secret.is_empty());
     let hooks = hooks_of(&stub, "acme/app");
     assert_eq!(hooks.len(), 1, "{hooks:?}");
     assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
