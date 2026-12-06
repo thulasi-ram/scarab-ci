@@ -203,7 +203,8 @@ release.yml uses that version's section as the GitHub Release text. See
   count no longer meet the rules, the gate does not release, and the reason names each approver and
   why. An owners entry matched by a verified email cannot be checked after sign-in: while the server
   has one, approvals are not checked for write at all (the left-the-org rule still applies). Name
-  owners by id or handle to have every approval checked.
+  owners by id or handle to have every approval checked. An approver kept on the list after leaving
+  who approves again is judged by the write rule, at the approval and at the timer release alike.
 - **A dispatch could read its pipeline from a branch other than the one its Run records.** The
   `pipeline` went into the forge URL as typed, so `.scarab/deploy.yaml?ref=x&y=` read branch `x`'s
   file while the Run was recorded at the requested ref and admitted by its Environment's
@@ -225,8 +226,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A Forgejo connection's account id is read by the org's name only when an admin names the
   account** (create, or assign to an Org), **or when the account owns a repository enabled through
   the connection whose recorded forge id the forge confirms.** Before, the first re-sync or sign-in
-  kept whatever account held the name, so an org renamed with its old name taken by another org
-  had its members offboarded at their next sign-in.
+  kept whatever account held the name, so an org renamed with its old name taken by another org had
+  its members offboarded at their next sign-in. An id counts as proof only when it was read while an
+  admin enabled the repository, registered its webhook or re-synced the connection; ids read at the
+  server's start do not, so a connection declared in `scarab.connections` records no account id, and
+  leavers are not offboarded through it.
 - **Webhook delivery ids that contain `:` are refused**, so a holder of the shared Forgejo secret
   cannot write ids in a connection's key space.
 - **A misspelt key no longer releases an external gate.** `{"pass": false}` released it.
