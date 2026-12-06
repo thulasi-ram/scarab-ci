@@ -325,6 +325,52 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(())
     }
 
+    async fn record_repo_forge_id(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        forge_repo_id: u64,
+    ) -> Result<Option<u64>, RegistryError> {
+        let recorded: Option<Option<i64>> = sqlx::query_scalar(
+            "UPDATE forge_repos SET forge_repo_id = COALESCE(forge_repo_id, $4)
+             WHERE connection_id = $1 AND owner = $2 AND name = $3
+             RETURNING forge_repo_id",
+        )
+        .bind(connection_id)
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .bind(forge_repo_id as i64)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(recorded.flatten().and_then(|id| u64::try_from(id).ok()))
+    }
+
+    async fn repos_with_forge_id(
+        &self,
+        kind: ForgeKind,
+        forge_repo_id: u64,
+    ) -> Result<Vec<RepoRef>, RegistryError> {
+        let rows = sqlx::query(
+            "SELECT r.owner, r.name FROM forge_repos r
+             JOIN forge_connections c ON c.id = r.connection_id
+             WHERE r.forge_repo_id = $1 AND c.kind = $2
+             ORDER BY r.owner, r.name",
+        )
+        .bind(forge_repo_id as i64)
+        .bind(kind.as_str())
+        .fetch_all(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RepoRef {
+                owner: r.get::<String, _>("owner"),
+                name: r.get::<String, _>("name"),
+            })
+            .collect())
+    }
+
     async fn repo_hooks(
         &self,
         connection_id: &str,
@@ -381,7 +427,7 @@ impl ForgeConnectionStore for PostgresDb {
         let row = sqlx::query(&format!(
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,
                     c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since,
-                    r.hook,
+                    r.hook, r.forge_repo_id,
                     CASE WHEN r.hook = 'own' THEN {NOW_MS} - r.hook_moved_at END AS hook_moved_age_ms
              FROM forge_repos r JOIN forge_connections c ON c.id = r.connection_id
              WHERE r.owner = $1 AND r.name = $2",
@@ -399,6 +445,9 @@ impl ForgeConnectionStore for PostgresDb {
                 unreachable_since: r.get::<Option<i64>, _>("unreachable_since"),
                 hook: repo_hook(r.get::<Option<String>, _>("hook"))?,
                 hook_moved_age_ms: r.get::<Option<i64>, _>("hook_moved_age_ms"),
+                forge_repo_id: r
+                    .get::<Option<i64>, _>("forge_repo_id")
+                    .and_then(|i| u64::try_from(i).ok()),
                 connection: connection_from_row(r)?,
             })
         })

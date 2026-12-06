@@ -107,6 +107,10 @@ async fn the_0106_revert_runs_twice_and_the_migrator_upgrades_again() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0131_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0130_revert.sql"))
         .execute(&pool)
         .await

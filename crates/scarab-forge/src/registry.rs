@@ -152,6 +152,13 @@ pub struct ResolvedRepo {
     /// before the store recorded it (read as moved long ago).
     #[serde(default)]
     pub hook_moved_age_ms: Option<i64>,
+    /// The forge's own id of the repository, as the forge answered for its
+    /// name with the connection's credential when it was enabled, re-synced
+    /// or its hook registered (flow audit B11); `None` until then. A
+    /// delivery naming the repository with another id is from a repository
+    /// deleted and created again under the name, and is refused.
+    #[serde(default)]
+    pub forge_repo_id: Option<u64>,
 }
 
 /// Where a repo's webhook posts (flow audit A1). Only Forgejo hooks are
@@ -413,7 +420,8 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// An implementation also records `org` (and a connection's `org`) in its
     /// Org list ([`list_orgs`](Self::list_orgs)). A repo that moves to another
     /// connection loses its [`RepoHook`]: its hook posts to the old
-    /// connection's endpoint. A new binding of a repo the same Org (named
+    /// connection's endpoint, and its forge id
+    /// ([`record_repo_forge_id`](Self::record_repo_forge_id)). A new binding of a repo the same Org (named
     /// exactly) already has under another spelling (ASCII case) is refused
     /// ([`SpelledOtherwise`](RegistryError::SpelledOtherwise)) in the same
     /// step, on every bind path (flow audit L29); a binding that exists is
@@ -471,6 +479,33 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// connection's `base_url` changes (flow audit L32): its hooks are on the
     /// old host, so the startup move registers new ones on the new host.
     async fn forget_repo_hooks(&self, connection_id: &str) -> Result<(), RegistryError>;
+
+    /// Record `forge_repo_id` as the forge's id of `repo`, bound through
+    /// `connection_id`, when no id is recorded (flow audit B11), and answer
+    /// the id recorded after: the one given, or the one recorded before.
+    /// `None` when the repo is not bound through `connection_id`. Never
+    /// overwrites: a different id later is a repository created again under
+    /// the name, which becomes the Project only when an admin disables and
+    /// enables it. A bind through another connection clears it
+    /// ([`upsert_repo_binding`](Self::upsert_repo_binding)): ids are the
+    /// forge host's.
+    async fn record_repo_forge_id(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        forge_repo_id: u64,
+    ) -> Result<Option<u64>, RegistryError>;
+
+    /// The repos bound through a connection of `kind` whose recorded forge
+    /// id is `forge_repo_id` ([`record_repo_forge_id`](Self::record_repo_forge_id)):
+    /// what a delivery naming a repository nobody enabled is checked
+    /// against, to say it was renamed on the forge. Ids are per forge host,
+    /// so the caller keeps only those its endpoint reaches.
+    async fn repos_with_forge_id(
+        &self,
+        kind: ForgeKind,
+        forge_repo_id: u64,
+    ) -> Result<Vec<RepoRef>, RegistryError>;
 
     /// The repos a connection owns, each with where its webhook posts.
     async fn repo_hooks(

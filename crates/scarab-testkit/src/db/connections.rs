@@ -54,6 +54,7 @@ impl InMemoryState {
             self.forge_repos.keys().cloned().collect();
         self.forge_repo_unreachable.retain(|k, _| bound.contains(k));
         self.forge_repo_hooks.retain(|k, _| bound.contains(k));
+        self.forge_repo_ids.retain(|k, _| bound.contains(k));
         self.forge_config_owned.remove(id);
         Ok(())
     }
@@ -114,13 +115,15 @@ impl InMemoryState {
             }
         }
         self.forge_repo_unreachable.remove(&key);
-        // Mirrors Postgres: a repo that moves loses its hook state.
+        // Mirrors Postgres: a repo that moves loses its hook state and its
+        // forge id.
         if self
             .forge_repos
             .get(&key)
             .is_none_or(|(holder, _, _)| holder != connection_id)
         {
             self.forge_repo_hooks.remove(&key);
+            self.forge_repo_ids.remove(&key);
         }
         self.forge_repos.insert(
             key,
@@ -147,8 +150,48 @@ impl InMemoryState {
             self.forge_repos.remove(&key);
             self.forge_repo_unreachable.remove(&key);
             self.forge_repo_hooks.remove(&key);
+            self.forge_repo_ids.remove(&key);
         }
         Ok(())
+    }
+
+    fn record_repo_forge_id(
+        &mut self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+        forge_repo_id: u64,
+    ) -> Option<u64> {
+        let key = (repo.owner.clone(), repo.name.clone());
+        let bound = self
+            .forge_repos
+            .get(&key)
+            .is_some_and(|(c, _, _)| c == connection_id);
+        bound.then(|| *self.forge_repo_ids.entry(key).or_insert(forge_repo_id))
+    }
+
+    fn repos_with_forge_id(
+        &self,
+        kind: scarab_forge::ForgeKind,
+        forge_repo_id: u64,
+    ) -> Vec<scarab_forge::RepoRef> {
+        let mut out: Vec<_> = self
+            .forge_repo_ids
+            .iter()
+            .filter(|(key, id)| {
+                **id == forge_repo_id
+                    && self
+                        .forge_repos
+                        .get(*key)
+                        .and_then(|(c, _, _)| self.forge_connections.get(c))
+                        .is_some_and(|c| c.kind == kind)
+            })
+            .map(|((owner, name), _)| scarab_forge::RepoRef {
+                owner: owner.clone(),
+                name: name.clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
+        out
     }
 
     fn set_repo_hook(
@@ -290,6 +333,10 @@ impl InMemoryState {
                             .filter(|(hook, _)| *hook == scarab_forge::RepoHook::Own)
                             .and_then(|(_, at)| at)
                             .map(|at| now.saturating_sub(at)),
+                        forge_repo_id: self
+                            .forge_repo_ids
+                            .get(&(repo.owner.clone(), repo.name.clone()))
+                            .copied(),
                     })
             }))
     }
@@ -521,6 +568,25 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         scarab_forge::RegistryError,
     > {
         self.state().repo_hooks(connection_id)
+    }
+
+    async fn record_repo_forge_id(
+        &self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+        forge_repo_id: u64,
+    ) -> Result<Option<u64>, scarab_forge::RegistryError> {
+        Ok(self
+            .state()
+            .record_repo_forge_id(connection_id, repo, forge_repo_id))
+    }
+
+    async fn repos_with_forge_id(
+        &self,
+        kind: scarab_forge::ForgeKind,
+        forge_repo_id: u64,
+    ) -> Result<Vec<scarab_forge::RepoRef>, scarab_forge::RegistryError> {
+        Ok(self.state().repos_with_forge_id(kind, forge_repo_id))
     }
 
     async fn resolve(

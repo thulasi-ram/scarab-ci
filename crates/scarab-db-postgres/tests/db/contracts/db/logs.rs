@@ -1478,6 +1478,10 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
         .execute(&tdb.pool)
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0131_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0130_revert.sql"))
         .execute(&tdb.pool)
         .await
