@@ -47,6 +47,14 @@ pub fn repository_id_from(repo: &RepoRef, answer: &serde_json::Value) -> Result<
         .ok_or_else(|| ForgeError::Api("the repository's id is missing".into()))
 }
 
+/// A repository's id and its owner's id, from one answer of the forge
+/// ([`ForgePort::repository_owner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepoOwner {
+    pub repo_id: u64,
+    pub owner_id: u64,
+}
+
 /// A forge account as the forge names it now: its immutable id and its
 /// current login.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +91,17 @@ pub trait ForgePort: Send + Sync {
     /// Defaults to [`Unsupported`](ForgeError::Unsupported).
     async fn repository_id(&self, _repo: &RepoRef) -> Result<u64, ForgeError> {
         Err(ForgeError::Unsupported("reading a repository's id".into()))
+    }
+
+    /// The forge's id of the repository `repo` names now and of the account
+    /// that owns it, from one read with the connection's credential, checked
+    /// as [`repository_id`](Self::repository_id) is. It ties a Forgejo
+    /// connection's account to a repository whose id was recorded when it
+    /// was enabled. Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn repository_owner(&self, _repo: &RepoRef) -> Result<RepoOwner, ForgeError> {
+        Err(ForgeError::Unsupported(
+            "reading a repository's owner".into(),
+        ))
     }
 
     async fn read_file_at_ref(

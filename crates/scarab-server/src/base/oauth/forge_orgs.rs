@@ -79,7 +79,7 @@ use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
 
-use super::forge_account::record_forgejo_account;
+use super::forge_account::{record_forgejo_account, AccountProof};
 use super::left_org::{FoundBy, LeftOrg};
 use super::member_checks::{busy_host, listing_serves, members_unchecked};
 
@@ -420,7 +420,13 @@ impl ForgeOrgMemberships {
                     .adapter_for_connection(c)
                     .await
                     .map_err(|e| format!("no adapter for the connection: {e}"))?;
-                record_forgejo_account(self.connections.as_ref(), adapter.as_ref(), c).await
+                record_forgejo_account(
+                    self.connections.as_ref(),
+                    adapter.as_ref(),
+                    c,
+                    AccountProof::OwnsABoundRepository,
+                )
+                .await
             };
             let read = match tokio::time::timeout_at(deadline, read).await {
                 Ok(read) => read,

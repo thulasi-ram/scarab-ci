@@ -61,6 +61,9 @@ pub(super) struct Forge {
     /// Forgejo's orgs by the name asked for: `(id, current name)`. A name
     /// that is not the current one redirects to it (a renamed org).
     forgejo_orgs: Arc<Mutex<HashMap<String, (u64, String)>>>,
+    /// Forgejo's repositories by `owner/name`: `(repository id, owner id)`,
+    /// as `GET /api/v1/repos/{owner}/{name}` answers a connection.
+    forgejo_repos: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     /// Each org's installation; only its token is answered for the org.
     installations: Arc<Mutex<HashMap<String, u64>>>,
     /// GitHub's pages of `/orgs/{org}/members`: each a list of account ids,
@@ -135,6 +138,13 @@ impl Forge {
 
     /// Forgejo answers `GET /api/v1/orgs/{name}` with org `id`, now named
     /// `current` (a redirect when that is not `name`).
+    pub(super) fn forgejo_repo(&self, full_name: &str, id: u64, owner_id: u64) {
+        self.forgejo_repos
+            .lock()
+            .unwrap()
+            .insert(full_name.into(), (id, owner_id));
+    }
+
     pub(super) fn forgejo_org(&self, name: &str, id: u64, current: &str) {
         self.forgejo_orgs
             .lock()
@@ -160,6 +170,7 @@ pub(super) async fn forge() -> Forge {
         user_orgs: Arc::new(Mutex::new(serde_json::json!([]))),
         forgejo_page_cap: Arc::new(Mutex::new(50)),
         forgejo_orgs: Arc::new(Mutex::new(HashMap::new())),
+        forgejo_repos: Arc::new(Mutex::new(HashMap::new())),
         installations: Arc::new(Mutex::new(HashMap::from([
             ("acme".to_string(), ACME.1),
             ("globex".to_string(), GLOBEX.1),
@@ -179,6 +190,7 @@ pub(super) async fn forge() -> Forge {
     );
     let accounts = f.accounts.clone();
     let forgejo_orgs = f.forgejo_orgs.clone();
+    let forgejo_repos = f.forgejo_repos.clone();
     let forgejo_page_cap = f.forgejo_page_cap.clone();
     let (org_installations, org_accounts) = (f.installations.clone(), f.accounts.clone());
     let (checks, lists, base) = (f.checks.clone(), f.lists.clone(), f.base.clone());
@@ -377,6 +389,33 @@ pub(super) async fn forge() -> Forge {
                         let this: Vec<_> =
                             all.into_iter().skip((page - 1) * per).take(per).collect();
                         axum::Json(this).into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}",
+            get(
+                move |Path((owner, name)): Path<(String, String)>, headers: HeaderMap| {
+                    let forgejo_repos = forgejo_repos.clone();
+                    async move {
+                        let token = format!("token {FORGEJO_TOKEN}");
+                        if headers.get("authorization").and_then(|v| v.to_str().ok())
+                            != Some(token.as_str())
+                        {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let full = format!("{owner}/{name}");
+                        let Some((id, owner_id)) = forgejo_repos.lock().unwrap().get(&full).cloned()
+                        else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        axum::Json(serde_json::json!({
+                            "id": id,
+                            "full_name": full,
+                            "owner": { "id": owner_id }
+                        }))
+                        .into_response()
                     }
                 },
             ),

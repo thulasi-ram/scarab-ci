@@ -14,8 +14,33 @@
 //! A known id is never replaced: once the name passes to another account,
 //! a read by name finds that account, and the connection keeps the one it
 //! had. A read that finds the same id records the login it has now.
+//!
+//! The first id is read by name, so it is recorded only when the name is
+//! known to mean the account the connection serves
+//! ([`AccountProof`], pre-release verification 0.14.0 N4). When a
+//! connection is created or assigned, an admin chose the name just now. At
+//! a re-sync or a sign-in, the org may have been renamed and its old name
+//! taken by another account since the connection was set up, so the
+//! account read must own a repository bound through the connection whose
+//! forge id, recorded when it was enabled, the forge confirms. With no id
+//! recorded, a sign-in takes nothing away (see [`super::forge_orgs`]).
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
+
+/// Why a first account id read by name may be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AccountProof {
+    /// An admin named the account just now: the connection is being
+    /// created, or assigned to an Org.
+    NamedNow,
+    /// Nobody named it now (a re-sync, a sign-in): the account must own a
+    /// repository bound through the connection whose recorded forge id the
+    /// forge confirms.
+    OwnsABoundRepository,
+}
+
+/// How many bound repositories a check of the account reads at most.
+const OWNERSHIP_READS: usize = 5;
 
 /// Read and record the account Forgejo connection `conn` serves, asking the
 /// forge with `adapter` (built from the connection's own credential).
@@ -27,6 +52,7 @@ pub(crate) async fn record_forgejo_account(
     connections: &dyn ForgeConnectionStore,
     adapter: &dyn ForgePort,
     conn: &ForgeConnection,
+    proof: AccountProof,
 ) -> Result<Option<u64>, String> {
     if conn.kind != ForgeKind::Forgejo {
         return Ok(conn.account_id);
@@ -56,6 +82,15 @@ pub(crate) async fn record_forgejo_account(
             tracing::warn!(connection = %conn.id, org = %org, name = %name, found = account.id, "`{name}` on Forgejo is now another account than the one the connection serves; it keeps account id {id}");
             return Ok(Some(id));
         }
+    } else if proof == AccountProof::OwnsABoundRepository
+        && !owns_a_bound_repository(connections, adapter, conn, account.id).await
+    {
+        return unread(format!(
+            "`{name}` on Forgejo (account {}) owns no repository enabled through the connection \
+             whose recorded id the forge confirms, so it is not known to be the account the \
+             connection serves; its id is not recorded",
+            account.id
+        ));
     }
     // The org may have changed while the forge was asked; the account read
     // is the old org's then, and is not recorded.
@@ -71,4 +106,38 @@ pub(crate) async fn record_forgejo_account(
         return unread(format!("could not record the account: {e}"));
     }
     Ok(Some(account.id))
+}
+
+/// Whether account `account_id` owns a repository bound through `conn`
+/// whose forge id, recorded when it was enabled, is the one the forge
+/// answers now: read with the connection's own credential, at most
+/// [`OWNERSHIP_READS`] repositories.
+async fn owns_a_bound_repository(
+    connections: &dyn ForgeConnectionStore,
+    adapter: &dyn ForgePort,
+    conn: &ForgeConnection,
+    account_id: u64,
+) -> bool {
+    let Ok(repos) = connections.repos_of(&conn.id).await else {
+        return false;
+    };
+    let mut recorded: Vec<(RepoRef, u64)> = Vec::new();
+    for repo in repos {
+        if recorded.len() == OWNERSHIP_READS {
+            break;
+        }
+        if let Ok(Some(bound)) = connections.resolve(&repo).await {
+            if let Some(id) = bound.forge_repo_id {
+                recorded.push((repo, id));
+            }
+        }
+    }
+    for (repo, id) in recorded {
+        if let Ok(owner) = adapter.repository_owner(&repo).await {
+            if owner.repo_id == id && owner.owner_id == account_id {
+                return true;
+            }
+        }
+    }
+    false
 }

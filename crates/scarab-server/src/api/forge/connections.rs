@@ -23,7 +23,7 @@ use crate::base::forge::connections_config::{
     connection_adapter, remove_connection_secrets, resolve_connection_credential,
 };
 use crate::base::forge::webhook_secrets;
-use crate::base::oauth::forge_account::record_forgejo_account;
+use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
 use crate::state::AppState;
 
@@ -816,8 +816,9 @@ pub(crate) async fn resync_connection(
     // empty has no repo left to route through.
     let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await?;
     // The account the connection serves, read again: a Forgejo org renamed
-    // since shows its new login, under the id recorded.
-    record_account_or_warn(&st, &conn).await;
+    // since shows its new login, under the id recorded. A first id must own
+    // a bound repository: nobody named the account now.
+    record_account_or_warn(&st, &conn, AccountProof::OwnsABoundRepository).await;
 
     let reported = match forge.list_accessible_repos().await {
         Ok(repos) => repos,
@@ -948,9 +949,14 @@ fn moved_repo(moved: &[String], repo: &scarab_forge::RepoRef) -> bool {
 
 /// Read the Forgejo account `conn` serves from the forge, with the
 /// connection's own credential, and record its id and login
-/// ([`record_forgejo_account`]). A failure is logged and changes nothing
-/// else: a sign-in that needs the id reads it again.
-async fn record_account_or_warn(st: &AppState, conn: &scarab_forge::ForgeConnection) {
+/// ([`record_forgejo_account`]), recording a first id on `proof`. A failure
+/// is logged and changes nothing else: a sign-in that needs the id reads it
+/// again.
+async fn record_account_or_warn(
+    st: &AppState,
+    conn: &scarab_forge::ForgeConnection,
+    proof: AccountProof,
+) {
     if conn.kind != scarab_forge::ForgeKind::Forgejo {
         return;
     }
@@ -963,7 +969,9 @@ async fn record_account_or_warn(st: &AppState, conn: &scarab_forge::ForgeConnect
         tracing::warn!(connection = %conn.id, "no forge adapter to read the connection's Forgejo account with; a sign-in reads it later");
         return;
     };
-    if let Err(why) = record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn).await {
+    if let Err(why) =
+        record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn, proof).await
+    {
         tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
     }
 }
@@ -1190,7 +1198,7 @@ pub(crate) async fn create_connection(
         .await;
     let refusal = match assigned {
         Ok(Ok(conn)) => {
-            record_account_or_warn(&st, &conn).await;
+            record_account_or_warn(&st, &conn, AccountProof::NamedNow).await;
             None
         }
         Ok(Err(reason)) => Some(ApiError::Conflict(reason)),
@@ -1275,7 +1283,7 @@ pub(crate) async fn assign_connection_org(
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         match outcome {
             // A Forgejo connection serves the account its new org names.
-            Ok(assigned) => record_account_or_warn(&st, &assigned).await,
+            Ok(assigned) => record_account_or_warn(&st, &assigned, AccountProof::NamedNow).await,
             Err(reason) => {
                 return Err(ApiError::Conflict(format!(
                     "connection `{id}` cannot serve org `{org}`: {reason}"

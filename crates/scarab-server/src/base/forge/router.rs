@@ -256,6 +256,13 @@ impl ForgePort for RegistryForge {
         self.adapter_for(repo).await?.webhook_urls(repo).await
     }
 
+    async fn repository_owner(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoOwner, ForgeError> {
+        self.adapter_for(repo).await?.repository_owner(repo).await
+    }
+
     async fn read_file_at_ref(
         &self,
         repo: &RepoRef,

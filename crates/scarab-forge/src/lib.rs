@@ -38,7 +38,7 @@ pub use changed_paths::{
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};
 pub use forge_kind::ForgeKind;
-pub use port::{repository_id_from, ForgeAccount, ForgePort, HookRegistration};
+pub use port::{repository_id_from, ForgeAccount, ForgePort, HookRegistration, RepoOwner};
 pub use pull_request::{
     is_commit_sha, pull_request_action_starts_runs, pull_request_head_branch,
     pull_request_head_is_branch, pull_request_head_sha, pull_request_origin, PullRequestOrigin,

@@ -914,6 +914,21 @@ impl ForgePort for ForgejoForge {
         scarab_forge::repository_id_from(repo, &ok_json(resp).await?)
     }
 
+    async fn repository_owner(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoOwner, ForgeError> {
+        let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        let answer = ok_json(resp).await?;
+        let repo_id = scarab_forge::repository_id_from(repo, &answer)?;
+        let owner_id = answer
+            .pointer("/owner/id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ForgeError::Api("the repository's owner id is missing".into()))?;
+        Ok(scarab_forge::RepoOwner { repo_id, owner_id })
+    }
+
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
         self.get_json_conditional(&url)

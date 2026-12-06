@@ -425,8 +425,11 @@ own token (`GET /api/v1/user/orgs`, read to its last page; a list of more than 1
 as no answer) and matches them to the connection by the Forgejo org's id.
 The connection reads that id from Forgejo with its own credential (`GET /api/v1/orgs/{org}`, or
 `/api/v1/users/{name}` for a user account) when it is created or assigned to an org, at each
-re-sync, and at the first sign-in that needs it. Renaming the org on Forgejo changes nothing in
-Scarab. While Forgejo cannot be read with the connection's credential, an org listed under the
+re-sync, and at the first sign-in that needs it. The read is by name, and the org may have been
+renamed and its old name taken by another org since the connection was set up, so at a re-sync or
+a sign-in the first id is recorded only when that account owns a repository enabled through the
+connection whose forge id, recorded when it was enabled, Forgejo still answers. Until then the
+connection has no account id. Renaming the org on Forgejo changes nothing in Scarab. While Forgejo cannot be read with the connection's credential, an org listed under the
 connection's name counts, and an org not listed under it is taken as no answer: the row stays and
 nothing is taken away. A connection to a user account lists its owner once it has read the
 account's id. The row of someone with no role says when the forge last confirmed the

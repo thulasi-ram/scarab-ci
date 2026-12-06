@@ -758,6 +758,19 @@ impl SignInWorld {
         .unwrap();
         seed_principal(&pg, "default", &ADA.to_string(), "ada").await;
         seed_prod(&pg, &["ada", "bob"], &[]).await;
+        // `web`, enabled through the connection with its forge id recorded:
+        // org 500 owns it, which ties acme's account to org 500.
+        let web_repo = scarab_forge::RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        };
+        pg.bind_repo("forgejo-acme", &web_repo, "acme", "web")
+            .await
+            .unwrap();
+        pg.record_repo_forge_id("forgejo-acme", &web_repo, 77)
+            .await
+            .unwrap();
+        f.forgejo_repo("acme/web", 77, 500);
         let secrets = if readable {
             FakeSecrets::new().with_secret(
                 &scarab_secrets::SecretScope::Org {
@@ -912,6 +925,34 @@ async fn someone_who_left_a_forgejo_org_is_offboarded_though_its_name_is_listed(
 /// eleven orgs and acme is not on the first ten pages Scarab reads: a list
 /// cut off there is no answer, and nothing is taken away either.
 /// Kills: a short page, or the page ceiling, taken as the whole list.
+/// Before the connection recorded acme's id, acme (org 500) was renamed
+/// `acme-inc` and someone made a new org `acme` (900). A read of acme by
+/// name now finds org 900, which owns no repository enabled through the
+/// connection (`web` is org 500's), so its id is not recorded: Ada, a
+/// member of org 500, keeps her binding, her token and her place on the
+/// approver list (her membership is not known, so no row is written), and
+/// the connection still has no account id. Before, the first sign-in recorded org 900 for good, and
+/// every member of the real org was offboarded at their next sign-in
+/// (pre-release verification 0.14.0 N4).
+#[tokio::test]
+async fn an_org_name_taken_by_another_org_is_not_recorded_as_the_connections_account() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.forge.forgejo_org("acme", 900, "acme");
+    w.forge.forgejo_org("acme-inc", 500, "acme-inc");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme-inc" }]))
+        .await;
+    assert_eq!(
+        w.ada_holds().await,
+        (true, true, true, false),
+        "binding, token, approver place kept; no membership row"
+    );
+    let conn = w.pg.get_connection("forgejo-acme").await.unwrap().unwrap();
+    assert_eq!(conn.account_id, None);
+}
+
 #[tokio::test]
 async fn a_forgejo_org_list_cut_short_takes_nothing_away() {
     let Some(w) = SignInWorld::new(true).await else {
