@@ -63,7 +63,7 @@ export function NewSecretDialog(props: {
   const saving = saveSecret.busy;
   const save = () => {
     const n = name().trim();
-    if (n && !blocked()) void saveSecret.run(n);
+    if (n && value() && !blocked()) void saveSecret.run(n);
   };
 
   return (
@@ -90,7 +90,7 @@ export function NewSecretDialog(props: {
             type="button"
             busy={saving()}
             busyLabel="Saving…"
-            disabled={!name().trim() || blocked()}
+            disabled={!name().trim() || !value() || blocked()}
             onClick={save}
           >
             <Icon icon="plus" size={14} /> Save
@@ -108,7 +108,7 @@ export function NewSecretDialog(props: {
           onValue={setName}
         />
       </Field>
-      <Field label="Value">
+      <Field label="Value" required>
         <Input
           mono
           autofocus={!!props.name}
@@ -123,8 +123,8 @@ export function NewSecretDialog(props: {
           label="Scope"
           help={
             props.scope.repo
-              ? "The Repository default applies in every environment that does not set its own value."
-              : "The Org default applies to every repository and Environment that does not set its own value. A value for one Environment applies to every repository's Runs there, unless the repository sets its own."
+              ? "Only a Run that names an Environment gets secrets. There this repository's value for the Environment is read first, then the org's value for it, then the Repository default, then the Org default."
+              : "Only a Run that names an Environment gets secrets. There a repository's value for the Environment is read first, then the org's value for it, then the repository's default, then the Org default."
           }
         >
           <Select value={environment()} onValue={setEnvironment}>
