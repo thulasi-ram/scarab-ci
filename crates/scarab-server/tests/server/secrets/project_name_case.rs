@@ -380,3 +380,137 @@ async fn the_org_list_names_the_repository_as_it_is_spelled() {
         "{body}"
     );
 }
+
+/// A request as `s` that confirms with `key` when the step-up guard asks.
+async fn stepped(
+    h: &crate::step_up_harness::Harness,
+    s: &crate::step_up_harness::Sess,
+    key: &mut scarab_webauthn::soft::SoftPasskey,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let (st, answer) = h.cookie(method, uri, body.clone(), s).await;
+    if !crate::step_up_harness::is_step_up(st, &answer) {
+        return (st, answer);
+    }
+    let (st, conf) = h.answer(s, key, &answer["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    h.cookie(method, uri, body, s).await
+}
+
+/// With authorization enforced, a role on `web-api` (a name no Project
+/// has) reaches none of `Web-API`'s values, though the store now matches
+/// that spelling: not to write, list, read the matrix of, or delete them.
+/// The admin of `Web-API` writes them under either spelling.
+/// Kills: authorizing on the repository as typed.
+#[tokio::test]
+async fn a_role_on_another_spelling_does_not_reach_the_projects_secrets() {
+    use crate::step_up_harness::*;
+    use scarab_identity::{Role, Scope};
+
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    pg.put_connection(&ForgeConnection {
+        id: "gh".into(),
+        kind: ForgeKind::GitHub,
+        base_url: "https://api.github.com".into(),
+        credential_ref: "github-app".into(),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    let repo = RepoRef {
+        owner: "acme".into(),
+        name: "Web-API".into(),
+    };
+    pg.bind_repo("gh", &repo, "acme", "Web-API").await.unwrap();
+    let secrets = Arc::new(PostgresSecrets::with_master(tdb.pool.clone(), [7u8; 32]));
+    secrets.migrate().await.unwrap();
+    let (store, connections, governance) = (secrets.clone(), pg.clone(), pg.clone());
+    let h = harness_on(Backend::Pg(pg.clone()), move |st| {
+        st.with_secrets(store)
+            .with_forge_connections(connections)
+            .with_environment_governance(governance)
+    });
+    let project = |name: &str| Scope::Project {
+        org: "acme".into(),
+        name: name.into(),
+    };
+    h.grant("pat", project("Web-API"), Role::Admin).await;
+    h.grant("xavier", project("web-api"), Role::Admin).await;
+    let pat = h.browser_session(scoped("pat")).await;
+    let mut pat_key = passkey();
+    h.enroll(&pat, &mut pat_key, "pat's key").await;
+    let xavier = h.browser_session(scoped("xavier")).await;
+    let mut xavier_key = passkey();
+    h.enroll(&xavier, &mut xavier_key, "xavier's key").await;
+
+    let write = |repo: &str, value: &str| serde_json::json!({ "org": "acme", "repo": repo, "name": "TOKEN", "value": value });
+    let (st, b) = stepped(
+        &h,
+        &pat,
+        &mut pat_key,
+        "POST",
+        "/v1/secrets",
+        Some(write("Web-API", "pat's")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    // Its own admin writes it under any spelling.
+    let (st, b) = stepped(
+        &h,
+        &pat,
+        &mut pat_key,
+        "POST",
+        "/v1/secrets",
+        Some(write("web-api", "pat's")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+
+    let (st, b) = stepped(
+        &h,
+        &xavier,
+        &mut xavier_key,
+        "POST",
+        "/v1/secrets",
+        Some(write("web-api", "xavier's")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    for uri in [
+        "/v1/secrets?org=acme&repo=web-api",
+        "/v1/repos/acme/web-api/secrets/matrix",
+    ] {
+        let (st, b) = h.cookie("GET", uri, None, &xavier).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {b}");
+    }
+    let (st, b) = stepped(
+        &h,
+        &xavier,
+        &mut xavier_key,
+        "DELETE",
+        "/v1/secrets?org=acme&repo=web-api&name=TOKEN",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+
+    let kept = secrets
+        .get(
+            &SecretScope::Repo {
+                org: "acme".into(),
+                repo: "Web-API".into(),
+            },
+            "TOKEN",
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.value, b"pat's");
+    tdb.cleanup().await;
+}
