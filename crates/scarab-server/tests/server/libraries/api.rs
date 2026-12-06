@@ -1337,9 +1337,16 @@ async fn a_misspelt_untrust_key_is_refused_and_removes_nothing() {
                &grants=registry_credential";
     let (st, b) = call(&h.app, "DELETE", uri, None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
-    assert!(b.to_string().contains("grants"), "the refusal names the key: {b}");
+    assert!(
+        b.to_string().contains("grants"),
+        "the refusal names the key: {b}"
+    );
     let (_, list) = call(&h.app, "GET", "/v1/orgs/acme/libraries", None).await;
-    assert_eq!(list["trusted_sources"].as_array().unwrap().len(), 2, "{list}");
+    assert_eq!(
+        list["trusted_sources"].as_array().unwrap().len(),
+        2,
+        "{list}"
+    );
 
     // A yank body is strict too: a misspelt `cancel_run` is not read as
     // "leave the Runs running".

@@ -751,7 +751,10 @@ async fn storage_is_set_at_install_changed_and_cleared() {
     assert_eq!(body["last_storage"]["claim"], "argocd-state-v2", "{body}");
     assert_eq!(body["last_storage"]["mount_path"], "/var/lib/argocd");
     let (_, list) = call(&app, "GET", "/v1/orgs/acme/plugins", None, None).await;
-    assert_eq!(list[0]["last_storage"]["claim"], "argocd-state-v2", "{list}");
+    assert_eq!(
+        list[0]["last_storage"]["claim"], "argocd-state-v2",
+        "{list}"
+    );
 
     // No such installation.
     let (status, _) = call(

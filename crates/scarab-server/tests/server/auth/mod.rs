@@ -1,10 +1,10 @@
 mod api_tokens;
 mod binding_project_case;
 mod identity_links;
+mod left_org;
 mod login;
 mod oauth_flow;
 mod oidc;
-mod left_org;
 mod org_members;
 mod rbac;
 mod redteam_open_bugs;
