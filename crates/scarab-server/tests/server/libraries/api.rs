@@ -1066,6 +1066,26 @@ async fn a_source_is_trusted_without_its_commit_and_untrusted() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
+// Attack: an admin means to trust a source for the build sandbox and misspells the key (`grants`), hoping or not noticing that the server reads no grant and falls back to forge credentials, a wider trust than asked. Safe outcome: 400 naming the key, and the org trusts nothing.
+#[tokio::test]
+async fn a_misspelt_trust_key_is_refused_and_trusts_nothing() {
+    let h = harness();
+    let (st, b) = call(
+        &h.app,
+        "POST",
+        "/v1/orgs/acme/library-trust",
+        Some(json!({
+            "source": format!("github.com/acme/libs//push.yaml@{C1}"),
+            "grants": "build_sandbox",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("grants"), "{b}");
+    let (_, list) = call(&h.app, "GET", "/v1/orgs/acme/libraries", None).await;
+    assert_eq!(list["trusted_sources"], json!([]), "{list}");
+}
+
 // ---------------------------------------------------------------------------
 // Scarab's clone library: no special treatment
 // ---------------------------------------------------------------------------

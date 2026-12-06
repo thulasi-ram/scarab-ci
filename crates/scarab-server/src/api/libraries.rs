@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::govern::libraries::{
@@ -203,7 +203,10 @@ pub struct UntrustSourceQuery {
     pub grant: Option<TrustGrantDto>,
 }
 
+/// A key it does not read is a 400: a misspelt `grant` must not fall back
+/// to `forge_credentials`, a trust other than the one asked for.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TrustSourceRequest {
     /// `<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped, since
     /// trust is for every version from the source.
@@ -676,7 +679,7 @@ pub(crate) async fn trust_library_source(
     guard: Option<Extension<GuardCtx>>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<TrustSourceRequest>,
+    StrictJson(body): StrictJson<TrustSourceRequest>,
 ) -> Result<Json<TrustedSourceDto>, ApiError> {
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
     crate::base::orgs::refuse_reserved_org(&org, "trust a library source")?;
