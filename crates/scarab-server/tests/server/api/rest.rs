@@ -649,6 +649,18 @@ async fn a_run_or_dispatch_body_with_an_unknown_key_is_400_naming_it() {
             }),
             "`comand`",
         ),
+        // An inline step has no gate: `gate: manual` ran as an image step
+        // (flow audit 0.14.0 L5).
+        (
+            "/v1/runs",
+            serde_json::json!({
+                "pipeline": {
+                    "ir_version": 1,
+                    "steps": [{ "id": "build", "image": "busybox:latest", "gate": "manual" }],
+                },
+            }),
+            "`gate`",
+        ),
         (
             "/v1/repos/acme/web/dispatch",
             serde_json::json!({ "ref": "main", "pipeline": "deploy", "inputs": { "region": "eu" } }),
@@ -680,4 +692,78 @@ async fn a_run_or_dispatch_body_with_an_unknown_key_is_400_naming_it() {
         .unwrap();
     let doc = body_json(resp).await;
     assert_eq!(doc["runs"], serde_json::json!([]), "{doc}");
+}
+
+/// A list or catalog query names every key it reads, and a key it does not
+/// read is 400 naming it (flow audit 0.14.0 L4): `?reff=release` read the
+/// catalog at `HEAD`, `?envirnoment=prod` listed every Run.
+#[tokio::test]
+async fn a_query_with_an_unknown_key_is_400_naming_it() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let app = router(app_state(db, Arc::new(FakeClock::new(1_000))));
+    for (uri, key) in [
+        ("/v1/repos/acme/web/pipelines?reff=release", "reff"),
+        (
+            "/v1/repos/acme/web/pipelines/deploy/interface?reff=release",
+            "reff",
+        ),
+        ("/v1/repos/acme/web/refs?query=rel", "query"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let msg = body_string(resp).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {msg}");
+        assert!(msg.contains(key), "{uri}: {msg}");
+    }
+}
+
+/// Rerun, retry and cancel take no body: one is refused with 400 rather
+/// than ignored (flow audit 0.14.0 L4), so a client that sends options
+/// these routes do not read learns it. An empty body, and `{}`, are
+/// taken.
+#[tokio::test]
+async fn rerun_retry_and_cancel_refuse_a_body() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let app = router(app_state(db, Arc::new(FakeClock::new(1_000))));
+    for uri in [
+        "/v1/runs/r1/steps/build/rerun",
+        "/v1/runs/r1/steps/build/retry",
+        "/v1/runs/r1/cancel",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"only": ["build"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let msg = body_string(resp).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {msg}");
+        assert!(msg.contains("takes no body"), "{uri}: {msg}");
+
+        for empty in ["", "{}"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::from(empty))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri} with {empty:?}");
+        }
+    }
 }

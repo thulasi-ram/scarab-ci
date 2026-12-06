@@ -144,8 +144,8 @@ pub struct StepDto {
     #[schema(ignore)]
     pub deployment_requests: Option<serde_json::Value>,
     /// NOT part of the inline IR subset: read only so [`create_run`] can
-    /// refuse a `gate: deployment` step (removed by ADR-0074). Never
-    /// serialized; not in the schema.
+    /// refuse a step that names a gate, `gate: deployment` (removed by
+    /// ADR-0074) with its replacement. Never serialized; not in the schema.
     #[serde(default, skip_serializing)]
     #[schema(ignore)]
     pub gate: Option<serde_json::Value>,
@@ -176,8 +176,9 @@ pub struct DispatchRequest {
     /// dispatch is refused with 409 and no run is created. Absent = no check.
     #[serde(default)]
     pub sha: Option<String>,
-    /// The pipeline to run — a `.scarab` name (e.g. `deploy`) or a full
-    /// `.scarab/*.yaml` path.
+    /// The pipeline to run: a bare name (`deploy`, refused when both
+    /// `deploy.yaml` and `deploy.yml` exist), a file name (`deploy.yml`) or
+    /// a `.scarab/` path.
     pub pipeline: String,
     /// Supplied launch parameters, `name → value`. Resolved against
     /// the pipeline's `interface.inputs` at the resolved commit: coerced,
@@ -237,6 +238,15 @@ pub(crate) async fn create_run(
                 "step `{}`: {}",
                 step.id,
                 scarab_pipeline::RETIRED_DEPLOYMENTS
+            )));
+        }
+        // Any other gate: an inline step is an image step and has none, so
+        // `gate: manual` would run as one (flow audit 0.14.0 L5).
+        if step.gate.as_ref().is_some_and(|g| !g.is_null()) {
+            return Err(ApiError::BadRequest(format!(
+                "step `{}`: `gate` is not part of an inline run's step; an inline step runs \
+                 its `image`, and gates need a pipeline file",
+                step.id
             )));
         }
     }

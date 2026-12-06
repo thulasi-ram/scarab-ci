@@ -39,6 +39,13 @@ pub enum DispatchError {
     /// No `.scarab` pipeline by that name exists at the resolved commit.
     #[error("no pipeline `{0}` found at the requested ref")]
     PipelineNotFound(String),
+    /// A bare name that both `.scarab/<name>.yaml` and `.scarab/<name>.yml`
+    /// have. Refused rather than guessed (flow audit 0.14.0 L8).
+    #[error(
+        "`{0}` names both `.scarab/{0}.yaml` and `.scarab/{0}.yml`: pass the path of the one \
+         to run"
+    )]
+    AmbiguousPipeline(String),
     #[error("config is not valid UTF-8")]
     NotUtf8,
     #[error("pipeline: {0}")]
@@ -410,12 +417,15 @@ async fn ref_names_commit(
     Ok(false)
 }
 
-/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to. A full
-/// `.scarab/**.yaml`/`.yml` path (or any path containing `/`) is taken verbatim;
-/// a bare name maps to `.scarab/<name>.yaml` then `.yml`.
+/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to. A
+/// path (it contains `/`) is taken verbatim; a file name (`deploy.yaml`) is
+/// the file of that name under `.scarab/`; a bare name maps to
+/// `.scarab/<name>.yaml` and `.scarab/<name>.yml`.
 fn dispatch_candidate_paths(pipeline: &str) -> Vec<String> {
-    if pipeline.contains('/') || is_pipeline_file(pipeline) {
+    if pipeline.contains('/') {
         vec![pipeline.to_string()]
+    } else if is_pipeline_file(pipeline) {
+        vec![format!("{CONFIG_DIR}/{pipeline}")]
     } else {
         vec![
             format!("{CONFIG_DIR}/{pipeline}.yaml"),
@@ -424,31 +434,34 @@ fn dispatch_candidate_paths(pipeline: &str) -> Vec<String> {
     }
 }
 
-/// Read the authored YAML of a named pipeline at a resolved commit, trying each
-/// [`dispatch_candidate_paths`] candidate in turn. Returns the `(path, yaml)`
-/// that resolved, or [`DispatchError::PipelineNotFound`] if no candidate exists
-/// at `sha`. Shared by [`dispatch_run`] (before compile+admit) and the interface
-/// describe endpoint (before compile-for-interface) so both address a pipeline
-/// identically (a bare name or a full `.scarab/*.yaml` path).
+/// Read the authored YAML of a named pipeline at a resolved commit
+/// ([`dispatch_candidate_paths`]). Returns the `(path, yaml)` that resolved;
+/// [`DispatchError::PipelineNotFound`] when the forge says no candidate is
+/// there, and [`DispatchError::AmbiguousPipeline`] when a bare name finds both
+/// a `.yaml` and a `.yml`. Only the forge's "not found" reads as absent: any
+/// other forge error is returned, never read as a missing pipeline (flow audit
+/// 0.14.0 L8). Shared by [`dispatch_run`] (before compile+admit) and the
+/// interface describe endpoint (before compile-for-interface) so both address
+/// a pipeline identically.
 pub(crate) async fn read_named_pipeline(
     forge: &dyn scarab_forge::ForgePort,
     repo: &scarab_forge::RepoRef,
     sha: &str,
     pipeline: &str,
 ) -> Result<(String, String), DispatchError> {
+    let mut found: Option<(String, Vec<u8>)> = None;
     for candidate in dispatch_candidate_paths(pipeline) {
         match forge.read_file_at_ref(repo, sha, &candidate).await {
-            Ok(bytes) => {
-                let yaml = String::from_utf8(bytes).map_err(|_| DispatchError::NotUtf8)?;
-                return Ok((candidate, yaml));
-            }
-            Err(scarab_forge::ForgeError::Api(_) | scarab_forge::ForgeError::NotFound(_)) => {
-                continue
-            }
+            Ok(bytes) if found.is_none() => found = Some((candidate, bytes)),
+            Ok(_) => return Err(DispatchError::AmbiguousPipeline(pipeline.to_string())),
+            Err(scarab_forge::ForgeError::NotFound(_)) => continue,
             Err(e) => return Err(DispatchError::Forge(e)),
         }
     }
-    Err(DispatchError::PipelineNotFound(pipeline.to_string()))
+    let (path, bytes) =
+        found.ok_or_else(|| DispatchError::PipelineNotFound(pipeline.to_string()))?;
+    let yaml = String::from_utf8(bytes).map_err(|_| DispatchError::NotUtf8)?;
+    Ok((path, yaml))
 }
 
 /// Dispatch a single named pipeline at a repo + ref — the manual/api trigger
