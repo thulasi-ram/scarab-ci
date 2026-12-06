@@ -25,13 +25,21 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A step with `secrets:` needs its pipeline to name an `environment:`.** Such a step got none of
   its secrets and said nothing. Validation and Run creation now refuse it and name the step; an
   inline `POST /v1/runs` step with `secrets` gets 400. Add an `environment:` to the pipeline.
+  Runs created before this release are not affected: their steps launch as before, without the
+  secrets, and the Run page says so.
 - **A step that declares a result and does not deliver it fails.** A declared result the step did
   not write fails the step as a config failure that names the file. Results the sidecar could not
   deliver fail it as an infrastructure failure, and the Run dead-letters. A Kubernetes server
-  without `SCARAB_RESULTS_TOKEN_SECRET` fails every step that declares results, and says so at
-  start.
-  Runs created before this release are not affected: their steps launch as before, without the
-  secrets, and the Run page says so.
+  without `SCARAB_RESULTS_TOKEN_SECRET` fails every step that declares results, says so at start,
+  and names that setting in the step's failure. This applies to every step the upgraded server
+  finishes, including steps of earlier Runs that were running during the upgrade, and retries and
+  reruns of earlier Runs; a step a rerun carries over without running keeps its results.
+- **A pipeline file that does not compile refuses only its own pipeline.** Before, one broken
+  file, such as an old one with a `secrets:` step and no `environment:`, stopped every pipeline of
+  the push or pull request. Now the broken file is a refused run with its errors and a failed
+  check, and the other pipelines run. The webhook answers 200, or 202 beside the runs it started,
+  with the file under `refused`, instead of 400. A broken file whose `on:` does not name the event
+  is no match and leaves no refused run.
 - **A `registry_auth` step written in the pipeline file is refused when the Run is created.** The
   registry credential goes only to a step from a library the org trusts with it. Before, such a
   step ran without the credential and said nothing. A `registry_auth` step from a library the org
@@ -52,12 +60,28 @@ release.yml uses that version's section as the GitHub Release text. See
   released before, is now 400; a release with no body still releases. The forge bindings, token,
   repository bind and connection routes and `POST /v1/orgs/{org}/library-trust` refuse an unknown
   key the same way. `POST /v1/secrets` also refuses a secret name a pipeline cannot reference
-  (letters, digits, `.`, `_` and `-`).
+  (letters, digits, `.`, `_` and `-`). Rerun, Retry and Cancel refuse any body other than none,
+  `{}` or `null`. These queries refuse a key they do not read: the pipeline catalog, interface and
+  refs, the run lists, `GET /v1/gates/waiting`, `GET /v1/gates/failed`, `GET /v1/orgs/{org}/gates`,
+  `GET /v1/connections`, `GET /v1/orgs/{org}/repos`, and the Policy delete, decisions and decision
+  counts. An external gate's release with content type `application/json` and an empty body is
+  refused.
+- **Approve and Reject name the wait they decide.** `POST /v1/runs/{id}/gates/{step}/approve`
+  takes `{"attempt": "<id>"}`, and `/reject` takes `{"attempt": "<id>", "reason": "..."}`. Both
+  refuse other keys with 400, and answer 409 when the attempt is no longer the gate's open wait,
+  so an approval sent before a Rerun no longer applies to the gate's next wait. A script that
+  approves must send the gate's open wait: its latest attempt.
 - **Forgejo hooks move to each connection's own endpoint.** At start the server moves every existing
   Forgejo hook to `/webhooks/forgejo/<connection id>`. If a Forgejo cannot be reached, its hooks
-  stay on `/webhooks/forgejo` and keep working, and the move is tried again at the next start.
-  During a rolling upgrade older servers answer the new path with 404: replay from Forgejo any push
-  they received, and press **Register webhook** on a repository an older server enabled during the
+  stay on `/webhooks/forgejo`, and the move is tried again at the next start. **`/webhooks/forgejo`
+  closes seven days after the upgrade**, counted from when migration 0125 ran: after that it answers
+  410 and records the delivery. The startup warning and the org page give the date. If a
+  repository's hook has not moved by then, fix the connection's token and press **Register webhook**
+  on the repository's Settings tab, or, for a connection declared in the config, restart the server
+  once the forge is reachable. An enabled Forgejo repository with no hook shows "no webhook" on the
+  org page; a connection declared in the config is not offered **Register webhook**. During a
+  rolling upgrade older servers answer the new path with 404: replay from Forgejo any push they
+  received, and press **Register webhook** on a repository an older server enabled during the
   rollout. An event sent to both hooks during the move (a push, a tag, a pull request, a release or
   a comment) starts one Run when its second copy arrives within an hour of the first, in either
   order; a copy an older server takes during a rolling upgrade is not matched and starts its own
@@ -68,13 +92,15 @@ release.yml uses that version's section as the GitHub Release text. See
   pruned (`SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS`, 30 days by default), that replay starts only the
   Pipelines the first try left undecided. A repository whose move keeps failing may keep both hooks,
   and there an event with the same payload as one more than an hour old can start two Runs. A
-  delivery id that starts with `hook-move:` is refused with 400. Each start warns of Forgejo
-  repositories whose hook has not moved, and the org page marks them; unset the old secret once none
-  is listed. A connection declared in the config needs a token that may manage the repository's
-  hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved. Migrations 0125
-  and 0128 record which hooks moved and when; to roll back, run `rollback/0128_revert.sql` and the
-  scripts it names in turn down to `rollback/0125_revert.sql`, then register each Forgejo
-  repository's webhook again by hand, because the older server answers the moved hooks with 404.
+  delivery id that starts with `hook-move:` is refused with 400. Each start, on every replica, warns
+  of Forgejo repositories whose hook has not moved, and the org page marks them; unset the old
+  secret once none is listed. The org repositories API replaces `webhook_not_moved` with `webhook`
+  (`own`, `shared` or `missing`) and `managed_by_config`. A connection declared in the config needs
+  a token that may manage the repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only
+  until every hook has moved. Migrations 0125 and 0128 record which hooks moved and when; to roll
+  back, run `rollback/0128_revert.sql` and the scripts it names in turn down to
+  `rollback/0125_revert.sql`, then register each Forgejo repository's webhook again by hand, because
+  the older server answers the moved hooks with 404.
 - **Project names are matched ignoring case, so stored grants, overlays and Policies typed in
   another case start to apply.** A privilege grant for `web-api` now applies to Runs of `Web-API`,
   so a grant that never worked can let a Project run a privileged image after the upgrade. Before
@@ -84,7 +110,17 @@ release.yml uses that version's section as the GitHub Release text. See
   the bound Project, else the one updated last, and moves the others to the table
   `environment_project_case_duplicates`; to roll back, run `rollback/0126_revert.sql`. An overlay or
   grant for a name that is not a Project of the org is now refused with 409, so enable the
-  repository before you write them.
+  repository before you write them. A second spelling of an enabled repository is refused when it
+  is bound, declared in the config or found by a re-sync.
+- **A library trust names its source ignoring case in the host, owner and repository**, as a
+  Policy's source pattern does; the file path keeps its case. A trust stored in another case of
+  its owner or repository starts to apply at the upgrade. Where two spellings of a source held the
+  same grant, migration 0130 keeps the newest and moves the others to the table
+  `library_trust_case_duplicates`, and the server logs their count at start; to roll back, run
+  `rollback/0130_revert.sql`. A server before 0130 that trusts a second spelling of a source
+  already trusted with that grant gets an error.
+- **When the forge says someone has left an org, Scarab takes away what a forge import gave them
+  there.** See Security.
 
 ### Security
 
@@ -92,14 +128,36 @@ release.yml uses that version's section as the GitHub Release text. See
   connected Forgejo, so the admin of one Forgejo could sign a push for another org's repository
   and start a Run there. Each connection now signs with its own secret, and a delivery reaches only
   repositories enabled through that connection. A delivery signed by one forge no longer starts a
-  Run in a repository bound through another kind of forge.
+  Run in a repository bound through another kind of forge. The old shared secret signs deliveries
+  for at most seven days after the upgrade; until then the start and the org page name each
+  repository it still reaches as a security exposure. A connection declared in the config whose
+  base URL changes gets a new webhook secret, and its hooks are registered again. A delivery on a
+  connection's endpoint is recorded under that connection, so one connection's delivery ids cannot
+  mark another's deliveries as copies.
+- **When the forge says someone has left an org, Scarab deletes the role bindings a forge import
+  gave them there, removes them from the org's Environment approver lists, and revokes their API
+  tokens scoped to the org.** Roles an admin granted stay. An approver who is the only one on a
+  list stays on it, since an empty list would release the gate with no approval. Each removal is a
+  `left_org.*` event in the org's security log, with caller `server:forge_membership`. The forge
+  says so through the background listing on a host with more than 5 GitHub org connections, or
+  through the membership check at the person's next sign-in, so on other hosts and on Forgejo the
+  person's tokens work until then. Someone who left before the upgrade is not offboarded.
+- **A crown jewel's request body is checked before the passkey is asked for.** A body the handler
+  would refuse, such as an unknown key, a secret name a pipeline cannot reference or an empty
+  value, is 400 at once instead of 403 `step_up_required`.
+- **In an Environment with approvers, a step the Run's stored pipeline does not describe is
+  refused before approval**, as the approve route already refused it.
 - **A misspelt key no longer releases an external gate.** `{"pass": false}` released it.
 - **An overlay or Policy for a Project typed in another case was shown but not enforced.**
   `web-api` did not match `Web-API`, so an overlay that added approvers was not in force. See the
   Breaking changes entry on Project names.
 - **Setting a plugin link slot for the first time asks for a passkey.**
 - **An upgrade to the installed plugin version that records another source asks for a passkey.**
-- **Forgejo errors no longer quote the forge's response body.**
+- **Forgejo errors no longer quote the forge's response body**, the address or the parser's text;
+  the server log has them. A Forgejo base URL must be an http or https URL with a host, and no
+  credentials, query or fragment.
+- **Two creates of one Forgejo connection at once leave one.** A role binding in the reserved org
+  `_forge` is refused.
 - **A Project's Policies are authorized and saved under the Project as the repository spells
   it**, so a role on another spelling no longer reaches them, and a Policy for a name that is no
   Project is refused with 409. A role on another spelling of a Project's name reaches none of its
@@ -113,16 +171,17 @@ release.yml uses that version's section as the GitHub Release text. See
   the org's membership rows on every forge host and logs a warning naming the org. The member
   listing lists only the installation's own org.
 - **Moving a plugin's storage asks for a passkey each time, also after the storage was removed.**
-  Removing an installation's storage and then setting another claim or mount path needed no
-  passkey, so two calls moved a plugin to any claim. The installation now keeps its last storage
-  when the storage is removed, until it is uninstalled. Setting a claim or mount path other than
-  the one it has, or had last, asks for a passkey, and a passkey given for another action does not
-  count. Adding storage to an installation that never had any, setting the last storage again, and
-  removing storage need none. A change that loses a race with another admin's is answered 409 and
-  saves nothing. Migration 0124 adds the table of last storages and fills it from the current
-  storage; to roll back, run `rollback/0124_revert.sql` before `0123_revert.sql`. During a rolling
-  upgrade an older replica still sets storage on an installation without storage with no passkey:
-  finish the rollout before you rely on it, and check the storage changed during it.
+  Removing an installation's storage and then setting another claim or mount path needed no passkey,
+  so two calls moved a plugin to any claim. The installation now keeps its last storage when the
+  storage is removed, until it is uninstalled, and the plugin's page names it. Setting a claim or
+  mount path other than the one it has, or had last, asks for a passkey, and a passkey given for
+  another action does not count. Adding storage to an installation that never had any, setting the
+  last storage again, and removing storage need none. A change that loses a race with another
+  admin's is answered 409 and saves nothing. Migration 0124 adds the table of last storages and
+  fills it from the current storage; to roll back, run `rollback/0124_revert.sql` before
+  `0123_revert.sql`. During a rolling upgrade an older replica still sets storage on an installation
+  without storage with no passkey: finish the rollout before you rely on it, and check the storage
+  changed during it.
 
 ### Features
 
@@ -136,10 +195,12 @@ release.yml uses that version's section as the GitHub Release text. See
   ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
 - **A library can name the Scarab versions it works with:** `requires: { scarab: ">=0.14.0" }`.
   A server outside the range refuses the library at fetch, install and Run creation with a
-  message that names both versions ("library `scarab-ci::image::build` needs Scarab >=0.14.0;
-  this Scarab is 0.13.2"), even when the rest of the library uses syntax that server cannot parse.
+  message that names both versions ("library `scarab-ci::image::build` needs Scarab >=0.15.0;
+  this Scarab is 0.14.0"), even when the rest of the library uses syntax that server cannot parse.
   A library with no `requires:` works on any version
   ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#requiring-a-scarab-version)).
+- **`scarab run --reason` and `--sha`, and `scarab retry`.**
+  ([Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#from-the-cli))
 
 ### Enhancement
 
@@ -154,6 +215,11 @@ release.yml uses that version's section as the GitHub Release text. See
   org's Members rows from the list, so someone who left drops off without signing in again.
   Sign-in on that host asks GitHub nothing, except for someone not yet recorded in any of its
   orgs. An org whose list fails keeps its rows until the next listing.
+- **The org secrets page lists secrets left under removed Environments**, each with a Delete
+  button.
+- **A run started by a push, pull request, tag or comment takes its inputs' defaults**, as a
+  dispatch or cron run does. Its steps get `SCARAB_PARAM_*` for them, and a library's `when:` and
+  `registry_auth: ${{ inputs.x }}` are decided with them.
 
 ### Bug Fixes
 
@@ -182,7 +248,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A rerun into an Environment with no approvers checks its allowed refs again**, and is refused
   with the text the approvers case gives.
 - **A plugin upgrade that needs no passkey can no longer put back an older image** that another
-  upgrade replaced meanwhile; it answers 409. An upgrade to the version installed changes nothing.
+  upgrade replaced meanwhile; it answers 409. An upgrade to the version installed replaces,
+  approves and restarts nothing; it records the commit the manifest was read from.
 - **The plugin upgrade review and passkey prompt say what a changed endpoint operation may now
   use**, and the dialog names each config value, connection credential and link URL the upgrade
   deletes instead of saying they are kept. Binding a connection slot that an upgrade dropped at the
@@ -192,17 +259,38 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Secret errors show the server's text.** Allowed refs that can never match, such as `main` for
   `refs/heads/main`, show a warning.
 - **An org connected to one forge cannot add a connection to another.**
-- **Disable repository says what it does:** the repository stops running, and its settings stay.
+- **Disable repository and Remove connection say what they do:** the repository stops running, and
+  its overlays, grants, secrets and role bindings stay.
 - **The secrets-withheld warning in the server log no longer repeats at every retry.**
 - **The Run page lists nothing withheld for a skipped step.**
+- **A tag or release run has `event.sha`**: the commit the tag pointed at when the delivery
+  arrived.
+- **"New run with these inputs" opens the run's pipeline file**, also when its `name:` differs
+  from the file name.
+- **`deploy.yaml` and `deploy.yml` side by side are two pipelines.** A bare name that matches both
+  is refused, naming both files. A forge error reading a pipeline is shown as the forge's error,
+  not as "pipeline not found" or an empty catalog.
+- **An inline `POST /v1/runs` step with `gate: manual` is refused** instead of running as an image
+  step.
+- **The Run dialog keeps the server's text**, and sends a ref that is both a branch and a tag
+  qualified.
+- **The Run page says "waiting for a decision" on an Environment approval gate whose Environment
+  has no approvers.** The Run API marks such a gate with `approvers_needed`.
+- **A Run's Policy decisions and Approve's answer name approvers by handle**, not by id, and
+  Approve checks the gate and its wait before it asks for a passkey. An external gate's release
+  checks its token before saying whether the step is an external gate.
+- **When the Run page fails to refresh after an approval, it keeps the note saying the approval
+  was recorded.** The tooltip on a gate's wait timer says what it counts.
 - **A step that declares no `results:` no longer fails when what it wrote under `/scarab/results`
   is not delivered**; its page says so. Results over 2 MiB fail the step as a config failure, like
   results over 64 KiB, instead of dead-lettering the Run. The results sidecar names
   sub-directories and dotfiles it did not read, and the local executor names result files it did
   not read and says once that it does not collect artifacts.
-- **Binding a second spelling, in another case, of a bound repository answers 409.**
-- **A Forgejo delivery with no signature is answered 401**, and one with a well-formed signature
-  but no delivery id 400, before the signature is checked.
+- **Both Forgejo endpoints answer a delivery with no signature or a malformed one 401**, and one
+  with no delivery id 400, before the signature is checked. Deliveries for a repository that is
+  not enabled, unsupported or unreachable are logged, and bad signatures at most once a minute
+  with a count. A Forgejo delivery is checked for copies for as long as its repository's hook is
+  shared, and an unfinished delivery at any age.
 - **Two registrations of one Forgejo repository's webhook at once leave one hook.** The startup
   move, **Register webhook**, a re-sync and enabling a repository could each make a hook at the
   same time, and the repository kept both, so every event was delivered twice and started two
