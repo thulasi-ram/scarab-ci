@@ -588,12 +588,12 @@ async fn carried_grants(
     org: &str,
     source: &str,
 ) -> Result<BTreeSet<TrustGrant>, ApiError> {
-    let key = scarab_policy::library::trust_key(source);
+    let key = scarab_policy::library::trust_match_key(source);
     Ok(store
         .trusted_sources(org)
         .await?
         .into_iter()
-        .filter(|t| t.source == key)
+        .filter(|t| scarab_policy::library::trust_match_key(&t.source) == key)
         .map(|t| t.grant)
         .collect())
 }

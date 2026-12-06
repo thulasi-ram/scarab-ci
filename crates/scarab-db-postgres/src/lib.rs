@@ -127,11 +127,12 @@ pub struct PostgresDb {
 /// follower that finds the lease live never does (git-bug aaf4e3e).
 const TAKEOVER_WAIT: &str = "1s";
 
-/// The tables migrations 0126, 0127 and 0129 move rows to.
-const SET_ASIDE_TABLES: [&str; 3] = [
+/// The tables migrations 0126, 0127, 0129 and 0130 move rows to.
+const SET_ASIDE_TABLES: [&str; 4] = [
     "environment_project_case_duplicates",
     "secret_project_case_duplicates",
     "rbac_binding_case_duplicates",
+    "library_trust_case_duplicates",
 ];
 
 impl PostgresDb {
@@ -324,9 +325,10 @@ impl PostgresDb {
                     tracing::warn!(
                         table,
                         rows,
-                        "a migration set rows aside because they named one Project in two \
-                         spellings; they apply to nothing. Read them in this table, and \
-                         delete them once checked; the rollback script puts them back"
+                        "a migration set rows aside because they named one Project or \
+                         library source in two spellings; they apply to nothing. Read them \
+                         in this table, and delete them once checked; the rollback script \
+                         puts them back"
                     );
                 }
             }
@@ -336,8 +338,8 @@ impl PostgresDb {
     }
 
     /// Rows waiting in each table a migration moved rows to when one
-    /// Project's name matched ignoring case (0126 overlays and privilege
-    /// grants, 0127 secrets, 0129 role bindings): only
+    /// name matched ignoring case (0126 overlays and privilege grants, 0127
+    /// secrets, 0129 role bindings, 0130 library trust): only
     /// tables that exist and hold rows, in that order.
     pub async fn set_aside_rows(&self) -> Result<Vec<(&'static str, i64)>, DbError> {
         let mut out = Vec::new();

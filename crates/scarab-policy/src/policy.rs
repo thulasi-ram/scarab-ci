@@ -24,6 +24,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::library::source_repo_folded;
 use crate::run_create::TriggerKind;
 
 /// A place where Scarab consults the engine (ADR-0075 §2). The set is closed.
@@ -381,25 +382,6 @@ pub fn pattern_matches(pattern: &str, value: &str) -> bool {
         Some(prefix) => value.starts_with(prefix),
         None => pattern == value,
     }
-}
-
-/// `s` with its first three `/`-separated segments (a source's host, owner
-/// and repository) folded to ASCII lower case, and the rest as it is.
-fn source_repo_folded(s: &str) -> String {
-    let mut slashes = 0;
-    s.chars()
-        .map(|c| {
-            let c = if slashes < 3 {
-                c.to_ascii_lowercase()
-            } else {
-                c
-            };
-            if c == '/' {
-                slashes += 1;
-            }
-            c
-        })
-        .collect()
 }
 
 #[cfg(test)]

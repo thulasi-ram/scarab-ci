@@ -349,7 +349,10 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/source//clone.yaml", "grant": "forge_credentials"}'
 ```
 
-`grant` is `forge_credentials` when you leave it out.
+`grant` is `forge_credentials` when you leave it out. A source given with `https://` is stored
+without it. The host, owner and repository match ignoring ASCII case, as the forges name a
+repository, so a trust in `github.com/Acme/Libs//x.yaml` covers a library fetched from
+`github.com/acme/libs//x.yaml`; the file path keeps its case.
 
 Trust is for the source without a commit, so it holds when you upgrade the library from the same
 source, and each upgrade still shows you its diff and asks you to confirm the grants it carries

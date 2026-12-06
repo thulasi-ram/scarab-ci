@@ -289,11 +289,12 @@ async fn library_trusted(
     else {
         return Ok(false);
     };
-    Ok(trusted_sources.contains(scarab_policy::library::trust_key(&version.source)))
+    Ok(trusted_sources.contains(&scarab_policy::library::trust_match_key(&version.source)))
 }
 
 /// The sources the org trusts with `grant`, as [`library_trusted`] reads
-/// them.
+/// them: each by its match key, so a trust names its source's owner and
+/// repository ignoring ASCII case (flow audit 0.14.0 L40).
 async fn trusted_sources(
     libraries: &dyn LibraryStore,
     org: &str,
@@ -305,7 +306,7 @@ async fn trusted_sources(
         .map_err(|e| format!("library store: {e}"))?
         .into_iter()
         .filter(|t| t.grant == grant)
-        .map(|t| t.source)
+        .map(|t| scarab_policy::library::trust_match_key(&t.source))
         .collect())
 }
 

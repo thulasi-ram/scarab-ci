@@ -178,6 +178,49 @@ async fn stored(db: &InMemoryDb, run: &RunId, id: &str) -> StepSpec {
 // Run creation
 // ---------------------------------------------------------------------------
 
+/// Flow audit 0.14.0 L40: a trust names its source's host, owner and
+/// repository ignoring ASCII case, as GitHub and Forgejo do, so a trust typed
+/// `github.com/Scarab-CI/Image//build.yaml` covers the library fetched from
+/// `github.com/scarab-ci/image//build.yaml`. The file path keeps its case.
+/// Kills: comparing the stored trust key exactly at Run creation.
+#[tokio::test]
+async fn a_trust_in_another_case_of_the_owner_and_repository_admits_the_library() {
+    let db = InMemoryDb::new();
+    let libs = build_library(&[]).await;
+    for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
+        libs.trust_source(&TrustedSource {
+            org: "acme".into(),
+            source: "github.com/Scarab-CI/Image//build.yaml".into(),
+            grant,
+            trusted_by: "amy".into(),
+            trusted_at: 2,
+            step_up_ref: Some("su-1".into()),
+        })
+        .await
+        .unwrap();
+    }
+    let out = trigger(&db, &libs, &push()).await;
+    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+
+    // Another case of the file path is another file: not trusted.
+    let db = InMemoryDb::new();
+    let libs = build_library(&[]).await;
+    for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
+        libs.trust_source(&TrustedSource {
+            org: "acme".into(),
+            source: "github.com/scarab-ci/image//Build.yaml".into(),
+            grant,
+            trusted_by: "amy".into(),
+            trusted_at: 2,
+            step_up_ref: Some("su-1".into()),
+        })
+        .await
+        .unwrap();
+    }
+    let out = trigger(&db, &libs, &push()).await;
+    assert!(out.runs.is_empty(), "{:?}", out.runs);
+}
+
 /// The build library from a source the org has not trusted for the sandbox
 /// is refused, naming the missing trust; trust with forge credentials alone
 /// does not count. Trusted for the sandbox (and with the registry
