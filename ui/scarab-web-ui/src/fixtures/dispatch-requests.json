@@ -1,5 +1,5 @@
 {
-  "about": "The bodies the Run dialog sends to POST /v1/repos/{org}/{repo}/dispatch, one per shape of ref dispatch-request.ts can name: a branch, a tag, a commit, and a name the launcher could not place (HEAD, a bare branch name when the ref list is unavailable, a short SHA, another refs/ ref). src/dispatch-request.test.ts checks the dialog builds exactly these; crates/scarab-server/tests/server/triggers/dispatch_contract.rs posts each of them and fails on a case it has no expectation for. Change both sides together.",
+  "about": "The bodies the Run dialog sends to POST /v1/repos/{org}/{repo}/dispatch, one per shape of ref dispatch-request.ts can name: a branch, a tag, a commit, and a name the launcher could not place (HEAD, a bare branch name when the ref list is unavailable, a short SHA, another refs/ ref), and one with a reason (`reason` is what the dialog's field holds; the other cases leave it blank). `cli` holds the bodies `scarab run` sends for its arguments (`argv`, after `scarab`): the api kind, `--sha` and `--reason`. `refused` holds a body with a key the server does not read, which it answers 400 naming the key. src/dispatch-request.test.ts checks the dialog builds exactly the `cases`; the scarab-cli tests check the CLI builds exactly the `cli` bodies; crates/scarab-server/tests/server/triggers/dispatch_contract.rs posts every body and fails on a case it has no expectation for. Change every side together.",
   "sha": "1234567890abcdef1234567890abcdef12345678",
   "cases": [
     {
@@ -94,6 +94,74 @@
       "body": {
         "ref": "refs/pull/7/head",
         "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "reason",
+      "at": {
+        "kind": "branch",
+        "name": "main"
+      },
+      "reason": " hotfix for #12 ",
+      "body": {
+        "ref": "refs/heads/main",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual",
+        "reason": "hotfix for #12"
+      }
+    }
+  ],
+  "cli": [
+    {
+      "name": "cli-manual",
+      "argv": [
+        "run",
+        "acme/web",
+        "deploy",
+        "--ref",
+        "main",
+        "--sha",
+        "1234567890abcdef1234567890abcdef12345678",
+        "--reason",
+        "hotfix for #12"
+      ],
+      "body": {
+        "ref": "main",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "reason": "hotfix for #12"
+      }
+    },
+    {
+      "name": "cli-api",
+      "argv": [
+        "run",
+        "acme/web",
+        ".scarab/deploy.yaml",
+        "--api"
+      ],
+      "body": {
+        "ref": "HEAD",
+        "pipeline": ".scarab/deploy.yaml",
+        "params": {},
+        "kind": "api"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "unknown-key",
+      "key": "commit",
+      "body": {
+        "ref": "refs/heads/main",
+        "commit": "1234567890abcdef1234567890abcdef12345678",
         "pipeline": "deploy",
         "params": {},
         "kind": "manual"

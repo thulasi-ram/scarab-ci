@@ -20,7 +20,7 @@ describe("the Run dialog's dispatch body", () => {
         sha: contract.sha,
         pipeline: "deploy",
         params: {},
-        reason: "  ",
+        reason: "reason" in c ? c.reason : "  ",
       });
       expect(body).toStrictEqual(c.body);
     });

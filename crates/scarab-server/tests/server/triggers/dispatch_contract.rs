@@ -49,11 +49,12 @@ const CONTRACT: &str = include_str!(concat!(
 /// A commit `main` does not point at.
 const OTHER: &str = "abcdef0123456789abcdef0123456789abcdef01";
 
-/// A deploy into `prod` from the web UI: a manual trigger, one Step that
-/// declares a secret and one that declares none.
+/// A deploy into `prod` from the web UI or the CLI: a manual and an api
+/// trigger, one Step that declares a secret and one that declares none.
 const DEPLOY_YAML: &str = r#"
 on:
   manual: {}
+  api: {}
 environment: prod
 steps:
   - { id: build, image: busybox, command: ["true"] }
@@ -361,12 +362,18 @@ fn commit_not_allowed() -> String {
 /// bare branch name not recorded as `refs/heads/main`.
 async fn the_run_dialogs_requests_against_an_environment_that_allows_main(s: Server) {
     let mut admitted = 0;
-    for case in contract()["cases"].as_array().unwrap() {
+    let contract = contract();
+    let dialog = contract["cases"].as_array().unwrap();
+    // The CLI's bodies (flow audit 0.14.0 L6), posted the same way.
+    let cli = contract["cli"].as_array().unwrap();
+    for case in dialog.iter().chain(cli) {
         let name = case["name"].as_str().unwrap();
         let expect = match name {
-            "branch" | "head" | "bare-branch" => Expect::Admitted {
-                git_ref: "refs/heads/main",
-            },
+            "branch" | "head" | "bare-branch" | "reason" | "cli-manual" | "cli-api" => {
+                Expect::Admitted {
+                    git_ref: "refs/heads/main",
+                }
+            }
             "tag" => Expect::Refused(not_allowed("refs/tags/v1.0.0")),
             "pull-request" => Expect::Refused(not_allowed("refs/pull/7/head")),
             // A short SHA is recorded as the commit it names.
@@ -407,8 +414,23 @@ async fn the_run_dialogs_requests_against_an_environment_that_allows_main(s: Ser
                 assert_eq!(claims["sha"], sha().as_str(), "{name}");
                 let detail = s.run_detail(&run).await;
                 assert!(detail.get("secrets_withheld").is_none(), "{detail}");
+                // A reason sent is the Run's title.
+                assert_eq!(
+                    detail.get("trigger_title"),
+                    case["body"].get("reason"),
+                    "{name}: {detail}"
+                );
             }
         }
+    }
+    // A key the server does not read is 400 naming it, and no Run: a
+    // misspelt `sha` would skip the moved-ref check.
+    for case in contract["refused"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let key = case["key"].as_str().unwrap();
+        let (status, text) = s.dispatch(&case["body"]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+        assert!(text.contains(&format!("`{key}`")), "{name}: {text}");
     }
     assert_eq!(
         s.runs().await,

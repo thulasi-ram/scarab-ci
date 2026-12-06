@@ -179,7 +179,24 @@ Run's branch. A Run with no branch uses its own commit. When the Run's branch no
 (a forge often deletes a pull request's branch when it merges), the form reads the pipeline at
 the repository's default branch and says so. An input whose earlier value no longer
 passes the form's checks, such as an option the pipeline has since removed, starts from its
-default, and the form names it. Inputs the pipeline no longer declares are left out.
+default, and the form names it. Inputs the pipeline no longer declares are left out. The form
+opens the pipeline file the Run was created from, as its Manifest tab names it, so a pipeline
+whose `name:` differs from its file name opens too.
+
+### From the CLI
+
+`scarab run` starts a Run through the same request as the form:
+
+```sh
+scarab run acme/web deploy --ref main --param version=1.2.0 --reason "hotfix for #12"
+```
+
+The pipeline is its file name without `.yaml` (`deploy`), its file name (`deploy.yml`), or its path
+(`.scarab/deploy.yml`). A name that both a `.yaml` and a `.yml` file have is refused: name the file.
+`--sha <commit>` refuses the Run when the ref no longer points at that commit. `--api` starts the
+`on: api` trigger instead of `on: manual`, and `--describe` prints the pipeline's inputs instead of
+starting a Run. `scarab retry <run> <step>` tries a failed step again, and `scarab rerun <run>
+<step>` runs a step and the steps after it again.
 
 ## The Inputs tab
 
