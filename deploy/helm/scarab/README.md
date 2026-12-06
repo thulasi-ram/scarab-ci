@@ -326,8 +326,8 @@ fails the boot with an error instead of being ignored (ADR-0048).
 GitHub `installation` delivery created) **refuses the boot** with an error,
 rather than letting the two copies drift apart with nothing to decide between
 them. Removing an entry hands ownership back to the UI. It never deletes the
-connection, because Projects (and their Environments, secrets and RBAC) depend on
-its repo bindings.
+connection, because each of its repo bindings is a Project, and deleting it would
+disable those repositories.
 
 **Credentials resolve by one path: env override, then Scarab's secret store.**
 `credential: {env: VAR}` / `{file: PATH}` supply the material from the deployment

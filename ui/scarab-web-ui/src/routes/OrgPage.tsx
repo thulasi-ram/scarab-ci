@@ -3,9 +3,10 @@
 //
 // Enabling a repository is opt-in for every forge. Installing the GitHub App
 // or adding a Forgejo connection makes repositories available; Enable binds
-// one, which creates its project, and Disable unbinds it, which removes the
-// project with its environments, secrets and access grants. Nothing the forge
-// sends enables a repository again, so a disabled one stays disabled.
+// one, which creates its project, and Disable unbinds it, so it stops running.
+// Its overlays, grants, secrets and role bindings are kept and apply again if
+// it is enabled later. Nothing the forge sends enables a repository again, so
+// a disabled one stays disabled.
 //
 // The list is paged on the server: it asks each connection's forge for its
 // repositories on every load and merges them with the enabled ones. Who may
@@ -194,9 +195,9 @@ export default function OrgPage() {
       </Show>
       <p class="subtle org-repos-help">
         <small>
-          Enabling a repository creates its project, so pushes to it start runs. Disabling removes
-          the project with its environments, secrets and access grants; the forge does not add it
-          back.
+          Enabling a repository creates its project, so pushes to it start runs. Disabling stops
+          its runs and keeps its settings, which apply again if it is enabled later; the forge
+          does not enable it again.
         </small>
       </p>
 

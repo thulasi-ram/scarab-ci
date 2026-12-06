@@ -566,7 +566,8 @@ function forgejoForm(props: {
 
 /**
  * The confirm for removing a connection: what goes with it, and its id typed
- * exactly. Removing it removes every Project it serves.
+ * exactly. Removing it disables every repository it serves; their settings
+ * stay, as Disable repository keeps them.
  */
 export function RemoveConnection(props: {
   conn: Connection;
@@ -586,8 +587,11 @@ export function RemoveConnection(props: {
     >
       <p>
         <Show when={n() > 0} fallback="It serves no projects.">
-          This also removes its {n()} {n() === 1 ? "project" : "projects"}, with their
-          environments, secrets and access grants.
+          This also disables its {n()} {n() === 1 ? "repository" : "repositories"}: pushes to
+          {n() === 1 ? "it" : "them"} stop starting runs. Their environment overlays, privilege
+          grants, secrets and role bindings are kept, not deleted, and apply again if a
+          repository of the same name is enabled later. Remove them first if they should not
+          apply then. The webhooks on the forge are left in place.
         </Show>
       </p>
     </ConfirmDestructive>

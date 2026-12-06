@@ -216,8 +216,9 @@ function Details(props: {
           }
         >
           <p class="kv-note kv-lead">
-            Removing it also removes the projects it serves, with their environments, secrets and
-            access grants.
+            Removing it also disables the repositories it serves. Their environment overlays,
+            privilege grants, secrets and role bindings are kept, and apply again if a repository
+            of the same name is enabled later.
           </p>
         </Section>
       </Show>

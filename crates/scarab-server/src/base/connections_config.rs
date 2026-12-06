@@ -186,8 +186,8 @@ pub struct Provisioned {
     pub owned: Vec<String>,
     /// Ids that were config-owned but are no longer declared. Ownership is
     /// **released** back to the database rather than the connection being
-    /// deleted: a Project (and its Environments, secrets and RBAC) hangs off a
-    /// repo binding, so undeclaring a connection must not destroy governance.
+    /// deleted: a Project is a repo binding, so undeclaring a connection must
+    /// not disable its repositories.
     /// The operator can then delete it explicitly in the UI.
     pub released: Vec<String>,
     /// Repo bindings written this boot (`owner/name`), each of which *is* a

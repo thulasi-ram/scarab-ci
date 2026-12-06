@@ -770,8 +770,8 @@ pub(crate) async fn github_app_info(
 /// legacy connection.
 ///
 /// It **never unbinds**. Unbinding on a forge's say-so would let one failed
-/// API page delete governance — Environments, secrets and RBAC hang off a
-/// Project — so removal stays an explicit human act. `confirmed` reports the
+/// API page disable Projects and stop their Runs, so disabling stays an
+/// explicit human act. `confirmed` reports the
 /// overlap so a stale binding is still visible.
 #[utoipa::path(
     post,
@@ -1178,13 +1178,16 @@ pub(crate) async fn assign_connection_org(
 }
 
 /// Query for [`delete_connection`]: the acknowledgement that removing a
-/// connection removes the Projects it serves. A key it does not name is 400.
+/// connection disables the repositories it serves. A key it does not name is
+/// 400.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteConnectionQuery {
-    /// Confirm that the connection's repo bindings — i.e. its **Projects**, and
-    /// the Environments, secrets and RBAC hanging off them — go with it.
-    /// Without it, a connection that still has bindings is refused.
+    /// Confirm that the connection's repo bindings (its **Projects**) go with
+    /// it, so those repositories stop running. Their overlays, privilege
+    /// grants, secrets and role bindings are keyed by the Project's name and
+    /// stay (flow audit M6). Without it, a connection that still has bindings
+    /// is refused.
     #[serde(default)]
     pub unbind_repos: bool,
 }
@@ -1195,10 +1198,11 @@ pub struct DeleteConnectionQuery {
 /// Two deliberate safeties:
 ///
 ///  1. **Bound repos block the delete** unless `unbind_repos=true`. A Project
-///     *is* a repo binding, so deleting a connection deletes
-///     governance — the same reasoning that stops `resync` from ever unbinding.
-///     A one-word query parameter is cheap; a silently deleted Environment is
-///     not recoverable from the UI.
+///     *is* a repo binding, so deleting a connection disables its Projects,
+///     as unbinding each would: the bindings go, and the overlays, privilege
+///     grants, secrets and role bindings keyed by their names stay, and apply
+///     again if a repo of that name is bound later (flow audit M6). The
+///     forge-side hooks stay too.
 ///  2. **A shared credential survives.** Every GitHub App installation points at
 ///     the one `github-app` handle, so deleting one installation must not pull
 ///     the material out from under the others. The secret is removed only when
@@ -1209,7 +1213,7 @@ pub struct DeleteConnectionQuery {
     summary = "Delete a forge connection and its unreferenced credential",
     params(
         ("id" = String, Path, description = "connection id"),
-        ("unbind_repos" = Option<bool>, Query, description = "acknowledge that the connection's Projects go with it")
+        ("unbind_repos" = Option<bool>, Query, description = "acknowledge that the connection's Projects are disabled with it; their settings are kept")
     ),
     responses(
         (status = 204, description = "connection deleted"),
@@ -1264,7 +1268,7 @@ pub(crate) async fn delete_connection(
             .map(|r| format!("{}/{}", r.owner, r.name))
             .collect();
         return Err(ApiError::Conflict(format!(
-            "connection `{id}` still serves {} project(s): {} — pass unbind_repos=true to remove them with it",
+            "connection `{id}` still serves {} project(s): {} — pass unbind_repos=true to disable them with it (their settings are kept)",
             names.len(),
             names.join(", ")
         )));
