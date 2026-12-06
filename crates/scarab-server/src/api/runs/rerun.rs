@@ -19,16 +19,20 @@ use crate::state::AppState;
 
 /// Refuse a body on a route that reads none (rerun, retry, cancel): options
 /// a client sends are refused, not ignored (flow audit 0.14.0 L4). An empty
-/// body, `{}` and `null` are taken, as clients send them.
+/// body and any JSON that reads as `{}` or `null` (`{ }`, `{\n}`) are taken,
+/// as clients send them (pre-release review 0.14.0 A6). Called after the
+/// caller is authorized, so a caller with no credential is 401 either way.
 fn refuse_body(body: &axum::body::Bytes) -> Result<(), ApiError> {
-    let text = String::from_utf8_lossy(body);
-    let text = text.trim();
-    if text.is_empty() || text == "{}" || text == "null" {
+    if body.trim_ascii().is_empty() {
         return Ok(());
     }
-    Err(ApiError::BadRequest(
-        "this route takes no body; send none".to_string(),
-    ))
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Null) => Ok(()),
+        Ok(serde_json::Value::Object(fields)) if fields.is_empty() => Ok(()),
+        _ => Err(ApiError::BadRequest(
+            "this route takes no body; send none".to_string(),
+        )),
+    }
 }
 
 /// Map a rerun/retry outcome to the API's error space (the success half rides
@@ -91,13 +95,13 @@ pub(crate) async fn rerun_step(
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
-    refuse_body(&body)?;
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     // Bind the principal (ADR-0056): a rerun is a Take boundary and the
     // event it emits carries WHO pressed it — the same attribution pattern as
     // gate approval — and how the request arrived (ADR-0086 §6).
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
     let via = caller.delegation_trail();
     let oracle = snapshot_oracle(&st);
     // The EXECUTED plan comes back as the body (git-bug 4afaa3e): the preview →
@@ -160,10 +164,10 @@ pub(crate) async fn retry_step(
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
-    refuse_body(&body)?;
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
     let via = caller.delegation_trail();
     let oracle = snapshot_oracle(&st);
     let plan = rerun_outcome(
@@ -442,10 +446,10 @@ pub(crate) async fn cancel_run(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Result<StatusCode, ApiError> {
-    refuse_body(&body)?;
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
     let via = caller.delegation_trail();
     let Some(status) = st.db.run_status(&run).await? else {
         return Err(ApiError::NotFound);

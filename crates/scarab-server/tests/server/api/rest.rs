@@ -725,8 +725,9 @@ async fn a_query_with_an_unknown_key_is_400_naming_it() {
 
 /// Rerun, retry and cancel take no body: one is refused with 400 rather
 /// than ignored (flow audit 0.14.0 L4), so a client that sends options
-/// these routes do not read learns it. An empty body, and `{}`, are
-/// taken.
+/// these routes do not read learns it. An empty body and any JSON that
+/// reads as `{}` or `null`, however spaced, are taken (pre-release review
+/// 0.14.0 A6).
 #[tokio::test]
 async fn rerun_retry_and_cancel_refuse_a_body() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
@@ -753,7 +754,26 @@ async fn rerun_retry_and_cancel_refuse_a_body() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {msg}");
         assert!(msg.contains("takes no body"), "{uri}: {msg}");
 
-        for empty in ["", "{}"] {
+        for body in ["[]", "0", "\"x\"", "{} {}", "{"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "{uri} with {body:?}"
+            );
+        }
+
+        for empty in ["", "{}", "{ }", "{\n}", " null ", "\n"] {
             let resp = app
                 .clone()
                 .oneshot(
@@ -766,6 +786,44 @@ async fn rerun_retry_and_cancel_refuse_a_body() {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri} with {empty:?}");
+        }
+    }
+}
+
+/// Rerun, retry and cancel authorize the caller before they read the body
+/// (pre-release review 0.14.0 A6): a caller with no credential is 401
+/// whether or not it sends one.
+#[tokio::test]
+async fn rerun_retry_and_cancel_authorize_before_the_body_check() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let state = app_state(db, Arc::new(FakeClock::new(1_000))).with_auth(
+        Arc::new(scarab_testkit::FakeAuthenticator::new()),
+        Arc::new(scarab_testkit::InMemorySessions::new()),
+    );
+    let app = router(state);
+    for uri in [
+        "/v1/runs/r1/steps/build/rerun",
+        "/v1/runs/r1/steps/build/retry",
+        "/v1/runs/r1/cancel",
+    ] {
+        for body in ["", r#"{"only": ["build"]}"#] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri} with {body:?}"
+            );
         }
     }
 }
