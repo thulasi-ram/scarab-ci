@@ -398,24 +398,52 @@ pub fn render_inputs(
 /// Pipeline file reads too. No Step has run, so `outputs` is not readable,
 /// and an input bound to a caller's template that reads `outputs` is absent;
 /// the compiler refuses a guard that reads one.
+///
+/// Only the inputs the guard reads are bound, through every caller: the
+/// guard's value depends on no other. An input it does not read may need a
+/// value only a launch has (`event.repo.clone_url`), and a value that does
+/// not render is the launch's to refuse, for the Step that reads it.
 pub(crate) fn guard_holds(
     expr: &str,
     scope: &Scope,
     params: &BTreeMap<String, Value>,
     event: &Map<String, Value>,
 ) -> Result<bool, crate::PipelineError> {
-    let bound = bind(
+    let bound = bind_inputs(
         Some(scope),
         &BTreeMap::new(),
         params,
         event,
         None,
         Mode::Guard,
+        inputs_read([expr]).as_ref(),
     )
     .map_err(crate::PipelineError::Cel)?;
     let mut ctx = bound.ctx;
     ctx.remove("outputs");
     cel::eval_bool(expr, &Value::Object(ctx))
+}
+
+/// The input names `exprs` read; `None` when one reads `inputs` whole, with
+/// a computed key, or does not parse, so every input may be read.
+fn inputs_read<'a>(exprs: impl IntoIterator<Item = &'a str>) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for expr in exprs {
+        let reads = cel::reads(expr).ok()?;
+        for read in reads.iter().filter(|r| r.var == "inputs") {
+            names.insert(read.first.clone()?);
+        }
+    }
+    Some(names)
+}
+
+/// The CEL expressions of `template`'s `${{ … }}`s.
+fn template_exprs(template: &str) -> Vec<&str> {
+    let (found, _) = cel::scan_interpolations(template);
+    found
+        .iter()
+        .map(|i| template[i.inner.clone()].trim())
+        .collect()
 }
 
 /// Decide, at Run creation, each library Step whose `registry_auth` is
@@ -552,6 +580,20 @@ fn bind(
     launched: Option<(&Results, &StepStatuses)>,
     mode: Mode,
 ) -> Result<Bound, String> {
+    bind_inputs(scope, matrix_values, params, event, launched, mode, None)
+}
+
+/// [`bind`], binding only the inputs named in `wanted` (`None`: every one),
+/// and in each caller only the inputs their templates read.
+fn bind_inputs(
+    scope: Option<&Scope>,
+    matrix_values: &BTreeMap<String, String>,
+    params: &BTreeMap<String, Value>,
+    event: &Map<String, Value>,
+    launched: Option<(&Results, &StepStatuses)>,
+    mode: Mode,
+    wanted: Option<&BTreeSet<String>>,
+) -> Result<Bound, String> {
     let results = launched.map(|(r, _)| r);
     let coordinate = |m: &BTreeMap<String, String>| {
         Value::Object(
@@ -598,27 +640,50 @@ fn bind(
     let (inputs, known_inputs) = match &scope.inputs {
         ScopeInputs::Run => (params.clone(), None),
         ScopeInputs::Bound(bindings) => {
-            let any_template = bindings
-                .values()
-                .any(|b| matches!(b.value, BoundValue::Template(_)));
-            let caller = if !any_template {
+            let bindings: Vec<_> = bindings
+                .iter()
+                .filter(|(name, _)| wanted.is_none_or(|w| w.contains(*name)))
+                .collect();
+            let templates: Vec<&str> = bindings
+                .iter()
+                .filter_map(|(_, b)| match &b.value {
+                    BoundValue::Template(t) => Some(t.as_str()),
+                    BoundValue::Literal(_) => None,
+                })
+                .collect();
+            // The caller's inputs these templates read, when only some are
+            // wanted here.
+            let caller_wanted =
+                wanted.and_then(|_| inputs_read(templates.iter().flat_map(|t| template_exprs(t))));
+            let caller_wanted = caller_wanted.as_ref();
+            let caller = if templates.is_empty() {
                 None
             } else if mode.leaves_unknown() {
                 // A preview renders what it can and leaves the rest.
                 scope.caller.as_deref().and_then(|c| {
-                    bind(Some(c), &BTreeMap::new(), params, event, launched, mode).ok()
+                    bind_inputs(
+                        Some(c),
+                        &BTreeMap::new(),
+                        params,
+                        event,
+                        launched,
+                        mode,
+                        caller_wanted,
+                    )
+                    .ok()
                 })
             } else {
                 let caller = scope.caller.as_deref().ok_or_else(|| {
                     "a caller's `with:` value has no caller scope to render in".to_string()
                 })?;
-                Some(bind(
+                Some(bind_inputs(
                     Some(caller),
                     &BTreeMap::new(),
                     params,
                     event,
                     launched,
                     mode,
+                    caller_wanted,
                 )?)
             };
             let mut values = BTreeMap::new();

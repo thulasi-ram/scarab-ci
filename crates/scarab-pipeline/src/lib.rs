@@ -85,6 +85,6 @@ pub use validate::checks::secret_env_warnings;
 pub use validate::lint::{lint, script_template_severity, Severity};
 pub use validate::validate;
 pub use when::{
-    changed_paths_unapplied, excluded_steps, excluded_steps_with_params, matches_trigger,
-    reads_changed_paths,
+    changed_paths_unapplied, changed_paths_unapplied_with_params, excluded_steps,
+    excluded_steps_with_params, matches_trigger, reads_changed_paths,
 };

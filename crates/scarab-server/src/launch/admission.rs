@@ -29,7 +29,10 @@ use crate::plugin;
 /// were unknown, and so counted as true (git-bug 418f55e): one line in the
 /// Run's event log naming the reason and where, so a path filter that was
 /// not applied is never silent. Nothing is recorded when the paths are known
-/// or no `when:` needed them. Best effort, like the follow-up record.
+/// or no `when:` needed them. `params` are the Run's launch parameters, which
+/// a library's `when:` may read through its inputs. Best effort, like the
+/// follow-up record.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_path_filter_note(
     db: &dyn Db,
     clock: &dyn Clock,
@@ -37,12 +40,13 @@ pub(crate) async fn record_path_filter_note(
     ir: &scarab_pipeline::PipelineIr,
     kind: &str,
     ctx: &serde_json::Value,
+    params: &std::collections::BTreeMap<String, serde_json::Value>,
     paths: &scarab_forge::ChangedPaths,
 ) {
     let scarab_forge::ChangedPaths::Unknown(why) = paths else {
         return;
     };
-    let places = match scarab_pipeline::changed_paths_unapplied(ir, kind, ctx) {
+    let places = match scarab_pipeline::changed_paths_unapplied_with_params(ir, kind, ctx, params) {
         Ok(p) if !p.is_empty() => p,
         _ => return,
     };

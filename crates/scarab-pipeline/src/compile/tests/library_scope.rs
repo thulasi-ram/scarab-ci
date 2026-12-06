@@ -1125,3 +1125,76 @@ fn a_library_when_reads_the_triggers_event() {
         }
     }
 }
+
+/// A library `when:` that reads `event.changed_paths` is decided as a
+/// `when:` in the Pipeline file is: the server asks the forge for the paths,
+/// and while they are unknown a `when:` that needs them counts as true, with
+/// the Step named in the Run's note. Before, the paths were never fetched
+/// for it, `has(…) && …` skipped the Step, and a plain read refused the Run.
+/// (A caller's template may not read them, so a library reads them only in
+/// its own `when:`.)
+#[test]
+fn a_library_when_reads_changed_paths_as_a_pipeline_when_does() {
+    let docs = "event.changed_paths.exists(p, p.startsWith('docs/'))";
+    for (lib, with) in [
+        (
+            format!("steps:\n  - {{ id: s, image: busybox, when: \"{docs}\" }}\n"),
+            "{}".to_string(),
+        ),
+        (
+            format!(
+                "steps:\n  - {{ id: s, image: busybox, when: \"has(event.changed_paths) && {docs}\" }}\n"
+            ),
+            "{}".to_string(),
+        ),
+    ] {
+        let case = format!("{with}: {lib}");
+        let caller = format!("steps:\n  - {{ id: c, invoke: file:l.yaml, with: {with} }}\n");
+        let ir = compile_with(&caller, &libs(&[("l.yaml", &lib)]));
+        assert!(crate::when::reads_changed_paths(&ir, "push"), "{case}");
+        let on = |paths: Option<&[&str]>| {
+            let mut event = json!({ "branch": "main" });
+            if let Some(paths) = paths {
+                event["changed_paths"] = json!(paths);
+                event["changed_paths_known"] = json!(true);
+            } else {
+                event["changed_paths_known"] = json!(false);
+            }
+            let ctx = json!({ "event": event });
+            let excluded = excluded_steps_with_params(&ir, &ctx, &BTreeMap::new())
+                .map_err(|e| e.to_string());
+            let unapplied =
+                crate::when::changed_paths_unapplied(&ir, "push", &ctx).map_err(|e| e.to_string());
+            (excluded, unapplied)
+        };
+        assert_eq!(
+            on(None),
+            (Ok(Vec::new()), Ok(vec!["step `c/s`".to_string()])),
+            "{case}"
+        );
+        assert_eq!(on(Some(&["docs/a.md"])), (Ok(Vec::new()), Ok(Vec::new())), "{case}");
+        assert_eq!(
+            on(Some(&["src/a.rs"])),
+            (Ok(vec!["c/s".to_string()]), Ok(Vec::new())),
+            "{case}"
+        );
+    }
+}
+
+/// A library `when:` binds only the inputs it reads. `event.repo.clone_url`
+/// has a value only when a Step launches, so an input bound to it, beside a
+/// `when:` that reads another input, is left to the launch. Before, Run
+/// creation bound every input to decide the `when:` and refused the Run.
+#[test]
+fn a_library_when_binds_only_the_inputs_it_reads() {
+    let lib = "interface: { inputs: [{ name: go, type: boolean, required: false, default: false }, { name: url, type: string, required: false, default: x }] }\nsteps:\n  - { id: s, image: busybox, env: [[SCARAB_URL, \"${{ inputs.url }}\"]], when: inputs.go }\n";
+    let caller = "steps:\n  - { id: c, invoke: file:l.yaml, with: { go: \"${{ event.branch == 'main' }}\", url: \"${{ event.repo.clone_url }}\" } }\n";
+    let ir = compile_with(caller, &libs(&[("l.yaml", lib)]));
+    let on = |branch: &str| {
+        let ctx =
+            json!({ "event": { "branch": branch, "repo": { "owner": "acme", "name": "web" } } });
+        excluded_steps_with_params(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
+    };
+    assert_eq!(on("main"), Ok(Vec::new()));
+    assert_eq!(on("dev"), Ok(vec!["c/s".to_string()]));
+}

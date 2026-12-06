@@ -648,6 +648,7 @@ pub async fn dispatch_run_via(
                 &ir,
                 kind.as_str(),
                 &ctx,
+                &resolved,
                 &event.changed_paths(),
             )
             .await;
