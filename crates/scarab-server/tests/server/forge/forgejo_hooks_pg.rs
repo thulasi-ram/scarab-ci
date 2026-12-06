@@ -1880,3 +1880,74 @@ async fn a_repo_marked_moved_within_the_hour_takes_the_moves_id_on_its_endpoint(
     assert_eq!(s.runs().await, 3);
     s.tdb.cleanup().await;
 }
+
+/// Creates of one Forgejo for one Org that run at once leave one
+/// connection: the checks made before the write read no lock, so each
+/// create is assigned to the Org under its lock and the others are refused
+/// with what they wrote removed (flow audit 0.14.0 L32). Before the fix
+/// several answered 201 and the Org had a connection for each.
+#[tokio::test]
+async fn creates_of_one_forgejo_at_once_leave_one_connection() {
+    let Some(s) = stack().await else { return };
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    let before = s.secrets.list_scoped(&scope).await.unwrap();
+    let create = || {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/connections")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "kind": "forgejo",
+                    "org": "acme",
+                    "base_url": "https://git.race.test",
+                    "credential": "tok",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let app = s.app.clone();
+        tokio::spawn(async move { app.oneshot(req).await.unwrap().status() })
+    };
+    let tries: Vec<_> = (0..8).map(|_| create()).collect();
+    let mut statuses = Vec::new();
+    for t in tries {
+        statuses.push(t.await.unwrap());
+    }
+    let created = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, 1, "{statuses:?}");
+    assert!(
+        statuses
+            .iter()
+            .all(|s| *s == StatusCode::CREATED || *s == StatusCode::CONFLICT),
+        "{statuses:?}"
+    );
+    let left: Vec<_> =
+        s.pg.list_connections()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.base_url == "https://git.race.test")
+            .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].org.as_deref(), Some("acme"));
+    let mut added: Vec<_> = s
+        .secrets
+        .list_scoped(&scope)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|k| !before.contains(k))
+        .collect();
+    added.sort();
+    let id = &left[0].id;
+    assert_eq!(
+        added,
+        vec![format!("{id}-credential"), format!("{id}-webhook-secret")]
+    );
+}

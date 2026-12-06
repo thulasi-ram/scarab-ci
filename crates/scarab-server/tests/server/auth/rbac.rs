@@ -20,8 +20,8 @@ use scarab_server::config::OAuthConfig;
 use scarab_server::oauth::OAuthAuthenticator;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
-    FakeAuthenticator, FakeClock, FakeForge, InMemoryDb, InMemoryIdentities, InMemoryObjectStore,
-    InMemoryRbac, InMemorySessions,
+    FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryIdentities,
+    InMemoryObjectStore, InMemoryRbac, InMemorySessions,
 };
 
 /// A principal with NO global roles — only scoped bindings decide.
@@ -133,7 +133,9 @@ fn harness_with(forge_url: Option<&str>) -> Harness {
             .with_identities(identities.clone())
             .with_forge(forge.clone())
             .with_forge_connections(db.clone())
-            .with_oauth_login(github_provider(forge_url)),
+            .with_oauth_login(github_provider(forge_url))
+            // Tokens only for the identity requests contract.
+            .with_api_tokens(Arc::new(InMemoryApiTokens::new())),
     );
     Harness {
         app,
@@ -712,4 +714,101 @@ async fn a_role_binding_in_a_reserved_org_is_refused() {
     let msg = String::from_utf8_lossy(&bytes);
     assert!(msg.contains("reserved org name"), "{msg}");
     assert!(h.rbac.bindings_of("amy").await.unwrap().is_empty());
+}
+
+/// The requests Organization settings sends for role bindings and API
+/// tokens, from the fixture the web UI's suite checks it sends
+/// (`ui/scarab-web-ui/src/fixtures/identity-requests.json`, flow audit
+/// 0.14.0 L31): each is sent in order with the UI's method, path, body and
+/// content type, and answers the status the fixture names. `{token}` is the
+/// id of the token the last mint made; one more is minted before the admin
+/// revoke, since the own revoke ended the first.
+#[tokio::test]
+async fn identity_requests_contract() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../ui/scarab-web-ui/src/fixtures/identity-requests.json"
+    )))
+    .unwrap();
+    let h = harness();
+    // The forge lists one collaborator for the import, and root holds a role
+    // in the org, which a mint needs.
+    h.forge.set_collaborators(&[("3003", "carol", "read")]);
+    h.rbac
+        .grant(
+            &Binding {
+                subject: "root".into(),
+                scope: Scope::Org("acme".into()),
+                role: Role::Owner,
+            },
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    let root = login(&h.app, "root-code").await;
+    let send = |method: &str, path: &str, body: &serde_json::Value, ct: Option<&str>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {root}"));
+        if let Some(ct) = ct {
+            req = req.header("content-type", ct);
+        }
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        req.body(body).unwrap()
+    };
+    let mint =
+        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 30 });
+    let mut token = String::new();
+    for case in contract["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        if name == "revoke a token as admin" {
+            let resp = h
+                .app
+                .clone()
+                .oneshot(send(
+                    "POST",
+                    "/v1/me/tokens",
+                    &mint,
+                    Some("application/json"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::CREATED);
+            token = body_json(resp).await["record"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+        }
+        let path = case["path"].as_str().unwrap().replace("{token}", &token);
+        let resp = h
+            .app
+            .clone()
+            .oneshot(send(
+                case["method"].as_str().unwrap(),
+                &path,
+                &case["body"],
+                case["content_type"].as_str(),
+            ))
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            case["status"].as_u64().unwrap() as u16,
+            "{name}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        if name == "mint a token" {
+            let minted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            token = minted["record"]["id"].as_str().unwrap().to_string();
+        }
+    }
 }
