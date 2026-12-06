@@ -82,12 +82,15 @@ impl InMemoryState {
                 });
             }
         }
-        // Mirrors Postgres: one spelling per repository (flow audit L29).
-        if let Some((owner, name)) = self.forge_repos.keys().find(|(o, n)| {
-            o.eq_ignore_ascii_case(&repo.owner)
-                && n.eq_ignore_ascii_case(&repo.name)
+        // Mirrors Postgres: one spelling per repository in an Org (flow
+        // audit L29), Orgs named exactly; a binding that exists is bound
+        // again whatever other spelling there is.
+        let other = self.forge_repos.iter().find(|((o, n), (_, bound_org, _))| {
+            bound_org == org
+                && scarab_forge::project_name_key(n) == scarab_forge::project_name_key(&repo.name)
                 && (o != &repo.owner || n != &repo.name)
-        }) {
+        });
+        if let (Some(((owner, name), _)), false) = (other, self.forge_repos.contains_key(&key)) {
             return Err(scarab_forge::RegistryError::SpelledOtherwise {
                 owner: repo.owner.clone(),
                 name: repo.name.clone(),

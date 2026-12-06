@@ -413,9 +413,11 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// An implementation also records `org` (and a connection's `org`) in its
     /// Org list ([`list_orgs`](Self::list_orgs)). A repo that moves to another
     /// connection loses its [`RepoHook`]: its hook posts to the old
-    /// connection's endpoint. A repo bound under another spelling (ASCII
-    /// case) is refused ([`SpelledOtherwise`](RegistryError::SpelledOtherwise))
-    /// in the same step, on every bind path (flow audit L29).
+    /// connection's endpoint. A new binding of a repo the same Org (named
+    /// exactly) already has under another spelling (ASCII case) is refused
+    /// ([`SpelledOtherwise`](RegistryError::SpelledOtherwise)) in the same
+    /// step, on every bind path (flow audit L29); a binding that exists is
+    /// bound again whatever other spelling there is.
     async fn upsert_repo_binding(
         &self,
         connection_id: &str,

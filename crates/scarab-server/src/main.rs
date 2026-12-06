@@ -760,10 +760,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_github_app_pem(github_app_pem.clone(), config.github_app_id.is_some()),
     );
     {
-        let provisioned =
-            scarab_server::connections_config::provision(pg.as_ref(), &config.connections)
-                .await
-                .map_err(|e| format!("refusing to start: {e}"))?;
+        let provisioned = scarab_server::connections_config::provision(
+            pg.as_ref(),
+            secrets.as_ref(),
+            &config.connections,
+        )
+        .await
+        .map_err(|e| format!("refusing to start: {e}"))?;
         if !provisioned.owned.is_empty() {
             tracing::info!(
                 connections = ?provisioned.owned,
@@ -778,13 +781,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // L32): the old host holds its webhook secret, so it gets a new one;
         // the startup move makes it and registers the hooks on the new host.
         for id in &provisioned.rehosted {
-            scarab_server::forgejo_hook_move::forget_webhook_secret(secrets.as_ref(), id)
-                .await
-                .map_err(|e| format!("refusing to start: connection `{id}` moved to another host and its old webhook secret could not be deleted: {e}"))?;
             tracing::warn!(
                 connection = %id,
                 "startup: the connection's base_url changed: its webhook secret is replaced \
                  and its hooks are registered on the new host"
+            );
+        }
+        for (declared, bound) in &provisioned.refused_spellings {
+            tracing::warn!(
+                declared = %declared,
+                enabled = %bound,
+                "startup: the `connections:` config declares a repository whose other spelling \
+                 is enabled; a repository's name is matched ignoring case, so it is left \
+                 unbound. Declare it as it is enabled, or take the other spelling out first"
+            );
+        }
+        for (declared, other) in &provisioned.twice_bound {
+            tracing::warn!(
+                declared = %declared,
+                other = %other,
+                "startup: two spellings of one repository are enabled, bound before a second \
+                 spelling was refused; they share one Project's overlays, grants and secrets. \
+                 Remove the row the forge no longer names: see the 0.14.0 upgrade notes"
             );
         }
         for id in &provisioned.released {

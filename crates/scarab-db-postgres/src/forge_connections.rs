@@ -130,20 +130,29 @@ impl ForgeConnectionStore for PostgresDb {
                 });
             }
         }
-        // One spelling per repository (flow audit L29), checked under the
-        // Org's lock: every bind path (the API, configuration, a re-sync)
-        // comes here. An assigned connection's owner is its Org exactly, so
-        // two spellings of one repository take the same lock.
-        let other: Option<(String, String)> = sqlx::query_as(
+        // One spelling per repository in an Org (flow audit L29), checked
+        // under that Org's lock: every bind path (the API, configuration, a
+        // re-sync) comes here, and the check reads only the Org's own
+        // bindings, so two binds of spellings of one repository into one
+        // Org run one after the other. Orgs are named exactly: `Acme`'s
+        // repositories are not `acme`'s (pre-release review 0.14.0 C-3).
+        // Only a binding that does not exist yet is refused: two spellings
+        // bound before the refusal stay bindable, so the configuration that
+        // declares one of them still applies at each start (C-2).
+        let other: Option<(String, String)> = sqlx::query_as(&format!(
             "SELECT owner, name FROM forge_repos
-             WHERE lower(owner COLLATE \"C\") = lower($1 COLLATE \"C\")
-               AND lower(name COLLATE \"C\") = lower($2 COLLATE \"C\")
+             WHERE org = $3
+               AND {name_key} = {asked_key}
                AND NOT (owner = $1 AND name = $2)
+               AND NOT EXISTS (SELECT 1 FROM forge_repos WHERE owner = $1 AND name = $2)
              ORDER BY owner COLLATE \"C\", name COLLATE \"C\"
              LIMIT 1",
-        )
+            name_key = crate::project_key_sql("name"),
+            asked_key = crate::project_key_sql("$2::text"),
+        ))
         .bind(&repo.owner)
         .bind(&repo.name)
+        .bind(org)
         .fetch_optional(&mut *tx)
         .await
         .map_err(reg_err)?;

@@ -177,6 +177,12 @@ pub enum ProvisionError {
 
     #[error("forge connection registry unavailable while provisioning `{id}`: {message}")]
     Store { id: String, message: String },
+
+    #[error(
+        "forge connection `{id}` moved to another host and its old webhook secret could not be \
+         deleted: {message}"
+    )]
+    Secret { id: String, message: String },
 }
 
 /// What a boot's provisioning did — logged, and asserted on by tests.
@@ -195,10 +201,20 @@ pub struct Provisioned {
     pub bound: Vec<String>,
     /// Config-owned connections whose `base_url` changed this boot (flow
     /// audit L32). Their hooks were on the old host, which holds their
-    /// webhook secret: the hooks are forgotten here, so the startup move
-    /// registers them on the new host, and the caller deletes the secret so
-    /// the move makes a new one the old host never saw.
+    /// webhook secret: the hooks are forgotten and the secret deleted
+    /// before the row takes the new URL, so the startup move makes a new
+    /// secret the old host never saw and registers the hooks on the new
+    /// host.
     pub rehosted: Vec<String>,
+    /// Declared repositories left unbound because another spelling of the
+    /// same repository (ASCII case) is enabled in their Org (flow audit
+    /// L29): `(declared, enabled)`, each `owner/name`. Only a binding that
+    /// does not exist yet is refused; the start goes on and warns.
+    pub refused_spellings: Vec<(String, String)>,
+    /// Declared repositories bound beside another spelling of the same
+    /// repository in their Org, both rows from before the second spelling
+    /// was refused (pre-release review 0.14.0 C-2): `(declared, other)`.
+    pub twice_bound: Vec<(String, String)>,
 }
 
 /// Apply the declarative `connections:` block to the registry (ADR-0060 part D).
@@ -209,6 +225,7 @@ pub struct Provisioned {
 /// connections it declares.
 pub async fn provision(
     store: &dyn ForgeConnectionStore,
+    secrets: &dyn scarab_secrets::SecretProvider,
     specs: &[ConnectionSpec],
 ) -> Result<Provisioned, ProvisionError> {
     let store_err = |id: &str| {
@@ -279,6 +296,12 @@ pub async fn provision(
             None => {}
         }
 
+        // Moved to another host (flow audit L32): the old host holds the
+        // webhook secret, and the hooks are there. Both are dropped before
+        // the row takes the new URL, so a start that fails or is killed
+        // anywhere after this still finds the old URL and does it again
+        // (pre-release review 0.14.0 C-1); the startup move then makes a
+        // new secret and registers the hooks on the new host.
         if existing.as_ref().is_some_and(|c| {
             c.base_url.trim_end_matches('/') != spec.base_url.trim_end_matches('/')
         }) {
@@ -286,6 +309,12 @@ pub async fn provision(
                 .forget_repo_hooks(&spec.id)
                 .await
                 .map_err(store_err(&spec.id))?;
+            crate::api::forge::hooks::delete_webhook_secret(secrets, &spec.id)
+                .await
+                .map_err(|e| ProvisionError::Secret {
+                    id: spec.id.clone(),
+                    message: e.to_string(),
+                })?;
             out.rehosted.push(spec.id.clone());
         }
         store
@@ -313,13 +342,23 @@ pub async fn provision(
             // Org = owner, Project = name: the same 1:1 mapping the
             // installation webhook and re-sync use, so a config-bound Project is
             // indistinguishable from a webhook-registered one.
-            store
+            let declared = format!("{}/{}", repo.owner, repo.name);
+            match store
                 .bind_repo(&spec.id, repo, &repo.owner, &repo.name)
                 .await
-                .map_err(store_err(&spec.id))?;
-            out.bound.push(format!("{}/{}", repo.owner, repo.name));
+            {
+                Ok(()) => out.bound.push(declared),
+                // A new second spelling of a repository the Org has enabled
+                // is left unbound and warned of: refusing the start would
+                // stop every new server on a block the API cannot repair.
+                Err(scarab_forge::RegistryError::SpelledOtherwise { bound, .. }) => {
+                    out.refused_spellings.push((declared, bound))
+                }
+                Err(e) => return Err(store_err(&spec.id)(e)),
+            }
         }
     }
+    out.twice_bound = twice_bound(store, specs).await?;
 
     // Undeclared: hand ownership back so the connection becomes editable and
     // deletable again. Nothing is deleted, and nothing ends up with two owners —
@@ -332,6 +371,67 @@ pub async fn provision(
                 .await
                 .map_err(store_err(id))?;
             out.released.push(id.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Declared repositories bound beside another spelling of themselves in
+/// their Org (pre-release review 0.14.0 C-2): `(declared, other)`, each
+/// `owner/name`. Every binding's Org is its owner (the one mapping every
+/// bind uses), so the rows are compared by owner exactly and name ignoring
+/// ASCII case.
+async fn twice_bound(
+    store: &dyn ForgeConnectionStore,
+    specs: &[ConnectionSpec],
+) -> Result<Vec<(String, String)>, ProvisionError> {
+    let declared: Vec<&scarab_forge::RepoRef> = specs.iter().flat_map(|s| &s.repos).collect();
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut bound: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for conn in store
+        .list_connections()
+        .await
+        .map_err(|e| ProvisionError::Store {
+            id: String::new(),
+            message: e.to_string(),
+        })?
+    {
+        let repos = store
+            .repos_of(&conn.id)
+            .await
+            .map_err(|e| ProvisionError::Store {
+                id: conn.id.clone(),
+                message: e.to_string(),
+            })?;
+        for repo in repos {
+            bound
+                .entry((repo.owner, scarab_forge::project_name_key(&repo.name)))
+                .or_default()
+                .push(repo.name);
+        }
+    }
+    let mut out = Vec::new();
+    for repo in declared {
+        let key = (
+            repo.owner.clone(),
+            scarab_forge::project_name_key(&repo.name),
+        );
+        let Some(names) = bound.get(&key) else {
+            continue;
+        };
+        if !names.contains(&repo.name) {
+            continue;
+        }
+        for other in names.iter().filter(|n| **n != repo.name) {
+            let pair = (
+                format!("{}/{}", repo.owner, repo.name),
+                format!("{}/{other}", repo.owner),
+            );
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
         }
     }
     Ok(out)

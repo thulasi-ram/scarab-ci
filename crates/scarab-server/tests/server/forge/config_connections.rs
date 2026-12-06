@@ -181,7 +181,9 @@ async fn a_config_declared_forgejo_connection_is_provisioned_healthy_and_read_on
     let specs = specs_from_block(BLOCK);
     let db = Arc::new(InMemoryDb::new());
 
-    let provisioned = provision(db.as_ref(), &specs).await.unwrap();
+    let provisioned = provision(db.as_ref(), &FakeSecrets::new(), &specs)
+        .await
+        .unwrap();
     assert_eq!(provisioned.owned, vec!["forgejo-main".to_string()]);
     assert_eq!(provisioned.bound, vec!["acme/widgets".to_string()]);
 
@@ -263,7 +265,9 @@ async fn a_config_declared_forgejo_connection_is_provisioned_healthy_and_read_on
 async fn every_mutating_endpoint_refuses_a_config_owned_connection() {
     let specs = specs_from_block(BLOCK);
     let db = Arc::new(InMemoryDb::new());
-    let provisioned = provision(db.as_ref(), &specs).await.unwrap();
+    let provisioned = provision(db.as_ref(), &FakeSecrets::new(), &specs)
+        .await
+        .unwrap();
     assert_eq!(provisioned.owned, vec!["forgejo-main".to_string()]);
     let app = app(db.clone(), CredentialOverrides::from_specs(&specs), None).await;
     let token = login(&app).await;
@@ -368,7 +372,7 @@ async fn declaring_a_database_owned_connection_in_config_refuses_the_boot() {
     .await
     .unwrap();
 
-    let err = provision(db.as_ref(), &specs_from_block(BLOCK))
+    let err = provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(BLOCK))
         .await
         .unwrap_err();
     assert_eq!(
@@ -395,9 +399,13 @@ async fn declaring_a_database_owned_connection_in_config_refuses_the_boot() {
 async fn re_provisioning_is_idempotent_and_config_stays_authoritative() {
     let db = Arc::new(InMemoryDb::new());
     let specs = specs_from_block(BLOCK);
-    provision(db.as_ref(), &specs).await.unwrap();
+    provision(db.as_ref(), &FakeSecrets::new(), &specs)
+        .await
+        .unwrap();
     // Second boot: same block, no collision with the row the first boot wrote.
-    let again = provision(db.as_ref(), &specs).await.unwrap();
+    let again = provision(db.as_ref(), &FakeSecrets::new(), &specs)
+        .await
+        .unwrap();
     assert_eq!(db.list_connections().await.unwrap().len(), 1);
     assert!(again.rehosted.is_empty(), "{again:?}");
     // The startup move registered its hook on the first host.
@@ -424,7 +432,9 @@ connections:
       env: FORGEJO_CI_TOKEN
 "#,
     );
-    let rehosted = provision(db.as_ref(), &moved).await.unwrap();
+    let rehosted = provision(db.as_ref(), &FakeSecrets::new(), &moved)
+        .await
+        .unwrap();
     let conn = db.get_connection("forgejo-main").await.unwrap().unwrap();
     assert_eq!(conn.base_url, "https://git2.example.com");
     // Its hook is on the old host, which holds its webhook secret (flow
@@ -441,17 +451,90 @@ connections:
     );
 }
 
+/// A config-declared connection moved to another host gets a new webhook
+/// secret even when the start fails after its row took the new URL
+/// (pre-release review 0.14.0 C-1). The secret was deleted only after the
+/// whole block was applied, so a later spec that refused the start left
+/// the row on the new host and the secret the old host holds; the next
+/// start saw no change of host, and the startup move signed the new host's
+/// hooks with that secret.
+#[tokio::test]
+async fn a_moved_connections_old_webhook_secret_is_gone_even_when_the_start_fails() {
+    let db = Arc::new(InMemoryDb::new());
+    let secrets = FakeSecrets::new();
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    provision(db.as_ref(), &secrets, &specs_from_block(BLOCK))
+        .await
+        .unwrap();
+    // The secret the startup move made and gave the first host.
+    secrets
+        .put(
+            &scope,
+            Secret {
+                key: "forgejo-main-webhook-secret".into(),
+                value: b"the-old-hosts-secret".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    // A database-owned connection the next block also declares: that block
+    // refuses the start, after `forgejo-main` is applied.
+    db.put_connection(&ForgeConnection {
+        id: "forgejo-zz".into(),
+        kind: ForgeKind::Forgejo,
+        base_url: "https://typed-by-hand.example.com".into(),
+        credential_ref: "hand-made".into(),
+        org: None,
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    let moved = r#"
+connections:
+  - id: forgejo-main
+    kind: forgejo
+    org: acme
+    base_url: https://git2.example.com
+    credential:
+      env: FORGEJO_CI_TOKEN
+  - id: forgejo-zz
+    kind: forgejo
+    org: acme
+    base_url: https://typed-by-hand.example.com
+    credential:
+      env: FORGEJO_CI_TOKEN
+"#;
+    let err = provision(db.as_ref(), &secrets, &specs_from_block(moved))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvisionError::OwnershipCollision { .. }),
+        "{err}"
+    );
+    let gone = secrets.get(&scope, "forgejo-main-webhook-secret").await;
+    assert!(
+        matches!(gone, Err(scarab_secrets::SecretError::NotFound)),
+        "the old host's secret is kept: {gone:?}"
+    );
+}
+
 /// Undeclaring hands ownership back instead of deleting: governance hangs off
 /// the repo bindings, and the operator gets an editable connection they can
 /// remove deliberately.
 #[tokio::test]
 async fn undeclaring_a_connection_releases_ownership_without_deleting_it() {
     let db = Arc::new(InMemoryDb::new());
-    provision(db.as_ref(), &specs_from_block(BLOCK))
+    provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(BLOCK))
         .await
         .unwrap();
 
-    let provisioned = provision(db.as_ref(), &[]).await.unwrap();
+    let provisioned = provision(db.as_ref(), &FakeSecrets::new(), &[])
+        .await
+        .unwrap();
     assert_eq!(provisioned.released, vec!["forgejo-main".to_string()]);
     assert!(db.get_connection("forgejo-main").await.unwrap().is_some());
     // The repo binding — the Project — survives.
@@ -557,7 +640,7 @@ async fn the_github_app_pem_is_an_override_in_the_same_table() {
 #[tokio::test]
 async fn changing_a_config_connections_org_refuses_the_boot() {
     let db = Arc::new(InMemoryDb::new());
-    provision(db.as_ref(), &specs_from_block(BLOCK))
+    provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(BLOCK))
         .await
         .unwrap();
     assert_eq!(
@@ -596,7 +679,7 @@ connections:
             "Acme",
         ),
     ] {
-        let err = provision(db.as_ref(), &specs_from_block(block))
+        let err = provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(block))
             .await
             .unwrap_err();
         assert_eq!(
@@ -630,7 +713,7 @@ connections:
 #[tokio::test]
 async fn config_does_not_assign_a_connection_holding_another_owners_repo() {
     let db = Arc::new(InMemoryDb::new());
-    provision(db.as_ref(), &specs_from_block(BLOCK))
+    provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(BLOCK))
         .await
         .unwrap();
     // What the upgrade leaves: unassigned, holding a globex repo too.
@@ -645,7 +728,7 @@ async fn config_does_not_assign_a_connection_holding_another_owners_repo() {
         .await
         .unwrap();
 
-    let err = provision(db.as_ref(), &specs_from_block(BLOCK))
+    let err = provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(BLOCK))
         .await
         .unwrap_err();
     assert_eq!(

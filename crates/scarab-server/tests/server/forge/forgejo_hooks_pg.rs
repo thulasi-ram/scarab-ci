@@ -1084,6 +1084,122 @@ async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
     s.tdb.cleanup().await;
 }
 
+/// The `connections:` block of a config-declared Forgejo connection
+/// `forgejo-cfg` serving `acme` on `base`, declaring `repos`.
+fn config_specs(base: &str, repos: &[&str]) -> Vec<scarab_server::config::ConnectionSpec> {
+    let list: String = repos.iter().map(|r| format!("\n      - {r}")).collect();
+    let block = format!(
+        "connections:\n  - id: forgejo-cfg\n    kind: forgejo\n    org: acme\n    base_url: {base}\n    credential:\n      env: CFG_TOKEN\n    repos:{list}\n"
+    );
+    scarab_server::config::connections_from_env(&move |k: &str| match k {
+        "SCARAB_CONNECTIONS" => Some(block.clone()),
+        "CFG_TOKEN" => Some("tok".to_string()),
+        _ => None,
+    })
+    .expect("the block is valid")
+}
+
+/// Two spellings of one repository bound before 0.14.0 refused a second
+/// one (a repository renamed `web` -> `Web` on the forge and in the config,
+/// which never unbinds) stopped 0.14.0 from starting: provisioning binds
+/// every declared repository at each start, and the store refused even the
+/// row that already existed (pre-release review 0.14.0 C-2). Now a binding
+/// that exists is bound again whatever other spelling there is, the start
+/// names both rows, and a new second spelling in the config is left
+/// unbound and named instead of stopping the start.
+#[tokio::test]
+async fn two_spellings_bound_before_the_upgrade_do_not_stop_the_start() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    scarab_server::connections_config::provision(
+        s.pg.as_ref(),
+        s.secrets.as_ref(),
+        &config_specs(&base, &["acme/web"]),
+    )
+    .await
+    .unwrap();
+    // What a 0.13 server left: the second spelling beside the first.
+    sqlx::query(
+        "INSERT INTO forge_repos (connection_id, owner, name, org, project)
+         VALUES ('forgejo-cfg', 'acme', 'Web', 'acme', 'Web')",
+    )
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
+
+    for declared in [&["acme/Web"][..], &["acme/web", "acme/Web"][..]] {
+        let done = scarab_server::connections_config::provision(
+            s.pg.as_ref(),
+            s.secrets.as_ref(),
+            &config_specs(&base, declared),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{declared:?}: {e}"));
+        assert!(done.refused_spellings.is_empty(), "{done:?}");
+        assert!(
+            done.twice_bound
+                .contains(&("acme/Web".to_string(), "acme/web".to_string())),
+            "{done:?}"
+        );
+    }
+
+    // A third spelling the config adds is a new second spelling: left
+    // unbound, and named.
+    let done = scarab_server::connections_config::provision(
+        s.pg.as_ref(),
+        s.secrets.as_ref(),
+        &config_specs(&base, &["acme/WEB"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.refused_spellings.len(), 1, "{done:?}");
+    assert_eq!(done.refused_spellings[0].0, "acme/WEB");
+    let mut bound: Vec<String> =
+        s.pg.repos_of("forgejo-cfg")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+    bound.sort();
+    assert_eq!(bound, vec!["Web".to_string(), "web".to_string()]);
+    s.tdb.cleanup().await;
+}
+
+/// Orgs are named exactly (`Acme` is another Org than `acme`), so a
+/// repository of one is not a second spelling of the other's
+/// (pre-release review 0.14.0 C-3). The check read every Org's bindings: it
+/// refused `Acme/web` because `acme/web` was enabled, naming the other
+/// tenant's repository in the refusal, and two binds into the two Orgs took
+/// different locks.
+#[tokio::test]
+async fn a_repository_of_another_org_is_not_a_second_spelling() {
+    let Some(s) = stack().await else { return };
+    for (id, org) in [("fj-lower", "acme"), ("fj-upper", "Acme")] {
+        s.pg.put_connection(&ForgeConnection {
+            id: id.into(),
+            kind: ForgeKind::Forgejo,
+            base_url: format!("https://{id}.test"),
+            credential_ref: format!("{id}-credential"),
+            org: Some(org.into()),
+            installation_id: None,
+            account_id: None,
+            account_login: None,
+        })
+        .await
+        .unwrap();
+        let repo = RepoRef {
+            owner: org.into(),
+            name: "web".into(),
+        };
+        s.pg.bind_repo(id, &repo, org, "web")
+            .await
+            .unwrap_or_else(|e| panic!("{org}/web: {e}"));
+    }
+    assert_eq!(s.pg.repos_of("fj-upper").await.unwrap().len(), 1);
+    s.tdb.cleanup().await;
+}
+
 /// The move makes the new hook before it deletes the old one, so a push in
 /// between is sent to both, with two delivery ids (review A1). While the
 /// repository is still marked `shared`, the second copy is answered as a
