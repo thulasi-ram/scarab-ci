@@ -983,27 +983,39 @@ async fn forgejo_delivery(
     .await
 }
 
-/// The id a Forgejo delivery's try is recorded under while its
-/// repository's hook moves off the shared endpoint, or `None` for the
-/// forge's delivery id (review A1).
+/// The id a Forgejo push's try is recorded under while its repository's
+/// hook moves off the shared endpoint, or `None` for the forge's delivery
+/// id (review A1).
 ///
 /// The move registers the hook on the connection's endpoint before it
 /// deletes the one on `/webhooks/forgejo`, so a push in between is sent to
 /// both, with two delivery ids. While the repository is still marked
-/// [`Shared`](scarab_forge::RepoHook::Shared), a delivery that either
-/// endpoint takes is recorded under an id made from the connection and the
-/// normalized event (repository, ref, `before`, `after`, actor, ...), which
-/// both copies share: the second is a duplicate of the first, or 409 while
-/// the first runs. Once the repository is marked moved, the delivery id is
-/// used again, so an identical event later is not taken for a copy. A copy
-/// the connection's endpoint receives during the move and processes only
-/// after the mark can still start a second Run.
+/// [`Shared`](scarab_forge::RepoHook::Shared), a push that either endpoint
+/// takes is recorded under an id made from the connection, the repository,
+/// the ref and the push's `before` and `after`, which both copies share:
+/// the second is a duplicate of the first, or 409 while the first runs.
+/// Only pushes: another event (a tag pushed again, a pull request reopened
+/// at the same head) can repeat with the same fields, so it keeps its
+/// delivery id, and its two copies during a move can each start a Run.
+/// Once the repository is marked moved, the delivery id is used again. A
+/// copy the connection's endpoint receives during the move and processes
+/// only after the mark can still start a second Run.
 async fn moving_hook_try_id(
     st: &AppState,
     endpoint: &Endpoint,
     event: &scarab_forge::Event,
 ) -> Result<Option<String>, ApiError> {
-    let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) else {
+    let scarab_forge::Event::Push {
+        repo,
+        r#ref,
+        before,
+        after,
+        ..
+    } = event
+    else {
+        return Ok(None);
+    };
+    let Some(connections) = st.connections.as_ref() else {
         return Ok(None);
     };
     let bound = connections
@@ -1017,8 +1029,9 @@ async fn moving_hook_try_id(
     }) else {
         return Ok(None);
     };
-    let encoded = serde_json::to_vec(event).map_err(|e| ApiError::Internal(e.to_string()))?;
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(&encoded);
+    let push = serde_json::to_vec(&(&repo.owner, &repo.name, r#ref, before, after))
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&push);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     Ok(Some(format!("hook-move:{}:{hex}", bound.connection.id)))
 }

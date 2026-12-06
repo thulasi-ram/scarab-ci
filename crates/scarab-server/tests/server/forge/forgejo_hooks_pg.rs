@@ -751,12 +751,41 @@ async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     assert_eq!(ignored(&body), "duplicate delivery", "{body}");
     assert_eq!(s.runs().await, 1);
 
+    // Only a push is matched to its copy: a tag pushed twice (deleted and
+    // pushed again) is two events with the same fields, and each is taken.
+    for delivery in ["tag-1", "tag-2"] {
+        let (st, body) = s.send(tag_push(&own, secret.as_bytes(), delivery)).await;
+        assert!(st.is_success(), "{st} {body}");
+        assert_ne!(ignored(&body), "duplicate delivery", "{body}");
+    }
+
     s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
     let (st, body) = s
         .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-2"))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     s.tdb.cleanup().await;
+}
+
+/// A push of tag `v1` of `acme/app`, posted to `uri` and signed with `secret`.
+fn tag_push(uri: &str, secret: &[u8], delivery: &str) -> Request<Body> {
+    let body = serde_json::to_vec(&json!({
+        "ref": "refs/tags/v1",
+        "after": "c0ffee1",
+        "repository": { "name": "app", "owner": { "username": "acme" } },
+        "sender": { "username": "pusher", "id": 7 }
+    }))
+    .unwrap();
+    let sig = scarab_forge_forgejo::sign_hex(secret, &body);
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("x-forgejo-event", "push")
+        .header("x-forgejo-delivery", delivery)
+        .header("x-forgejo-signature", sig)
+        .body(Body::from(body))
+        .unwrap()
 }
 
 /// A post to a connection's endpoint is unauthenticated until its signature
