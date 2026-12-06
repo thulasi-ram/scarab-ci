@@ -365,12 +365,41 @@ pub fn glob_matches(glob: &str, value: &str) -> bool {
 }
 
 /// Whether a typed-setting `pattern` matches `value`: equal, or a prefix
-/// match when the pattern ends in `*`.
+/// match when the pattern ends in `*`. For a library source
+/// (`<host>/<owner>/<repo>//<path>`) the host, owner and repository compare
+/// ignoring ASCII case, as GitHub and Forgejo name them, so a blocked
+/// `github.com/evil-corp/*` also blocks `github.com/Evil-Corp/...` (flow
+/// audit 0.14.0 L40); the file path compares exactly. A repository file's
+/// path compares exactly.
 pub fn pattern_matches(pattern: &str, value: &str) -> bool {
+    let (pattern, value) = if value.contains("//") {
+        (source_repo_folded(pattern), source_repo_folded(value))
+    } else {
+        (pattern.to_string(), value.to_string())
+    };
     match pattern.strip_suffix('*') {
         Some(prefix) => value.starts_with(prefix),
         None => pattern == value,
     }
+}
+
+/// `s` with its first three `/`-separated segments (a source's host, owner
+/// and repository) folded to ASCII lower case, and the rest as it is.
+fn source_repo_folded(s: &str) -> String {
+    let mut slashes = 0;
+    s.chars()
+        .map(|c| {
+            let c = if slashes < 3 {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            };
+            if c == '/' {
+                slashes += 1;
+            }
+            c
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -402,6 +431,28 @@ mod tests {
         ));
         assert!(pattern_matches("github.com/acme/x", "github.com/acme/x"));
         assert!(!pattern_matches("github.com/acme/x", "github.com/acme/xy"));
+    }
+
+    /// A blocked pattern matches a source whose owner or repository is
+    /// spelled in another case: GitHub and Forgejo name them that way. The
+    /// file path and a repository file still compare exactly.
+    /// Kills: the exact compare that let `Evil-Corp` past `evil-corp/*`
+    /// (flow audit 0.14.0 L40).
+    #[test]
+    fn a_source_pattern_ignores_the_case_of_its_owner_and_repository() {
+        assert!(pattern_matches(
+            "github.com/evil-corp/*",
+            "github.com/Evil-Corp/libs//x.yaml"
+        ));
+        assert!(pattern_matches(
+            "github.com/Acme/Libs//x.yaml",
+            "github.com/acme/libs//x.yaml"
+        ));
+        assert!(!pattern_matches(
+            "github.com/acme/libs//X.yaml",
+            "github.com/acme/libs//x.yaml"
+        ));
+        assert!(!pattern_matches(".scarab/lib/X.yaml", ".scarab/lib/x.yaml"));
     }
 
     #[test]
