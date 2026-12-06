@@ -1001,6 +1001,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_policies(pg.clone())
                     // ADR-0080 §3: a recorded approver set compares as ids.
                     .with_identities(pg.clone());
+                    // flow audit 0.14.0 L9: at a timer release an approval
+                    // counts only while its approver holds Write on the
+                    // Project and has not left the org since. With
+                    // authentication off every caller is an Owner.
+                    if !config.oauth.is_empty() {
+                        secret_exec = secret_exec.with_approver_standing(
+                            pg.clone(),
+                            config
+                                .oauth
+                                .iter()
+                                .flat_map(|p| p.owners.iter().cloned())
+                                .collect(),
+                            pg.clone(),
+                        );
+                    }
                     // Per-attempt OIDC federation tokens (ADR-0015),
                     // tmpfs-delivered.
                     if let Some((issuer, oidc_cfg)) = oidc {
