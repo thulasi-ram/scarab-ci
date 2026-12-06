@@ -688,6 +688,13 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
     let recorded = s.pg.repo_hooks("forgejo-old").await.unwrap();
     assert_eq!(recorded, vec![(app.clone(), Some(RepoHook::Own))]);
+    // The move records when it moved the hook, which opens the hour its
+    // endpoint takes the move's id.
+    let moved = s.pg.resolve(&app).await.unwrap().unwrap();
+    assert!(
+        moved.hook_moved_age_ms.is_some(),
+        "the move is timed: {moved:?}"
+    );
     // The unreachable one stays where it was, and is tried next start.
     let recorded = s.pg.repo_hooks("forgejo-down").await.unwrap();
     assert_eq!(recorded, vec![(down.clone(), Some(RepoHook::Shared))]);
