@@ -14,7 +14,10 @@
 //!   rather than taking its default (C4);
 //! - a pull request's run is relaunched at its commit, which runs as code
 //!   from a fork with its secrets withheld: what the dialog warns of (B6);
-//! - a tag push's run is relaunched at its tag (C5).
+//! - a tag push's run is relaunched at its tag (C5);
+//! - a Pipeline with a `name:` is relaunched by the file its Run's manifest
+//!   records, since the Run's `pipeline` is the `name:` and no file is
+//!   found by it (flow audit 0.14.0 M2).
 //!
 //! On Postgres (skipped without `SCARAB_TEST_DATABASE_URL`) and InMemoryDb.
 
@@ -42,9 +45,10 @@ const CONTRACT: &str = include_str!(concat!(
     "/../../ui/scarab-web-ui/src/fixtures/relaunch-requests.json"
 ));
 
-/// A deploy into `prod` with typed inputs. `skip_tests`'s default is the
-/// string `"false"`.
+/// A deploy into `prod` with typed inputs and a `name:` other than its
+/// file's. `skip_tests`'s default is the string `"false"`.
 const DEPLOY_YAML: &str = r#"
+name: Deploy to prod
 on:
   manual: {}
 environment: prod
@@ -214,11 +218,16 @@ macro_rules! both {
 /// relaunch body starts the Run the fixture's case describes. A fixture
 /// case with no expectation here fails the test.
 async fn the_run_dialogs_relaunch_requests(s: Server) {
+    let recorded = &contract()["run"];
+    // The dialog reads the form for the pipeline every body names, as one
+    // path segment: the client percent-encodes the `/` of a path.
+    let pipeline = body("push-run")["pipeline"].as_str().unwrap().to_string();
+    let segment = pipeline.replace('/', "%2F");
     for r#ref in ["refs/heads/main", "refs/tags/v1.0.0", &sha()] {
         let (status, text) = s
             .send(
                 "GET",
-                &format!("/v1/repos/acme/web/pipelines/deploy/interface?ref={ref}"),
+                &format!("/v1/repos/acme/web/pipelines/{segment}/interface?ref={ref}"),
                 None,
             )
             .await;
@@ -226,6 +235,15 @@ async fn the_run_dialogs_relaunch_requests(s: Server) {
         let iface: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(iface["inputs"], contract()["inputs"], "at {ref}");
     }
+    // The Run's `pipeline` is the file's `name:`: no file is found by it.
+    let (status, text) = s
+        .send(
+            "GET",
+            "/v1/repos/acme/web/pipelines/Deploy%20to%20prod/interface?ref=main",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
 
     for case in contract()["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -250,6 +268,20 @@ async fn the_run_dialogs_relaunch_requests(s: Server) {
         };
         let detail = s.dispatch(name, &case["body"]).await;
         assert_eq!(detail["params"], params, "{name}");
+        // What the Run records is the fixture's `run`, which the dialog
+        // relaunches from.
+        assert_eq!(detail["pipeline"], recorded["pipeline"], "{name}");
+        let (status, text) = s
+            .send(
+                "GET",
+                &format!("/v1/runs/{}/manifest", detail["id"].as_str().unwrap()),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let manifest: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(manifest["path"], recorded["path"], "{name}");
+        assert_eq!(case["body"]["pipeline"], recorded["path"], "{name}");
         let run = RunId(detail["id"].as_str().unwrap().to_string());
         let ctx =
             s.db.run_deploy_context(&run)

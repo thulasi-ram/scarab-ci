@@ -147,10 +147,10 @@ import { failureText } from "../busy";
 import RunMoreMenu from "../components/RunMoreMenu";
 import RunArtifacts from "../components/RunArtifacts";
 import RunActivity from "../components/RunActivity";
-import RunManifest from "../components/RunManifest";
+import RunManifest, { loadRunManifest } from "../components/RunManifest";
 import RunInputs from "../components/RunInputs";
 import RunPipelineDialog from "../components/RunPipelineDialog";
-import { relaunchAt, type FormRef } from "../dispatch-request";
+import { relaunchAt, relaunchPipeline, type FormRef } from "../dispatch-request";
 
 const POLL_MS = 1200;
 
@@ -1039,21 +1039,27 @@ export default function RunDetail() {
   // filled in with this run's inputs; a tag push's or a release's run, at its
   // tag. Without a pipeline name (an inline run), or with nothing recorded to
   // start from (a comment's run), the launcher page instead, saying the inputs
-  // were not carried over.
+  // were not carried over. The form names the file the run's manifest
+  // recorded, since the run's pipeline name is the file's `name:` when it has
+  // one; the manifest is read with the page so the click need not wait.
+  createEffect(() => void loadRunManifest(id()).catch(() => undefined));
   const [relaunch, setRelaunch] = createSignal<{
     pipeline: string;
+    label: string;
     gitRef: string;
     refName: string | null;
     at: FormRef;
     branchMayBeGone: boolean;
     params: Record<string, unknown>;
   } | null>(null);
-  const newRunWithInputs = () => {
+  const newRunWithInputs = async () => {
     const r = run();
     const t = triggerInfo();
     const start = t ? relaunchAt(t) : null;
     if (r?.pipeline && start) {
-      setRelaunch({ pipeline: r.pipeline, ...start, params: relaunchParams(r) });
+      const manifest = await loadRunManifest(r.id).catch(() => null);
+      const pipeline = relaunchPipeline(r.pipeline, manifest) ?? r.pipeline;
+      setRelaunch({ pipeline, label: r.pipeline, ...start, params: relaunchParams(r) });
       return;
     }
     // The launcher says why the inputs did not come along.
@@ -1972,6 +1978,7 @@ export default function RunDetail() {
                   org={org()}
                   repo={repo()}
                   pipeline={rl().pipeline}
+                  label={rl().label}
                   gitRef={rl().gitRef}
                   refName={rl().refName}
                   at={rl().at}

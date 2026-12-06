@@ -146,3 +146,17 @@ export function relaunchAt(t: RunStart): {
   if (!tagRef) return null;
   return { gitRef: tagRef, refName: tagRef, at: formRefOf(tagRef), branchMayBeGone: false };
 }
+
+/** The pipeline "New run with these inputs" names for a run: the file the
+ * run was created from, as its manifest recorded it. The run's own
+ * `pipeline` is the file's `name:` when the file has one, and the server
+ * finds a pipeline by its file, not its `name:`. A run created before
+ * Scarab recorded the file names its `pipeline`, which is the file name
+ * when the file has no `name:`. Null for an inline run. */
+export function relaunchPipeline(
+  pipeline: string | null | undefined,
+  manifest: { recorded: boolean; path?: string | null } | null,
+): string | null {
+  if (!pipeline) return null;
+  return (manifest?.recorded && manifest.path) || pipeline;
+}

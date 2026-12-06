@@ -47,8 +47,11 @@ pub struct RunStatusResponse {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
-    /// The pipeline this run executed (the bare `.scarab/<name>` selection).
-    /// Absent for inline runs and runs created before pipeline-stamping.
+    /// The pipeline this run executed: its file's `name:`, else the file name
+    /// without `.scarab/` and the extension. Not a selection a dispatch can
+    /// find the file by when the file has a `name:`; the Run's manifest
+    /// names the file. Absent for inline runs and runs created before
+    /// pipeline-stamping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// The run **Headline** — the one human line saying what this run
@@ -231,8 +234,11 @@ pub struct RunSummaryDto {
     /// and runs created before head-stamping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_pr_head: Option<String>,
-    /// The pipeline this run executed (the bare `.scarab/<name>` selection).
-    /// Absent for inline runs and runs created before pipeline-stamping.
+    /// The pipeline this run executed: its file's `name:`, else the file name
+    /// without `.scarab/` and the extension. Not a selection a dispatch can
+    /// find the file by when the file has a `name:`; the Run's manifest
+    /// names the file. Absent for inline runs and runs created before
+    /// pipeline-stamping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// The run **Headline** — the one human line saying what this run

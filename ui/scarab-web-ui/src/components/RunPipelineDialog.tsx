@@ -44,7 +44,11 @@ const segmented = (options: string[]) =>
 export default function RunPipelineDialog(props: {
   org: string;
   repo: string;
+  /** The pipeline as the server finds it: a file name or a `.scarab/` path. */
   pipeline: string;
+  /** The name the header shows, when it is not `pipeline`: a run's pipeline
+   * name, which is the file's `name:` when it has one. */
+  label?: string;
   /** The ref the form is read at: a branch, a tag or a commit. The run pins
    * to the commit the server resolves it to. */
   gitRef: string;
@@ -234,7 +238,7 @@ export default function RunPipelineDialog(props: {
       size="wide"
       icon="play"
       eyebrow={`${props.org}/${props.repo} · ${where()}`}
-      title={`Run ${props.pipeline}`}
+      title={`Run ${props.label ?? props.pipeline}`}
       purpose={
         props.prefill
           ? `Filled in with the inputs of the run you came from${
