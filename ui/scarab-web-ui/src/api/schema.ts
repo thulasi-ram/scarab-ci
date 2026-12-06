@@ -7381,7 +7381,8 @@ export interface components {
             at: number;
             /**
              * @description `session:cookie`, `session:bearer`, `api_token:<id>`,
-             *     `operator:break-glass` or `operator:grant`.
+             *     `operator:break-glass`, `operator:grant` or
+             *     `server:forge_membership` (the forge said the person left the org).
              */
             caller: string;
             /** @description The StepUpConfirmation it was authorised by / that it records. */
@@ -7394,7 +7395,8 @@ export interface components {
              *     `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
-             *     `fork_run_approval.changed`.
+             *     `fork_run_approval.changed`,
+             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked`.
              */
             kind: string;
             op?: string | null;
@@ -7638,6 +7640,14 @@ export interface components {
              *     Absent otherwise.
              */
             approval_release_at?: number | null;
+            /**
+             * @description A waiting Environment approval gate that waits on the Environment's
+             *     approvers: the Environment has approvers, or its rules cannot be read
+             *     now. Omitted when false; on a waiting Environment approval gate that
+             *     means the Environment has no approvers, and the first approval of
+             *     anyone with write on the repository releases it.
+             */
+            approvers_needed?: boolean;
             /**
              * @description Per-attempt detail — the rerun/retry history in append order.
              *     `attempts` is the count; this is the list, so the UI can show retries (a
@@ -9881,6 +9891,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description a reserved org name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient. */
             403: {
                 headers: {
@@ -12116,7 +12133,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description unknown slot */
+            /** @description a slot the manifest does not declare, with nothing bound to it */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14958,6 +14975,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description a body was sent; the route takes none */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description no such run */
             404: {
                 headers: {
@@ -15765,6 +15789,13 @@ export interface operations {
                     "application/json": components["schemas"]["RerunPlanResponse"];
                 };
             };
+            /** @description a body was sent; the route takes none */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description no such run or step */
             404: {
                 headers: {
@@ -15918,6 +15949,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RerunPlanResponse"];
                 };
+            };
+            /** @description a body was sent; the route takes none */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description no such run or step */
             404: {

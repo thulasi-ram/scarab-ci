@@ -90,12 +90,14 @@ pub struct SecurityEventDto {
     /// `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
     /// `guard.not_consulted`, `binding.operator_grant`,
     /// `secret.match_checked`, `secret.match_limits_changed`,
-    /// `fork_run_approval.changed`.
+    /// `fork_run_approval.changed`,
+    /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked`.
     pub kind: String,
     /// The handle of the human/principal it is about.
     pub subject: String,
     /// `session:cookie`, `session:bearer`, `api_token:<id>`,
-    /// `operator:break-glass` or `operator:grant`.
+    /// `operator:break-glass`, `operator:grant` or
+    /// `server:forge_membership` (the forge said the person left the org).
     pub caller: String,
     pub op: Option<String>,
     pub target: Option<String>,

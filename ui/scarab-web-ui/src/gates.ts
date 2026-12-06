@@ -199,9 +199,10 @@ export function gateWaitHint(
   const blockers = gateBlockers(s, needOf);
   if (blockers.length > 0) return `waiting on ${blockers.join(", ")}`;
   if (isEnvironmentApprovalGate(s) || addedByEnvironment(s) !== null) {
-    return s.approval_release_at != null
-      ? "approvals in · waiting for the wait timer"
-      : "waiting for the environment's approvers";
+    if (s.approval_release_at != null) return "approvals in · waiting for the wait timer";
+    // With no approvers the Environment's gate is released by the first
+    // approval, as a plain gate is.
+    if (s.approvers_needed === true) return "waiting for the environment's approvers";
   }
   switch (s.gate) {
     case "timer":
@@ -230,6 +231,9 @@ export type EnvironmentGateLike = GateLike & {
   environment_approval_gate?: boolean | null;
   /** Unix ms: the approvals are in and the wait timer runs out then. */
   approval_release_at?: number | null;
+  /** A waiting Environment approval gate waits on the Environment's
+   *  approvers; absent when the Environment has none. */
+  approvers_needed?: boolean | null;
   origin?: readonly { kind: string; name: string }[] | null;
 };
 

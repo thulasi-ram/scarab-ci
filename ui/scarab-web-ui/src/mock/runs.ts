@@ -621,7 +621,7 @@ const envGate = (id: string, approval: boolean, extra: Record<string, unknown> =
   attempts: 1,
   needs: ["build"],
   gate: "manual",
-  ...(approval ? { environment_approval_gate: true } : {}),
+  ...(approval ? { environment_approval_gate: true, approvers_needed: true } : {}),
   attempt_list: [{ id: "a1", started_at: ago(3 * min), finished_at: null, failed: false, outcome: "running" }],
   ...extra,
 });

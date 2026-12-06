@@ -2076,6 +2076,9 @@
           "204": {
             "description": "granted"
           },
+          "400": {
+            "description": "a reserved org name"
+          },
           "403": {
             "description": "`step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient.",
             "content": {
@@ -5100,7 +5103,7 @@
             "description": "unbound"
           },
           "400": {
-            "description": "unknown slot"
+            "description": "a slot the manifest does not declare, with nothing bound to it"
           },
           "403": {
             "description": "not an org admin"
@@ -9148,6 +9151,9 @@
           "202": {
             "description": "cancellation recorded; Pods tear down asynchronously"
           },
+          "400": {
+            "description": "a body was sent; the route takes none"
+          },
           "404": {
             "description": "no such run"
           },
@@ -10311,6 +10317,9 @@
               }
             }
           },
+          "400": {
+            "description": "a body was sent; the route takes none"
+          },
           "404": {
             "description": "no such run or step"
           },
@@ -10533,6 +10542,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "a body was sent; the route takes none"
           },
           "404": {
             "description": "no such run or step"
@@ -18842,7 +18854,7 @@
           },
           "caller": {
             "type": "string",
-            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass` or `operator:grant`."
+            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass`, `operator:grant` or\n`server:forge_membership` (the forge said the person left the org)."
           },
           "confirmation_id": {
             "type": [
@@ -18859,7 +18871,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked`."
           },
           "op": {
             "type": [
@@ -18987,7 +18999,8 @@
           "key": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "SnapshotRetentionDto": {
         "type": "object",
@@ -19266,6 +19279,10 @@
             ],
             "format": "int64",
             "description": "A waiting Environment approval gate whose approvals are in: when the\nEnvironment's wait timer runs out and the gate releases (Unix ms).\nAbsent otherwise."
+          },
+          "approvers_needed": {
+            "type": "boolean",
+            "description": "A waiting Environment approval gate that waits on the Environment's\napprovers: the Environment has approvers, or its rules cannot be read\nnow. Omitted when false; on a waiting Environment approval gate that\nmeans the Environment has no approvers, and the first approval of\nanyone with write on the repository releases it."
           },
           "attempt_list": {
             "type": "array",
@@ -20031,7 +20048,8 @@
             "type": "string",
             "description": "Shown in every refusal."
           }
-        }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

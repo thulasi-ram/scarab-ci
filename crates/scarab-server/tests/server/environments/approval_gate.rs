@@ -401,6 +401,28 @@ async fn the_environment_adds_its_gate_and_the_deploy_waits_for_it() {
     assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
 }
 
+/// A waiting Environment approval gate says whether it waits on the
+/// Environment's approvers (flow audit 0.14.0 M10): it does while `prod`
+/// has approvers. Once they are removed it does not, and the first approval
+/// releases it, so the Run page says "waiting for a decision".
+/// Kills: "waiting for the environment's approvers" where there are none.
+#[tokio::test]
+async fn a_waiting_approval_gate_says_whether_it_waits_on_approvers() {
+    let s = Stack::new(rules(&["carol"])).await;
+    let run = s.dispatch(UNGATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let dto = s.step_dto(&run, "environment-approval").await;
+    assert_eq!(dto["approvers_needed"], true, "{dto}");
+
+    s.set_protection(rules(&[])).await;
+    let dto = s.step_dto(&run, "environment-approval").await;
+    assert_eq!(dto["environment_approval_gate"], true, "{dto}");
+    assert!(dto.get("approvers_needed").is_none(), "{dto}");
+    let (status, body) = s.approve(&run, "environment-approval").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], true, "{body}");
+}
+
 /// cd43bf3: with no approvers the Environment adds nothing.
 #[tokio::test]
 async fn an_environment_without_approvers_adds_no_gate() {

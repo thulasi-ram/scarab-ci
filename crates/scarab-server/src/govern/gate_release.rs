@@ -250,6 +250,19 @@ impl<'a> ApprovalRule<'a> {
     }
 }
 
+/// Whether a waiting Environment approval gate of a Run under `ctx` (its
+/// deploy context) waits on the Environment's approvers (flow audit 0.14.0
+/// M10): its rules resolve with approvers, or cannot be resolved now (the
+/// gate is held). `false` when they resolve with none: the first approval
+/// of anyone with write releases it, as [`ApprovalRule::of`] decides.
+pub(crate) async fn approval_waits_on_approvers(
+    governance: Option<&dyn EnvironmentGovernanceStore>,
+    ctx: Option<&DeployContext>,
+) -> bool {
+    let environment = environment_rules(governance, ctx, "held").await;
+    !matches!(ApprovalRule::of(true, &environment), ApprovalRule::Plain)
+}
+
 /// [`GateRelease::environment`]: the Run's Environment's effective rules
 /// for its Project, resolved now.
 async fn environment_rules(
