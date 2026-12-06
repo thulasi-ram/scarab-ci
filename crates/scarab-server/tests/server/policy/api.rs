@@ -1598,3 +1598,30 @@ async fn policy_test_renders_a_manual_runs_image_with_its_input_defaults() {
     assert!(b.get("refusal").is_none(), "{b}");
     assert_eq!(b["decision"]["outcome"]["kind"], "allow", "{b}");
 }
+
+/// Flow audit 0.14.0 L47: a query key the Policy routes do not read is
+/// 400 naming it, so a misspelt `expected_version` or `limit` is not read
+/// as absent.
+#[tokio::test]
+async fn a_policy_query_key_the_route_does_not_read_is_refused() {
+    let (h, policies) = with_policies();
+    let (s, _soft) = admin(&h).await;
+    let mut body = blocked_setting();
+    body["mode"] = json!("audit");
+    let p = create(&h, &s, "/v1/orgs/acme/policies", body).await;
+    let id = p["id"].as_str().unwrap();
+    for uri in [
+        format!("/v1/orgs/acme/policies/{id}?expected_verison=1&reason=cleanup"),
+        "/v1/orgs/acme/policy-decisions?limt=5".to_string(),
+        "/v1/orgs/acme/policy-decisions/counts?since=0&untill=5".to_string(),
+    ] {
+        let method = if uri.contains("/policies/") {
+            "DELETE"
+        } else {
+            "GET"
+        };
+        let (st, b) = h.cookie(method, &uri, None, &s).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}: {b}");
+    }
+    assert!(!policies.get(id).await.unwrap().unwrap().deleted);
+}

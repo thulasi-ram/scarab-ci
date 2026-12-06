@@ -248,6 +248,7 @@ pub struct UpdatePolicyRequest {
 /// `DELETE …/policies/{id}` query.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct DeletePolicyQuery {
     /// The version the delete was judged against; another stored version is
     /// a 409.
@@ -299,6 +300,7 @@ pub struct PolicyDecisionPageDto {
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyDecisionsQuery {
     /// At most this many (default and cap 200).
     pub limit: Option<usize>,
@@ -315,6 +317,7 @@ pub struct PolicyDecisionsQuery {
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyDecisionCountsQuery {
     /// Count decisions made at or after this time, in unix milliseconds.
     pub since: i64,
