@@ -174,6 +174,21 @@ impl InMemoryState {
         Ok(())
     }
 
+    /// Mirrors Postgres: every repo bound through `connection_id` has no
+    /// hook recorded, and no move time.
+    fn forget_repo_hooks(
+        &mut self,
+        connection_id: &str,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        let bound = &self.forge_repos;
+        self.forge_repo_hooks.retain(|key, _| {
+            bound
+                .get(key)
+                .is_none_or(|(conn, _, _)| conn != connection_id)
+        });
+        Ok(())
+    }
+
     fn repo_hooks(
         &self,
         connection_id: &str,
@@ -492,17 +507,7 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         &self,
         connection_id: &str,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut state = self.state();
-        let keys: Vec<(String, String)> = state
-            .forge_repos
-            .iter()
-            .filter(|(_, (c, _, _))| c == connection_id)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in keys {
-            state.forge_repo_hooks.remove(&key);
-        }
-        Ok(())
+        self.state().forget_repo_hooks(connection_id)
     }
 
     async fn repo_hooks(
