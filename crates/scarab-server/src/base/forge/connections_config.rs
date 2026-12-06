@@ -206,10 +206,23 @@ pub struct Provisioned {
     /// L29): `(declared, enabled)`, each `owner/name`. Only a binding that
     /// does not exist yet is refused; the start goes on and warns.
     pub refused_spellings: Vec<(String, String)>,
-    /// Declared repositories bound beside another spelling of the same
-    /// repository in their Org, both rows from before the second spelling
-    /// was refused (pre-release review 0.14.0 C-2): `(declared, other)`.
-    pub twice_bound: Vec<(String, String)>,
+    /// Repositories bound under two or more spellings in their Org, on any
+    /// connection, rows from before a second spelling was refused
+    /// (pre-release review 0.14.0 C-2): each group holds every spelling.
+    pub twice_bound: Vec<Vec<BoundSpelling>>,
+}
+
+/// One spelling of a repository that is bound under another spelling too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundSpelling {
+    /// `owner/name`, as bound.
+    pub repo: String,
+    /// The connection it is bound through.
+    pub connection: String,
+    /// The connection is declared in `scarab.connections`, so the row cannot
+    /// be disabled in Settings, and taking it out of `repos:` does not
+    /// unbind it.
+    pub managed_by_config: bool,
 }
 
 /// Apply the declarative `connections:` block to the registry (ADR-0060 part D).
@@ -356,7 +369,7 @@ pub async fn provision(
             }
         }
     }
-    out.twice_bound = twice_bound(store, specs).await?;
+    out.twice_bound = twice_bound(store).await?;
 
     // Undeclared: hand ownership back so the connection becomes editable and
     // deletable again. Nothing is deleted, and nothing ends up with two owners —
@@ -374,65 +387,48 @@ pub async fn provision(
     Ok(out)
 }
 
-/// Declared repositories bound beside another spelling of themselves in
-/// their Org (pre-release review 0.14.0 C-2): `(declared, other)`, each
-/// `owner/name`. Every binding's Org is its owner (the one mapping every
-/// bind uses), so the rows are compared by owner exactly and name ignoring
-/// ASCII case.
+/// Repositories bound under more than one spelling in their Org
+/// (pre-release review 0.14.0 C-2; verification N5), on any connection.
+/// Every binding's Org is its owner (the one mapping every bind uses), so
+/// the rows are compared by owner exactly and name ignoring ASCII case.
 async fn twice_bound(
     store: &dyn ForgeConnectionStore,
-    specs: &[ConnectionSpec],
-) -> Result<Vec<(String, String)>, ProvisionError> {
-    let declared: Vec<&scarab_forge::RepoRef> = specs.iter().flat_map(|s| &s.repos).collect();
-    if declared.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut bound: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for conn in store
-        .list_connections()
-        .await
-        .map_err(|e| ProvisionError::Store {
-            id: String::new(),
+) -> Result<Vec<Vec<BoundSpelling>>, ProvisionError> {
+    let read = |id: &str| {
+        let id = id.to_string();
+        move |e: scarab_forge::RegistryError| ProvisionError::Store {
+            id,
             message: e.to_string(),
-        })?
-    {
-        let repos = store
-            .repos_of(&conn.id)
-            .await
-            .map_err(|e| ProvisionError::Store {
-                id: conn.id.clone(),
-                message: e.to_string(),
-            })?;
-        for repo in repos {
-            bound
-                .entry((repo.owner, scarab_forge::project_name_key(&repo.name)))
+        }
+    };
+    let config_owned = store
+        .config_owned_connection_ids()
+        .await
+        .map_err(read(""))?;
+    let mut groups: BTreeMap<(String, String), Vec<BoundSpelling>> = BTreeMap::new();
+    for conn in store.list_connections().await.map_err(read(""))? {
+        for repo in store.repos_of(&conn.id).await.map_err(read(&conn.id))? {
+            groups
+                .entry((
+                    repo.owner.clone(),
+                    scarab_forge::project_name_key(&repo.name),
+                ))
                 .or_default()
-                .push(repo.name);
+                .push(BoundSpelling {
+                    repo: format!("{}/{}", repo.owner, repo.name),
+                    connection: conn.id.clone(),
+                    managed_by_config: config_owned.contains(&conn.id),
+                });
         }
     }
-    let mut out = Vec::new();
-    for repo in declared {
-        let key = (
-            repo.owner.clone(),
-            scarab_forge::project_name_key(&repo.name),
-        );
-        let Some(names) = bound.get(&key) else {
-            continue;
-        };
-        if !names.contains(&repo.name) {
-            continue;
-        }
-        for other in names.iter().filter(|n| **n != repo.name) {
-            let pair = (
-                format!("{}/{}", repo.owner, repo.name),
-                format!("{}/{other}", repo.owner),
-            );
-            if !out.contains(&pair) {
-                out.push(pair);
-            }
-        }
-    }
-    Ok(out)
+    Ok(groups
+        .into_values()
+        .filter(|rows| rows.len() > 1)
+        .map(|mut rows| {
+            rows.sort_by(|a, b| a.repo.cmp(&b.repo));
+            rows
+        })
+        .collect())
 }
 
 /// Guard for any endpoint that would **mutate** a connection (ADR-0060 part D):

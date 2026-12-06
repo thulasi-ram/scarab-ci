@@ -798,13 +798,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                  unbound. Declare it as it is enabled, or take the other spelling out first"
             );
         }
-        for (declared, other) in &provisioned.twice_bound {
+        for rows in &provisioned.twice_bound {
+            // How to remove each spelling: a connection made in Settings
+            // disables it there; one declared in `scarab.connections`
+            // cannot be disabled, and taking a spelling out of `repos:`
+            // does not unbind it.
+            let how: Vec<String> = rows
+                .iter()
+                .map(|r| {
+                    let (owner, name) = r.repo.split_once('/').unwrap_or((&r.repo, ""));
+                    if r.managed_by_config {
+                        format!(
+                            "{} (connection `{}`, declared in scarab.connections): take it out \
+                             of the connection's `repos:`, then DELETE FROM forge_repos WHERE \
+                             connection_id = '{}' AND owner = '{owner}' AND name = '{name}'",
+                            r.repo, r.connection, r.connection
+                        )
+                    } else {
+                        format!(
+                            "{} (connection `{}`): Disable on its Settings tab, or DELETE \
+                             /v1/connections/{}/repos/{owner}/{name}",
+                            r.repo, r.connection, r.connection
+                        )
+                    }
+                })
+                .collect();
             tracing::warn!(
-                declared = %declared,
-                other = %other,
-                "startup: two spellings of one repository are enabled, bound before a second \
-                 spelling was refused; they share one Project's overlays, grants and secrets. \
-                 Remove the row the forge no longer names: see the 0.14.0 upgrade notes"
+                spellings = %how.join("; "),
+                "startup: one repository is enabled under more than one spelling, bound before \
+                 a second spelling was refused; they share one Project's overlays, grants and \
+                 secrets. Remove each spelling the forge no longer names, as given for it \
+                 (\"Two spellings of one repository\" on the Deploy with Helm page)"
             );
         }
         for id in &provisioned.released {

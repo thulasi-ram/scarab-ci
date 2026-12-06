@@ -212,6 +212,35 @@ names the reason. The mark clears when GitHub covers the repository again (an
 `installation_repositories` delivery that adds it, or an `unsuspend`), or when a re-sync lists it.
 To stop its runs, disable the repository, on the org page or on its Settings tab.
 
+#### Two spellings of one repository
+
+Scarab matches a repository's name ignoring ASCII case, and refuses to enable `acme/Web` while
+`acme/web` is enabled in the same org. A server before 0.14.0 did not, so a database can hold
+both. Both rows share one Project's overlays, grants and secrets. The server starts anyway, and
+logs a warning at each start that lists every spelling with its connection and how to remove it.
+To list them yourself:
+
+```sql
+SELECT r.connection_id, r.owner, r.name
+FROM forge_repos r
+JOIN (SELECT owner, lower(name) AS n FROM forge_repos
+      GROUP BY 1, 2 HAVING count(*) > 1) d
+  ON r.owner = d.owner AND lower(r.name) = d.n
+ORDER BY r.owner, lower(r.name), r.name;
+```
+
+Keep the spelling the forge uses now, and remove the others:
+
+- On a connection added in **Settings › Connections**, disable the stale spelling on its Settings
+  tab, or call `DELETE /v1/connections/{id}/repos/{owner}/{name}`.
+- On a connection declared in `scarab.connections`, Scarab refuses to disable a repository, and
+  taking a name out of the connection's `repos:` does not unbind it. Take the stale spelling out
+  of `repos:`, then delete its row:
+  `DELETE FROM forge_repos WHERE connection_id = '<id>' AND owner = '<owner>' AND name = '<name>';`
+
+As with a disable, only the binding goes: the Project's overlays, grants, secrets and role bindings
+stay with the spelling you keep.
+
 ### Connections without an org
 
 A connection with no org is shown only to global admins, under **Waiting for an organization**

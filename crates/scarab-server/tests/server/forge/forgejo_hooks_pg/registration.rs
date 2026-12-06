@@ -117,6 +117,54 @@ async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
     s.tdb.cleanup().await;
 }
 
+fn bound_spelling(
+    repo: &str,
+    connection: &str,
+    managed_by_config: bool,
+) -> scarab_server::forge::connections_config::BoundSpelling {
+    scarab_server::forge::connections_config::BoundSpelling {
+        repo: repo.into(),
+        connection: connection.into(),
+        managed_by_config,
+    }
+}
+
+/// Two spellings of one repository bound on a connection made in Settings
+/// are listed by the start too, each row with its connection and whether
+/// configuration manages it, so the warning can say how to remove each
+/// (pre-release verification 0.14.0 N5). Before, the start listed a pair
+/// only when the config declared one of its spellings, and nothing when no
+/// connection was declared.
+#[tokio::test]
+async fn two_spellings_on_a_connection_made_in_settings_are_listed_at_the_start() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    for name in ["app", "App"] {
+        sqlx::query(
+            "INSERT INTO forge_repos (connection_id, owner, name, org, project)
+             VALUES ($1, 'acme', $2, 'acme', $2)",
+        )
+        .bind(&id)
+        .bind(name)
+        .execute(&s.tdb.pool)
+        .await
+        .unwrap();
+    }
+    let done =
+        scarab_server::forge::connections_config::provision(s.pg.as_ref(), s.secrets.as_ref(), &[])
+            .await
+            .unwrap();
+    assert_eq!(
+        done.twice_bound,
+        vec![vec![
+            bound_spelling("acme/App", &id, false),
+            bound_spelling("acme/app", &id, false),
+        ]]
+    );
+    s.tdb.cleanup().await;
+}
+
 /// Two spellings of one repository bound before 0.14.0 refused a second
 /// one (a repository renamed `web` -> `Web` on the forge and in the config,
 /// which never unbinds) stopped 0.14.0 from starting: provisioning binds
@@ -154,9 +202,12 @@ async fn two_spellings_bound_before_the_upgrade_do_not_stop_the_start() {
         .await
         .unwrap_or_else(|e| panic!("{declared:?}: {e}"));
         assert!(done.refused_spellings.is_empty(), "{done:?}");
-        assert!(
-            done.twice_bound
-                .contains(&("acme/Web".to_string(), "acme/web".to_string())),
+        assert_eq!(
+            done.twice_bound,
+            vec![vec![
+                bound_spelling("acme/Web", "forgejo-cfg", true),
+                bound_spelling("acme/web", "forgejo-cfg", true),
+            ]],
             "{done:?}"
         );
     }
