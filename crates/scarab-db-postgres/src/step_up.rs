@@ -156,6 +156,182 @@ impl PostgresDb {
     }
 }
 
+/// One approver list offboarding rewrites
+/// ([`PostgresDb::rewrite_approvers_recorded`]), as it was read.
+#[derive(Debug, Clone, Copy)]
+pub enum ApproverList<'a> {
+    /// An Environment's baseline, read with this `required_approvals`.
+    Baseline {
+        org: &'a str,
+        environment: &'a str,
+        required_approvals: Option<u32>,
+    },
+    /// A Project's overlay, `project` spelled as its row is. With
+    /// `while_baseline_names_approvers`, written only while the baseline
+    /// names an approver: an emptied overlay over a baseline with none
+    /// would let anyone with write approve.
+    Overlay {
+        org: &'a str,
+        environment: &'a str,
+        project: &'a str,
+        while_baseline_names_approvers: bool,
+    },
+}
+
+/// Offboarding's writes (flow audit 0.14.0 M9): each removal and its
+/// OrgSecurityEventLog event commit in ONE transaction, so a removal the
+/// log cannot record is not made, and the next listing or sign-in tries
+/// both again (pre-release review 0.14.0 B-8).
+impl PostgresDb {
+    /// Delete every live `import` row of `subject` in `org`, with one event
+    /// per binding deleted (`event` builds it). Returns the bindings.
+    pub async fn drop_org_imports_recorded(
+        &self,
+        subject: &str,
+        org: &str,
+        event: &(dyn Fn(&scarab_identity::Binding) -> SecurityEvent + Send + Sync),
+    ) -> Result<Vec<scarab_identity::Binding>, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let rows = sqlx::query(
+            "DELETE FROM rbac_bindings
+             WHERE subject = $1 AND org = $2 AND origin = 'import' AND role IS NOT NULL
+             RETURNING project, role",
+        )
+        .bind(subject)
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        let mut dropped = Vec::new();
+        for r in &rows {
+            let Some(role) = role_from_str(&r.get::<String, _>("role")) else {
+                continue;
+            };
+            let project = r.get::<String, _>("project");
+            let scope = if project.is_empty() {
+                scarab_identity::Scope::Org(org.to_string())
+            } else {
+                scarab_identity::Scope::Project {
+                    org: org.to_string(),
+                    name: project,
+                }
+            };
+            let binding = scarab_identity::Binding {
+                subject: subject.to_string(),
+                scope,
+                role,
+            };
+            insert_security_event(&mut *tx, &event(&binding))
+                .await
+                .map_err(identity_err)?;
+            dropped.push(binding);
+        }
+        tx.commit().await.map_err(identity_err)?;
+        Ok(dropped)
+    }
+
+    /// Revoke API token `id` at `now_ms` and append `event`. `false`, with
+    /// no event, when it was already revoked or does not exist.
+    pub async fn revoke_token_recorded(
+        &self,
+        id: &str,
+        now_ms: i64,
+        event: &SecurityEvent,
+    ) -> Result<bool, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let revoked = sqlx::query(
+            "UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?
+        .rows_affected()
+            > 0;
+        if !revoked {
+            return Ok(false);
+        }
+        insert_security_event(&mut *tx, &event)
+            .await
+            .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
+    }
+
+    /// Replace `list`'s approvers `from` (as read) with `to` and append
+    /// `event`. `false`, with nothing written, when the list is no longer
+    /// `from` (or, for a baseline, its required count changed; for an
+    /// overlay so marked, the baseline names no approver now): read again.
+    pub async fn rewrite_approvers_recorded(
+        &self,
+        list: ApproverList<'_>,
+        from: &[String],
+        to: &[String],
+        updated_by: &str,
+        updated_at: i64,
+        event: &SecurityEvent,
+    ) -> Result<bool, scarab_project::OrgEnvironmentError> {
+        let store_err = crate::org_environments::org_environment_store_err;
+        let mut tx = self.pool().begin().await.map_err(store_err)?;
+        let written = match list {
+            ApproverList::Baseline {
+                org,
+                environment,
+                required_approvals,
+            } => sqlx::query(
+                "UPDATE org_environments SET approvers = $4, updated_at = $5, updated_by = $6
+                 WHERE org = $1 AND name = $2 AND approvers = $3
+                   AND required_approvals IS NOT DISTINCT FROM $7",
+            )
+            .bind(org)
+            .bind(environment)
+            .bind(from)
+            .bind(to)
+            .bind(updated_at)
+            .bind(updated_by)
+            // Stored as `integer`; a count past it was never written.
+            .bind(required_approvals.and_then(|n| i32::try_from(n).ok()))
+            .execute(&mut *tx)
+            .await
+            .map_err(store_err)?,
+            ApproverList::Overlay {
+                org,
+                environment,
+                project,
+                while_baseline_names_approvers,
+            } => sqlx::query(
+                "UPDATE environment_project_overlays
+                 SET approvers = $5, updated_at = $6, updated_by = $7
+                 WHERE org = $1 AND environment = $2 AND project = $3 AND approvers = $4
+                   AND (NOT $8 OR EXISTS (
+                        SELECT 1 FROM org_environments e
+                        WHERE e.org = $1 AND e.name = $2 AND cardinality(e.approvers) > 0))",
+            )
+            .bind(org)
+            .bind(environment)
+            .bind(project)
+            .bind(from)
+            .bind(to)
+            .bind(updated_at)
+            .bind(updated_by)
+            .bind(while_baseline_names_approvers)
+            .execute(&mut *tx)
+            .await
+            .map_err(store_err)?,
+        }
+        .rows_affected();
+        if written == 0 {
+            return Ok(false);
+        }
+        insert_security_event(&mut *tx, event)
+            .await
+            .map_err(store_err)?;
+        tx.commit().await.map_err(store_err)?;
+        Ok(true)
+    }
+}
+
 /// One `rbac_bindings` row as stored ([`PostgresDb::binding_rows`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingRow {

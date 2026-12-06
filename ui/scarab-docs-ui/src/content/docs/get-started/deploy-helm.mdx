@@ -426,7 +426,8 @@ stay. An Environment's only approver stays on its list, because an Environment w
 lets anyone with write approve. So does an approver whose removal would leave fewer approvers than
 the Environment's required count: with 2 required of alice and bob, removing bob would let alice
 alone approve. Each removal, and each approver kept, is a `left_org.` event in the
-org's security log. A failed or empty listing, and an org whose App installation is not recorded,
+org's security log. A removal is made in one transaction with its event: when the log cannot
+record it, nothing is taken away, and the next listing or sign-in tries again. A failed or empty listing, and an org whose App installation is not recorded,
 take nothing away, and so does a Forgejo org whose id the connection has not read. With 5 or
 fewer GitHub org connections on a host, and on Forgejo, this happens only when the person signs in
 again: until then their tokens keep working.

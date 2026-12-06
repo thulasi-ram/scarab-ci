@@ -72,7 +72,7 @@ mod schedules;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
 /// `StepUpStore` and the append-only `OrgSecurityEventLog`.
 mod step_up;
-pub use step_up::{step_up_request_lock_key, BindingRow};
+pub use step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
 /// applies all pending ones (tracked in `_sqlx_migrations`); tests can also walk

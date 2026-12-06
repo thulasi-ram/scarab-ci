@@ -146,14 +146,7 @@ async fn world(baseline: &[&str], overlay: &[&str]) -> Option<World> {
         Some("4323648".into()),
         Some(app_pem()),
     ));
-    let left = Arc::new(LeftOrg::new(
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-    ));
+    let left = Arc::new(LeftOrg::new(pg.clone()));
     let listing = OrgMemberListing::new(
         pg.clone(),
         adapters,
@@ -579,14 +572,7 @@ async fn a_404_at_the_next_sign_in_takes_away_what_the_import_gave() {
         Some("4323648".into()),
         Some(app_pem()),
     ));
-    let left = Arc::new(LeftOrg::new(
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-    ));
+    let left = Arc::new(LeftOrg::new(pg.clone()));
     let login = Arc::new(
         OAuthAuthenticator::new(oauth_config(&f))
             .with_identities(pg.clone())
@@ -714,14 +700,7 @@ fn signin_router(
     } else {
         RegistryForge::new(pg.clone(), Arc::new(secrets), None, None)
     });
-    let left = Arc::new(LeftOrg::new(
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-        pg.clone(),
-    ));
+    let left = Arc::new(LeftOrg::new(pg.clone()));
     let login = Arc::new(
         OAuthAuthenticator::new(oauth_config(f))
             .with_identities(pg.clone())
@@ -1016,4 +995,86 @@ async fn a_github_org_renamed_on_the_forge_takes_nothing_away() {
     w.forge.says("acme-inc", "ada", StatusCode::NOT_FOUND);
     ada_signs_in().await;
     assert_eq!(w.ada_holds().await, (false, false, false, false));
+}
+
+/// The security log refuses every write while GitHub's listing first
+/// leaves Ada out: nothing is taken away, and her membership row stays.
+/// When the log works again, the next listing takes away her imported
+/// binding, her approver places and her token, each with its event
+/// (pre-release review 0.14.0 B-8).
+/// Kills: a removal committed apart from its event, which leaves the
+/// removal with no record and nothing for a later pass to log.
+#[tokio::test]
+async fn a_removal_whose_event_cannot_be_recorded_is_not_made() {
+    let Some(w) = world(&["ada", "bob"], &["ada"]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let web = Scope::Project {
+        org: "acme".into(),
+        name: "web".into(),
+    };
+    w.pg.import_seeds(&web, "default", &[("ada".into(), Role::Member)], false)
+        .await
+        .unwrap();
+    token(&w.pg, "t-ada", "ada").await;
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+
+    let pool = w.pg.pool_for_tests();
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_event() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'the security log is down'; END $$;
+         CREATE TRIGGER refuse_event BEFORE INSERT ON org_security_events
+             FOR EACH ROW EXECUTE FUNCTION refuse_event();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    w.acme_lists(vec![BOB]);
+    w.pass().await;
+    assert_eq!(w.bindings_of("ada").await.len(), 1, "the binding stays");
+    assert_eq!(
+        w.baseline_approvers().await,
+        vec!["ada".to_string(), "bob".to_string()]
+    );
+    assert!(w
+        .pg
+        .by_id("t-ada")
+        .await
+        .unwrap()
+        .unwrap()
+        .revoked_at
+        .is_none());
+    let rows: Vec<String> =
+        w.pg.forge_org_memberships("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.principal)
+            .collect();
+    assert!(rows.contains(&"ada".to_string()), "{rows:?}");
+
+    sqlx::raw_sql("DROP TRIGGER refuse_event ON org_security_events")
+        .execute(pool)
+        .await
+        .unwrap();
+    w.acme_lists(vec![BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    assert!(w.bindings_of("ada").await.is_empty());
+    assert_eq!(w.baseline_approvers().await, vec!["bob".to_string()]);
+    let mut events = w.events_about("ada").await;
+    events.sort();
+    assert_eq!(
+        events,
+        vec![
+            ("left_org.approver_removed".to_string(), "prod".to_string()),
+            ("left_org.approver_removed".to_string(), "prod".to_string()),
+            (
+                "left_org.binding_removed".to_string(),
+                "acme/web".to_string()
+            ),
+            ("left_org.token_revoked".to_string(), "t-ada".to_string()),
+        ]
+    );
 }

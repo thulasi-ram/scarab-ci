@@ -1244,14 +1244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Someone the forge says left an org loses the roles a forge import
         // seeded there, their place on its Environments' approver lists and
         // their API tokens scoped to it (flow audit 0.14.0 M9).
-        let left_org = Arc::new(scarab_server::oauth::LeftOrg::new(
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-        ));
+        let left_org = Arc::new(scarab_server::oauth::LeftOrg::new(pg.clone()));
         // Every sign-in is pinned to a Principal by the provider's immutable id
         // (ADR-0069), so a recycled login can never inherit someone's grants.
         let providers: Vec<_> = config

@@ -25,19 +25,19 @@
 //!   Projects.
 //!
 //! Each removal, and each entry kept, is one event in the org's security
-//! log naming the person. A removal that fails is logged; the caller keeps
-//! the person's membership row, so the next listing or sign-in tries again.
+//! log naming the person. A removal commits with its event in one
+//! transaction, so a removal the log cannot record is not made. A removal
+//! or an event that fails is logged; the caller keeps the person's
+//! membership row, so the next listing or sign-in tries again.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use scarab_db_postgres::{ApproverList, PostgresDb};
 use scarab_identity::security_event_kind as kind;
-use scarab_identity::{
-    ApiTokenStore, IdentityStore, OrgSecurityEventLog, RbacStore, Scope, SecurityEvent,
-};
+use scarab_identity::{ApiTokenStore, IdentityStore, OrgSecurityEventLog, Scope, SecurityEvent};
 use scarab_project::{
-    EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectOverlay,
-    OrgEnvironmentError, OrgEnvironmentStore,
+    EnvironmentGovernanceStore, EnvironmentProjectOverlay, OrgEnvironmentError, OrgEnvironmentStore,
 };
 
 /// The `caller` of every event this writes, and who an Environment it
@@ -66,14 +66,10 @@ impl FoundBy {
     }
 }
 
-/// Takes away what a person who left an org held there.
+/// Takes away what a person who left an org held there. On Postgres: each
+/// removal and its security event are one transaction.
 pub struct LeftOrg {
-    identities: Arc<dyn IdentityStore>,
-    rbac: Arc<dyn RbacStore>,
-    environments: Arc<dyn OrgEnvironmentStore>,
-    governance: Arc<dyn EnvironmentGovernanceStore>,
-    tokens: Arc<dyn ApiTokenStore>,
-    events: Arc<dyn OrgSecurityEventLog>,
+    db: Arc<PostgresDb>,
 }
 
 /// The person who left, and how that was found, for each event.
@@ -85,23 +81,34 @@ struct Leaver<'a> {
     now_ms: i64,
 }
 
-impl LeftOrg {
-    pub fn new(
-        identities: Arc<dyn IdentityStore>,
-        rbac: Arc<dyn RbacStore>,
-        environments: Arc<dyn OrgEnvironmentStore>,
-        governance: Arc<dyn EnvironmentGovernanceStore>,
-        tokens: Arc<dyn ApiTokenStore>,
-        events: Arc<dyn OrgSecurityEventLog>,
-    ) -> Self {
-        Self {
-            identities,
-            rbac,
-            environments,
-            governance,
-            tokens,
-            events,
+impl Leaver<'_> {
+    /// The event, in the org's log, of one thing taken from (or kept for)
+    /// the person.
+    fn event(&self, kind: &str, target: String, mut detail: serde_json::Value) -> SecurityEvent {
+        detail["found_by"] = self.found_by.as_str().into();
+        detail["provider"] = self.provider.into();
+        SecurityEvent {
+            seq: 0,
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            org: Some(self.org.to_string()),
+            at: self.now_ms,
+            kind: kind.to_string(),
+            subject: self.principal.to_string(),
+            caller: LEFT_ORG_CALLER.to_string(),
+            op: None,
+            target: Some(target),
+            confirmation_id: None,
+            request_id: None,
+            passkey_id: None,
+            session_hash: None,
+            detail,
         }
+    }
+}
+
+impl LeftOrg {
+    pub fn new(db: Arc<PostgresDb>) -> Self {
+        Self { db }
     }
 
     /// `principal` left `org`, as `provider`'s forge said through
@@ -126,7 +133,7 @@ impl LeftOrg {
         };
         tracing::warn!(org, principal, provider, found_by = found_by.as_str(), "the forge says a person left the org; removing their imported roles, approver entries and API tokens there");
         // A person stored by handle (before Principal ids) is the same one.
-        let names = match self.identities.principal(principal).await {
+        let names = match self.db.principal(principal).await {
             Ok(Some(p)) => vec![p.id, p.handle],
             Ok(None) => vec![principal.to_string()],
             Err(e) => {
@@ -141,35 +148,33 @@ impl LeftOrg {
     }
 
     async fn bindings(&self, who: &Leaver<'_>, names: &[String]) -> bool {
+        let event = |b: &scarab_identity::Binding| {
+            let target = match &b.scope {
+                Scope::Org(o) => o.clone(),
+                Scope::Project { org, name } => format!("{org}/{name}"),
+            };
+            who.event(
+                kind::LEFT_ORG_BINDING_REMOVED,
+                target,
+                serde_json::json!({ "role": b.role.as_str() }),
+            )
+        };
         let mut ok = true;
         for name in names {
-            match self.rbac.drop_org_imports(name, who.org).await {
-                Ok(dropped) => {
-                    for b in dropped {
-                        let target = match &b.scope {
-                            Scope::Org(o) => o.clone(),
-                            Scope::Project { org, name } => format!("{org}/{name}"),
-                        };
-                        self.log(
-                            who,
-                            kind::LEFT_ORG_BINDING_REMOVED,
-                            target,
-                            serde_json::json!({ "role": b.role.as_str() }),
-                        )
-                        .await;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(org = who.org, principal = who.principal, error = %e, "left org: could not delete the person's imported role bindings");
-                    ok = false;
-                }
+            if let Err(e) = self
+                .db
+                .drop_org_imports_recorded(name, who.org, &event)
+                .await
+            {
+                tracing::warn!(org = who.org, principal = who.principal, error = %e, "left org: could not delete the person's imported role bindings with their events");
+                ok = false;
             }
         }
         ok
     }
 
     async fn approvers(&self, who: &Leaver<'_>) -> bool {
-        let environments = match self.environments.list_org_environments(who.org).await {
+        let environments = match self.db.list_org_environments(who.org).await {
             Ok(all) => all,
             Err(e) => {
                 tracing::warn!(org = who.org, error = %e, "left org: could not list the org's Environments");
@@ -189,7 +194,7 @@ impl LeftOrg {
     /// `required_approvals`.
     async fn baseline(&self, who: &Leaver<'_>, environment: &str) -> bool {
         for _ in 0..ATTEMPTS {
-            let env = match self.governance.org_environment(who.org, environment).await {
+            let env = match self.db.org_environment(who.org, environment).await {
                 Ok(Some(env)) => env,
                 Ok(None) => return true,
                 Err(e) => {
@@ -197,10 +202,11 @@ impl LeftOrg {
                     return false;
                 }
             };
-            let Some(kept) = self.without(who, &env.protection.approvers).await else {
+            let from = &env.protection.approvers;
+            let Some(kept) = self.without(who, from).await else {
                 return false;
             };
-            if kept.len() == env.protection.approvers.len() {
+            if kept.len() == from.len() {
                 return true;
             }
             // An empty list lets anyone with write approve, and a list
@@ -217,39 +223,26 @@ impl LeftOrg {
                 None
             };
             if let Some(reason) = reason {
-                self.log(
-                    who,
-                    kind::LEFT_ORG_APPROVER_KEPT,
-                    environment.to_string(),
-                    serde_json::json!({
-                        "list": "baseline",
-                        "reason": reason,
-                        "required_approvals": required,
-                        "approvers": env.protection.approvers.len(),
-                    }),
-                )
-                .await;
-                return true;
+                let detail = serde_json::json!({
+                    "list": "baseline",
+                    "reason": reason,
+                    "required_approvals": required,
+                    "approvers": from.len(),
+                });
+                return self.kept(who, environment, detail).await;
             }
-            let mut rules = env.protection.clone();
-            rules.approvers = kept;
-            let change = EnvironmentGovernanceChange::Baseline {
+            let list = ApproverList::Baseline {
                 org: who.org,
                 environment,
-                rules: &rules,
-                expected: Some(&env.protection),
+                required_approvals: required,
             };
-            match self.change(change, who.now_ms).await {
-                Ok(true) => {
-                    self.log(
-                        who,
-                        kind::LEFT_ORG_APPROVER_REMOVED,
-                        environment.to_string(),
-                        serde_json::json!({ "list": "baseline" }),
-                    )
-                    .await;
-                    return true;
-                }
+            let event = who.event(
+                kind::LEFT_ORG_APPROVER_REMOVED,
+                environment.to_string(),
+                serde_json::json!({ "list": "baseline" }),
+            );
+            match self.rewrite(list, from, &kept, &event, who.now_ms).await {
+                Ok(true) => return true,
                 Ok(false) => continue,
                 Err(()) => return false,
             }
@@ -262,11 +255,7 @@ impl LeftOrg {
     /// `environment`, unless that empties an overlay over a baseline with
     /// no approvers.
     async fn overlays(&self, who: &Leaver<'_>, environment: &str) -> bool {
-        let projects = match self
-            .governance
-            .environment_projects(who.org, environment)
-            .await
-        {
+        let projects = match self.db.environment_projects(who.org, environment).await {
             Ok(p) => p,
             Err(OrgEnvironmentError::NotFound { .. }) => return true,
             Err(e) => {
@@ -293,7 +282,7 @@ impl LeftOrg {
             if attempt > 0 {
                 // Read again after a conflict.
                 match self
-                    .governance
+                    .db
                     .deploy_governance(who.org, &overlay.project, environment)
                     .await
                 {
@@ -308,46 +297,37 @@ impl LeftOrg {
                     }
                 }
             }
-            let Some(kept) = self.without(who, &overlay.rules.approvers).await else {
+            let from = &overlay.rules.approvers;
+            let Some(kept) = self.without(who, from).await else {
                 return false;
             };
-            if kept.len() == overlay.rules.approvers.len() {
+            if kept.len() == from.len() {
                 return true;
             }
             let detail = serde_json::json!({ "list": "overlay", "project": overlay.project });
             // An overlay's approvers are each required and never counted
             // toward the baseline's `required_approvals`, so removing one
             // lowers no count. Only an empty overlay over a baseline with
-            // no approvers loosens the gate.
+            // no approvers loosens the gate; the write below is made only
+            // while the baseline still names one.
             if kept.is_empty() && !self.baseline_has_approvers(who, environment).await {
                 let mut detail = detail;
                 detail["reason"] = "no_approver_left".into();
-                self.log(
-                    who,
-                    kind::LEFT_ORG_APPROVER_KEPT,
-                    environment.to_string(),
-                    detail,
-                )
-                .await;
-                return true;
+                return self.kept(who, environment, detail).await;
             }
-            let mut changed = overlay.clone();
-            changed.rules.approvers = kept;
-            let change = EnvironmentGovernanceChange::ProjectOverlay {
-                overlay: &changed,
-                expected: Some(Some(&overlay)),
+            let list = ApproverList::Overlay {
+                org: who.org,
+                environment,
+                project: &overlay.project,
+                while_baseline_names_approvers: kept.is_empty(),
             };
-            match self.change(change, who.now_ms).await {
-                Ok(true) => {
-                    self.log(
-                        who,
-                        kind::LEFT_ORG_APPROVER_REMOVED,
-                        environment.to_string(),
-                        detail,
-                    )
-                    .await;
-                    return true;
-                }
+            let event = who.event(
+                kind::LEFT_ORG_APPROVER_REMOVED,
+                environment.to_string(),
+                detail,
+            );
+            match self.rewrite(list, from, &kept, &event, who.now_ms).await {
+                Ok(true) => return true,
                 Ok(false) => continue,
                 Err(()) => return false,
             }
@@ -360,28 +340,49 @@ impl LeftOrg {
     /// answers no, so the overlay entry stays.
     async fn baseline_has_approvers(&self, who: &Leaver<'_>, environment: &str) -> bool {
         matches!(
-            self.governance.org_environment(who.org, environment).await,
+            self.db.org_environment(who.org, environment).await,
             Ok(Some(env)) if !env.protection.approvers.is_empty()
         )
     }
 
-    /// Write `change`. `Ok(false)` when what is stored changed since it was
-    /// read.
-    async fn change(
+    /// Write `list`'s approvers `kept` in place of `from`, with `event`.
+    /// `Ok(false)` when what is stored changed since it was read.
+    async fn rewrite(
         &self,
-        change: EnvironmentGovernanceChange<'_>,
+        list: ApproverList<'_>,
+        from: &[String],
+        kept: &[String],
+        event: &SecurityEvent,
         now_ms: i64,
     ) -> Result<bool, ()> {
         match self
-            .governance
-            .change_environment_governance(change, LEFT_ORG_CALLER, now_ms)
+            .db
+            .rewrite_approvers_recorded(list, from, kept, LEFT_ORG_CALLER, now_ms, event)
             .await
         {
-            Ok(_) => Ok(true),
+            Ok(written) => Ok(written),
             Err(OrgEnvironmentError::Conflict(_)) => Ok(false),
             Err(e) => {
-                tracing::warn!(error = %e, "left org: could not write an Environment's approvers");
+                tracing::warn!(error = %e, "left org: could not write an Environment's approvers with their event");
                 Err(())
+            }
+        }
+    }
+
+    /// Record that the person stays on `environment`'s list. Nothing was
+    /// changed, so an event that cannot be recorded is tried again with
+    /// the membership row the caller keeps.
+    async fn kept(&self, who: &Leaver<'_>, environment: &str, detail: serde_json::Value) -> bool {
+        let event = who.event(
+            kind::LEFT_ORG_APPROVER_KEPT,
+            environment.to_string(),
+            detail,
+        );
+        match OrgSecurityEventLog::append(self.db.as_ref(), &event).await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(org = who.org, principal = who.principal, environment, error = %e, "left org: could not record an approver kept");
+                false
             }
         }
     }
@@ -415,7 +416,7 @@ impl LeftOrg {
         refs: &[String],
     ) -> Result<HashMap<String, String>, scarab_identity::IdentityError> {
         let mut out = HashMap::new();
-        for p in self.identities.lookup_many(refs).await? {
+        for p in self.db.lookup_many(refs).await? {
             out.insert(p.handle.clone(), p.id.clone());
             out.insert(p.id.clone(), p.id);
         }
@@ -423,7 +424,7 @@ impl LeftOrg {
     }
 
     async fn tokens(&self, who: &Leaver<'_>) -> bool {
-        let issued = match self.tokens.list(who.org).await {
+        let issued = match ApiTokenStore::list(self.db.as_ref(), who.org).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(org = who.org, error = %e, "left org: could not list the org's API tokens");
@@ -447,56 +448,21 @@ impl LeftOrg {
             if owner != who.principal || !t.is_live(who.now_ms) {
                 continue;
             }
-            match self.tokens.revoke(&t.id, who.now_ms).await {
-                // Revoked meanwhile by someone else: nothing to record.
-                Ok(false) => {}
-                Ok(true) => {
-                    self.log(
-                        who,
-                        kind::LEFT_ORG_TOKEN_REVOKED,
-                        t.id.clone(),
-                        serde_json::json!({ "name": t.name }),
-                    )
-                    .await;
-                }
-                Err(e) => {
-                    tracing::warn!(org = who.org, token = %t.id, error = %e, "left org: could not revoke an API token");
-                    ok = false;
-                }
+            let event = who.event(
+                kind::LEFT_ORG_TOKEN_REVOKED,
+                t.id.clone(),
+                serde_json::json!({ "name": t.name }),
+            );
+            // `false`: revoked meanwhile by someone else, nothing recorded.
+            if let Err(e) = self
+                .db
+                .revoke_token_recorded(&t.id, who.now_ms, &event)
+                .await
+            {
+                tracing::warn!(org = who.org, token = %t.id, error = %e, "left org: could not revoke an API token with its event");
+                ok = false;
             }
         }
         ok
-    }
-
-    /// One event in the org's log about the person. Best-effort: the
-    /// removal it records is made.
-    async fn log(
-        &self,
-        who: &Leaver<'_>,
-        kind: &str,
-        target: String,
-        mut detail: serde_json::Value,
-    ) {
-        detail["found_by"] = who.found_by.as_str().into();
-        detail["provider"] = who.provider.into();
-        let event = SecurityEvent {
-            seq: 0,
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            org: Some(who.org.to_string()),
-            at: who.now_ms,
-            kind: kind.to_string(),
-            subject: who.principal.to_string(),
-            caller: LEFT_ORG_CALLER.to_string(),
-            op: None,
-            target: Some(target),
-            confirmation_id: None,
-            request_id: None,
-            passkey_id: None,
-            session_hash: None,
-            detail,
-        };
-        if let Err(e) = self.events.append(&event).await {
-            tracing::error!(org = who.org, principal = who.principal, kind, error = %e, "left org: the security event could not be recorded");
-        }
     }
 }
