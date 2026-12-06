@@ -97,10 +97,12 @@ async fn post(
     body: Option<serde_json::Value>,
     token: Option<&str>,
 ) -> (StatusCode, String) {
-    let mut req = Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header("content-type", "application/json");
+    let mut req = Request::builder().method("POST").uri(uri);
+    // A JSON content type only with a body: an empty body that says it is
+    // JSON is refused (flow audit 0.14.0 L12).
+    if body.is_some() {
+        req = req.header("content-type", "application/json");
+    }
     if let Some(t) = token {
         req = req.header("x-scarab-gate-token", t);
     }
@@ -504,6 +506,17 @@ async fn an_external_verdict_with_an_unknown_or_missing_key_is_400_and_the_gate_
         assert_eq!(step_of(&pg, &run, "gate").await.status, StepStatus::Pending);
         assert!(verdicts(&pg, &run).await.is_empty(), "{body}");
     }
+
+    // An empty body that says it carries JSON is refused: a fail verdict a
+    // proxy dropped must not release the gate (flow audit 0.14.0 L12).
+    let empty_json = Request::post(release)
+        .header("content-type", "application/json")
+        .header("x-scarab-gate-token", &token)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(empty_json).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(verdicts(&pg, &run).await.is_empty());
 
     let (status, msg) = post(&app, release, None, Some(&token)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{msg}");

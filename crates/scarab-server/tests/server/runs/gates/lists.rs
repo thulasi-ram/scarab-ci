@@ -380,6 +380,12 @@ async fn the_waiting_list_holds_the_gates_the_caller_may_approve() {
         w.h.cookie("GET", "/v1/gates/waiting?org=", None, &bob)
             .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A misspelt parameter is refused, not read as no filter (flow audit
+    // 0.14.0 L19).
+    for uri in ["/v1/gates/waiting?orgs=globex", "/v1/gates/failed?snice=0"] {
+        let (st, _) = w.h.cookie("GET", uri, None, &bob).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}");
+    }
 
     // With `prod` gone, the deploy's gate is held: no approval releases
     // it, so it waits on nobody. The gates of Runs no Environment governs

@@ -83,6 +83,7 @@ pub(crate) async fn authenticate(
 /// `GET /v1/orgs/{org}/gates` query.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct PendingGatesQuery {
     /// Must be `true`: only open waits are listed.
     pub pending: Option<bool>,
