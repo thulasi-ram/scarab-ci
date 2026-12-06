@@ -45,7 +45,8 @@ const CAUSE_WORDS: Record<string, string> = {
   not_set: "not set",
   capped: "lifetime capped",
   unavailable: "the forge gave none",
-  not_trusted: "library not trusted",
+  // A repository's own Step has no library, so the words name none.
+  not_trusted: "not from a library the org trusts with it",
   no_ref: "the run names no branch or tag",
   skipped: "files not read",
   no_match: "a glob matched nothing",
@@ -53,6 +54,12 @@ const CAUSE_WORDS: Record<string, string> = {
   overridden: "replaced by the operator's placement config",
   too_large: "too large",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
+};
+
+/** Why, for a cause whose words depend on what was withheld: results that
+ *  were not delivered are not the forge's doing. */
+const KIND_CAUSE_WORDS: Record<string, Record<string, string>> = {
+  results: { unavailable: "not delivered to the server" },
 };
 
 export function withheldNoun(kind: string, cause?: string): string {
@@ -68,7 +75,8 @@ export function withheldLabel(kind: string): string {
 /** What the run-level list says for one entry outside the fork notice:
  *  "secrets: the run names no Environment". */
 export function withheldEntryText(item: { kind: string; cause: string }): string {
-  return `${withheldNoun(item.kind, item.cause)}: ${CAUSE_WORDS[item.cause] ?? item.cause}`;
+  const words = KIND_CAUSE_WORDS[item.kind]?.[item.cause] ?? CAUSE_WORDS[item.cause] ?? item.cause;
+  return `${withheldNoun(item.kind, item.cause)}: ${words}`;
 }
 
 /** The Steps an entry names, by display name, at most `max` of them:
