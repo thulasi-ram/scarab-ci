@@ -192,6 +192,15 @@ release.yml uses that version's section as the GitHub Release text. See
   time instead of releasing it early; a rerun of the gate asks the approvers again. `gate.resolve`
   Policies decide each approval again at the release, so a Policy added while the gate waited
   applies.
+- **An approval on an Environment approval gate counts only while its approver holds write on the
+  Project**: a role binding on the Project, under any spelling of its name, or on its org, or an
+  owners entry that names them by id or handle. It also stops counting when the org's security log
+  records that the approver left the org after approving and was kept on the approver list. This
+  is checked at every approval and when the wait timer releases the gate; when the approvals that
+  still count no longer meet the rules, the gate does not release, and the reason names each
+  approver and why. An owners entry matched by a verified email cannot be checked after sign-in:
+  while the server has one, an approver with no role binding still counts, so give approvers a role
+  binding.
 - **A dispatch could read its pipeline from a branch other than the one its Run records.** The
   `pipeline` went into the forge URL as typed, so `.scarab/deploy.yaml?ref=x&y=` read branch `x`'s
   file while the Run was recorded at the requested ref and admitted by its Environment's
