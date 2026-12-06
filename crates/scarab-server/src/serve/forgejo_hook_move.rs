@@ -10,10 +10,9 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::api::forge::hooks::{
-    connection_webhook_url, ensure_webhook_secret, register_hook, HookPorts,
-};
+use crate::api::forge::hooks::{connection_webhook_url, register_hook, HookPorts};
 use crate::api::forge::repo_identity::pin_repo_identity;
+use crate::base::webhook_secrets::ensure_webhook_secret;
 
 /// The lease the startup hook move runs under, so one replica moves hooks.
 pub const HOOK_MOVE_LEASE: &str = "forgejo-hook-move";

@@ -21,3 +21,5 @@ pub(crate) mod redact;
 /// Facts read back from a stored Run: what triggered it, whether that was
 /// fork code, and the wire names of its statuses.
 pub mod run_facts;
+/// Each Forgejo connection's own webhook secret.
+pub(crate) mod webhook_secrets;

@@ -309,7 +309,7 @@ pub async fn provision(
                 .forget_repo_hooks(&spec.id)
                 .await
                 .map_err(store_err(&spec.id))?;
-            crate::api::forge::hooks::delete_webhook_secret(secrets, &spec.id)
+            crate::base::webhook_secrets::delete_webhook_secret(secrets, &spec.id)
                 .await
                 .map_err(|e| ProvisionError::Secret {
                     id: spec.id.clone(),

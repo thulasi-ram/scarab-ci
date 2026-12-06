@@ -8,10 +8,10 @@ use axum::Json;
 use scarab_engine::{DbError, Timestamp};
 
 use crate::api::forge::connections::delivery_assign_refusal;
-use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::repo_identity;
 use crate::base::error::ApiError;
 use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL_REF};
+use crate::base::webhook_secrets;
 use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
 use crate::launch::schedules;
 use crate::launch::trigger::{trigger_runs_from_files, DeliveryHead, DeliveryRun, TriggerOutcome};
@@ -1143,7 +1143,7 @@ async fn connection_hook_secret(st: &AppState, id: &str) -> Result<Option<String
     if conn.is_none_or(|c| c.kind != scarab_forge::ForgeKind::Forgejo) {
         return Ok(None);
     }
-    forgejo_hooks::webhook_secret(secrets, id)
+    webhook_secrets::webhook_secret(secrets, id)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
 }

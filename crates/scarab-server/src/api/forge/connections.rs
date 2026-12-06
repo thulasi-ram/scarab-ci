@@ -22,6 +22,7 @@ use crate::base::connections_config::{connection_adapter, connection_credential}
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::oauth::forge_account::record_forgejo_account;
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
+use crate::base::webhook_secrets;
 use crate::state::AppState;
 
 /// The forge WEB (html) base for a repo — what the UI appends `/commit/<sha>`
@@ -1150,7 +1151,7 @@ pub(crate) async fn create_connection(
     // The connection's own webhook secret (flow audit A1): its hooks are
     // signed with it, and only its endpoint verifies with it. Made before
     // the row, as the credential is; never returned.
-    forgejo_hooks::ensure_webhook_secret(secrets.as_ref(), &id)
+    webhook_secrets::ensure_webhook_secret(secrets.as_ref(), &id)
         .await
         .map_err(secret_err)?;
     // The checks above read the list without a lock, so two creates for
@@ -1207,7 +1208,7 @@ pub(crate) async fn create_connection(
             )
             .await
             .map_err(secret_err)?;
-        forgejo_hooks::delete_webhook_secret(secrets.as_ref(), &id)
+        webhook_secrets::delete_webhook_secret(secrets.as_ref(), &id)
             .await
             .map_err(secret_err)?;
         return Err(refusal);
@@ -1418,7 +1419,7 @@ pub(crate) async fn delete_connection(
                 .map_err(secret_err)?;
         }
         // The connection's webhook secret is its alone (flow audit A1).
-        forgejo_hooks::delete_webhook_secret(secrets.as_ref(), &id)
+        webhook_secrets::delete_webhook_secret(secrets.as_ref(), &id)
             .await
             .map_err(secret_err)?;
     }
