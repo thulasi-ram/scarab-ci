@@ -433,3 +433,46 @@ async fn a_gate_from_a_yanked_version_does_not_release() {
         .any(|e| format!("{e:?}").contains("GateApproved"));
     assert!(!approved, "a refused approval is not recorded");
 }
+
+// ---------------------------------------------------------------------------
+// `requires:` (the Scarab versions a library works with)
+// ---------------------------------------------------------------------------
+
+/// A Run that invokes an installed library whose `requires.scarab` leaves
+/// out this server is refused at creation, by version, though the rest of
+/// the library holds syntax this server does not know. The version is
+/// stored directly: an install through the API refuses it.
+#[tokio::test]
+async fn a_run_that_invokes_a_library_for_another_scarab_version_is_refused_at_creation() {
+    const NEWER: &str = "kind: library\nrequires:\n  scarab: \">=999.0.0\"\nfrom_the_future: true\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:aaaa\n";
+    let want = format!(
+        "library `lib:acme/deploy` needs Scarab >=999.0.0; this server is {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let db = InMemoryDb::new();
+    let libs = installed("acme", NEWER).await;
+    let err = push_with(&db, &libs, &forge(CI_YAML)).await.unwrap_err();
+    assert!(err.to_string().contains(&want), "{err}");
+
+    let dispatch_yaml = CI_YAML.replace("push: {}", "manual: {}");
+    let err = dispatch_run(
+        &forge(&dispatch_yaml),
+        &db,
+        &FakeClock::new(1_000),
+        AdmissionPorts::default().with_libraries(&libs),
+        "bob".into(),
+        repo(),
+        "refs/heads/main".into(),
+        "ci".into(),
+        Default::default(),
+        DispatchKind::Manual,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains(&want), "{err}");
+    assert!(
+        db.list_runs(10).await.unwrap().is_empty(),
+        "no Run is created"
+    );
+}

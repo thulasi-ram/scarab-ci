@@ -505,6 +505,67 @@ async fn a_file_that_invokes_a_repository_file_is_refused() {
         .is_none());
 }
 
+/// A library whose `requires.scarab` leaves out this server is refused at
+/// fetch and at install, by version, though the rest of it holds syntax
+/// this server does not know.
+#[tokio::test]
+async fn a_library_for_another_scarab_version_is_refused_at_fetch_and_install() {
+    let newer = "kind: library\nrequires:\n  scarab: \">=999.0.0\"\nfrom_the_future: true\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:aaaa\n";
+    let want = format!(
+        "library `{DEPLOY}` needs Scarab >=999.0.0; this server is {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let h = harness();
+    h.http
+        .serve_url(&raw("acme", "libs", C1, "deploy.yaml"), newer);
+    let (st, b) = fetch(
+        &h,
+        json!({
+            "source": format!("github.com/acme/libs//deploy.yaml@{C1}"),
+            "name": DEPLOY,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.as_str().unwrap().contains(&want), "{b}");
+    assert!(h
+        .store
+        .version("acme", &content_hash(newer))
+        .await
+        .unwrap()
+        .is_none());
+
+    // A version stored before this server (fetched by a newer one) is
+    // refused at install.
+    h.store
+        .put_version(&LibraryVersion {
+            org: "acme".into(),
+            content_hash: content_hash(newer),
+            content: newer.into(),
+            source: format!("github.com/acme/libs//deploy.yaml@{C1}"),
+            name: DEPLOY.into(),
+            fetched_by: "amy".into(),
+            fetched_at: 1,
+            requested_ref: None,
+            resolved_commit: C1.into(),
+        })
+        .await
+        .unwrap();
+    let (st, b) = install(
+        &h,
+        json!({ "name": DEPLOY, "content_hash": content_hash(newer) }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.as_str().unwrap().contains(&want), "{b}");
+    assert!(h
+        .store
+        .installation("acme", DEPLOY)
+        .await
+        .unwrap()
+        .is_none());
+}
+
 async fn github_connection(db: &InMemoryDb, id: &str, org: Option<&str>) {
     db.put_connection(&ForgeConnection {
         id: id.into(),
