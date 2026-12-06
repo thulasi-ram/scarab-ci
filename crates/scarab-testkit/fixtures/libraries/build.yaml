@@ -3,8 +3,9 @@
 # list, and push it when asked. One Step holds the registry credential and
 # makes every registry write. An org admin installs it like any library,
 # from github.com/scarab-ci/image//build.yaml at a tagged
-# commit, and trusts that source for the build sandbox and with the
-# registry credential before any Run may use it, `push: false` included.
+# commit, and trusts that source for the build sandbox before any Run may
+# use it, and with the registry credential before any Run may push with it.
+# A build with `push: false` needs only the build-sandbox trust.
 #
 # One platform, the node's own (`platforms` defaults to `native`):
 #
@@ -81,15 +82,23 @@
 #              `image`'s tag and each extra tag. With two or more it pushes
 #              the index that joins them under `image`'s tag, tags each
 #              image <tag>-<architecture> (with `arch_tags`), then tags the
-#              index with each extra tag. It asks for `registry_auth: true`,
-#              so Run creation refuses the Run unless the org trusts this
-#              file's source with the registry credential. Scarab mounts
-#              the Run's registry credential (the REGISTRY_AUTH secret at
-#              Repo scope, then Org scope, else the forge's own registry
-#              credential when the org trusts this source with forge
-#              credentials) at /scarab/registry/config.json and points
-#              DOCKER_CONFIG at it. It runs no code
-#              from the repository. It receives only the build Steps'
+#              index with each extra tag. It asks for `registry_auth: true`:
+#              Scarab mounts the Run's registry credential (the
+#              REGISTRY_AUTH secret at Repo scope, then Org scope, else the
+#              forge's own registry credential when the org trusts this
+#              source with forge credentials) at /scarab/registry/config.json
+#              and points DOCKER_CONFIG at it, when the org trusts this
+#              file's source with the registry credential. Without that
+#              trust the Step still runs, with no credential, and the Run
+#              page says it got none: with `push: false` it exits 0 as
+#              above, and with `push: true` the registry refuses an
+#              unauthenticated push. Scarab refuses a Run only for a
+#              `registry_auth` Step the repository wrote (in the Pipeline
+#              file or a `file:` library). The Step
+#              exists, and asks for the credential, whatever `push` is: a
+#              `when:` that skipped it would skip every Step that needs the
+#              invoke too, since `needs: [app]` reaches this Step. It runs
+#              no code from the repository. It receives only the build Steps'
 #              workspaces (`inputs: [build]`), so it needs disk for every
 #              layout, and it removes them from its own workspace after it
 #              pushes, so a Step that needs only the invoke does not
@@ -589,10 +598,24 @@ steps:
         # The build runs as a child, not with exec, so this script can add to
         # the result after it. A stop signal is passed on to it; the trap is
         # set before the child starts, so a signal in between is not lost.
+        # buildctl's stderr (its progress and its error) still reaches the
+        # log, and a copy goes to a temp file through a FIFO, so a failed
+        # build can be explained below; when the temp file or the FIFO
+        # cannot be made, the build runs without the copy.
         pid=
         stop=false
         trap 'stop=true; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' TERM INT
-        /usr/bin/buildctl-daemonless.sh "$@" &
+        out=
+        tee_pid=
+        if out=$(mktemp 2>/dev/null) && mkfifo "$out.fifo" 2>/dev/null; then
+          tee "$out" < "$out.fifo" >&2 &
+          tee_pid=$!
+          /usr/bin/buildctl-daemonless.sh "$@" 2> "$out.fifo" &
+        else
+          [ -z "$out" ] || rm -f "$out"
+          out=
+          /usr/bin/buildctl-daemonless.sh "$@" &
+        fi
         pid=$!
         [ "$stop" = false ] || kill -TERM "$pid" 2>/dev/null || :
         code=0
@@ -602,6 +625,17 @@ steps:
           code=0
           wait "$pid" || code=$?
         done
+        [ -z "$tee_pid" ] || wait "$tee_pid" || :
+        # With BuildKit's process sandbox, ids inside BuildKit run from 0 to
+        # 65534. A file owned by a higher uid or gid (in a base image, or
+        # from COPY --chown or RUN chown) fails with BuildKit's bare
+        # "lchown <path>: invalid argument", which names no cause.
+        if [ "$code" -ne 0 ] && [ -n "$out" ] &&
+          [ "${SCARAB_BUILDKIT_PROCESS_SANDBOX-}" = true ] &&
+          grep -q 'lchown.*invalid argument' "$out"; then
+          echo "scarab: a file in this build is owned by a uid or gid above 65534, which BuildKit's process sandbox cannot map; to build it, set the Scarab chart value scarab.build.processSandbox: false" >&2
+        fi
+        [ -z "$out" ] || rm -f "$out" "$out.fifo"
         [ "$code" -eq 0 ] || exit "$code"
         [ -n "$meta" ] || exit 0
         # The result also gives the digest under a key with no "." in it
