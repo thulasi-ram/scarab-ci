@@ -4,6 +4,7 @@
 //! names, step ids in URLs, the env names Scarab sets).
 
 use crate::params::Interface;
+use crate::requires::Requires;
 use crate::step::{is_false, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec};
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,11 @@ pub struct PipelineIr {
     /// a Pipeline. Absent means a Pipeline. A compiled IR never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<PipelineKind>,
+    /// `requires:` in a library: the Scarab versions it works with, read
+    /// before the rest of the file and checked against this build's version.
+    /// Only a library sets it; a compiled IR never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Requires>,
     /// Optional human display name (`name:`) — what the UI shows for the run's
     /// pipeline. Absent means the caller falls back to the `.scarab/<file>` bare
     /// name (so `ci.yaml` reads as `ci`). Overriding it lets a workflow present a

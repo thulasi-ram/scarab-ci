@@ -59,6 +59,11 @@ tracing = "0.1"
 # clock there: the time is an input, from the composition root's `Clock`.
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["alloc", "serde"] }
+# `semver`: already in the tree (through `rustc_version`, which `kube`'s
+# `derive_more` builds with), so naming it adds no crate. A library's
+# `requires: { scarab: ">=0.14.0" }` is a semver requirement that
+# `scarab-pipeline` matches against the build's own version; no I/O.
+semver = "1"
 
 # --- internal crates (path deps) -------------------------------------------
 scarab-engine = { path = "crates/scarab-engine" }

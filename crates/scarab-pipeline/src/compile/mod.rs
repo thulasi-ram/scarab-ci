@@ -22,6 +22,7 @@ use crate::ir::{
     upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES, IR_VERSION_SCOPED,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
+use crate::requires;
 use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
 use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
 use crate::validate::checks::validate_allow_failure;
@@ -210,6 +211,10 @@ impl Work {
                 "is past the limit on library source: the libraries one Pipeline invokes may \
                  hold {MAX_LIBRARY_SOURCE_BYTES} bytes (16 MiB) in all, each counted once"
             ))
+        } else if let Some(why) = requires::refusal(src) {
+            // Before the strict parse: a library for a newer Scarab may use
+            // syntax this one cannot read.
+            Err(why)
         } else {
             serde_yaml::from_str::<PipelineIr>(src)
                 .map(|ir| (std::rc::Rc::new(ir), sha256_hex(src.as_bytes())))
@@ -294,6 +299,13 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         return Err(PipelineError::Validation(vec![
             "this file is a library (`kind: library`) and cannot run as a Pipeline; use it \
              from a Pipeline with `invoke: file:<its path>`"
+                .to_string(),
+        ]));
+    }
+    if authored.requires.is_some() {
+        return Err(PipelineError::Validation(vec![
+            "only a library sets `requires` (the Scarab versions it works with); remove it \
+             from this Pipeline"
                 .to_string(),
         ]));
     }
@@ -447,6 +459,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     let mut ir = PipelineIr {
         ir_version,
         kind: None,
+        requires: None,
         name: authored.name,
         triggers: authored.triggers,
         concurrency: authored.concurrency,
@@ -769,6 +782,9 @@ pub fn check_installed_library(
 ) -> Result<(), Vec<String>> {
     if content.len() > MAX_SOURCE_BYTES {
         return Err(vec![source_too_large("the library", content.len())]);
+    }
+    if let Some(why) = requires::refusal(content) {
+        return Err(vec![format!("library `{qualified}` {why}")]);
     }
     let lib: PipelineIr = serde_yaml::from_str(content)
         .map_err(|e| vec![format!("the library failed to parse: {e}")])?;

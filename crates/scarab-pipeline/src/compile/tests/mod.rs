@@ -18,6 +18,8 @@ mod library_scope;
 #[cfg(test)]
 mod matrix_inputs;
 #[cfg(test)]
+mod requires;
+#[cfg(test)]
 mod results;
 #[cfg(test)]
 mod retired;
