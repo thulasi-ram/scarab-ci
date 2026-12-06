@@ -168,11 +168,15 @@ impl InMemoryState {
         filter: &scarab_engine::RunListFilter,
         limit: u32,
     ) -> Result<Vec<RunSummary>, DbError> {
-        let want = (org.to_string(), project.to_string());
+        // The Project name compares ignoring ASCII case, as in Postgres.
         let mut out: Vec<RunSummary> = self
             .runs
             .iter()
-            .filter(|(run, _)| self.run_tenant.get(*run) == Some(&want))
+            .filter(|(run, _)| {
+                self.run_tenant
+                    .get(*run)
+                    .is_some_and(|(o, p)| o == org && p.eq_ignore_ascii_case(project))
+            })
             .map(|(run, status)| self.run_summary(run, *status))
             .filter(|s| {
                 filter

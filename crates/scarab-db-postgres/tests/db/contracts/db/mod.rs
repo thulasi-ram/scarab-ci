@@ -1210,6 +1210,77 @@ contract_test!(
     refused_runs_list_per_project_newest_first
 );
 
+/// A repository's Runs and refused triggers are listed under any spelling
+/// of its name, as a role on the Project covers every spelling
+/// (pre-release review 0.14.0 A2, owner decision: Project names compare
+/// ignoring case everywhere). `GET /v1/repos/acme/web-api/runs` lists
+/// `Web-API`'s Runs, and those recorded under an older spelling. The org is
+/// compared as written.
+async fn repository_lists_read_any_spelling_of_its_name(db: &dyn Db) {
+    for (id, at, project) in [("r-old", 10, "web-api"), ("r-new", 20, "Web-API")] {
+        let run = RunId(id.into());
+        db.create_run(&run, 1, 1, Timestamp(at)).await.unwrap();
+        db.set_run_tenant(&run, "acme", project).await.unwrap();
+    }
+    let other = RunId("r-other".into());
+    db.create_run(&other, 1, 1, Timestamp(30)).await.unwrap();
+    db.set_run_tenant(&other, "acme", "web").await.unwrap();
+    let runs = |rows: Vec<scarab_engine::RunSummary>| -> Vec<String> {
+        rows.into_iter().map(|r| r.run.0).collect()
+    };
+    for spelling in ["web-api", "WEB-API", "Web-API"] {
+        assert_eq!(
+            runs(
+                db.list_runs_for_tenant("acme", spelling, &Default::default(), 10)
+                    .await
+                    .unwrap()
+            ),
+            vec!["r-new", "r-old"],
+            "{spelling}"
+        );
+    }
+    assert!(db
+        .list_runs_for_tenant("ACME", "web-api", &Default::default(), 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    for project in ["web-api", "Web-API"] {
+        db.record_refused_run(&scarab_engine::RefusedRun {
+            id: 0,
+            org: "acme".into(),
+            project: project.into(),
+            pipeline: ".scarab/ci.yaml".into(),
+            trigger_kind: "push".into(),
+            actor: None,
+            git_ref: None,
+            sha: None,
+            title: None,
+            reason_kind: "compile".into(),
+            message: project.into(),
+            errors: serde_json::json!([]),
+            created_at: Timestamp(40),
+        })
+        .await
+        .unwrap();
+    }
+    let refused = db
+        .refused_runs_for_tenant("acme", "WEB-API", 10)
+        .await
+        .unwrap();
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    assert!(db
+        .refused_runs_for_tenant("ACME", "web-api", 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+contract_test!(
+    repository_lists_any_spelling,
+    repository_lists_read_any_spelling_of_its_name
+);
+
 /// The Projects whose Runs deployed into an Environment, from Run history
 /// (git-bug d002a0c): one name per Project, sorted, any status, only that
 /// Environment's and only that org's.
@@ -1367,6 +1438,28 @@ async fn migrate_builds_webhook_deliveries_at_idx_again_when_it_is_invalid() {
                     .execute(db.pool_for_tests())
                     .await
                     .unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
+/// 0132's `runs_tenant_project_key_idx`, the repository runs list's index
+/// by the folded Project name.
+#[tokio::test]
+async fn migrate_builds_runs_tenant_project_key_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "runs_tenant_project_key_idx",
+        "runs",
+        "tenant_org",
+        132,
+        |db| {
+            Box::pin(async move {
+                for id in ["r1", "r2"] {
+                    let run = RunId(id.into());
+                    db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
+                    db.set_run_tenant(&run, "acme", "web").await.unwrap();
                 }
             })
         },

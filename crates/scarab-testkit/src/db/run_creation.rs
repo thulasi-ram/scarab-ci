@@ -244,7 +244,7 @@ impl InMemoryState {
         let mut out: Vec<_> = self
             .refused_runs
             .iter()
-            .filter(|r| r.org == org && r.project == project)
+            .filter(|r| r.org == org && r.project.eq_ignore_ascii_case(project))
             .cloned()
             .collect();
         out.sort_by(|a, b| (b.created_at.0, b.id).cmp(&(a.created_at.0, a.id)));

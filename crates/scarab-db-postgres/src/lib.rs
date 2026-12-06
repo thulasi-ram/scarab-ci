@@ -103,6 +103,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY events_gate_failed_idx ON events (at) \
          WHERE payload ? 'GateResolved' AND payload->'GateResolved'->>'passed' = 'false'",
     ),
+    (
+        "runs_tenant_project_key_idx",
+        "CREATE INDEX CONCURRENTLY runs_tenant_project_key_idx \
+         ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), created_at)",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

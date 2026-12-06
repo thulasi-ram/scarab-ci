@@ -144,6 +144,8 @@ impl RunCreationStore for PostgresDb {
         Ok(())
     }
 
+    /// The Project name is compared ignoring ASCII case, as a role on it is
+    /// (pre-release review 0.14.0 A2).
     async fn refused_runs_for_tenant(
         &self,
         org: &str,
@@ -154,7 +156,8 @@ impl RunCreationStore for PostgresDb {
             "SELECT id, org, project, pipeline, trigger_kind, actor, git_ref, sha, title,
                     reason_kind, message, errors, created_at
              FROM refused_runs
-             WHERE org = $1 AND project = $2
+             WHERE org = $1
+               AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
              ORDER BY created_at DESC, id DESC
              LIMIT $3",
         )

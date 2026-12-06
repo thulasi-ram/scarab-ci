@@ -39,6 +39,52 @@ contract_test!(
 contract_test!(a_slot_is_claimed_once, claim);
 contract_test!(advancing_from_a_stale_slot_changes_nothing, advance);
 contract_test!(due_rows_are_read_a_page_at_a_time, due_pages);
+contract_test!(
+    a_project_s_schedules_are_read_under_any_spelling,
+    any_spelling
+);
+
+/// A Project's schedules and last fires are read under any spelling of its
+/// name (owner decision for 0.14.0: Project names compare ignoring case
+/// everywhere), so `GET /v1/repos/acme/APP/schedules` lists `app`'s. The
+/// org is compared as written.
+async fn any_spelling(store: &dyn ScheduleStore) {
+    store
+        .replace_project_schedules(
+            "acme",
+            "app",
+            "sha1",
+            &[row(".scarab/a.yaml", "@hourly", 100)],
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .claim_fire(&fire(".scarab/a.yaml", "@hourly", 60_000))
+        .await
+        .unwrap());
+    for spelling in ["app", "APP", "App"] {
+        assert_eq!(
+            store
+                .project_schedules("acme", spelling)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "{spelling}"
+        );
+        assert_eq!(
+            store.last_fires("acme", spelling).await.unwrap().len(),
+            1,
+            "{spelling}"
+        );
+    }
+    assert!(store
+        .project_schedules("ACME", "app")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.last_fires("ACME", "app").await.unwrap().is_empty());
+}
 
 fn row(pipeline: &str, schedule: &str, next: i64) -> ScheduleEntry {
     ScheduleEntry {
