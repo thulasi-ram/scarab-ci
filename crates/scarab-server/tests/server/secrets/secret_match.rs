@@ -638,6 +638,64 @@ async fn an_overridden_value_is_still_reported_with_who_overrides_it() {
     tdb.cleanup().await;
 }
 
+/// A repository's own value stored under another spelling of its name
+/// (`web` for the enabled `Web`) is the one its Runs get, so it is named
+/// under the repository's spelling, the org's value it hides is not in use
+/// there, and the repository is counted once.
+/// Kills: comparing repository names exactly (`web` and `Web` counted as
+/// two repositories, and the org value reported in use by `Web`).
+#[tokio::test]
+async fn a_repository_value_stored_in_another_case_is_the_repositorys() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let secrets = Arc::new(FakeSecrets::new());
+    environment(&pg, "acme", "production").await;
+    put(
+        &secrets,
+        org_scope("acme"),
+        "SHARED",
+        "VALUE-CANARY-shared-0002",
+    )
+    .await;
+    put(
+        &secrets,
+        repo_env("acme", "web", "production"),
+        "SHARED",
+        "VALUE-CANARY-web-own-0002",
+    )
+    .await;
+    let conn = forge(&pg, &secrets, "acme", "VALUE-CANARY-forge-yyyyyy").await;
+    pg.bind_repo(
+        &conn,
+        &RepoRef {
+            owner: "acme".into(),
+            name: "Web".into(),
+        },
+        "acme",
+        "Web",
+    )
+    .await
+    .unwrap();
+    let h = world(&pg, &secrets);
+    let (s, mut key) = admin(&h, "dan", "acme").await;
+
+    let paste = "VALUE-CANARY-shared-0002 VALUE-CANARY-web-own-0002";
+    let (st, body) = checked(&h, &s, &mut key, "acme", paste).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["searched"]["repositories"], 1, "{body}");
+    let org = find(&body, |m| m["key"] == "SHARED" && m["scope"] == "org");
+    assert_eq!(org["in_use"], false, "{body}");
+    assert_eq!(org["overridden_in"], json!(["Web · production"]));
+    let own = find(&body, |m| {
+        m["key"] == "SHARED" && m["scope"] == "repo_environment"
+    });
+    assert_eq!(own["repo"], "Web", "{body}");
+    assert_eq!(own["in_use"], true, "{body}");
+
+    tdb.cleanup().await;
+}
+
 /// Another org holding the same value, and connections of its own, never
 /// matches: a check reads only this org's scopes and connections.
 #[tokio::test]
