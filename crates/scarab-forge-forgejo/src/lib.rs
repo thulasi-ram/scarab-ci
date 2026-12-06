@@ -884,12 +884,17 @@ impl ForgePort for ForgejoForge {
         r#ref: &str,
         path: &str,
     ) -> Result<Vec<u8>, ForgeError> {
-        // The raw endpoint serves file bytes directly.
+        // The raw endpoint serves file bytes directly. Path segments and the
+        // ref are encoded: a `?` or `#` in either must not name another ref
+        // or cut the URL short, and a `..` segment names no file of the
+        // repository.
+        let encoded =
+            scarab_forge::repo_path_url(path).ok_or_else(|| ForgeError::NotFound(path.into()))?;
         let url = self.url(&format!(
-            "/repos/{}/{}/raw/{path}?ref={ref}",
+            "/repos/{}/{}/raw/{encoded}?ref={}",
             repo.owner,
             repo.name,
-            r#ref = r#ref
+            scarab_forge::encode_url_component(r#ref)
         ));
         let (status, bytes) = self.get_conditional(&url).await?;
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -918,11 +923,14 @@ impl ForgePort for ForgejoForge {
         r#ref: &str,
         dir: &str,
     ) -> Result<Vec<String>, ForgeError> {
+        let Some(encoded) = scarab_forge::repo_path_url(dir) else {
+            return Ok(vec![]); // no such directory => empty by contract
+        };
         let url = self.url(&format!(
-            "/repos/{}/{}/contents/{dir}?ref={ref}",
+            "/repos/{}/{}/contents/{encoded}?ref={}",
             repo.owner,
             repo.name,
-            r#ref = r#ref
+            scarab_forge::encode_url_component(r#ref)
         ));
         let resp = self.send(|| self.client.get(&url)).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {

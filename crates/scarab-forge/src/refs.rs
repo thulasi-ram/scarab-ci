@@ -104,3 +104,31 @@ pub fn ref_name_path(name: &str) -> Option<String> {
             .join("/"),
     )
 }
+
+/// A repository file or directory path as URL path segments, each written
+/// with [`encode_url_component`] and joined by `/`, for an adapter's file
+/// reads ([`ForgePort::read_file_at_ref`], [`ForgePort::list_dir_at_ref`]).
+/// A `?`, `#` or `%` in a segment is sent encoded, so it can neither add a
+/// query parameter nor cut the URL short (pre-release review 0.14.0 A1).
+/// `None` for a path no file of a repository has: empty, or with an empty,
+/// `.` or `..` segment (Git stores none), so the request never leaves the
+/// repository it names. A segment may start with `.` (`.scarab`).
+///
+/// [`ForgePort::read_file_at_ref`]: crate::ForgePort::read_file_at_ref
+/// [`ForgePort::list_dir_at_ref`]: crate::ForgePort::list_dir_at_ref
+pub fn repo_path_url(path: &str) -> Option<String> {
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
+        return None;
+    }
+    Some(
+        segments
+            .iter()
+            .map(|s| encode_url_component(s))
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
