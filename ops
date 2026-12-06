@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":5,"timestamp":1796409555,"nonce":"uGHg8w97cmeRLQTpsU+yZBGgKYk=","added":["area:ui","area:server","type:test"],"removed":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796539279,"nonce":"lP2gOjZIZYPZ4RgINuMqs6gnQLk=","message":"All flows have request fixtures in PR #281 (d7e895b). The API rule is written down in CONTEXT.md by PR #282; close when it merges.","files":null}]}
