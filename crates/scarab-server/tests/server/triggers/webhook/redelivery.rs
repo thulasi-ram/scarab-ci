@@ -710,6 +710,30 @@ steps:
     );
 }
 
+/// A tag trigger's `when:` reads `event.sha` too, the same commit the
+/// templates read (pre-release review 0.14.0 A4). Before, the value was in
+/// the templates only, so a `when:` that read it could not be decided and
+/// refused the Pipeline.
+#[tokio::test(start_paused = true)]
+async fn a_tag_trigger_when_reads_the_tags_commit_as_event_sha() {
+    let commit = "c13c13c13c13c13c13c13c13c13c13c13c13c13c";
+    let pipeline = |id: &str, prefix: &str| {
+        format!(
+            "name: {id}\non:\n  tag: {{ when: \"event.sha.startsWith('{prefix}')\" }}\n\
+             steps:\n  - {{ id: build, image: busybox }}\n"
+        )
+    };
+    let (yes, no) = (pipeline("yes", "c13"), pipeline("no", "ab"));
+    let t = Redelivery::new(&[(".scarab/yes.yaml", &yes), (".scarab/no.yaml", &no)]).await;
+    t.forge.set_commit("refs/tags/v1", commit);
+    let app = t.replica();
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert!(listed(&body, "refused").is_empty(), "{body}");
+    t.run_of("t1", ".scarab/yes.yaml").await;
+    assert_eq!(t.db.active_runs().await.unwrap().len(), 1, "{body}");
+}
+
 /// S6 (window 3, and window 2 before any outcome; replaces the 0.7.1 503
 /// case): replica A's try stops at its first Run row and never goes on (the
 /// server died). Replica B is answered 409 before any forge read; once A's

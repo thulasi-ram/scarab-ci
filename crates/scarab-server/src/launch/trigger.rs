@@ -544,6 +544,21 @@ pub(crate) async fn trigger_runs_from_files(
     // reads them; a push payload may already have decided them (a new
     // branch, a forced push, ...).
     let mut ctx = event.when_context();
+    // A tag or release names no commit: its `event.sha` is the commit read
+    // for the delivery, as the stored template facts have it
+    // ([`event_facts`](crate::exec::forge_token::event_facts)), so a `when:`
+    // and `${{ event.sha }}` read the same value (pre-release review 0.14.0
+    // A4).
+    if let (
+        scarab_forge::Event::Tag { .. } | scarab_forge::Event::Release { .. },
+        Some(sha),
+        Some(fields),
+    ) = (event, read_sha.as_deref(), ctx["event"].as_object_mut())
+    {
+        fields
+            .entry("sha")
+            .or_insert_with(|| serde_json::Value::String(sha.to_string()));
+    }
     let mut paths = event.changed_paths();
     let kind = event.trigger_kind();
     let mut outcome = TriggerOutcome::default();
