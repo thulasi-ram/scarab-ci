@@ -198,10 +198,12 @@ release.yml uses that version's section as the GitHub Release text. See
   same time, and the repository kept both, so every event was delivered twice and started two
   Runs. Registration now lists the hooks after it makes its own and keeps only the newest at the
   connection's endpoint.
-- **The list of secrets left under a deleted Environment names a repository as the org spells
-  it.** Where a repository's values were stored under names that differ only in case, the list
-  showed the spelling first in byte order, such as `WEB-API` for `Web-API`. A repository that is no
-  longer in the org keeps that stored spelling. The list is sorted by the names it shows.
+- **The list of secrets left under a deleted Environment, and the refusals that name a repository's
+  secrets, use the repository's spelling.** Where a repository's values were stored under names
+  that differ only in case, the list, an Environment delete refused while secrets remain, and a new
+  Environment refused over secrets an earlier one left showed the spelling first in byte order,
+  such as `WEB-API` for `Web-API`. A repository that is no longer in the org keeps that stored
+  spelling. The list is sorted by the names it shows.
 - **Discard changes on an Environment reads it again**, so the next Save is no longer refused
   with 412.
 - **A run start or secret write refused with no text shows the status**; a 5xx says the run may
