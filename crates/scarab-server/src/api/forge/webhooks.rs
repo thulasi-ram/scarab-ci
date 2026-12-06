@@ -320,6 +320,34 @@ impl Endpoint {
     }
 }
 
+/// What the registry says of a delivery's repository. Read once per try,
+/// before the try begins, and passed to every step that decides by it: the
+/// id the try is recorded under ([`moving_hook_try_id`]) and whether the
+/// endpoint reaches the repository ([`ingest_event`]). Read twice, a hook
+/// move marking the repository moved in between would have the first read
+/// pick the move's id and the second finish that id as "repository not
+/// enabled", and the copy on the connection's endpoint would then be
+/// answered as its duplicate: the event would start no Run.
+enum Binding {
+    /// No registry is wired (dev): nothing is bound, every event is taken.
+    Unchecked,
+    /// The repository's binding; `None` when it has no Project.
+    Read(Option<scarab_forge::ResolvedRepo>),
+}
+
+impl Binding {
+    async fn read(st: &AppState, event: &scarab_forge::Event) -> Result<Self, ApiError> {
+        let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) else {
+            return Ok(Binding::Unchecked);
+        };
+        connections
+            .resolve(repo)
+            .await
+            .map(Binding::Read)
+            .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
+    }
+}
+
 /// The shared tail of every webhook ingest: read in-repo `.scarab` config at
 /// the commit the delivery is pinned to, compile, and start Runs if a
 /// pipeline's `on:` matches (ADR-0010). Without a forge wired we can only
@@ -339,6 +367,7 @@ async fn ingest_event(
     st: &AppState,
     event: scarab_forge::Event,
     endpoint: &Endpoint,
+    binding: Binding,
     try_: Option<&DeliveryTryState>,
 ) -> (
     Result<(StatusCode, Json<serde_json::Value>), ApiError>,
@@ -361,11 +390,7 @@ async fn ingest_event(
     // the forge does not retry a delivery that will never be acted on (a
     // GitHub App delivers every covered repo's events, enabled or not).
     let mut connection_id = None;
-    if let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) {
-        let bound = match connections.resolve(repo).await {
-            Ok(bound) => bound,
-            Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
-        };
+    if let (Binding::Read(bound), Some(repo)) = (binding, event.repo()) {
         // A delivery reaches only a repository whose hook posts to the
         // endpoint it came in on (flow audit A1, [`Endpoint`]): a body signed
         // for one connection or forge and naming another's `owner/name` is
@@ -816,7 +841,11 @@ async fn github_delivery(
         }
         Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
     };
-    ingest_event(st, event, &Endpoint::GitHub, try_).await
+    let binding = match Binding::read(st, &event).await {
+        Ok(binding) => binding,
+        Err(e) => return (Err(e), false),
+    };
+    ingest_event(st, event, &Endpoint::GitHub, binding, try_).await
 }
 
 /// Do a verified delivery's work in its own task and wait for it (ADR-0081
@@ -972,10 +1001,18 @@ async fn forgejo_delivery(
     let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
         let kind = endpoint.kind();
-        let normalized = scarab_forge_forgejo::normalize(&delivery);
+        let normalized = match scarab_forge_forgejo::normalize(&delivery) {
+            Ok(event) => {
+                let binding = Binding::read(&st, &event).await?;
+                Ok((event, binding))
+            }
+            Err(e) => Err(e),
+        };
         let try_id = match &normalized {
-            Ok(event) => moving_hook_try_id(&st, &endpoint, &delivery, event).await?,
-            Err(_) => None,
+            Ok((_, Binding::Read(Some(bound)))) => {
+                moving_hook_try_id(&st, &endpoint, &delivery, bound).await?
+            }
+            _ => None,
         };
         let try_id = try_id.as_deref().unwrap_or(&delivery.id);
         let try_ = match start_delivery_try(&st, kind, try_id).await? {
@@ -983,7 +1020,9 @@ async fn forgejo_delivery(
             TryStart::Run(t) => t,
         };
         let (answer, finished) = match normalized {
-            Ok(event) => ingest_event(&st, event, &endpoint, try_.as_ref()).await,
+            Ok((event, binding)) => {
+                ingest_event(&st, event, &endpoint, binding, try_.as_ref()).await
+            }
             Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => (
                 Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
                 true,
@@ -1038,20 +1077,14 @@ async fn moving_hook_try_id(
     st: &AppState,
     endpoint: &Endpoint,
     delivery: &scarab_forge::WebhookDelivery,
-    event: &scarab_forge::Event,
+    bound: &scarab_forge::ResolvedRepo,
 ) -> Result<Option<String>, ApiError> {
-    let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) else {
+    let Some(connections) = st.connections.as_ref() else {
         return Ok(None);
     };
-    let bound = connections
-        .resolve(repo)
-        .await
-        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    let Some(bound) = bound
-        .filter(|r| r.connection.kind == scarab_forge::ForgeKind::Forgejo && endpoint.reaches(r))
-    else {
+    if bound.connection.kind != scarab_forge::ForgeKind::Forgejo || !endpoint.reaches(bound) {
         return Ok(None);
-    };
+    }
     let identity = serde_json::to_vec(&(&delivery.event, &delivery.payload))
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
