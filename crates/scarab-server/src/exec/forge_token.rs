@@ -339,12 +339,20 @@ pub async fn sandbox_refusals(
                 out.trusted.insert(step.id.clone(), hash);
             }
             None => {
-                let from = untrusted_origin(
-                    step,
-                    org,
-                    "for the build sandbox",
-                    "never runs in the sandbox",
-                );
+                let from = match step.origin.last() {
+                    Some(link) if link.kind == scarab_pipeline::OriginKind::Library => {
+                        format!(
+                            "its library `lib:{}` comes from {}, a source the org `{org}` does not trust for the build sandbox; an org admin trusts it under Org settings > Libraries",
+                            link.name,
+                            link.source
+                                .as_deref()
+                                .map(|s| format!("`{}`", scarab_policy::library::trust_key(s)))
+                                .unwrap_or_else(|| "an unknown source".to_string())
+                        )
+                    }
+                    _ => "it is the repository's own Step, which never runs in the sandbox"
+                        .to_string(),
+                };
                 out.refusals.push(format!(
                     "step `{}` asks for `security.sandbox: {sandbox}`, and {from}",
                     step.id
@@ -355,38 +363,21 @@ pub async fn sandbox_refusals(
     Ok(out)
 }
 
-/// Why a Step from `step.origin` is not trusted with what the org `org`
-/// grants `grant` (`"for the build sandbox"`): its library comes from a
-/// source the org does not trust that way, or it is the repository's own
-/// Step, which `own` (`"never runs in the sandbox"`).
-fn untrusted_origin(step: &scarab_pipeline::StepSpec, org: &str, grant: &str, own: &str) -> String {
-    match step.origin.last() {
-        Some(link) if link.kind == scarab_pipeline::OriginKind::Library => format!(
-            "its library `lib:{}` comes from {}, a source the org `{org}` does not trust \
-             {grant}; an org admin trusts it under Org settings > Libraries",
-            link.name,
-            link.source
-                .as_deref()
-                .map(|s| format!("`{}`", scarab_policy::library::trust_key(s)))
-                .unwrap_or_else(|| "an unknown source".to_string())
-        ),
-        _ => format!("it is the repository's own Step, which {own}"),
-    }
-}
-
 /// What Run creation decided about a Run's `registry_auth` Steps (ADR-0018,
 /// amendment of 2026-11-12).
 #[derive(Debug, Default)]
 pub struct RegistryAdmission {
-    /// Each Step that may not receive the registry credential it asks for,
-    /// and why: a Step written in the Pipeline file, in a `file:` library or
-    /// in a library whose source the org does not trust with the registry
-    /// credential runs its repository's own command, so the Run is refused
-    /// (flow audit R2) rather than run without the credential.
+    /// Each Step the Run is refused for, and why: one written in the
+    /// Pipeline file or in a `file:` library is the repository's own Step,
+    /// which never receives the registry credential, so asking for it is an
+    /// error in the file (flow audit R2).
     pub refusals: Vec<String>,
     /// Each Step that may receive the Run's registry credential, with the
     /// content hash of the library version that defines it: the org trusts
-    /// that library's source with the registry credential.
+    /// that library's source with the registry credential. A Step from an
+    /// installed library the org does not trust with it is in neither list:
+    /// it runs without the credential, and the Run page says so (a build
+    /// with `push: false` needs none).
     pub library: BTreeMap<String, String>,
     /// Those of them that may receive the forge-derived credential too: the
     /// org also trusts the source with forge credentials. The credential can
@@ -415,17 +406,20 @@ pub async fn registry_libraries(
         None => (BTreeSet::new(), BTreeSet::new()),
     };
     for step in asking {
-        let Some(hash) = trusted_library_step(step, libraries, org, &registry).await? else {
-            let from = untrusted_origin(
-                step,
-                org,
-                "with the registry credential",
-                "never receives the registry credential",
-            );
+        let from_library = step
+            .origin
+            .last()
+            .is_some_and(|link| link.kind == scarab_pipeline::OriginKind::Library);
+        if !from_library {
             out.refusals.push(format!(
-                "step `{}` asks for `registry_auth`, and {from}",
+                "step `{}` asks for `registry_auth`, and it is the repository's own Step, which \
+                 never receives the registry credential; only a step from an installed library \
+                 whose source an org admin trusts with it (Org settings > Libraries) receives it",
                 step.id
             ));
+            continue;
+        }
+        let Some(hash) = trusted_library_step(step, libraries, org, &registry).await? else {
             continue;
         };
         if trusted_library_step(step, libraries, org, &forge)
@@ -869,49 +863,20 @@ impl ForgeCredentialExecutor {
         )
     }
 
-    /// Why a `registry_auth` Step from the library version `library` may
-    /// not launch (flow audit R3), or `None` when it may: the org still
-    /// trusts the source of the library version Run creation admitted it
-    /// from with the registry credential. Revoking the trust stops retries,
-    /// reruns and re-drives, as it does for the sandbox.
-    async fn registry_refusal(
-        &self,
-        config: &scarab_engine::RegistryAuthConfig,
-        library: &str,
-    ) -> Result<Option<String>, ExecError> {
-        Ok(
-            match self
-                .library_still_trusted(&config.owner, library, TrustGrant::RegistryCredential)
-                .await?
-            {
-                Some(true) => None,
-                Some(false) => Some(format!(
-                    "the step asks for `registry_auth`, and the org `{}` no longer trusts the \
-                     source of the library version it is from ({library}) with the registry \
-                     credential; nothing was launched",
-                    config.owner
-                )),
-                None => Some(
-                    "the step asks for `registry_auth`, and this server has no library store \
-                     to check that the org still trusts its library with the registry \
-                     credential; nothing was launched"
-                        .to_string(),
-                ),
-            },
-        )
-    }
-
     /// A `registry_auth` Step's credential for this launch (ADR-0018,
     /// amendment of 2026-11-12): none for a fork pull request (the stored
     /// lock, or the Run's recorded trigger), a Run locked out of its
-    /// Environment's secrets, or a Step stored with no library (the
-    /// repository's own Step, which Run creation now refuses, flow audit
-    /// R2: only a Run created before that refusal still launches one, as
-    /// it did); a refusal for a Step whose library the org no longer trusts
-    /// with the registry credential ([`Self::registry_refusal`]); else the
+    /// Environment's secrets, a Step stored with no library (one from a
+    /// library the org did not trust with the registry credential when the
+    /// Run was created, or, in a Run created before flow audit R2, the
+    /// repository's own Step), or a Step whose library the org no longer
+    /// trusts with it (flow audit R3: revoking the trust takes the
+    /// credential from retries, reruns and re-drives); else the
     /// `REGISTRY_AUTH` secret, or the forge-derived credential when the org
-    /// still trusts the Step's library with forge credentials too. The
-    /// value ledger records each value from the final spec.
+    /// still trusts the Step's library with forge credentials too. Each
+    /// Step without a credential still launches, and the Run page says why:
+    /// a build library's push Step with `push: false` needs none. The value
+    /// ledger records each value from the final spec.
     ///
     /// `admission` is the Environment re-admission this launch made (`None`
     /// when no governance store is wired). The Environment's `REGISTRY_AUTH`
@@ -950,8 +915,25 @@ impl ForgeCredentialExecutor {
             }
             return Ok(out);
         };
-        if let Some(reason) = self.registry_refusal(config, library).await? {
-            return Err(ExecError::Refused(reason));
+        let trusted = self
+            .library_still_trusted(&config.owner, library, TrustGrant::RegistryCredential)
+            .await?;
+        if trusted != Some(true) {
+            withheld.push(withheld::registry(
+                WithheldCause::NotTrusted,
+                match trusted {
+                    Some(_) => {
+                        "the org no longer trusts this step's library with the registry \
+                         credential, so it gets none; a push from it fails at the registry"
+                    }
+                    None => {
+                        "this server cannot check that the org trusts this step's library with \
+                         the registry credential, so it gets none; a push from it fails at the \
+                         registry"
+                    }
+                },
+            ));
+            return Ok(out);
         }
         // The Run's deploy context, read now and used as stored, when this
         // launch made an Environment re-admission.

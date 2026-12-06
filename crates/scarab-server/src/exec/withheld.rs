@@ -143,9 +143,10 @@ pub(crate) fn stored_forge_token(
 }
 
 /// A `registry_auth` Step its stored `config` gives no credential at any
-/// launch: fork code, or a Step no trusted library defines. Run creation
-/// refuses the second (flow audit R2); a Run created before that refusal
-/// still launches such a Step, without a credential, and says so.
+/// launch: fork code, or a Step no trusted library defines. The second is a
+/// Step from a library the org did not trust with the registry credential
+/// when the Run was created, or, in a Run created before Run creation
+/// refused it (flow audit R2), the repository's own Step.
 pub(crate) fn stored_registry_credential(
     config: &scarab_engine::RegistryAuthConfig,
 ) -> Option<Withheld> {
@@ -156,8 +157,8 @@ pub(crate) fn stored_registry_credential(
         Withheld::new(
             Kind::RegistryCredential,
             Cause::NotTrusted,
-            "this step is written in the pipeline file, or in a library the org does not trust \
-             with the registry credential, so it gets none; a push from it fails at the registry",
+            "this step's library is not one the org trusts with the registry credential, so it \
+             gets none; a push from it fails at the registry",
         )
     })
 }

@@ -477,8 +477,8 @@ The `clone` step kind is gone. A `clone:` step fails the pipeline check with a m
 
 Scarab's build library, `lib:scarab-ci::image::build`, builds an image from the Run's workspace with
 rootless BuildKit, for the node's own platform or for each platform you list, and pushes it when you
-ask. An org admin installs it and trusts its source for the build sandbox and with the registry
-credential; no org has it until then
+ask. An org admin installs it and trusts its source for the build sandbox, and with the registry
+credential to push; no org has it until then
 ([Install Scarab's build library](/scarab-ci/usage/libraries/#install-scarabs-build-library)).
 
 ```yaml
@@ -612,8 +612,10 @@ request's push step exit 0 before this check.
 - **The registry credential.** Only the push step asks for `registry_auth: true`. It receives a
   credential only when the org trusts the library's source with the registry credential
   ([Libraries](/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
-  Scarab refuses a Run with a `registry_auth` step written in your Pipeline file, or from a source
-  the org does not trust with the registry credential. Each time it launches, Scarab resolves
+  Scarab refuses a Run with a `registry_auth` step written in your Pipeline file. From a source the
+  org does not trust with the registry credential, the push step runs with no credential and the
+  Run page says so; with `push: false` it pushes nothing and needs none. Each time it launches,
+  Scarab resolves
   the `REGISTRY_AUTH` secret: a Step that the Environment admits (approved, or no approvers) uses
   the Run's Environment chain
   ([Secrets](/scarab-ci/usage/secrets/#scoping-and-inheritance)); any other Step uses the

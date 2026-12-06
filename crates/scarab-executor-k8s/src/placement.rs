@@ -332,10 +332,10 @@ mod tests {
 
     /// A `registry_auth` Step gets the marked profile only when the launch
     /// found it eligible for a credential. A fork pull request's push Step (and a
-    /// locked-out Run's) runs without the profile and does not fail, so its
-    /// build stays green and pushes nothing; a trusted push Step gets it. A
-    /// push Step from the Pipeline file or an untrusted library never gets
-    /// here: the Run is refused before launch.
+    /// locked-out Run's, and one from an untrusted library) runs without the
+    /// profile and does not fail, so its build stays green and pushes nothing;
+    /// a trusted push Step gets it. A push Step from the Pipeline file never
+    /// gets here: the Run is refused before launch.
     #[test]
     fn a_registry_auth_only_profile_applies_only_to_an_eligible_push_step() {
         let placement = with_push_profile();

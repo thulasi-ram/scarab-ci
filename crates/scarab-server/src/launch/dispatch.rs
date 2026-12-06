@@ -123,8 +123,8 @@ pub enum DispatchError {
     /// amendment of 2026-11-12).
     #[error("{}", Refusal::Sandbox(.0))]
     Sandbox(Vec<String>),
-    /// A Step asks for the registry credential, and its library is not
-    /// trusted with it (flow audit R2).
+    /// The repository's own Step asks for the registry credential (flow
+    /// audit R2).
     #[error("{}", Refusal::RegistryCredential(.0))]
     RegistryCredential(Vec<String>),
     /// Steps use the Environment's authority with no `manual` gate upstream,

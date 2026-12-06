@@ -84,10 +84,11 @@ pub enum WithheldCause {
     /// wrote were not delivered (a Step that declares no `results:` does not
     /// fail for it).
     Unavailable,
-    /// The Step is the repository's own, or its library was not trusted
-    /// with it when the Run was created. Run creation now refuses such a
-    /// `registry_auth` Step (flow audit R2); a Run created before that
-    /// refusal still launches one, without the credential, and says so.
+    /// The org does not trust the Step's library with it: not when the Run
+    /// was created, or no longer at this launch. (Run creation refuses the
+    /// repository's own `registry_auth` Step, flow audit R2; a Run created
+    /// before that refusal still launches one, without the credential, and
+    /// says so with this cause.)
     NotTrusted,
     /// The Run's ref is unknown.
     NoRef,
@@ -127,12 +128,13 @@ impl WithheldCause {
     }
 
     /// A cause that can differ from one Attempt to the next (a forge call
-    /// that failed, a secret set since). Any other is the same decision at
-    /// every Attempt.
+    /// that failed, a secret set since, a trust revoked since). Any other is
+    /// the same decision at every Attempt.
     pub fn varies_by_attempt(self) -> bool {
         matches!(
             self,
             Self::Unavailable
+                | Self::NotTrusted
                 | Self::NotSet
                 | Self::Skipped
                 | Self::NoMatch

@@ -209,9 +209,9 @@ pub(crate) enum AdmissionRefusal {
     /// A Step asks for a sandbox its library is not trusted for (ADR-0018,
     /// amendment of 2026-11-12), a PolicyInvariant like a yank.
     Sandbox { messages: Vec<String> },
-    /// A Step asks for the registry credential, and the org does not trust
-    /// its library with it, or it is the repository's own Step (flow audit
-    /// R2), a PolicyInvariant like the sandbox.
+    /// The repository's own Step (the Pipeline file, a `file:` library)
+    /// asks for the registry credential, which it never receives (flow
+    /// audit R2), a PolicyInvariant like the sandbox.
     RegistryCredential { messages: Vec<String> },
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment, which has approvers, refuses such a Run instead

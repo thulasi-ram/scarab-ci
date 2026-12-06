@@ -703,8 +703,8 @@ use scarab_policy::library::{trust_key, LibraryStore, TrustGrant};
 
 /// A trusted push Step with no `REGISTRY_AUTH` set gets no credential
 /// (R5). In a Run created before the org revoked the library's trust and
-/// launched after, the push Step is refused, with the reason, and lists
-/// nothing withheld (flow audit R3: one behaviour, the refusal).
+/// launched after, the push Step launches with no credential, succeeds
+/// (the Run pushes nothing it could not), and says why (flow audit R3).
 #[tokio::test]
 async fn a_push_step_says_why_it_gets_no_registry_credential() {
     let s = Stack::new(Store::InMemory, &build_yaml(None), Default::default())
@@ -737,14 +737,85 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
             .await
             .unwrap();
     let last = attempts.last().expect("the push Step was tried");
-    assert_eq!(last.failure, Some(scarab_engine::FailureKind::Config));
-    let why = last.failure_detail.clone().unwrap_or_default();
+    assert_eq!(last.failure, None, "{:?}", last.failure_detail);
+    let detail = s.detail(&run).await;
+    let why = reason(&detail, PUSH_STEP, "registry_credential", "not_trusted");
     assert!(
         why.contains("no longer trusts") && why.contains("registry credential"),
         "{why}"
     );
+    assert_eq!(
+        rolled_up(&detail, "registry_credential", "not_trusted"),
+        [PUSH_STEP]
+    );
+}
+
+/// A library from a source the org has not trusted with the registry
+/// credential: its `registry_auth` Step is admitted, launches with no
+/// credential, and the Run page says why (flow audit R2: only the
+/// repository's own Step is refused). The same Step skipped by its `when:`
+/// never launches and lists nothing withheld.
+#[tokio::test]
+async fn an_untrusted_librarys_registry_step_runs_without_a_credential_and_a_skipped_one_says_nothing(
+) {
+    use scarab_policy::library::{content_hash, LibraryVersion, NewInstallation, Replaces};
+    const LIB: &str = "kind: library\ninterface:\n  inputs:\n    - { name: push, type: boolean, required: false, default: false }\nsteps:\n  - { id: p, image: busybox, command: [\"true\"], registry_auth: true, when: inputs.push }\n";
+    const SOURCE: &str = "github.com/acme/libs//push.yaml@1111111111111111111111111111111111111111";
+    const YAML: &str = "on: { push: {} }\nsteps:\n  - { id: on, invoke: \"lib:acme::push\", with: { push: true } }\n  - { id: off, invoke: \"lib:acme::push\" }\n";
+    let s = Stack::new(Store::InMemory, YAML, Default::default())
+        .await
+        .unwrap();
+    s.libraries
+        .put_version(&LibraryVersion {
+            org: "acme".into(),
+            content_hash: content_hash(LIB),
+            content: LIB.into(),
+            source: SOURCE.into(),
+            name: "acme::push".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 1,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+    s.libraries
+        .install(
+            &NewInstallation {
+                org: "acme".into(),
+                name: "acme::push".into(),
+                content_hash: content_hash(LIB),
+                installed_by: "amy".into(),
+                installed_at: 1,
+                step_up_ref: None,
+                requested_ref: None,
+                resolved_commit: String::new(),
+            },
+            &Replaces::Nothing,
+        )
+        .await
+        .unwrap();
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    assert_eq!(
+        s.db.run_status(&run).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
     let detail = s.detail(&run).await;
-    assert!(step_withheld(&detail, PUSH_STEP).is_empty(), "{detail}");
+    let why = reason(&detail, "on/p", "registry_credential", "not_trusted");
+    assert!(why.contains("not one the org trusts"), "{why}");
+    let off = detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|st| st["id"] == "off/p")
+        .unwrap();
+    assert_eq!(off["status"], "skipped", "{off}");
+    assert!(step_withheld(&detail, "off/p").is_empty(), "{detail}");
+    assert_eq!(
+        rolled_up(&detail, "registry_credential", "not_trusted"),
+        ["on/p"]
+    );
 }
 
 /// In a Run of an Environment with approvers, a push Step no approval

@@ -22,9 +22,9 @@ pub struct WithheldDto {
     /// Why, as a token: `fork_code` | `no_environment` | `before_approval` |
     /// `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
     /// `skipped` | `no_match` | `unreadable` | `not_collected` |
-    /// `overridden` | `too_large`. (`no_environment` and `not_trusted` are
-    /// said only of a Run created before Run creation refused those
-    /// Steps.) Other values may follow.
+    /// `overridden` | `too_large`. (`no_environment` is said only of a Run
+    /// created before Run creation refused such Steps.) Other values may
+    /// follow.
     pub cause: String,
     /// The sentence the Run page shows. It names only what the Pipeline
     /// file names (secrets, steps, the Environment).

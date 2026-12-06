@@ -898,26 +898,32 @@ pub(crate) async fn get_run(
             }
             _ => None,
         };
-        let mut withheld = super::withheld::step_withheld(
-            &s,
-            spec.as_ref(),
-            deploy_context.as_ref(),
-            asked,
-            &withheld_log,
-        );
-        let declared_results: Vec<String> = if server_facts.needs_declared_results() {
-            stored_pipeline
-                .get(st.db.as_ref(), &run)
-                .await?
-                .and_then(|ir| ir.steps.iter().find(|p| p.id == s.step.0))
-                .map(|p| p.results.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        for w in server_facts.step_withheld(spec.as_ref(), &declared_results) {
-            if !withheld.contains(&w) {
-                withheld.push(w);
+        // A Skipped Step (its `when:` was false, or a Step it needs did not
+        // succeed) never launched, so it was given nothing less.
+        let skipped = s.status == scarab_engine::StepStatus::Skipped;
+        let mut withheld = Vec::new();
+        if !skipped {
+            withheld = super::withheld::step_withheld(
+                &s,
+                spec.as_ref(),
+                deploy_context.as_ref(),
+                asked,
+                &withheld_log,
+            );
+            let declared_results: Vec<String> = if server_facts.needs_declared_results() {
+                stored_pipeline
+                    .get(st.db.as_ref(), &run)
+                    .await?
+                    .and_then(|ir| ir.steps.iter().find(|p| p.id == s.step.0))
+                    .map(|p| p.results.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for w in server_facts.step_withheld(spec.as_ref(), &declared_results) {
+                if !withheld.contains(&w) {
+                    withheld.push(w);
+                }
             }
         }
         let secrets_withheld = withheld

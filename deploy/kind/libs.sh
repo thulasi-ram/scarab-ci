@@ -178,6 +178,8 @@ install_lib() {
 }
 
 install_lib clone scarab-ci::source::clone forge_credentials
-# The push Step asks for the registry credential even with `push: false`,
-# and a Step that asks for it from an untrusted source is refused.
+# No pipeline of the stack pushes, and a build with `push: false` needs no
+# registry-credential trust (its push Step runs with no credential). The grant
+# is kept so the push Step launches as a trusted one does, and a pipeline
+# added to the stack can push.
 install_lib build scarab-ci::image::build build_sandbox registry_credential

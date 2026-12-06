@@ -262,8 +262,9 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
-Without that trust, a Run that invokes the build library is refused when it is created, and a
-launch after the trust is revoked fails the push step without starting it.
+Without that trust, the push step runs with no credential: `ecr-push` is left out, the Run page
+says the registry credential was withheld, and crane pushes with no login, which ECR refuses. The
+same holds for a launch after an admin removes the trust.
 
 The push step also needs the server to collect step results: it checks each layout against its
 build step's `image` result, and with no results it refuses (exit 2) with a message that names
@@ -363,9 +364,10 @@ Pipeline authors name profiles, so without `registry_auth_only` any step could a
   the Run was created and still trusts: the profile applies.
 - **The same push step in a fork pull request's Run**: the profile is left out, and the server
   logs that it was. The push step pushes nothing and succeeds.
-- **The same push step from a source the org does not trust with the registry credential**:
-  Scarab refuses the Run when it is created. When the org removed the trust after the Run was
-  created, the step fails when it launches.
+- **The same push step from a source the org does not trust with the registry credential**, at
+  Run creation or at this launch: the profile is left out, the server logs that it was, and the
+  Run page says the step got no registry credential. With `push: false` the step pushes nothing
+  and succeeds; with `push: true` ECR refuses the push.
 - **Any step without `registry_auth`**, such as a build step or a step a fork pull request adds
   to the Pipeline file: the launch fails, and the error names the profile and the step.
 - **A step written in the Pipeline file with `registry_auth: true`**: it comes from no library, so
