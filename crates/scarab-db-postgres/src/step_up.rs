@@ -166,7 +166,8 @@ pub enum ApproverList<'a> {
         environment: &'a str,
         required_approvals: Option<u32>,
     },
-    /// A Project's overlay, `project` spelled as its row is. With
+    /// A Project's overlay, `project` matched ignoring ASCII case as
+    /// migration 0126's key matches it. With
     /// `while_baseline_names_approvers`, written only while the baseline
     /// names an approver: an emptied overlay over a baseline with none
     /// would let anyone with write approve.
@@ -303,7 +304,8 @@ impl PostgresDb {
             } => sqlx::query(
                 "UPDATE environment_project_overlays
                  SET approvers = $5, updated_at = $6, updated_by = $7
-                 WHERE org = $1 AND environment = $2 AND project = $3 AND approvers = $4
+                 WHERE org = $1 AND environment = $2
+                   AND lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") AND approvers = $4
                    AND (NOT $8 OR EXISTS (
                         SELECT 1 FROM org_environments e
                         WHERE e.org = $1 AND e.name = $2 AND cardinality(e.approvers) > 0))",
