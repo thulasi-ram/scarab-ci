@@ -546,8 +546,10 @@ requirement, is a compile error. A Pipeline file cannot set `requires:`.
 
 A server shows its version on the About page and at `GET /v1/about`. A build from source reports
 the version in Cargo.toml, which on `main` stays the last release's until the release bumps it,
-so a library that requires the next version installs only on that release or later. When you
-upgrade, upgrade every server replica first, then the libraries that require the new version.
+so a library that requires the next version installs only on that release or later. A
+pre-release build counts as its release: `0.14.0-rc.1` accepts a library that requires
+`>=0.14.0`, and the message still names `0.14.0-rc.1`. When you upgrade, upgrade every server
+replica first, then the libraries that require the new version.
 
 ## Check a Pipeline before you push
 
