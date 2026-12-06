@@ -141,7 +141,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A library step's `when:` reads the trigger's `event`.** Run creation decided such a `when:`
   with no event, so `event.branch == 'main'` failed the Run and `has(event.branch) && ...` skipped
-  the step on every branch. It now reads the same event a pipeline's own `when:` reads.
+  the step on every branch. It now reads the same event a pipeline's own `when:` reads. For
+  `event.changed_paths` Scarab asks the forge for the list, and while the list is unknown a
+  `when:` that needs it counts as true. A library `when:` also no longer fails the Run because an
+  input it does not read has no value until the step launches, such as one bound to
+  `${{ event.repo.clone_url }}`.
 - **A boolean input whose default is written `"false"` starts unchecked in the Run dialog.** The
   dialog read the string as true and dispatched `true`. The compiler now stores the default as a
   boolean, and the dialog reads one as the server does. Numbers and empty strings go as typed.

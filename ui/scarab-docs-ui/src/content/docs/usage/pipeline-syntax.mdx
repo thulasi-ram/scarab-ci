@@ -104,8 +104,8 @@ on:
 ### Changed files: `event.changed_paths`
 
 A `when:` can read the files a push or pull request changed, as `event.changed_paths`: a sorted
-list of repository paths. This Pipeline builds an image only when something under
-`docker/ci-tools/` changed:
+list of repository paths. A step's `when:` in a library reads it the same way. This Pipeline
+builds an image only when something under `docker/ci-tools/` changed:
 
 ```yaml
 on:
