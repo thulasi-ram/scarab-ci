@@ -249,7 +249,8 @@ pub struct LaunchFacts<'a> {
     pub protection: &'a EffectiveProtection,
     pub step: &'a str,
     /// Whether the Step uses the Environment's authority; `None` when the
-    /// Run has no stored pipeline or the Step is not in it.
+    /// Run has no stored pipeline or the Step is not in it, which is
+    /// refused as a Step that uses it.
     pub uses_authority: Option<bool>,
     /// The Environment approval gates upstream of the Step, in Pipeline
     /// order.
@@ -309,7 +310,9 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
         refusal(f)
     };
     let before_approval = unqualified.is_some();
-    let refusal = unqualified.filter(|_| f.uses_authority == Some(true));
+    // A Step the stored pipeline does not describe is refused, as the
+    // approve route refuses (flow audit 0.14.0 L18).
+    let refusal = unqualified.filter(|_| f.uses_authority != Some(false));
     let outcome = match &refusal {
         None => PolicyOutcome::Passed,
         Some(r) => PolicyOutcome::Denied {
@@ -516,6 +519,32 @@ steps:
             r.contains("`prod-gate`") && r.contains("has not released"),
             "{r}"
         );
+    }
+
+    /// A Step the stored pipeline does not describe (`uses_authority:
+    /// None`) is refused before approval, as the approve route refuses on
+    /// the same condition (flow audit 0.14.0 L18). A Step known not to use
+    /// the authority still launches, with `env=none`.
+    /// Kills: an unknown Step treated as one that uses no authority.
+    #[test]
+    fn a_step_the_pipeline_does_not_describe_is_refused_before_approval() {
+        let p = protection(&["amy"], false);
+        let check = |uses_authority| {
+            launch_recheck(LaunchFacts {
+                environment: "prod",
+                git_ref: "refs/heads/main",
+                protection: &p,
+                step: "deploy",
+                uses_authority,
+                approval_gates: &[],
+                now_ms: 0,
+            })
+        };
+        let unknown = check(None);
+        assert!(unknown.before_approval);
+        assert!(unknown.refusal.is_some(), "{unknown:?}");
+        let plain = check(Some(false));
+        assert_eq!((plain.refusal, plain.before_approval), (None, true));
     }
 
     /// Review round 2 (red team): a Step that does not use the
