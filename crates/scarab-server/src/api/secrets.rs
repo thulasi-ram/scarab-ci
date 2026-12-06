@@ -135,6 +135,7 @@ pub struct OrgSecretMatrixRow {
 /// repo-scope default column. The Project is in the path, so unlike
 /// [`SecretScopeQuery`] this carries no org/repo.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SilenceCellRequest {
     pub key: String,
     #[serde(default)]
@@ -261,6 +262,14 @@ pub(crate) async fn put_secret(
             "secret name `{}` cannot be referenced by a pipeline: use `A-Z`, `a-z`, `0-9`, \
              `.`, `_` and `-`, not starting with `.`, at most 253 characters",
             req.name.escape_debug()
+        )));
+    }
+    // An empty value would reach a step as an empty file, where an unset
+    // key fails the step and names it (flow audit 0.14.0 L51).
+    if req.value.is_empty() {
+        return Err(ApiError::BadRequest(format!(
+            "secret `{}` has an empty value; give it a value, or delete it",
+            req.name
         )));
     }
     note_org(st.connections.as_deref(), &req.org).await?;
@@ -808,7 +817,7 @@ pub(crate) async fn silence_secret_cell(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
-    Json(req): Json<SilenceCellRequest>,
+    StrictJson(req): StrictJson<SilenceCellRequest>,
 ) -> Result<StatusCode, ApiError> {
     let repo = project_or_typed(&st, &org, repo).await?;
     let scope = rbac_scope(&org, Some(&repo));
