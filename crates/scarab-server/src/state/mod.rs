@@ -26,7 +26,10 @@ use crate::{auth, plugin, step_up};
 
 /// The converged driver's health, which `/livez` reads.
 pub mod health;
+mod hook_secrets;
 pub mod step_path;
+
+pub(crate) use hook_secrets::HookSecretCache;
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -292,7 +295,7 @@ pub struct AppState {
     delivery_slots: DeliverySlots,
     /// The Forgejo connections' webhook secrets this replica read lately,
     /// so a burst of posts with a wrong signature reads the store once.
-    pub(crate) hook_secrets: crate::api::forge::hooks::HookSecretCache,
+    pub(crate) hook_secrets: HookSecretCache,
 }
 
 /// How many webhook deliveries run at once (git-bug 23e3a09): each one holds

@@ -875,7 +875,7 @@ pub(crate) async fn forgejo_connection_webhook(
     // right shape, or without a delivery id, is refused before any read
     // of the database or the secret store. Any 64 hex digits pass this, so
     // the secret itself comes from a cache
-    // ([`forgejo_hooks::HookSecretCache`]).
+    // ([`HookSecretCache`](crate::state::HookSecretCache)).
     let signature = forgejo_signature(&headers);
     if !signature.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(ApiError::Unauthorized);
