@@ -25,6 +25,28 @@ pub struct HookRegistration {
     pub replaces: Vec<String>,
 }
 
+/// The id in a forge's answer for repository `repo` (`GET
+/// /repos/{owner}/{name}` on GitHub and Forgejo), checked against the name
+/// asked for: both forges answer for a renamed repository's old name with
+/// the repository it is now, whose id is not the one asked about (flow
+/// audit B11). Names compare ignoring ASCII case, as the forges do.
+pub fn repository_id_from(repo: &RepoRef, answer: &serde_json::Value) -> Result<u64, ForgeError> {
+    let asked = format!("{}/{}", repo.owner, repo.name);
+    let named = answer
+        .get("full_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ForgeError::Api("the repository's full_name is missing".into()))?;
+    if !named.eq_ignore_ascii_case(&asked) {
+        return Err(ForgeError::Api(format!(
+            "the forge answered for `{asked}` with `{named}`: renamed on the forge"
+        )));
+    }
+    answer
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| ForgeError::Api("the repository's id is missing".into()))
+}
+
 /// A forge account as the forge names it now: its immutable id and its
 /// current login.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +73,16 @@ pub trait ForgePort: Send + Sync {
     /// [`Unsupported`](ForgeError::Unsupported).
     async fn default_branch(&self, _repo: &RepoRef) -> Result<String, ForgeError> {
         Err(ForgeError::Unsupported("reading the default branch".into()))
+    }
+
+    /// The forge's own id of the repository `repo` names now (flow audit
+    /// B11), read with the connection's credential. A repository deleted and
+    /// created again under the name has another id; one renamed keeps it.
+    /// An answer for another name (a forge that follows a renamed
+    /// repository to its new name) is an error, not that repository's id.
+    /// Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn repository_id(&self, _repo: &RepoRef) -> Result<u64, ForgeError> {
+        Err(ForgeError::Unsupported("reading a repository's id".into()))
     }
 
     async fn read_file_at_ref(
@@ -99,6 +131,17 @@ pub trait ForgePort: Send + Sync {
             .into_iter()
             .find(|r| r.kind == kind && r.name == name)
             .map(|r| r.sha))
+    }
+
+    /// The callback URLs of `repo`'s webhooks, as the forge lists them: what
+    /// the server's start checks before it registers a hook again
+    /// (pre-release review 0.14.0 C-6). Defaults to
+    /// [`Unsupported`](ForgeError::Unsupported) (a GitHub App's hooks are not
+    /// per repository).
+    async fn webhook_urls(&self, _repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported(
+            "listing a repository's webhooks".into(),
+        ))
     }
 
     /// Put `hook` on `repo`: create it, then remove the repo's hooks that

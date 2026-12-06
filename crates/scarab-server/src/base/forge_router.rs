@@ -246,6 +246,14 @@ impl ForgePort for RegistryForge {
         self.adapter_for(repo).await?.default_branch(repo).await
     }
 
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        self.adapter_for(repo).await?.repository_id(repo).await
+    }
+
+    async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
+        self.adapter_for(repo).await?.webhook_urls(repo).await
+    }
+
     async fn read_file_at_ref(
         &self,
         repo: &RepoRef,

@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::api::auth::me::administrable_orgs;
 use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
+use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::auth::{authenticate, Caller};
 use crate::base::connections_config;
 use crate::base::connections_config::{connection_adapter, connection_credential};
@@ -839,6 +840,7 @@ pub(crate) async fn resync_connection(
     let mut moved = Vec::new();
     let mut skipped = Vec::new();
     let mut confirmed = 0usize;
+    let mut reached = std::collections::BTreeSet::new();
     for repo in reported {
         let label = format!("{}/{}", repo.owner, repo.name);
         if known.contains(&repo) {
@@ -849,6 +851,7 @@ pub(crate) async fn resync_connection(
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             confirmed += 1;
+            reached.insert(repo);
             continue;
         }
         // A connection serves only its own Org's repos (git-bug 19b0a45). A
@@ -892,6 +895,29 @@ pub(crate) async fn resync_connection(
             }
             // Bound through another connection of this Org: it stays there.
             Some(_) => skipped.push(label),
+        }
+    }
+    // Which repository on the forge each Project is (flow audit B11): read
+    // for every binding of this connection the forge reaches that has no
+    // id recorded yet (bound before ids were, or the forge could not be
+    // read then). A recorded id is never replaced: another answer is a
+    // repository created again, which pin_repo_identity logs.
+    for repo in connections
+        .repos_of(&id)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    {
+        let label = format!("{}/{}", repo.owner, repo.name);
+        if !(reached.contains(&repo) || moved.contains(&label)) {
+            continue;
+        }
+        let recorded = connections
+            .resolve(&repo)
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .and_then(|r| r.forge_repo_id);
+        if recorded.is_none() {
+            pin_repo_identity(connections.as_ref(), forge.as_ref(), &conn, &repo).await;
         }
     }
     // A hook still on the shared endpoint (its move at the server's start

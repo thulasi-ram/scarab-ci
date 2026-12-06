@@ -20,6 +20,7 @@ use scarab_forge::{
 };
 use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 
+use crate::api::forge::repo_identity::{pin_repo_identity, recreated_refusal, RepoIdentity};
 use crate::base::connections_config::connection_adapter;
 use crate::base::orgs::FORGE_CREDENTIALS_ORG;
 use crate::state::AppState;
@@ -161,12 +162,22 @@ pub(crate) struct HookPorts<'a> {
 /// record that it is there ([`RepoHook::Own`]). Replaces a hook on the
 /// shared endpoint and on any URL in `replaces` (a connection the repo was
 /// bound through before). The answer is the reason it failed, for a person.
+/// A repository the forge now answers another id for than the one recorded
+/// (deleted and created again) gets no hook.
 pub(crate) async fn register_hook(
     ports: &HookPorts<'_>,
     conn: &ForgeConnection,
     repo: &RepoRef,
     mut replaces: Vec<String>,
 ) -> Result<(), String> {
+    // A repository created again on the forge under the name is not this
+    // Project (flow audit B11): its events are refused, so no hook is made
+    // for it. Its id is recorded here when none is.
+    if let RepoIdentity::Recreated { recorded, now } =
+        pin_repo_identity(ports.connections, ports.forge, conn, repo).await
+    {
+        return Err(recreated_refusal(repo, recorded, now));
+    }
     let secret = ensure_webhook_secret(ports.secrets, &conn.id)
         .await
         .map_err(|e| format!("the connection's webhook secret could not be read or stored: {e}"))?;

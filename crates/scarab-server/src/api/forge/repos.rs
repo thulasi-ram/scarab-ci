@@ -12,6 +12,7 @@ use crate::api::forge::connections::{
     authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
 use crate::api::forge::hooks::try_register_webhook;
+use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::auth::authenticate;
 use crate::base::connections_config::connection_adapter;
 use crate::base::error::{ApiError, StrictJson};
@@ -671,6 +672,16 @@ pub(crate) async fn bind_repo(
             }
             e => ApiError::BadRequest(e.to_string()),
         })?;
+    // Which repository on the forge this Project is (flow audit B11),
+    // recorded now when none is. A Forgejo hook's registration reads it
+    // itself, before it makes the hook.
+    if conn.kind != scarab_forge::ForgeKind::Forgejo || !req.register_webhook {
+        if let Ok(forge) =
+            connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await
+        {
+            pin_repo_identity(connections.as_ref(), forge.as_ref(), &conn, &repo).await;
+        }
+    }
     let (webhook_registered, webhook_error) = if req.register_webhook {
         match try_register_webhook(&st, &conn, &repo, former_hooks).await {
             Ok(()) => (true, None),

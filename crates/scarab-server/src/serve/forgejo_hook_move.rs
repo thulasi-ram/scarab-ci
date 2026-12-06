@@ -10,7 +10,10 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::api::forge::hooks::{ensure_webhook_secret, register_hook, HookPorts};
+use crate::api::forge::hooks::{
+    connection_webhook_url, ensure_webhook_secret, register_hook, HookPorts,
+};
+use crate::api::forge::repo_identity::pin_repo_identity;
 
 /// The lease the startup hook move runs under, so one replica moves hooks.
 pub const HOOK_MOVE_LEASE: &str = "forgejo-hook-move";
@@ -82,8 +85,9 @@ pub struct HookMove {
 /// or its connection re-synced.
 ///
 /// A config-owned connection's hooks are registered here too, when none is
-/// recorded: its repositories cannot be enabled or re-registered through
-/// the API, and nobody can read its secret to make a hook by hand.
+/// recorded or the one recorded is no longer on the repository: its
+/// repositories cannot be enabled or re-registered through the API, and
+/// nobody can read its secret to make a hook by hand.
 ///
 /// At the end it warns once per connection whose repositories still have a
 /// hook on the shared endpoint, naming them (review RT-L2). While the
@@ -176,7 +180,7 @@ impl HookMove {
                 return Pass::LeaseLost;
             }
         }
-        let mut report = self.left_over(&forgejo).await;
+        let mut report = self.left_over(&forgejo, &config_owned).await;
         report.led = true;
         Pass::Done(report)
     }
@@ -202,7 +206,11 @@ impl HookMove {
     /// Per connection, the repositories still marked as posting to the
     /// shared endpoint and those with no hook recorded, each connection
     /// warned of with their names.
-    async fn left_over(&self, forgejo: &[&ForgeConnection]) -> HookMoveReport {
+    async fn left_over(
+        &self,
+        forgejo: &[&ForgeConnection],
+        config_owned: &[String],
+    ) -> HookMoveReport {
         let mut out = HookMoveReport::default();
         let cutoff = self
             .connections
@@ -229,8 +237,18 @@ impl HookMove {
                     Some(RepoHook::Own) => {}
                 }
             }
+            // What registers a hook again (pre-release review 0.14.0 C-5):
+            // Register webhook, refused for a connection managed by
+            // configuration, whose hooks only the start registers. A re-sync
+            // leaves a repository with no hook recorded alone.
+            let fix = if config_owned.contains(&conn.id) {
+                "The connection is managed by configuration, so the server tries again at each \
+                 start; the warnings above say why it failed"
+            } else {
+                "Press Register webhook on each one's Settings tab"
+            };
             if !shared.is_empty() {
-                self.warn_shared(&conn.id, &shared, cutoff.as_ref());
+                self.warn_shared(&conn.id, &shared, cutoff.as_ref(), fix);
                 out.not_moved.insert(conn.id.clone(), shared);
             }
             if !none.is_empty() {
@@ -238,8 +256,7 @@ impl HookMove {
                     connection = %conn.id,
                     repos = %names(&none),
                     "forgejo hook move: these enabled repositories have no webhook recorded, so \
-                     their events start no Runs; press Register webhook on each one's Settings \
-                     tab, or re-sync the connection"
+                     their events start no Runs. {fix}"
                 );
                 out.no_hook.insert(conn.id.clone(), none);
             }
@@ -251,9 +268,17 @@ impl HookMove {
     /// endpoint: a security exposure while the server-wide secret is set and
     /// the endpoint has not closed (flow audit M1), refused deliveries
     /// otherwise.
-    fn warn_shared(&self, conn: &str, shared: &[RepoRef], cutoff: Option<&SharedHookCutoff>) {
-        let fix = "Fix what stops the move (often a token that may not manage the repository's \
-                   hooks) and press Register webhook";
+    fn warn_shared(
+        &self,
+        conn: &str,
+        shared: &[RepoRef],
+        cutoff: Option<&SharedHookCutoff>,
+        retry: &str,
+    ) {
+        let fix = format!(
+            "Fix what stops the move (often a token that may not manage the repository's \
+             hooks). {retry}"
+        );
         let closed = cutoff.is_some_and(|c| c.closed);
         let closes_on = cutoff.map_or("(unknown)", |c| c.closes_on.as_str());
         if self.shared_secret_set && !closed {
@@ -306,16 +331,17 @@ impl HookMove {
                 return true;
             }
         };
-        let due: Vec<RepoRef> = hooks
-            .into_iter()
-            .filter(|(_, hook)| match hook {
-                Some(RepoHook::Shared) => true,
-                None => config_owned,
-                Some(RepoHook::Own) => false,
-            })
-            .map(|(repo, _)| repo)
-            .collect();
-        if due.is_empty() {
+        let mut due = Vec::new();
+        let mut recorded_own = Vec::new();
+        for (repo, hook) in hooks {
+            match hook {
+                Some(RepoHook::Shared) => due.push(repo),
+                None if config_owned => due.push(repo),
+                Some(RepoHook::Own) if config_owned => recorded_own.push(repo),
+                None | Some(RepoHook::Own) => {}
+            }
+        }
+        if due.is_empty() && recorded_own.is_empty() {
             return true;
         }
         let forge = match self.adapters.adapter_for_connection(conn).await {
@@ -331,10 +357,45 @@ impl HookMove {
                 return true;
             }
         };
+        // A config-declared connection's repositories can be registered
+        // again only here (pre-release review 0.14.0 C-6): one recorded on
+        // its endpoint whose hook is not there any more (deleted in
+        // Forgejo, or `SCARAB_PUBLIC_URL` changed) is registered again.
+        // Their forge ids are read here too when none is recorded (flow
+        // audit B11): no enable or re-sync reaches them.
+        let callback = connection_webhook_url(&self.public_url, &conn.id);
+        for repo in recorded_own {
+            if !self.lead().await {
+                tracing::warn!("forgejo hook move: the lease was lost; another replica goes on");
+                return false;
+            }
+            let unpinned = self
+                .connections
+                .resolve(&repo)
+                .await
+                .is_ok_and(|r| r.is_some_and(|r| r.forge_repo_id.is_none()));
+            if unpinned {
+                pin_repo_identity(self.connections.as_ref(), forge.as_ref(), conn, &repo).await;
+            }
+            match forge.webhook_urls(&repo).await {
+                Ok(urls) if !urls.contains(&callback) => due.push(repo),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    connection = %conn.id,
+                    repo = %format!("{}/{}", repo.owner, repo.name),
+                    error = %e,
+                    "forgejo hook move: the repository's hooks could not be listed, so whether \
+                     its hook is still there is not known; it is checked again at the next start"
+                ),
+            }
+        }
+        if due.is_empty() {
+            return true;
+        }
         tracing::info!(
             connection = %conn.id,
             repos = due.len(),
-            "forgejo hook move: moving the connection's hooks to its own endpoint"
+            "forgejo hook move: registering the connection's hooks on its own endpoint"
         );
         let ports = HookPorts {
             connections: self.connections.as_ref(),

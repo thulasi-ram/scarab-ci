@@ -668,3 +668,63 @@ async fn a_repo_marked_moved_within_the_hour_takes_the_moves_id_on_its_endpoint(
     assert_eq!(s.runs().await, 3);
     s.tdb.cleanup().await;
 }
+
+/// A config-declared connection's repositories can be registered again only
+/// by the server's start, so a start registers again one recorded on the
+/// connection's endpoint whose hook is no longer on the repository (deleted
+/// in Forgejo, or `SCARAB_PUBLIC_URL` changed), and leaves one whose hook
+/// is there alone (pre-release review 0.14.0 C-6). Before, a hook recorded
+/// `own` was never looked at again, and no action short of SQL brought it
+/// back.
+#[tokio::test]
+async fn a_start_registers_a_config_connections_missing_hook_again() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: "forgejo-cfg".into(),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    scarab_server::connections_config::provision(
+        s.pg.as_ref(),
+        s.secrets.as_ref(),
+        &config_specs(&base, &["acme/app"]),
+    )
+    .await
+    .unwrap();
+    s.move_hooks_report().await;
+    let own = format!("{PUBLIC_URL}/webhooks/forgejo/forgejo-cfg");
+    let urls = |stub: &Stub| -> Vec<String> {
+        hooks_of(stub, "acme/app")
+            .into_iter()
+            .map(|h| h.url)
+            .collect()
+    };
+    assert_eq!(urls(&stub), vec![own.clone()]);
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    assert_eq!(
+        s.pg.repo_hooks("forgejo-cfg").await.unwrap(),
+        vec![(app.clone(), Some(RepoHook::Own))]
+    );
+
+    // The hook is there: the next start makes none.
+    let made = stub.lock().unwrap().made.len();
+    s.move_hooks_report().await;
+    assert_eq!(stub.lock().unwrap().made.len(), made);
+
+    // Deleted in Forgejo: the next start registers it again.
+    stub.lock().unwrap().hooks.remove("acme/app");
+    s.move_hooks_report().await;
+    assert_eq!(urls(&stub), vec![own]);
+    s.tdb.cleanup().await;
+}

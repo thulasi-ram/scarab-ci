@@ -6,6 +6,7 @@
 mod checks;
 mod delivery;
 mod hook_move;
+mod identity;
 mod pull_requests;
 mod redelivery;
 mod repos;

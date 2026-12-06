@@ -39,6 +39,7 @@ use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
 mod endpoints;
+mod identity;
 mod moves;
 mod registration;
 
@@ -80,6 +81,9 @@ struct StubState {
     made: Vec<StubHook>,
     /// Holds hook creates for one repository until the set number arrive.
     post_gate: Option<PostGate>,
+    /// `owner/name` → the id `GET /repos/{owner}/{name}` answers; a
+    /// repository with none is 404.
+    repo_ids: BTreeMap<String, u64>,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -141,6 +145,11 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     };
                     axum::Json(items).into_response()
                 }
+                (Method::GET, ["repos", o, n]) => match st.repo_ids.get(&format!("{o}/{n}")) {
+                    Some(id) => axum::Json(json!({ "id": id, "full_name": format!("{o}/{n}") }))
+                        .into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                },
                 (Method::GET, ["repos", o, n, "hooks"]) => {
                     st.log.push(format!("GET {o}/{n}"));
                     // Every hook on the first page, none after it.

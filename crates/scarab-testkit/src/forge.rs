@@ -61,6 +61,10 @@ pub struct FakeForge {
     /// `Unsupported` answer, deliberately distinct from `Some(vec![])`
     /// ("enumerable, reaches nothing").
     accessible: Mutex<Option<Vec<RepoRef>>>,
+    /// Repository ids [`repository_id`](ForgePort::repository_id) answers,
+    /// by `owner/name` ([`set_repo_id`](Self::set_repo_id)); a repository
+    /// with none is `Unsupported`, as for an adapter that cannot read it.
+    repo_ids: Mutex<HashMap<String, u64>>,
     /// Webhooks registered through [`register_webhook`](ForgePort::register_webhook)
     /// as `(repo, callback_url)` — the record onboarding tests assert against
     /// (ADR-0060): a bound repo with no hook is a Project that never builds.
@@ -504,6 +508,15 @@ impl FakeForge {
     /// exactly `repos` instead of answering `Unsupported`. Pass an empty slice to
     /// model a credential that reaches nothing — which is not the same as an
     /// adapter that cannot look.
+    /// Answer `id` for `owner/name` from now on: a repository deleted and
+    /// created again under the name is a new id.
+    pub fn set_repo_id(&self, owner: &str, name: &str, id: u64) {
+        self.repo_ids
+            .lock()
+            .unwrap()
+            .insert(format!("{owner}/{name}"), id);
+    }
+
     pub fn with_accessible_repos(self, repos: &[(&str, &str)]) -> Self {
         *self.accessible.lock().unwrap() = Some(
             repos
@@ -675,6 +688,16 @@ impl ForgePort for FakeForge {
             Some(Err(e)) => Err(ForgeError::Api(e.clone())),
             None => Err(ForgeError::Unsupported("listing pull request files".into())),
         }
+    }
+
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        self.check_rate_limit()?;
+        self.repo_ids
+            .lock()
+            .unwrap()
+            .get(&format!("{}/{}", repo.owner, repo.name))
+            .copied()
+            .ok_or_else(|| ForgeError::Unsupported("reading a repository's id".into()))
     }
 
     async fn default_branch(&self, _repo: &RepoRef) -> Result<String, ForgeError> {

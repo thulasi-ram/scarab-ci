@@ -906,6 +906,12 @@ impl ForgePort for ForgejoForge {
         Ok(bytes)
     }
 
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        scarab_forge::repository_id_from(repo, &ok_json(resp).await?)
+    }
+
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
         self.get_json_conditional(&url)
@@ -1072,6 +1078,17 @@ impl ForgePort for ForgejoForge {
             }
         }
         Ok(())
+    }
+
+    async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
+        let hooks = self
+            .get_all_pages(&format!("/repos/{}/{}/hooks", repo.owner, repo.name))
+            .await?;
+        Ok(hooks
+            .iter()
+            .filter_map(hook_callback_url)
+            .map(str::to_string)
+            .collect())
     }
 
     /// Every repo the configured token can reach, via `/user/repos` — the

@@ -9,6 +9,7 @@ use scarab_engine::{DbError, Timestamp};
 
 use crate::api::forge::connections::delivery_assign_refusal;
 use crate::api::forge::hooks as forgejo_hooks;
+use crate::api::forge::repo_identity;
 use crate::base::error::ApiError;
 use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL_REF};
 use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
@@ -390,11 +391,17 @@ impl Binding {
 ///   what is undecided;
 /// * a Pipeline whose Run another try is still creating: 409;
 /// * every Pipeline decided by earlier tries: 200 `duplicate delivery`.
+///
+/// `delivered_id` is the delivery's `repository.id`: a binding that
+/// records another id ([`repo_identity`](crate::api::forge::repo_identity))
+/// is a repository created again under the name, and the delivery is
+/// refused and finished (flow audit B11).
 async fn ingest_event(
     st: &AppState,
     event: scarab_forge::Event,
     endpoint: &Endpoint,
     binding: Binding,
+    delivered_id: Option<u64>,
     try_: Option<&DeliveryTryState>,
 ) -> (
     Result<(StatusCode, Json<serde_json::Value>), ApiError>,
@@ -446,6 +453,7 @@ async fn ingest_event(
                     repo = %format!("{}/{}", repo.owner, repo.name),
                     "a delivery named a repository that is not enabled; ignored"
                 );
+                warn_if_renamed(st, endpoint, repo, delivered_id).await;
                 return (
                     Ok((
                         StatusCode::OK,
@@ -468,6 +476,34 @@ async fn ingest_event(
                     Ok((
                         StatusCode::OK,
                         Json(serde_json::json!({ "ignored": "repository unreachable" })),
+                    )),
+                    true,
+                );
+            }
+            // The forge's id of the repository the Project is differs from
+            // the delivery's (or it carries none): the repository was
+            // deleted and created again under the name, and is not the
+            // Project (flow audit B11). Recorded finished, so a redelivery
+            // is a duplicate; an admin who disables and enables the
+            // repository makes the new one the Project.
+            Some(r) if r.forge_repo_id.is_some_and(|id| delivered_id != Some(id)) => {
+                tracing::warn!(
+                    delivery = %delivery_id,
+                    endpoint = endpoint.name(),
+                    connection = %r.connection.id,
+                    repo = %format!("{}/{}", repo.owner, repo.name),
+                    recorded_id = r.forge_repo_id,
+                    delivered_id = ?delivered_id,
+                    "a delivery named an enabled repository with another forge id: the \
+                     repository was deleted and created again on the forge; refused, nothing \
+                     started. Disable and enable it to make the new repository this Project"
+                );
+                return (
+                    Ok((
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ignored": "repository created again on the forge"
+                        })),
                     )),
                     true,
                 );
@@ -585,6 +621,40 @@ async fn ingest_event(
         Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
     };
     delivery_answer(&event, kind, delivery_id, answer_complete, outcome)
+}
+
+/// Log a delivery that names a repository nobody enabled whose forge id
+/// is an enabled one's, as the endpoint reaches it: that repository was
+/// renamed on the forge (flow audit B11). The rename is not followed: the
+/// Project stays bound to the old name, and an admin disables it and
+/// enables the new name.
+async fn warn_if_renamed(
+    st: &AppState,
+    endpoint: &Endpoint,
+    named: &scarab_forge::RepoRef,
+    delivered_id: Option<u64>,
+) {
+    let (Some(connections), Some(id)) = (st.connections.as_ref(), delivered_id) else {
+        return;
+    };
+    let Ok(candidates) = connections.repos_with_forge_id(endpoint.kind(), id).await else {
+        return;
+    };
+    for enabled in candidates {
+        let Ok(Some(bound)) = connections.resolve(&enabled).await else {
+            continue;
+        };
+        if endpoint.reaches(&bound) {
+            tracing::warn!(
+                endpoint = endpoint.name(),
+                connection = %bound.connection.id,
+                enabled = %format!("{}/{}", enabled.owner, enabled.name),
+                renamed_to = %format!("{}/{}", named.owner, named.name),
+                "an enabled repository was renamed on the forge; Scarab does not follow a \
+                 rename, so its events start no Runs. Disable it and enable the new name"
+            );
+        }
+    }
 }
 
 /// The answer to a webhook delivery from what its try decided
@@ -877,7 +947,8 @@ async fn github_delivery(
         Ok(binding) => binding,
         Err(e) => return (Err(e), false),
     };
-    ingest_event(st, event, &Endpoint::GitHub, binding, try_).await
+    let delivered_id = repo_identity::delivered_repo_id(&delivery.payload);
+    ingest_event(st, event, &Endpoint::GitHub, binding, delivered_id, try_).await
 }
 
 /// Do a verified delivery's work in its own task and wait for it (ADR-0081
@@ -996,12 +1067,14 @@ async fn refuse_after_shared_cutoff(
         repo = %repo,
         closed_on = %cutoff.closes_on,
         "a delivery reached /webhooks/forgejo after it closed; refused with 410. Register the \
-         repository's webhook again so it posts to its connection's endpoint"
+         repository's webhook again so it posts to its connection's endpoint (Register webhook \
+         on its Settings tab; for a connection managed by configuration, the server's next start)"
     );
     Err(ApiError::Gone(format!(
         "/webhooks/forgejo closed on {}: each Forgejo connection has its own endpoint now, \
          /webhooks/forgejo/<connection id>. Register this repository's webhook again from its \
-         Settings tab in Scarab so it posts there",
+         Settings tab in Scarab so it posts there; for a connection managed by configuration, \
+         the server registers it at its next start",
         cutoff.closes_on
     )))
 }
@@ -1139,7 +1212,8 @@ async fn forgejo_delivery(
         };
         let (answer, finished) = match normalized {
             Ok((event, binding)) => {
-                ingest_event(&st, event, &endpoint, binding, try_.as_ref()).await
+                let delivered_id = repo_identity::delivered_repo_id(&delivery.payload);
+                ingest_event(&st, event, &endpoint, binding, delivered_id, try_.as_ref()).await
             }
             Err(scarab_forge::ForgeError::UnsupportedEvent(what)) => {
                 ignored_event(kind, &delivery.id, &what);

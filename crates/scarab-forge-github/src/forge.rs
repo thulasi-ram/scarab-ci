@@ -640,6 +640,12 @@ impl ForgePort for GithubForge {
         Ok(bytes)
     }
 
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        let token = self.auth_token_for(repo).await?;
+        let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
+        scarab_forge::repository_id_from(repo, &self.get_json_conditional(&url, &token).await?)
+    }
+
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
         let token = self.auth_token_for(repo).await?;
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));

@@ -2,5 +2,6 @@
 
 pub mod connections;
 pub(crate) mod hooks;
+pub(crate) mod repo_identity;
 pub mod repos;
 pub mod webhooks;
