@@ -2,7 +2,7 @@
 
 use crate::ir::PipelineIr;
 use crate::params::{ParamSpec, ParamType};
-use crate::step::{matrix_input_name, MatrixDimension, ReadyProbe, StepSpec};
+use crate::step::{exact_input_name, MatrixDimension, ReadyProbe, StepSpec};
 use crate::validate::checks::own_templates;
 use crate::{cel, params};
 use std::collections::BTreeSet;
@@ -191,7 +191,7 @@ fn guarded_by(step: &StepSpec) -> Option<&'static str> {
         Some("`forge_token`")
     } else if step.sandbox().is_some() {
         Some("`security.sandbox`")
-    } else if step.registry_auth {
+    } else if step.registry_auth.asks() {
         Some("`registry_auth`")
     } else {
         None
@@ -213,7 +213,7 @@ fn guarded_input_reads(lib: &PipelineIr) -> BTreeSet<(String, String, &'static s
         // `matrix`, which its templates read.
         for dim in step.matrix.iter().flat_map(|m| m.dimensions.values()) {
             if let Some(name) = match dim {
-                MatrixDimension::Input(text) => matrix_input_name(text),
+                MatrixDimension::Input(text) => exact_input_name(text),
                 MatrixDimension::Values(_) => None,
             } {
                 out.insert((name, step.id.clone(), what));

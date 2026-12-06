@@ -104,5 +104,5 @@ fn the_repository_pipelines_compile() {
     let env = launch(build, serde_json::json!({})).unwrap();
     assert_eq!(get(&env, "SCARAB_BUILD_PUSH"), "false");
     assert_eq!(get(&env, "SCARAB_BUILD_PLATFORM"), "native");
-    assert!(step(&dogfood, "build/push").registry_auth);
+    assert!(step(&dogfood, "build/push").registry_auth.asks());
 }

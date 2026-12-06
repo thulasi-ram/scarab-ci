@@ -237,8 +237,8 @@ fn an_inputs_read_in_a_field_that_does_not_render_is_refused() {
         uninterpolated_input_reads(&step),
         vec![
             "`artifacts[0]` reads `inputs`, but `artifacts` is not interpolated when the \
-             Step launches; a library can read its inputs only in image, command, env, when \
-             and a nested invoke's with:"
+             Step launches; a library can read its inputs only in image, command, env, when, \
+             registry_auth and a nested invoke's with:"
                 .to_string(),
             format!(
                 "`results[0]` mentions `inputs` and does not parse, so its reads cannot be \

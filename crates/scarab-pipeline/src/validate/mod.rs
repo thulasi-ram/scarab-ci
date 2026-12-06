@@ -266,7 +266,27 @@ pub(crate) fn validate_with(
                 ));
             }
         }
-        if step.registry_auth && step.is_gate() {
+        // `registry_auth` from an input: exactly one input read, and only in
+        // a library, whose Step Run creation decides in the library's scope
+        // (the input's type is checked where the library is inlined).
+        if let crate::step::RegistryAuth::Input(text) = &step.registry_auth {
+            match step.registry_auth.input_name() {
+                None => diagnostics.push(format!(
+                    "step `{}`: `registry_auth` is `{}`; it is `true`, `false`, or, in a \
+                     library, exactly `${{{{ inputs.<name> }}}}` for one of its `boolean` inputs",
+                    step.id,
+                    cel::shown(text)
+                )),
+                Some(name) if step.origin.is_empty() => diagnostics.push(format!(
+                    "step `{}`: `registry_auth` reads `inputs.{name}`; only a Step from a \
+                     library may take `registry_auth` from an input, and a Step written in the \
+                     Pipeline file never receives the registry credential",
+                    step.id
+                )),
+                Some(_) => {}
+            }
+        }
+        if step.registry_auth.asks() && step.is_gate() {
             diagnostics.push(format!(
                 "step `{}`: `registry_auth` is only valid on a step that runs an image (not a \
                  gate)",
@@ -277,7 +297,7 @@ pub(crate) fn validate_with(
         // ServiceAccount a `registry_auth_only` placement profile gives that
         // Pod: it would get the cloud role unless the profile's IRSA skip
         // list named it.
-        if step.registry_auth && !step.services.is_empty() {
+        if step.registry_auth.asks() && !step.services.is_empty() {
             diagnostics.push(format!(
                 "step `{}`: a step with `registry_auth` must not set `services:`",
                 step.id
@@ -296,7 +316,7 @@ pub(crate) fn validate_with(
                 "`security.sandbox`",
                 "the Step runs with seccomp and AppArmor off",
             ))
-        } else if step.registry_auth {
+        } else if step.registry_auth.asks() {
             Some((
                 "`registry_auth`",
                 "a registry credential is mounted beside them",

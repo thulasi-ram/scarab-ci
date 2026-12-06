@@ -147,7 +147,7 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
         .find(|s| s.id == "image/build[arch=native]")
         .unwrap();
     assert!(
-        !lib_step.registry_auth,
+        !lib_step.registry_auth.asks(),
         "the build Step holds no credential"
     );
     let build_step = StepRun::new(run.clone(), StepId("image/build[arch=native]".into()));

@@ -46,7 +46,7 @@ fn build_library_ir(with: &str) -> scarab_pipeline::PipelineIr {
         .collect();
     assert!(!builds.is_empty(), "no build Step");
     for s in builds {
-        assert!(!s.registry_auth, "{}", s.id);
+        assert!(!s.registry_auth.asks(), "{}", s.id);
         assert_eq!(
             s.sandbox(),
             Some(scarab_pipeline::Sandbox::RootlessBuildkit),
@@ -59,7 +59,7 @@ fn build_library_ir(with: &str) -> scarab_pipeline::PipelineIr {
         .iter()
         .find(|s| s.id == "image/push")
         .expect("the push Step");
-    assert!(push.registry_auth);
+    assert!(push.registry_auth.asks());
     assert_eq!(push.sandbox(), None);
     ir
 }
@@ -232,11 +232,14 @@ fn library_spec_with(
         }),
         // The local test registry takes pushes with no credential:
         // nothing resolves, so nothing is mounted.
-        registry_auth: s.registry_auth.then(|| scarab_engine::RegistryAuthConfig {
-            owner: "acme".into(),
-            name: "app".into(),
-            ..Default::default()
-        }),
+        registry_auth: s
+            .registry_auth
+            .asks()
+            .then(|| scarab_engine::RegistryAuthConfig {
+                owner: "acme".into(),
+                name: "app".into(),
+                ..Default::default()
+            }),
         build: None,
         artifacts: vec![],
         placement_profiles: vec![],

@@ -652,7 +652,8 @@ pub(crate) fn admit_step_privileges(
     // A map left by a Step that was not inlined is refused when the Run is
     // written; there are no names to check here.
     if let Ok(names) = step.placement_profiles.compiled() {
-        let refused = placement_profile_refusals(placement, &step.id, names, step.registry_auth);
+        let refused =
+            placement_profile_refusals(placement, &step.id, names, step.registry_auth.asks());
         if !refused.is_empty() {
             return Err(refused.join("; "));
         }

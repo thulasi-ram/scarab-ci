@@ -160,6 +160,12 @@ impl PlacementConfig {
             .collect()
     }
 
+    /// Whether the profile `name` carries a registry credential
+    /// (`registry_auth_only`). `false` for a name the registry does not hold.
+    pub fn carries_registry_credential(&self, name: &str) -> bool {
+        self.profile(name).is_some_and(|p| p.registry_auth_only)
+    }
+
     /// The refusal for a profile name the registry does not hold. It names
     /// the step and the name the author wrote, and no other profile: the
     /// repo author reads it, and naming a bogus profile must not list the
@@ -401,12 +407,15 @@ mod tests {
             spec.placement_profiles = s.placement_profiles.compiled().unwrap().to_vec();
             // As Run creation stores it for a fork, and the launch decorator
             // passes it on: locked out, no library, not eligible.
-            spec.registry_auth = s.registry_auth.then(|| scarab_engine::RegistryAuthConfig {
-                owner: "acme".into(),
-                name: "web".into(),
-                locked_out: true,
-                ..Default::default()
-            });
+            spec.registry_auth =
+                s.registry_auth
+                    .asks()
+                    .then(|| scarab_engine::RegistryAuthConfig {
+                        owner: "acme".into(),
+                        name: "web".into(),
+                        locked_out: true,
+                        ..Default::default()
+                    });
             spec
         };
         let steal = stored("steal");

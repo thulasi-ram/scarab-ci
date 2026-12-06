@@ -328,11 +328,11 @@ impl Executor for K8sExecutor {
             .as_ref()
             .is_some_and(|a| !a.credential_eligible)
         {
-            for name in spec.placement_profiles.iter().filter(|name| {
-                self.placement
-                    .profile(name)
-                    .is_some_and(|p| p.registry_auth_only)
-            }) {
+            for name in spec
+                .placement_profiles
+                .iter()
+                .filter(|name| self.placement.carries_registry_credential(name))
+            {
                 tracing::warn!(
                     run = %step.run.0,
                     step = %step.step.0,

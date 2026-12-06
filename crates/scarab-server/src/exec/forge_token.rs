@@ -394,7 +394,7 @@ pub async fn registry_libraries(
 ) -> Result<RegistryAdmission, String> {
     let mut out = RegistryAdmission::default();
     let asking: Vec<&scarab_pipeline::StepSpec> =
-        ir.steps.iter().filter(|s| s.registry_auth).collect();
+        ir.steps.iter().filter(|s| s.registry_auth.asks()).collect();
     if asking.is_empty() {
         return Ok(out);
     }

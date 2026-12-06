@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::scope::{BoundValue, InputSources, OutputSource, Scope, ScopeInputs, Shape, Source};
+use crate::step::RegistryAuth;
 use crate::{cel, params, ParamSpec};
 
 /// The results of a launching Step's `needs`, by Step id, then result name.
@@ -413,6 +414,48 @@ pub(crate) fn guard_holds(
     let mut ctx = bound.ctx;
     ctx.remove("outputs");
     cel::eval_bool(expr, &Value::Object(ctx))
+}
+
+/// Decide, at Run creation, each library Step whose `registry_auth` is
+/// `${{ inputs.<name> }}` ([`RegistryAuth::Input`]): the input's value in the
+/// Step's own scope, bound as for its `when:`s ([`guard_holds`]), with the
+/// Run's launch parameters `params`. Each such Step then holds
+/// [`RegistryAuth::Fixed`], which the Run stores and every later check reads.
+///
+/// A value that is not known when the Run is created counts as `true`: an
+/// input bound to a caller's template that reads `outputs` or a trigger
+/// `event` field, or one that does not render. The Step then asks for the
+/// credential, as it did before the input form existed. Returns the ids of
+/// the Steps decided `false`.
+pub fn decide_registry_auth(
+    ir: &mut crate::PipelineIr,
+    params: &BTreeMap<String, Value>,
+) -> Vec<String> {
+    let mut off = Vec::new();
+    for step in &mut ir.steps {
+        if !matches!(step.registry_auth, RegistryAuth::Input(_)) {
+            continue;
+        }
+        let value = match (step.registry_auth.input_name(), step.scope.as_ref()) {
+            (Some(name), Some(scope)) => bind(
+                Some(scope),
+                &BTreeMap::new(),
+                params,
+                &Map::new(),
+                None,
+                Mode::Preview,
+            )
+            .ok()
+            .and_then(|bound| bound.inputs.get(&name).and_then(Value::as_bool)),
+            _ => None,
+        };
+        let asks = value.unwrap_or(true);
+        if !asks {
+            off.push(step.id.clone());
+        }
+        step.registry_auth = RegistryAuth::Fixed(asks);
+    }
+    off
 }
 
 /// How [`bind`] treats a value that is not known.

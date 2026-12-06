@@ -1,15 +1,16 @@
-//! The build library, the sandbox, and placement profiles on invoked steps.
+//! The build library, the sandbox, placement profiles on invoked steps, and
+//! `registry_auth` taken from a library input.
 
 use super::{
     compile_with, errors, errors_with, installed, library_errors, libs, parse_error, per_step_libs,
-    with_build_library, BUILD_LIBRARY,
+    step_by_id, with_build_library, BUILD_LIBRARY,
 };
 use crate::compile::{check_installed_library, compile_with_libraries, Libraries};
 use crate::diagnostic::PipelineError;
 use crate::ir::PipelineIr;
 use crate::render;
-use crate::render::{Facts, Results, Templates};
-use crate::step::{PlacementProfiles, Sandbox, StepSpec};
+use crate::render::{decide_registry_auth, Facts, Results, Templates};
+use crate::step::{PlacementProfiles, RegistryAuth, Sandbox, StepSpec};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -168,8 +169,11 @@ fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
     );
     let (build, push) = (step("image/build[arch=native]"), step("image/push"));
     assert_eq!(build.sandbox(), Some(Sandbox::RootlessBuildkit));
-    assert!(!build.registry_auth, "the build Step holds no credential");
-    assert!(push.registry_auth);
+    assert!(
+        !build.registry_auth.asks(),
+        "the build Step holds no credential"
+    );
+    assert!(push.registry_auth.asks());
     assert_eq!(push.sandbox(), None);
     // git-bug 1a20384: the push Step runs as uid 1000, not as root, so it
     // asks for no `run-as-root` grant an org Policy might deny.
@@ -252,14 +256,14 @@ fn the_build_library_asks_for_no_insecure_entitlement_and_one_credential() {
     }
     let lib: PipelineIr = serde_yaml::from_str(BUILD_LIBRARY).unwrap();
     let by_id = |id: &str| lib.steps.iter().find(|s| s.id == id).unwrap();
-    assert!(!by_id("build").registry_auth);
+    assert!(!by_id("build").registry_auth.asks());
     assert_eq!(by_id("build").sandbox(), Some(Sandbox::RootlessBuildkit));
-    assert!(by_id("push").registry_auth);
+    assert!(by_id("push").registry_auth.asks());
     assert_eq!(by_id("push").sandbox(), None);
     assert_eq!(
         lib.steps
             .iter()
-            .filter(|s| s.registry_auth || s.sandbox().is_some())
+            .filter(|s| s.registry_auth.asks() || s.sandbox().is_some())
             .map(|s| s.id.as_str())
             .collect::<Vec<_>>(),
         ["build", "push"]
@@ -276,7 +280,7 @@ fn placement_profiles_carry_onto_a_registry_auth_step_unless_it_names_its_own() 
         &libs(&[(".scarab/lib/p.yaml", lib)]),
     );
     let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap();
-    assert!(step("p/push").registry_auth);
+    assert!(step("p/push").registry_auth.asks());
     assert_eq!(step("p/push").placement_profiles, vec!["big".to_string()]);
     assert_eq!(step("p/own").placement_profiles, vec!["amd64".to_string()]);
 }
@@ -885,6 +889,188 @@ fn a_registry_auth_step_takes_outside_values_only_through_scarab_env() {
     }
     assert!(
         !errs.iter().any(|e| e.contains("env `SCARAB_X`")),
+        "{errs:?}"
+    );
+}
+
+// --- `registry_auth` from a library input (owner decision 2026-12-06) ---
+
+/// A library with a push-like Step whose `registry_auth` is its `push`
+/// input, and an `image` input a caller may bind to an `event` template.
+const REGISTRY_AUTH_LIB: &str = r#"
+interface:
+  inputs:
+    - { name: push, type: boolean, required: false, default: false }
+    - { name: image, type: string, required: false, default: "registry.example/app:1", validate: 'value.matches("^[a-z0-9./:-]+$")' }
+steps:
+  - id: push
+    image: alpine
+    command: [echo]
+    registry_auth: ${{ inputs.push }}
+    env: [[SCARAB_IMAGE, "${{ inputs.image }}"]]
+"#;
+
+/// A Pipeline that invokes [`REGISTRY_AUTH_LIB`] with `with`, after a Step
+/// `x` that declares the result `ok`.
+fn registry_auth_pipeline(with: &str) -> String {
+    format!(
+        "interface: {{ inputs: [{{ name: go, type: boolean, required: false, default: false }}] }}\n\
+         steps:\n  \
+         - {{ id: x, image: alpine, command: [echo], results: [ok] }}\n  \
+         - {{ id: app, invoke: file:.scarab/lib/p.yaml, needs: [x], with: {with} }}\n"
+    )
+}
+
+/// The push Step of [`registry_auth_pipeline`]`(with)` as Run creation
+/// decides it with the launch parameters `params`, and the ids it decided
+/// `false`.
+fn decided(with: &str, params: serde_json::Value) -> (StepSpec, Vec<String>) {
+    let mut ir = compile_with(
+        &registry_auth_pipeline(with),
+        &libs(&[(".scarab/lib/p.yaml", REGISTRY_AUTH_LIB)]),
+    );
+    assert_eq!(
+        step_by_id(&ir, "app/push").registry_auth,
+        RegistryAuth::Input("${{ inputs.push }}".into()),
+        "the compiled IR keeps the input form until Run creation"
+    );
+    let params: BTreeMap<String, serde_json::Value> = serde_json::from_value(params).unwrap();
+    let off = decide_registry_auth(&mut ir, &params);
+    (step_by_id(&ir, "app/push").clone(), off)
+}
+
+/// The input's value decides: a literal, the default, or a run parameter
+/// through the caller's template. A sibling input bound to an `event`
+/// template, which has no value at Run creation, does not stop it.
+#[test]
+fn run_creation_decides_registry_auth_from_the_librarys_boolean_input() {
+    let image = r#"image: "registry.example/app:${{ event.sha }}""#;
+    for (with, params, asks) in [
+        (format!("{{ push: true, {image} }}"), json!({}), true),
+        (format!("{{ push: false, {image} }}"), json!({}), false),
+        (format!("{{ {image} }}"), json!({}), false),
+        (
+            format!(r#"{{ push: "${{{{ inputs.go }}}}", {image} }}"#),
+            json!({ "go": true }),
+            true,
+        ),
+        (
+            format!(r#"{{ push: "${{{{ inputs.go }}}}", {image} }}"#),
+            json!({ "go": false }),
+            false,
+        ),
+    ] {
+        let (step, off) = decided(&with, params.clone());
+        assert_eq!(
+            step.registry_auth,
+            RegistryAuth::Fixed(asks),
+            "{with} {params}"
+        );
+        assert_eq!(step.registry_auth.asks(), asks, "{with} {params}");
+        assert_eq!(off.is_empty(), asks, "{with} {params}: {off:?}");
+    }
+}
+
+/// A `push` with no value when the Run is created asks for the credential:
+/// a run parameter that is missing, a caller's template that reads a
+/// Step's result or a trigger `event` field.
+#[test]
+fn a_registry_auth_input_not_known_at_run_creation_asks() {
+    for with in [
+        r#"{ push: "${{ inputs.go }}" }"#,
+        r#"{ push: "${{ outputs.x.ok }}" }"#,
+        r#"{ push: "${{ event.branch == 'main' }}" }"#,
+    ] {
+        let (step, off) = decided(with, json!({}));
+        assert_eq!(step.registry_auth, RegistryAuth::Fixed(true), "{with}");
+        assert!(off.is_empty(), "{with}: {off:?}");
+    }
+}
+
+/// A stored IR's bool reads unchanged, `false` is left out of it, and the
+/// input form round-trips as the text written.
+#[test]
+fn a_stored_registry_auth_reads_back_unchanged() {
+    let read = |v: serde_json::Value| -> RegistryAuth { serde_json::from_value(v).unwrap() };
+    assert_eq!(read(json!(true)), RegistryAuth::Fixed(true));
+    assert_eq!(read(json!(false)), RegistryAuth::Fixed(false));
+    let text = "${{ inputs.push }}";
+    assert_eq!(read(json!(text)), RegistryAuth::Input(text.into()));
+    assert_eq!(
+        serde_json::to_value(RegistryAuth::Input(text.into())).unwrap(),
+        json!(text)
+    );
+    assert!(serde_json::from_value::<RegistryAuth>(json!(1)).is_err());
+    let step: StepSpec =
+        serde_json::from_value(json!({ "id": "p", "image": "alpine", "registry_auth": true }))
+            .unwrap();
+    assert_eq!(step.registry_auth, RegistryAuth::Fixed(true));
+    let off = StepSpec {
+        registry_auth: RegistryAuth::Fixed(false),
+        ..step
+    };
+    assert!(serde_json::to_value(&off)
+        .unwrap()
+        .get("registry_auth")
+        .is_none());
+}
+
+/// Only exactly one read of a declared `boolean` input, in a library: any
+/// other text, a string input, an input the library does not declare, and
+/// the input form in a Step written in the Pipeline file are refused, each
+/// naming the Step.
+#[test]
+fn registry_auth_takes_only_a_librarys_boolean_input() {
+    let refused = |value: &str| {
+        errors_with(
+            &registry_auth_pipeline("{}"),
+            &libs(&[(
+                ".scarab/lib/p.yaml",
+                &REGISTRY_AUTH_LIB.replace("${{ inputs.push }}", value),
+            )]),
+        )
+    };
+    for value in [
+        r#""${{ !inputs.push }}""#,
+        r#""${{ inputs.push }} ""#,
+        r#""yes""#,
+        r#""true""#,
+    ] {
+        let errs = refused(value);
+        assert!(
+            errs.iter()
+                .any(|e| e.starts_with("step `app/push`: `registry_auth` is `")
+                    && e.contains(
+                        "exactly `${{ inputs.<name> }}` for one of its `boolean` inputs"
+                    )),
+            "{value}: {errs:?}"
+        );
+    }
+    let errs = refused("${{ inputs.image }}");
+    assert!(
+        errs.iter().any(
+            |e| e.contains("step `push`: `registry_auth` reads `inputs.image`")
+                && e.contains("not a `boolean`")
+        ),
+        "{errs:?}"
+    );
+    let errs = refused("${{ inputs.nope }}");
+    assert!(
+        errs.iter().any(
+            |e| e.contains("step `push`: `registry_auth` reads `inputs.nope`")
+                && e.contains("does not declare")
+        ),
+        "{errs:?}"
+    );
+    let errs = errors(
+        "interface: { inputs: [{ name: go, type: boolean, required: false, default: false }] }\n\
+         steps:\n  - { id: p, image: alpine, command: [echo], registry_auth: \"${{ inputs.go }}\" }\n",
+    );
+    assert!(
+        errs.iter().any(
+            |e| e.starts_with("step `p`: `registry_auth` reads `inputs.go`")
+                && e.contains("only a Step from a library")
+        ),
         "{errs:?}"
     );
 }

@@ -519,6 +519,10 @@ async fn admit_unrecorded(
     let repo = event
         .repo()
         .ok_or_else(|| TriggerError::Pipeline("event carries no repository".into()))?;
+    // A library Step's `registry_auth` taken from an input is decided first,
+    // so every check below and the stored Run read the decided value.
+    let decided = registry_auth_ir(ir, params, ports.placement);
+    let ir: &scarab_pipeline::PipelineIr = &decided;
 
     let gov = match admission_before_policies(ports.governance, event, ir, repo).await? {
         Ok(gov) => gov,
@@ -658,6 +662,40 @@ async fn admit_unrecorded(
         Persisted::Claimed => Admission::Claimed,
         Persisted::Ended => Admission::Ended(run),
     })
+}
+
+/// `ir` with each library Step's `registry_auth: ${{ inputs.<name> }}`
+/// decided from the Run's launch parameters `params`
+/// ([`scarab_pipeline::decide_registry_auth`]); `ir` itself when no Step
+/// takes it from an input. A Step decided `false` asks for no registry
+/// credential: it gets no notice that it got none, and the placement
+/// profiles it names that carry a registry credential are left out, so
+/// `placement_profiles: { push: [ecr-push] }` beside `push: false` neither
+/// refuses the Run nor gives the Step the profile's access. Run creation
+/// and the policy test both call it.
+pub(crate) fn registry_auth_ir<'a>(
+    ir: &'a scarab_pipeline::PipelineIr,
+    params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    placement: Option<&scarab_executor_k8s::PlacementConfig>,
+) -> std::borrow::Cow<'a, scarab_pipeline::PipelineIr> {
+    use std::borrow::Cow;
+    if !ir
+        .steps
+        .iter()
+        .any(|s| matches!(s.registry_auth, scarab_pipeline::RegistryAuth::Input(_)))
+    {
+        return Cow::Borrowed(ir);
+    }
+    let mut ir = ir.clone();
+    let off = scarab_pipeline::decide_registry_auth(&mut ir, params.unwrap_or(&Default::default()));
+    if let Some(placement) = placement {
+        for step in ir.steps.iter_mut().filter(|s| off.contains(&s.id)) {
+            if let scarab_pipeline::PlacementProfiles::List(names) = &mut step.placement_profiles {
+                names.retain(|name| !placement.carries_registry_credential(name));
+            }
+        }
+    }
+    Cow::Owned(ir)
 }
 
 /// What the library and credential PolicyInvariants decided for a Run

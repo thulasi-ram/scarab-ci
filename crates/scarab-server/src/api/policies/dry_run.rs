@@ -434,6 +434,15 @@ async fn pipeline_input(
     let (ir, _) = crate::launch::admission::compile_bounded(p.yaml, libraries)
         .await
         .map_err(|e| ApiError::BadRequest(format!("the Pipeline does not compile: {e}")))?;
+    // As Run creation does first: a library Step's `registry_auth` taken
+    // from an input, decided with the launch parameters Run creation would
+    // have (`test_params`).
+    let ir = crate::launch::admission::registry_auth_ir(
+        &ir,
+        Some(&test_params(&event, &ir)),
+        st.placement.as_deref(),
+    )
+    .into_owned();
 
     let refused = |why: String| {
         ApiError::BadRequest(format!(
