@@ -4,6 +4,7 @@
 //! names, a library's `requires:`, step ids in URLs, the env names Scarab
 //! sets).
 
+use crate::cel::shown;
 use crate::params::Interface;
 use crate::step::{is_false, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec};
 use serde::{Deserialize, Serialize};
@@ -596,6 +597,11 @@ pub struct Requires {
 /// checked before the other keys under `requires:`, so a library that adds
 /// a key a later Scarab knows still gets the version message here.
 pub(crate) fn requires_refusal(src: &str) -> Option<String> {
+    requires_refusal_on(src, SCARAB_VERSION)
+}
+
+/// [`requires_refusal`] on a build whose version is `version`.
+pub(crate) fn requires_refusal_on(src: &str, version: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct Shallow {
         #[serde(default)]
@@ -609,7 +615,7 @@ pub(crate) fn requires_refusal(src: &str) -> Option<String> {
         );
     };
     if let Some(range) = map.get("scarab") {
-        if let Some(why) = requires_out_of_range(range) {
+        if let Some(why) = requires_out_of_range(range, version) {
             return Some(why);
         }
     }
@@ -619,14 +625,14 @@ pub(crate) fn requires_refusal(src: &str) -> Option<String> {
             let key = serde_yaml::to_string(key).unwrap_or_default();
             format!(
                 "has `requires.{}`, which Scarab does not know; the only key is `scarab`",
-                key.trim()
+                shown(key.trim())
             )
         })
 }
 
 /// Why `requires.scarab: <range>` refuses this build, or `None` when it
 /// matches.
-fn requires_out_of_range(range: &serde_yaml::Value) -> Option<String> {
+fn requires_out_of_range(range: &serde_yaml::Value, version: &str) -> Option<String> {
     let Some(written) = range.as_str() else {
         return Some(
             "has a `requires.scarab` that is not a string; quote the requirement: \
@@ -635,18 +641,24 @@ fn requires_out_of_range(range: &serde_yaml::Value) -> Option<String> {
         );
     };
     let written = written.trim();
+    // Quoted cut short: the range is the library author's text, and the
+    // message reaches API errors and logs.
+    let quoted = shown(written);
     let req = match semver::VersionReq::parse(written) {
         Ok(req) => req,
         Err(e) => {
             return Some(format!(
-                "has `requires.scarab: {written}`, which is not a version requirement ({e}); \
+                "has `requires.scarab: {quoted}`, which is not a version requirement ({e}); \
                  write one such as \">=0.14.0\""
             ))
         }
     };
-    let this = semver::Version::parse(SCARAB_VERSION).expect("a Cargo package version is semver");
-    (!req.matches(&this))
-        .then(|| format!("needs Scarab {written}; this Scarab is {SCARAB_VERSION}"))
+    // A pre-release build counts as its release: `0.14.0-rc.1` accepts
+    // `>=0.14.0`. Plain semver would refuse it, and with it every library
+    // that requires the release the build leads up to.
+    let mut this = semver::Version::parse(version).expect("a Cargo package version is semver");
+    this.pre = semver::Prerelease::EMPTY;
+    (!req.matches(&this)).then(|| format!("needs Scarab {quoted}; this Scarab is {version}"))
 }
 
 /// What the server puts between a step id and a sidecar's index to name the

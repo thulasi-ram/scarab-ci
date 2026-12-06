@@ -9,7 +9,7 @@ use crate::compile::limits::MAX_INVOKE_DEPTH;
 use crate::compile::{
     check_installed_library, compile_with_libraries, compile_yaml_with_libs, is_library, Libraries,
 };
-use crate::ir::{library_name_error, library_name_last_part, PipelineIr};
+use crate::ir::{library_name_error, library_name_last_part, requires_refusal_on, PipelineIr};
 use crate::step::{sha256_hex, OriginEntry, OriginKind};
 use std::collections::BTreeMap;
 
@@ -762,4 +762,60 @@ fn a_pipeline_cannot_set_requires() {
     compile("steps:\n  - { id: a, image: busybox, command: [echo] }\n");
     // An unknown top-level key stays a parse error.
     assert!(parse_error("from_the_future: 1\nsteps: []\n").contains("from_the_future"));
+}
+
+#[test]
+fn a_long_requires_key_or_range_is_quoted_cut_short() {
+    // libyaml refuses a key longer than 1024 bytes; a value has no limit.
+    let key = "k".repeat(1_000);
+    let long = "x".repeat(2_000);
+    let many = format!(">=999.0.0{}", ", >=0.0.1".repeat(200));
+    for requires in [
+        format!("requires: {{ scarab: \">=0.0.1\", {key}: 1 }}"),
+        format!("requires: {{ scarab: \"{long}\" }}"),
+        format!("requires: {{ scarab: \"{many}\" }}"),
+    ] {
+        let lib = format!(
+            "kind: library\n{requires}\nsteps:\n  - {{ id: s, image: busybox, command: [echo] }}\n"
+        );
+        let errs = errors_with(
+            &caller("file:.scarab/lib/l.yaml"),
+            &libs(&[(".scarab/lib/l.yaml", &lib)]),
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].len() < 400 && errs[0].contains('…'),
+            "{} bytes: {}",
+            errs[0].len(),
+            errs[0]
+        );
+        let installs =
+            check_installed_library("acme::libs::l", &lib, &BTreeMap::new()).unwrap_err();
+        assert!(
+            installs[0].len() < 400 && installs[0].contains('…'),
+            "{}",
+            installs[0]
+        );
+    }
+}
+
+/// A pre-release build counts as its release: `0.14.0-rc.1` accepts a
+/// library that requires `>=0.14.0`, and still refuses one that requires a
+/// later release. The message names the build's own version.
+#[test]
+fn a_pre_release_build_counts_as_its_release() {
+    let lib =
+        |range: &str| format!("kind: library\nrequires: {{ scarab: \"{range}\" }}\nsteps: []\n");
+    assert_eq!(requires_refusal_on(&lib(">=0.14.0"), "0.14.0-rc.1"), None);
+    assert_eq!(requires_refusal_on(&lib(">=0.14, <2"), "0.14.0-rc.1"), None);
+    assert_eq!(
+        requires_refusal_on(&lib(">=0.14.1"), "0.14.0-rc.1").as_deref(),
+        Some("needs Scarab >=0.14.1; this Scarab is 0.14.0-rc.1")
+    );
+    // A release is unchanged.
+    assert_eq!(requires_refusal_on(&lib(">=0.14.0"), "0.14.0"), None);
+    assert_eq!(
+        requires_refusal_on(&lib(">=0.14.0"), "0.13.2").as_deref(),
+        Some("needs Scarab >=0.14.0; this Scarab is 0.13.2")
+    );
 }
