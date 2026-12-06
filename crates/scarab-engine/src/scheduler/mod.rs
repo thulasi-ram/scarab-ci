@@ -338,6 +338,10 @@ struct Config {
     project_run_cap: Option<u32>,
     /// Max in-flight runs globally (backpressure). Default unbounded.
     global_run_cap: u32,
+    /// Whether the server takes the results a step writes. False on k8s
+    /// with no results egress, where a step that declares results fails
+    /// naming that config (flow audit 0.14.0 L3). Default true.
+    collects_results: bool,
     /// The global default step deadline (ADR-0047), used when a step declares
     /// no `timeout:`. Default 1h — mandatory, so a hung Pod can never wedge a
     /// run forever.
@@ -527,6 +531,7 @@ impl<'a> Scheduler<'a> {
                 outbox_visibility_ms: 30_000,
                 project_run_cap: None,
                 global_run_cap: u32::MAX,
+                collects_results: true,
                 default_step_timeout_ms: 3_600_000,
                 service_ready_timeout_ms: 300_000,
                 tick_failure_deadline_ms: 300_000,
@@ -603,6 +608,15 @@ impl<'a> Scheduler<'a> {
     /// Override the global in-flight cap (backpressure).
     pub fn with_global_run_cap(mut self, cap: u32) -> Self {
         self.cfg.global_run_cap = cap;
+        self
+    }
+
+    /// Say whether the server collects the results steps write: false on
+    /// k8s with no results egress. A step that declares results then fails
+    /// naming the server's config instead of telling its author to write
+    /// the file.
+    pub fn with_results_collected(mut self, collects: bool) -> Self {
+        self.cfg.collects_results = collects;
         self
     }
 

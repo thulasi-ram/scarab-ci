@@ -78,6 +78,7 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
         3_600_000,
         None,
         "http://scarab.test".to_string(),
+        true,
         driver.clone(),
     );
 

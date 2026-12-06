@@ -804,7 +804,8 @@ impl<'a> Scheduler<'a> {
     /// - **Not written** (RS2): a result the step declares in `results:` is
     ///   not among the attempt's stored results. A `Config` failure, as a
     ///   declared `outputs:` path missing is: the author's to fix, never
-    ///   retried, and not an exit code `allow_failure` can allow.
+    ///   retried, and not an exit code `allow_failure` can allow. On a
+    ///   server that collects no results the reason names that config.
     ///
     /// `Err` is the store, or, for a step that declares results, a backend
     /// that could not say whether it delivered (never read as delivered).
@@ -917,7 +918,13 @@ impl<'a> Scheduler<'a> {
             missing = %names,
             "the step exited 0 without a result it declares; the attempt fails"
         );
-        let reason = if missing.len() == 1 {
+        let reason = if !self.cfg.collects_results {
+            format!(
+                "the step declares {names} in `results:`, and this server collects no results \
+                 (results egress is not configured): an operator sets \
+                 SCARAB_RESULTS_TOKEN_SECRET, or the step declares none"
+            )
+        } else if missing.len() == 1 {
             format!(
                 "the step declares result {names} in `results:`, and it was not received: \
                  write it as valid JSON to {files}"

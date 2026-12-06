@@ -158,6 +158,12 @@ impl Stack {
     /// Tick `run` until it is terminal, the backend reporting `outcomes` in
     /// order (unscripted polls stay Running).
     async fn run_to_end(&self, run: &RunId, outcomes: Vec<ExecState>) {
+        self.run_to_end_collecting(run, outcomes, true).await
+    }
+
+    /// [`run_to_end`](Self::run_to_end) on a server that collects results
+    /// (`collects`) or collects none.
+    async fn run_to_end_collecting(&self, run: &RunId, outcomes: Vec<ExecState>, collects: bool) {
         for o in outcomes {
             self.exec.script_outcome(o);
         }
@@ -166,7 +172,8 @@ impl Stack {
             self.clock.as_ref() as &dyn Clock,
             self.exec.as_ref(),
             "sched",
-        );
+        )
+        .with_results_collected(collects);
         for _ in 0..40 {
             sched.tick(run).await.expect("tick");
             if self
@@ -442,6 +449,26 @@ async fn results_not_delivered_fail_the_step_and_dead_letter_the_run() {
         "{why}"
     );
     assert_eq!(s.ship_launches(&run), 0);
+}
+
+/// Flow audit 0.14.0 L3: on a server that collects no results (k8s with no
+/// results egress), a Step that declares results fails naming the server's
+/// config, not telling the author to write a file the server cannot take.
+#[tokio::test]
+async fn a_missing_result_on_a_server_that_collects_none_names_the_server() {
+    let s = Stack::new(Store::InMemory, CI).await.unwrap();
+    let run = s.trigger().await;
+    s.run_to_end_collecting(&run, vec![ExecState::Succeeded], false)
+        .await;
+
+    let detail = s.detail(&run).await;
+    let tries = attempts(&detail, "build");
+    assert_eq!(tries[0]["failure"], "config", "{tries:#?}");
+    let why = tries[0]["failure_detail"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("this server collects no results") && !why.contains("write it"),
+        "{why}"
+    );
 }
 
 /// The sidecar's one write landed, and the sidecar was killed after it:

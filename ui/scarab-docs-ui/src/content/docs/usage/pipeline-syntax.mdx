@@ -1104,7 +1104,7 @@ the step that wrote the wrong file is the one that fails.
   refused, and the step fails with that reason. A file belongs in `artifacts:`.
 - **The server collects none.** A server without results egress (`SCARAB_RESULTS_TOKEN_SECRET`
   unset) never receives a step's results. It warns when it starts, the Run page says so on each
-  step that declares results, and such a step fails.
+  step that declares results, and such a step fails with a reason that names the server setting.
 
 A result that is published can still be empty. To fail where the value is used, check it in the
 consumer. The value goes in through `env:`, not into the script (see
