@@ -10,6 +10,13 @@
 //! A member nobody has signed in as gets no row; someone who left the org
 //! loses theirs without waiting for their next sign-in.
 //!
+//! An org the listing can never serve (a connection of it that is not a
+//! GitHub App connection pinned to an installation: token mode, or no
+//! installation recorded) is skipped, and a sign-in checks it as on a
+//! smaller host ([`listing_serves`]). An installation on a user account is
+//! skipped too: a user account has no members but its owner, whom a
+//! sign-in records by account id without a call.
+//!
 //! An org whose listing fails, on any page and on any of its connections
 //! (an error, a redirect, a rate limit, no answer within
 //! [`ORG_LISTING_TIMEOUT`], an installation that has not approved Members:
@@ -56,6 +63,28 @@ pub struct ListingPass {
     pub listed: usize,
     /// Orgs whose listing failed; their rows were kept.
     pub failed: usize,
+    /// Orgs the listing cannot serve (see [`listing_serves`]); a sign-in
+    /// checks them.
+    pub skipped: usize,
+}
+
+/// Whether the background listing can list an org served by `connections`:
+/// each is a connection whose adapter can list org members (a GitHub App
+/// connection pinned to an installation). Decided from the stored
+/// connections and the server's App setting, without a call, so a sign-in
+/// on any replica decides as the listing does; an org it does not serve is
+/// checked at sign-in.
+pub(crate) async fn listing_serves(
+    adapters: &dyn ForgeAdapters,
+    connections: &[ForgeConnection],
+) -> bool {
+    for c in connections {
+        match adapters.adapter_for_connection(c).await {
+            Ok(adapter) if adapter.lists_org_members() => {}
+            _ => return false,
+        }
+    }
+    !connections.is_empty()
 }
 
 /// Lists the members of the GitHub orgs on busy forge hosts, on the replica
@@ -145,6 +174,11 @@ impl OrgMemberListing {
                 if self.lead().await.is_none() {
                     return out;
                 }
+                if !listing_serves(self.adapters.as_ref(), &connections).await {
+                    out.skipped += 1;
+                    tracing::info!(org = %org, "org listing: the org's connections cannot list its members; a sign-in checks them");
+                    continue;
+                }
                 let listed =
                     tokio::time::timeout(ORG_LISTING_TIMEOUT, self.list(&org, &connections))
                         .await
@@ -174,6 +208,10 @@ impl OrgMemberListing {
                             out.failed += 1;
                         }
                     }
+                    Err(ForgeError::Unsupported(why)) => {
+                        out.skipped += 1;
+                        tracing::info!(org = %org, reason = %why, "org listing: not listed");
+                    }
                     Err(e) => {
                         out.failed += 1;
                         let limited = matches!(e, ForgeError::RateLimited { .. });
@@ -201,7 +239,7 @@ impl OrgMemberListing {
             // The account's current login; the org's name is the login it
             // had when assigned.
             let account = c.account_login.as_deref().unwrap_or(org);
-            ids.extend(adapter.list_org_members(account).await?);
+            ids.extend(adapter.list_org_members(account, c.account_id).await?);
         }
         ids.sort();
         ids.dedup();

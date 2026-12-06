@@ -144,13 +144,31 @@ pub trait ForgePort: Send + Sync {
     /// The forge account ids of **every** member of the org account `org`,
     /// asked with this connection's own credential (git-bug 14e1dd0): what a
     /// background listing replaces an org's recorded memberships from.
+    /// `account_id` is the forge's immutable id of the account the
+    /// connection serves, when known: the adapter refuses to list unless
+    /// the account its credential belongs to is that one (or, unknown, is
+    /// named `org`), so a renamed org's old name, taken by someone else, is
+    /// never listed in its place.
     ///
     /// All or nothing, as [`list_collaborators`](Self::list_collaborators):
     /// a failed page, or a credential that may see only the public members,
     /// is an `Err`, never a shorter list, because the caller drops everyone
     /// absent from it. Defaults to [`Unsupported`](ForgeError::Unsupported).
-    async fn list_org_members(&self, _org: &str) -> Result<Vec<String>, ForgeError> {
+    async fn list_org_members(
+        &self,
+        _org: &str,
+        _account_id: Option<u64>,
+    ) -> Result<Vec<String>, ForgeError> {
         Err(ForgeError::Unsupported("listing org members".into()))
+    }
+
+    /// Whether this adapter can ever answer
+    /// [`list_org_members`](Self::list_org_members), decided without a
+    /// call: `false` means the call is always
+    /// [`Unsupported`](ForgeError::Unsupported), so a sign-in must check
+    /// such an org's members itself.
+    fn lists_org_members(&self) -> bool {
+        false
     }
 
     /// What this connection's credential is **actually** granted and subscribed

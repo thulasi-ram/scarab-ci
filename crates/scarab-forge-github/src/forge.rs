@@ -971,6 +971,12 @@ impl ForgePort for GithubForge {
         }
     }
 
+    /// Only an App connection pinned to an installation lists (see
+    /// [`list_org_members`](Self::list_org_members)).
+    fn lists_org_members(&self) -> bool {
+        matches!(self.auth, Auth::App { .. }) && self.installation.is_some()
+    }
+
     /// `GET /orgs/{org}/members`, 100 a page through `Link`, with the pinned
     /// installation's token. Only an App connection pinned to an installation
     /// lists: GitHub lists concealed members only to a requester that may
@@ -980,7 +986,19 @@ impl ForgePort for GithubForge {
     /// not a `200` list from the URL asked (a redirect, a `403`, a rate limit
     /// after [`send`](Self::send)'s retries) fails the whole call, as does a
     /// member without an id.
-    async fn list_org_members(&self, org: &str) -> Result<Vec<String>, ForgeError> {
+    ///
+    /// The installation read also names its account. It must be an
+    /// organization (a user account has no members to list: `Unsupported`),
+    /// and the account the connection serves: with `account_id`, the same
+    /// id, and the org listed is the account's login now, so a renamed org
+    /// is listed under its new name; without it, the login must be `org`.
+    /// Any other account fails the call, so an org's old name, taken over
+    /// by someone else after a rename, is never listed in its place.
+    async fn list_org_members(
+        &self,
+        org: &str,
+        account_id: Option<u64>,
+    ) -> Result<Vec<String>, ForgeError> {
         let (Auth::App { app, .. }, Some(installation)) = (&self.auth, self.installation) else {
             return Err(ForgeError::Unsupported(
                 "listing org members needs a GitHub App connection pinned to an installation"
@@ -1000,6 +1018,34 @@ impl ForgePort for GithubForge {
                  Members: read"
             )));
         }
+        let login = granted
+            .pointer("/account/login")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let id = granted.pointer("/account/id").and_then(Value::as_u64);
+        if granted.pointer("/account/type").and_then(Value::as_str) == Some("User") {
+            return Err(ForgeError::Unsupported(format!(
+                "installation {installation} is on the user account `{login}`, which has no \
+                 org members"
+            )));
+        }
+        let org = match account_id {
+            Some(want) if id == Some(want) && !login.is_empty() => login.to_string(),
+            Some(want) => {
+                return Err(ForgeError::Api(format!(
+                    "installation {installation} belongs to account {} (`{login}`), not the \
+                     connection's account {want}",
+                    id.map_or_else(|| "unknown".to_string(), |i| i.to_string())
+                )))
+            }
+            None if login.eq_ignore_ascii_case(org) => org.to_string(),
+            None => {
+                return Err(ForgeError::Api(format!(
+                    "installation {installation} belongs to `{login}`, not `{org}`"
+                )))
+            }
+        };
+        let org = org.as_str();
         let token = self.connection_token().await?;
         let mut out = Vec::new();
         let mut next = Some(self.url(&format!(

@@ -43,15 +43,19 @@
 //! [`super::org_listing`]): a sign-in there asks GitHub nothing, and keeps
 //! the person's rows for those orgs as they are, unless the person has no
 //! row for any of them yet. Then it asks as above, so a new member is
-//! listed at once.
+//! listed at once. An org there that the listing cannot serve (a token-mode
+//! connection, or one with no installation recorded) is asked about at
+//! every sign-in, so someone who left it does not keep its row.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
+
+use super::org_listing::listing_serves;
 
 /// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
 /// one person belongs to.
@@ -138,19 +142,23 @@ impl ForgeOrgMemberships {
             .into_iter()
             .partition(|c| c.kind == ForgeKind::GitHub);
         // On a host listed in the background, a person it already lists
-        // somewhere is not asked about; their rows stay as the listing left
-        // them, except one for their own account, which costs no call.
-        let listed = if self
+        // somewhere is not asked about the orgs it lists; their rows stay as
+        // the listing left them, except one for their own account, which
+        // costs no call. An org the listing cannot serve is asked about.
+        let listed = match self
             .listed_in_background(identities, &github, account, principal)
             .await
         {
-            let (own, listed): (Vec<ForgeConnection>, Vec<ForgeConnection>) = github
-                .into_iter()
-                .partition(|c| serves_own_account(c, account));
-            github = own;
-            listed.into_iter().filter_map(|c| c.org).collect()
-        } else {
-            Vec::new()
+            Some(served) => {
+                let (asked, listed): (Vec<ForgeConnection>, Vec<ForgeConnection>) =
+                    github.into_iter().partition(|c| {
+                        serves_own_account(c, account)
+                            || c.org.as_ref().is_none_or(|o| !served.contains(o))
+                    });
+                github = asked;
+                listed.into_iter().filter_map(|c| c.org).collect()
+            }
+            None => Vec::new(),
         };
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let (github, forgejo) = tokio::join!(
@@ -181,30 +189,48 @@ impl ForgeOrgMemberships {
         }
     }
 
-    /// Whether the GitHub orgs in `github`, all on one host, are listed in
-    /// the background for this sign-in: there are more than
-    /// [`SIGN_IN_CHECKS_UP_TO`] of them and `principal` already has a row
-    /// for one of them through `account`'s provider. A failed read counts as
-    /// no row, so the sign-in asks.
+    /// The GitHub orgs in `github`, all on one host, that are listed in the
+    /// background for this sign-in, or `None` when the sign-in asks about
+    /// every org. There must be more than [`SIGN_IN_CHECKS_UP_TO`]
+    /// connections; the orgs are those the listing can serve
+    /// ([`listing_serves`]); and `principal` must already have a row for one
+    /// of them through `account`'s provider. A failed read counts as no row,
+    /// so the sign-in asks.
     async fn listed_in_background(
         &self,
         identities: &dyn IdentityStore,
         github: &[ForgeConnection],
         account: &ProviderIdentity,
         principal: &str,
-    ) -> bool {
+    ) -> Option<BTreeSet<String>> {
         if github.len() <= SIGN_IN_CHECKS_UP_TO {
-            return false;
+            return None;
         }
-        let orgs: Vec<String> = github.iter().filter_map(|c| c.org.clone()).collect();
+        let mut by_org: BTreeMap<String, Vec<ForgeConnection>> = BTreeMap::new();
+        for c in github {
+            if let Some(org) = &c.org {
+                by_org.entry(org.clone()).or_default().push(c.clone());
+            }
+        }
+        let mut served = BTreeSet::new();
+        for (org, connections) in by_org {
+            if listing_serves(self.adapters.as_ref(), &connections).await {
+                served.insert(org);
+            }
+        }
+        let orgs: Vec<String> = served.iter().cloned().collect();
+        if orgs.is_empty() {
+            return None;
+        }
         match identities
             .has_forge_org_membership(principal, &account.provider, &orgs)
             .await
         {
-            Ok(has) => has,
+            Ok(true) => Some(served),
+            Ok(false) => None,
             Err(e) => {
                 tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not read the person's org memberships; asking the forge");
-                false
+                None
             }
         }
     }
