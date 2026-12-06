@@ -229,8 +229,11 @@ shows in the decision log under its own name:
 An org Policy at `gate.resolve` or `step.admit` can deny where these rules allow, for example
 an approval of a Run whose `run.ref` is not `refs/heads/main`. A denied approval answers 403 and
 is not recorded. If another approval is recorded between the check and the write and the Policy
-then denies, the approval stays recorded and the gate does not release. A denied launch fails the
-Step `Config` with the Policy's message. At these two checkpoints
+then denies, the approval stays recorded and the gate does not release. When the wait timer of a
+gate whose approvals are in runs out, the `gate.resolve` Policies decide each approval again, with
+that approver as `actor` and the time of the release as `time`, and a deny fails the gate with the
+Policy's message: a Policy added while the gate waited, or one that reads `time`, applies to the
+release. A denied launch fails the Step `Config` with the Policy's message. At these two checkpoints
 a Policy can only `deny`, and cannot match on `trigger_kinds`. A `step.admit` Policy applies to
 every launch its `match` selects, including Steps of Runs that no Environment governs. In those
 Runs `run.ref`, `run.environment` and `environment` are absent: test `has(run.environment)` or

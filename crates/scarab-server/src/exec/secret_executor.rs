@@ -759,8 +759,70 @@ impl SecretInjectingExecutor {
                 now_ms: self.clock.now().await.0,
             },
         );
-        match refusal {
-            Some(r) => Err(ExecError::Refused(r)),
+        if let Some(r) = refusal {
+            return Err(ExecError::Refused(r));
+        }
+        self.ensure_gate_resolve_allows(gate, &ctx, &events).await
+    }
+
+    /// Refuse a timer release that a `gate.resolve` Policy denies now
+    /// (flow audit 0.14.0 L9): one added, or one whose rule reads the time,
+    /// since the approvals were decided. The decision is recorded like an
+    /// approval's.
+    async fn ensure_gate_resolve_allows(
+        &self,
+        gate: &StepRun,
+        ctx: &scarab_engine::DeployContext,
+        events: &[scarab_engine::EventKind],
+    ) -> Result<(), ExecError> {
+        let Some(policies) = self.policies.as_deref() else {
+            return Ok(());
+        };
+        let other = |e: &dyn std::fmt::Display| ExecError::Other(e.to_string());
+        let Some(facts) = crate::base::policy_checkpoints::GateResolveFacts::load(
+            self.db.as_ref(),
+            Some(policies),
+            &gate.run,
+            &gate.step,
+            Some(ctx),
+            true,
+        )
+        .await
+        .map_err(|e| other(&e))?
+        else {
+            return Ok(());
+        };
+        // As at an approval: ids compared, handles for the Policy to read.
+        let identities = self.identities.as_deref();
+        let ids = crate::base::people::canonical_ids(
+            identities,
+            &scarab_engine::gate_approvers(events, &gate.step),
+        )
+        .await;
+        let people =
+            crate::base::people::People::lookup(identities, ids.iter().map(String::as_str)).await;
+        let approvals: Vec<crate::base::policy_checkpoints::Named> = ids
+            .iter()
+            .map(|id| crate::base::policy_checkpoints::Named {
+                id: id.clone(),
+                handle: people.handle(id),
+            })
+            .collect();
+        let now = self.clock.now().await.0;
+        let Some(decision) = facts
+            .decide_timer_release(&approvals, now)
+            .await
+            .map_err(|e| other(&e))?
+        else {
+            return Ok(());
+        };
+        let denied = decision.is_denied().then(|| decision.attributed_messages());
+        facts
+            .record(Some(policies), decision, now)
+            .await
+            .map_err(|e| other(&e))?;
+        match denied {
+            Some(messages) => Err(ExecError::Refused(messages.join("; "))),
             None => Ok(()),
         }
     }

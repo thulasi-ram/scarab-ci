@@ -528,6 +528,77 @@ async fn a_racing_approval_cannot_slip_past_a_gate_resolve_deny() {
     );
 }
 
+/// `gate.resolve` at a timer release (flow audit 0.14.0 L9): carol and
+/// `anonymous` approved, the approvals met the rules, and the wait timer
+/// holds the gate. A Policy denying approvals by carol is added while it
+/// waits. When the timer runs out the gate does not release: each
+/// approval is decided again under the Policies as they are now, and the
+/// gate fails with the Policy's message.
+/// Kills: a timer release that never consults `gate.resolve` again, and
+/// one that decides only for the last approver.
+#[tokio::test]
+async fn a_gate_resolve_policy_added_while_the_timer_holds_the_gate_refuses_the_release() {
+    let mut protection = rules(&[ME, "carol"]);
+    protection.wait_timer_s = 60;
+    protection.approval_gate.required_approvals = Some(2);
+    let s = Stack::new(protection).await;
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 4).await;
+    let gate = scarab_engine::StepId("approve".into());
+    let wait =
+        s.db.attempts_of_step(&run, &gate)
+            .await
+            .unwrap()
+            .last()
+            .expect("the open wait")
+            .id
+            .clone();
+    scarab_engine::record_gate_approval(
+        s.db.as_ref(),
+        s.clock.as_ref(),
+        &run,
+        &gate,
+        "carol",
+        None,
+        Some(&wait),
+    )
+    .await
+    .unwrap();
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "the timer holds it: {body}");
+
+    s.deny_policy("gate.resolve", "actor.principal == 'carol'")
+        .await;
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
+    let reason =
+        s.db.events(&run)
+            .await
+            .unwrap()
+            .iter()
+            .find_map(|e| match &e.kind {
+                scarab_engine::EventPayload::GateResolved {
+                    step,
+                    passed: false,
+                    reason,
+                    ..
+                } if *step == gate => reason.clone(),
+                _ => None,
+            })
+            .expect("the gate failed with a reason");
+    assert!(
+        reason.contains("policy `no-gate-resolve`: not you"),
+        "{reason}"
+    );
+    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+    let decisions = s.decisions(&run, Checkpoint::GateResolve).await;
+    let last = decisions.last().expect("the release's decision");
+    assert!(last.decision.is_denied(), "{decisions:?}");
+    assert_eq!(last.decision.input["actor"]["principal"], json!("carol"));
+}
+
 impl Stack {
     /// The `step.admit` decisions recorded for `step`.
     async fn admits(&self, run: &RunId, step: &str) -> Vec<DecisionRecord> {
