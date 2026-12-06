@@ -51,18 +51,28 @@ release.yml uses that version's section as the GitHub Release text. See
   repository bind and connection routes and `POST /v1/orgs/{org}/library-trust` refuse an unknown
   key the same way. `POST /v1/secrets` also refuses a secret name a pipeline cannot reference
   (letters, digits, `.`, `_` and `-`).
-- **Forgejo hooks move to each connection's own endpoint.** At start the server moves every
-  existing Forgejo hook to `/webhooks/forgejo/<connection id>`. If a Forgejo cannot be reached,
-  its hooks stay on `/webhooks/forgejo` and keep working, and the move is tried again at the next
-  start. During a rolling upgrade older servers answer the new path with 404: replay from Forgejo
-  any push they received, and press **Register webhook** on a repository an older server enabled
-  during the rollout. A push sent to both hooks during the move starts one Run. Each start warns
-  of Forgejo repositories whose hook has not moved, and the org page marks them; unset the old
-  secret once none is listed. A connection declared in the config needs a token that may manage the
-  repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved.
-  Migration 0125 records which hooks moved; to roll back, run `rollback/0125_revert.sql`, then
-  register each Forgejo repository's webhook again by hand, because the older server answers the
-  moved hooks with 404.
+- **Forgejo hooks move to each connection's own endpoint.** At start the server moves every existing
+  Forgejo hook to `/webhooks/forgejo/<connection id>`. If a Forgejo cannot be reached, its hooks
+  stay on `/webhooks/forgejo` and keep working, and the move is tried again at the next start.
+  During a rolling upgrade older servers answer the new path with 404: replay from Forgejo any push
+  they received, and press **Register webhook** on a repository an older server enabled during the
+  rollout. An event sent to both hooks during the move (a push, a tag, a pull request, a release or
+  a comment) starts one Run when its second copy arrives within an hour of the first, in either
+  order; a copy an older server takes during a rolling upgrade is not matched and starts its own
+  Run. Within that hour a delivery with the same payload counts as a copy and starts nothing,
+  including a replay from Forgejo and a tag pushed again at the same commit; for an hour after a
+  repository's hook moves, every delivery to it is checked this way. After the hour, a replay of
+  such a delivery starts its Runs again, except a replay of one answered 502: until its record is
+  pruned (`SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS`, 30 days by default), that replay starts only the
+  Pipelines the first try left undecided. A repository whose move keeps failing may keep both hooks,
+  and there an event with the same payload as one more than an hour old can start two Runs. A
+  delivery id that starts with `hook-move:` is refused with 400. Each start warns of Forgejo
+  repositories whose hook has not moved, and the org page marks them; unset the old secret once none
+  is listed. A connection declared in the config needs a token that may manage the repository's
+  hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved. Migrations 0125
+  and 0128 record which hooks moved and when; to roll back, run `rollback/0128_revert.sql` and the
+  scripts it names in turn down to `rollback/0125_revert.sql`, then register each Forgejo
+  repository's webhook again by hand, because the older server answers the moved hooks with 404.
 - **Project names are matched ignoring case, so stored grants, overlays and Policies typed in
   another case start to apply.** A privilege grant for `web-api` now applies to Runs of `Web-API`,
   so a grant that never worked can let a Project run a privileged image after the upgrade. Before
@@ -122,6 +132,12 @@ release.yml uses that version's section as the GitHub Release text. See
   credential" notice, and a `registry_auth_only` placement profile routed to its push step is left
   out instead of refusing the Run
   ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
+- **A library can name the Scarab versions it works with:** `requires: { scarab: ">=0.14.0" }`.
+  A server outside the range refuses the library at fetch, install and Run creation with a
+  message that names both versions ("library `scarab-ci::image::build` needs Scarab >=0.14.0;
+  this Scarab is 0.13.2"), even when the rest of the library uses syntax that server cannot parse.
+  A library with no `requires:` works on any version
+  ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#requiring-a-scarab-version)).
 
 ### Enhancement
 
@@ -185,6 +201,19 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Binding a second spelling, in another case, of a bound repository answers 409.**
 - **A Forgejo delivery with no signature is answered 401**, and one with a well-formed signature
   but no delivery id 400, before the signature is checked.
+- **Two registrations of one Forgejo repository's webhook at once leave one hook.** The startup
+  move, **Register webhook**, a re-sync and enabling a repository could each make a hook at the
+  same time, and the repository kept both, so every event was delivered twice and started two
+  Runs. Registration now lists the hooks after it makes its own, reads every page of the list, and
+  keeps only the newest at the connection's endpoint. Registrations that each make the connection's
+  webhook secret at once sign with the first one stored, so the hook kept no longer answers every
+  delivery with 401.
+- **The list of secrets left under a deleted Environment, and the refusals that name a repository's
+  secrets, use the repository's spelling.** Where a repository's values were stored under names
+  that differ only in case, the list, an Environment delete refused while secrets remain, and a new
+  Environment refused over secrets an earlier one left showed the spelling first in byte order,
+  such as `WEB-API` for `Web-API`. A repository that is no longer in the org keeps that stored
+  spelling. The list is sorted by the names it shows.
 - **Discard changes on an Environment reads it again**, so the next Save is no longer refused
   with 412.
 - **A run start or secret write refused with no text shows the status**; a 5xx says the run may

@@ -32,7 +32,7 @@ use scarab_forge::{
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::forge_router::RegistryForge;
-use scarab_server::forgejo_hook_move::{spawn_hook_move, HookMove};
+use scarab_server::forgejo_hook_move::{spawn_hook_move, HookMove, HOOK_MOVE_LEASE};
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
@@ -43,6 +43,10 @@ const SHARED_SECRET: &[u8] = b"shared-forgejo-secret";
 const CI_YAML: &str = r#"
 on:
   push: {}
+  pull_request: {}
+  tag: {}
+  release: {}
+  comment: {}
 steps:
   - { id: build, image: busybox, command: ["true"] }
 "#;
@@ -62,6 +66,23 @@ struct StubState {
     next_id: u64,
     /// Repos `/user/repos` lists.
     repos: Vec<(String, String)>,
+    /// Every hook request, in the order served: `GET acme/app`,
+    /// `POST acme/app 901` (the hook made), `DELETE acme/app 900 204`.
+    log: Vec<String>,
+    /// Every hook made, deleted or not.
+    made: Vec<StubHook>,
+    /// Holds hook creates for one repository until the set number arrive.
+    post_gate: Option<PostGate>,
+}
+
+/// Holds the first `left` hook creates for `repo`, each until all of them
+/// have arrived, so the registrations making them are under way at once.
+/// `arrived` is told of each.
+struct PostGate {
+    repo: String,
+    left: usize,
+    barrier: Arc<tokio::sync::Barrier>,
+    arrived: Arc<tokio::sync::Notify>,
 }
 
 type Stub = Arc<Mutex<StubState>>;
@@ -82,6 +103,23 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
         async move {
             let path = uri.path().to_string();
             let parts: Vec<&str> = path.trim_start_matches("/api/v1/").split('/').collect();
+            if let (true, ["repos", o, n, "hooks"]) = (method == Method::POST, parts.as_slice()) {
+                let held = {
+                    let mut st = s.lock().unwrap();
+                    let repo = format!("{o}/{n}");
+                    st.post_gate
+                        .as_mut()
+                        .filter(|g| g.repo == repo && g.left > 0)
+                        .map(|g| {
+                            g.left -= 1;
+                            (g.barrier.clone(), g.arrived.clone())
+                        })
+                };
+                if let Some((barrier, arrived)) = held {
+                    arrived.notify_one();
+                    barrier.wait().await;
+                }
+            }
             let mut st = s.lock().unwrap();
             let answer: Response = match (method, parts.as_slice()) {
                 (Method::GET, ["user", "repos"]) => {
@@ -97,11 +135,21 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     axum::Json(items).into_response()
                 }
                 (Method::GET, ["repos", o, n, "hooks"]) => {
-                    let hooks = st
-                        .hooks
-                        .get(&format!("{o}/{n}"))
-                        .cloned()
-                        .unwrap_or_default();
+                    st.log.push(format!("GET {o}/{n}"));
+                    // Every hook on the first page, none after it.
+                    let later = uri
+                        .query()
+                        .unwrap_or_default()
+                        .split('&')
+                        .any(|kv| kv.starts_with("page=") && kv != "page=1");
+                    let hooks = match later {
+                        true => Vec::new(),
+                        false => st
+                            .hooks
+                            .get(&format!("{o}/{n}"))
+                            .cloned()
+                            .unwrap_or_default(),
+                    };
                     let listed: Vec<Value> = hooks
                         .iter()
                         .map(|h| json!({ "id": h.id, "url": h.url }))
@@ -109,25 +157,34 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     axum::Json(listed).into_response()
                 }
                 (Method::POST, ["repos", o, n, "hooks"]) => {
+                    let repo = format!("{o}/{n}");
                     let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let id = st.next_id;
+                    st.log.push(format!("POST {repo} {id}"));
                     st.next_id += 1;
-                    st.hooks
-                        .entry(format!("{o}/{n}"))
-                        .or_default()
-                        .push(StubHook {
-                            id,
-                            url: body["config"]["url"].as_str().unwrap_or_default().into(),
-                            secret: body["config"]["secret"].as_str().map(str::to_string),
-                        });
+                    let made = StubHook {
+                        id,
+                        url: body["config"]["url"].as_str().unwrap_or_default().into(),
+                        secret: body["config"]["secret"].as_str().map(str::to_string),
+                    };
+                    st.made.push(made.clone());
+                    st.hooks.entry(repo).or_default().push(made);
                     (StatusCode::CREATED, axum::Json(json!({ "id": id }))).into_response()
                 }
                 (Method::DELETE, ["repos", o, n, "hooks", id]) => {
                     let id: u64 = id.parse().unwrap_or_default();
-                    if let Some(hooks) = st.hooks.get_mut(&format!("{o}/{n}")) {
-                        hooks.retain(|h| h.id != id);
-                    }
-                    StatusCode::NO_CONTENT.into_response()
+                    let hooks = st.hooks.entry(format!("{o}/{n}")).or_default();
+                    let held = hooks.len();
+                    hooks.retain(|h| h.id != id);
+                    // Forgejo answers 404 for a hook already gone.
+                    let status = if hooks.len() < held {
+                        StatusCode::NO_CONTENT
+                    } else {
+                        StatusCode::NOT_FOUND
+                    };
+                    st.log
+                        .push(format!("DELETE {o}/{n} {id} {}", status.as_u16()));
+                    status.into_response()
                 }
                 _ => StatusCode::NOT_FOUND.into_response(),
             };
@@ -157,12 +214,51 @@ struct Stack {
     registry: Arc<RegistryForge>,
     /// Reads of a webhook secret through the server's secret store.
     hook_secret_reads: Arc<AtomicUsize>,
+    /// The order two first writes of a webhook secret take, once armed.
+    secret_race: Arc<SecretRace>,
 }
 
 /// The production secret store, counting the reads of webhook secrets.
 struct CountingSecrets {
     inner: Arc<scarab_secrets_postgres::PostgresSecrets>,
     hook_secret_reads: Arc<AtomicUsize>,
+    race: Arc<SecretRace>,
+}
+
+/// Puts two first writes of a connection's webhook secret in the order
+/// that splits them, once armed: both read it as absent before either
+/// writes, and the second writes only after the first has read back what
+/// it wrote.
+#[derive(Default)]
+struct SecretRace {
+    armed: std::sync::atomic::AtomicBool,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+    both_read: tokio::sync::Notify,
+    first_read_back: tokio::sync::Notify,
+}
+
+impl SecretRace {
+    /// Called after a read of a webhook secret.
+    async fn read(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.reads.fetch_add(1, Ordering::SeqCst) {
+            // The first two reads wait for each other.
+            0 => self.both_read.notified().await,
+            1 => self.both_read.notify_one(),
+            2 => self.first_read_back.notify_one(),
+            _ => {}
+        }
+    }
+
+    /// Called before a write of a webhook secret.
+    async fn write(&self) {
+        if self.armed.load(Ordering::SeqCst) && self.writes.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.first_read_back.notified().await;
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -172,17 +268,35 @@ impl SecretProvider for CountingSecrets {
         scope: &SecretScope,
         key: &str,
     ) -> Result<Secret, scarab_secrets::SecretError> {
-        if key.ends_with("-webhook-secret") {
+        let hook_secret = key.ends_with("-webhook-secret");
+        if hook_secret {
             self.hook_secret_reads.fetch_add(1, Ordering::SeqCst);
         }
-        self.inner.get(scope, key).await
+        let read = self.inner.get(scope, key).await;
+        if hook_secret {
+            self.race.read().await;
+        }
+        read
     }
     async fn put(
         &self,
         scope: &SecretScope,
         secret: Secret,
     ) -> Result<(), scarab_secrets::SecretError> {
+        if secret.key.ends_with("-webhook-secret") {
+            self.race.write().await;
+        }
         self.inner.put(scope, secret).await
+    }
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, scarab_secrets::SecretError> {
+        if secret.key.ends_with("-webhook-secret") {
+            self.race.write().await;
+        }
+        self.inner.put_if_absent(scope, secret).await
     }
     async fn list_scoped(
         &self,
@@ -307,9 +421,11 @@ async fn stack() -> Option<Stack> {
     let reads: Arc<dyn ForgePort> =
         Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
     let hook_secret_reads = Arc::new(AtomicUsize::new(0));
+    let secret_race = Arc::new(SecretRace::default());
     let counted = Arc::new(CountingSecrets {
         inner: secrets.clone(),
         hook_secret_reads: hook_secret_reads.clone(),
+        race: secret_race.clone(),
     });
     let app = router(
         AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), logs)
@@ -327,6 +443,7 @@ async fn stack() -> Option<Stack> {
         secrets,
         registry,
         hook_secret_reads,
+        secret_race,
     })
 }
 
@@ -571,6 +688,13 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
     let recorded = s.pg.repo_hooks("forgejo-old").await.unwrap();
     assert_eq!(recorded, vec![(app.clone(), Some(RepoHook::Own))]);
+    // The move records when it moved the hook, which opens the hour its
+    // endpoint takes the move's id.
+    let moved = s.pg.resolve(&app).await.unwrap().unwrap();
+    assert!(
+        moved.hook_moved_age_ms.is_some(),
+        "the move is timed: {moved:?}"
+    );
     // The unreachable one stays where it was, and is tried next start.
     let recorded = s.pg.repo_hooks("forgejo-down").await.unwrap();
     assert_eq!(recorded, vec![(down.clone(), Some(RepoHook::Shared))]);
@@ -599,14 +723,15 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
         ))
         .await;
     assert_ne!(ignored(&body), "repository not enabled", "{st} {body}");
-    // The connection's endpoint takes the moved one.
+    // The connection's endpoint takes the moved one: a later push (the
+    // same payload within the hour would be a late copy of `old-1`).
     let (st, body) = s
-        .send(push(
+        .send(forgejo_event(
             "/webhooks/forgejo/forgejo-old",
             secret.as_bytes(),
-            "acme",
-            "app",
+            "push",
             "new-1",
+            &payload(json!({ "ref": "refs/heads/main", "after": "c0ffee2" })),
         ))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
@@ -615,6 +740,140 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     let made = stub.lock().unwrap().next_id;
     s.move_hooks().await;
     assert_eq!(stub.lock().unwrap().next_id, made, "no hook made again");
+    s.tdb.cleanup().await;
+}
+
+/// A mover that loses its lease in the middle of a repository's move, and
+/// the replica that takes the lease over and moves the same repository
+/// (review A1). Both make a hook on the connection's endpoint before either
+/// deletes one, as the stub holds the creates until both arrive. Each
+/// repository ends with one hook, on the connection's endpoint, signed with
+/// the stored secret, and marked moved; no repository is left without a
+/// hook, and the hook that stays is never deleted. The old hook may be
+/// deleted by both, and the second delete is answered 404.
+/// Kills: a registration that keeps the hook it made and deletes only the
+/// ones it listed before making it (two hooks on the connection's endpoint,
+/// so every event is delivered twice and, once marked moved, starts two
+/// Runs), and one that deletes every other hook at its URL (each racer
+/// deletes the other's, leaving none).
+#[tokio::test]
+async fn a_mover_that_loses_its_lease_mid_move_and_its_successor_leave_one_hook_per_repo() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = "forgejo-old";
+    s.pg.put_connection(&ForgeConnection {
+        id: id.into(),
+        kind: ForgeKind::Forgejo,
+        base_url: base.clone(),
+        credential_ref: format!("{id}-credential"),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: format!("{id}-credential"),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let repos = ["app", "lib"].map(|name| RepoRef {
+        owner: "acme".into(),
+        name: name.into(),
+    });
+    for (i, repo) in repos.iter().enumerate() {
+        s.pg.bind_repo(id, repo, "acme", &repo.name).await.unwrap();
+        s.pg.set_repo_hook(id, repo, RepoHook::Shared)
+            .await
+            .unwrap();
+        stub.lock().unwrap().hooks.insert(
+            format!("acme/{}", repo.name),
+            vec![StubHook {
+                id: 900 + i as u64,
+                url: format!("{PUBLIC_URL}/webhooks/forgejo"),
+                secret: Some("shared-forgejo-secret".into()),
+            }],
+        );
+    }
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut st = stub.lock().unwrap();
+        st.next_id = 910;
+        st.post_gate = Some(PostGate {
+            repo: "acme/app".into(),
+            left: 2,
+            barrier: Arc::new(tokio::sync::Barrier::new(2)),
+            arrived: arrived.clone(),
+        });
+    }
+    let mover = |owner: &str| {
+        spawn_hook_move(HookMove {
+            db: s.pg.clone(),
+            connections: s.pg.clone(),
+            secrets: s.secrets.clone(),
+            adapters: s.registry.clone(),
+            public_url: PUBLIC_URL.into(),
+            owner: owner.into(),
+        })
+    };
+
+    // A lists `acme/app`'s hooks and is held making its own; its lease
+    // lapses there, and B takes it over and moves the same repositories.
+    let a = mover("replica-a");
+    tokio::time::timeout(std::time::Duration::from_secs(10), arrived.notified())
+        .await
+        .expect("A reaches the create");
+    s.pg.release_lease(HOOK_MOVE_LEASE, "replica-a")
+        .await
+        .unwrap();
+    let b = mover("replica-b");
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        (a.await.unwrap(), b.await.unwrap())
+    })
+    .await
+    .expect("both movers end");
+    assert!(a.led && b.led, "{a:?} {b:?}");
+
+    let log = stub.lock().unwrap().log.clone();
+    let app_log: Vec<&String> = log.iter().filter(|l| l.contains("acme/app")).collect();
+    let posts: Vec<usize> = (0..app_log.len())
+        .filter(|&i| app_log[i].starts_with("POST"))
+        .collect();
+    let first_delete = app_log.iter().position(|l| l.starts_with("DELETE"));
+    assert!(
+        posts.len() == 2 && first_delete.is_some_and(|d| posts[1] < d),
+        "both made a hook before either deleted one: {log:?}"
+    );
+
+    let secret = s.stored_secret(id).await.unwrap();
+    for repo in &repos {
+        let name = format!("acme/{}", repo.name);
+        let hooks = hooks_of(&stub, &name);
+        assert_eq!(hooks.len(), 1, "{name}: {hooks:?}; {log:?}");
+        assert_eq!(hooks[0].url, format!("{PUBLIC_URL}/webhooks/forgejo/{id}"));
+        assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+        let kept = format!("DELETE {name} {} ", hooks[0].id);
+        assert!(
+            !log.iter().any(|l| l.starts_with(&kept)),
+            "{name}: the hook that stays was never deleted: {log:?}"
+        );
+    }
+    let recorded = s.pg.repo_hooks(id).await.unwrap();
+    assert_eq!(
+        recorded,
+        repos
+            .iter()
+            .map(|r| (r.clone(), Some(RepoHook::Own)))
+            .collect::<Vec<_>>()
+    );
     s.tdb.cleanup().await;
 }
 
@@ -714,8 +973,13 @@ async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
 /// The move makes the new hook before it deletes the old one, so a push in
 /// between is sent to both, with two delivery ids (review A1). While the
 /// repository is still marked `shared`, the second copy is answered as a
-/// duplicate and starts no Run. Once it is marked moved, a delivery is told
-/// apart by its own id again, so a later push is not taken for a copy.
+/// duplicate and starts no Run. A copy the connection's endpoint takes only
+/// after the repository is marked moved is a duplicate too, for an hour
+/// after the first copy arrived; after that a push with the same payload
+/// is a push of its own and runs.
+/// Kills: using the delivery id once the repository is marked moved (the
+/// late copy starts a second Run), and a match with no bound (the later
+/// push is swallowed).
 #[tokio::test]
 async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     let Some(s) = stack().await else { return };
@@ -751,41 +1015,186 @@ async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     assert_eq!(ignored(&body), "duplicate delivery", "{body}");
     assert_eq!(s.runs().await, 1);
 
-    // Only a push is matched to its copy: a tag pushed twice (deleted and
-    // pushed again) is two events with the same fields, and each is taken.
-    for delivery in ["tag-1", "tag-2"] {
-        let (st, body) = s.send(tag_push(&own, secret.as_bytes(), delivery)).await;
-        assert!(st.is_success(), "{st} {body}");
-        assert_ne!(ignored(&body), "duplicate delivery", "{body}");
-    }
-
+    // The move finishes; the connection's endpoint takes a copy of the
+    // push only now.
     s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
+    let (st, body) = s
+        .send(push(
+            &own,
+            secret.as_bytes(),
+            "acme",
+            "app",
+            "new-hook-late",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "duplicate delivery", "{body}");
+    assert_eq!(s.runs().await, 1);
+
+    // Two hours on, the same payload is another push.
+    sqlx::query(
+        "UPDATE webhook_deliveries SET at = at - 2 * 60 * 60 * 1000
+         WHERE starts_with(id, 'hook-move:')",
+    )
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
     let (st, body) = s
         .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-2"))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(s.runs().await, 2);
     s.tdb.cleanup().await;
 }
 
-/// A push of tag `v1` of `acme/app`, posted to `uri` and signed with `secret`.
-fn tag_push(uri: &str, secret: &[u8], delivery: &str) -> Request<Body> {
-    let body = serde_json::to_vec(&json!({
-        "ref": "refs/tags/v1",
-        "after": "c0ffee1",
-        "repository": { "name": "app", "owner": { "username": "acme" } },
-        "sender": { "username": "pusher", "id": 7 }
-    }))
-    .unwrap();
+/// A delivery of Forgejo event `event` with `body`, posted to `uri` and
+/// signed with `secret`.
+fn forgejo_event(
+    uri: &str,
+    secret: &[u8],
+    event: &str,
+    delivery: &str,
+    body: &Value,
+) -> Request<Body> {
+    let body = serde_json::to_vec(body).unwrap();
     let sig = scarab_forge_forgejo::sign_hex(secret, &body);
     Request::builder()
         .method("POST")
         .uri(uri)
         .header("content-type", "application/json")
-        .header("x-forgejo-event", "push")
+        .header("x-forgejo-event", event)
         .header("x-forgejo-delivery", delivery)
         .header("x-forgejo-signature", sig)
         .body(Body::from(body))
         .unwrap()
+}
+
+/// `acme/app` as a Forgejo payload names it, and who sent the event.
+fn payload(fields: Value) -> Value {
+    let mut body = json!({
+        "repository": { "name": "app", "owner": { "username": "acme" }, "full_name": "acme/app" },
+        "sender": { "username": "pusher", "id": 7 }
+    });
+    for (k, v) in fields.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    body
+}
+
+/// Pull request #7 of `acme/app`, `action` at `head`, as Forgejo sends it.
+fn pull_request(action: &str, head: &str, updated_at: &str) -> Value {
+    payload(json!({
+        "action": action,
+        "number": 7,
+        "pull_request": {
+            "number": 7,
+            "title": "feat: the widget",
+            "updated_at": updated_at,
+            "base": { "ref": "main" },
+            "head": { "sha": head, "ref": "widget", "repo": { "full_name": "acme/app" } }
+        }
+    }))
+}
+
+/// A push of tag `v1` at `after`.
+fn tag(after: &str) -> Value {
+    payload(json!({
+        "ref": "refs/tags/v1",
+        "before": "0000000000000000000000000000000000000000",
+        "after": after
+    }))
+}
+
+/// Release `id` of tag `v1`, published.
+fn release(id: u64) -> Value {
+    payload(json!({ "action": "published", "release": { "id": id, "tag_name": "v1" } }))
+}
+
+/// Comment `id` on issue #3, reading `/retest`.
+fn comment(id: u64) -> Value {
+    payload(json!({
+        "action": "created",
+        "is_pull": false,
+        "issue": { "number": 3 },
+        "comment": { "id": id, "body": "/retest" }
+    }))
+}
+
+/// Every event kind a Forgejo delivery can start a Run from, sent to both
+/// hooks during the move (review A1): each pair of copies starts one Run,
+/// and a second event of the same kind that differs in what identifies it
+/// (the pull request at a new head, the tag at a new commit, another
+/// release, another comment with the same text) starts its own.
+/// Kills: a key per kind that leaves a kind out (its copy starts a second
+/// Run), and a key built from the normalized event (a tag carries no
+/// commit and a comment no id there, so the second event is taken for a
+/// copy).
+#[tokio::test]
+async fn every_event_sent_to_both_hooks_during_the_move_starts_one_run() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+
+    let events = [
+        (
+            "pull_request",
+            pull_request("opened", "aaaa001", "2026-12-06T10:00:00Z"),
+            pull_request("synchronized", "aaaa002", "2026-12-06T10:05:00Z"),
+        ),
+        ("push", tag("bbbb001"), tag("bbbb002")),
+        ("release", release(41), release(42)),
+        ("issue_comment", comment(51), comment(52)),
+    ];
+    let mut runs = 0;
+    for (i, (event, first, second)) in events.iter().enumerate() {
+        let (st, body) = s
+            .send(forgejo_event(
+                "/webhooks/forgejo",
+                SHARED_SECRET,
+                event,
+                &format!("old-hook-{i}"),
+                first,
+            ))
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{event}: {body}");
+        runs += 1;
+        let (st, body) = s
+            .send(forgejo_event(
+                &own,
+                secret.as_bytes(),
+                event,
+                &format!("new-hook-{i}"),
+                first,
+            ))
+            .await;
+        assert_eq!(st, StatusCode::OK, "{event}: {body}");
+        assert_eq!(ignored(&body), "duplicate delivery", "{event}: {body}");
+        assert_eq!(s.runs().await, runs, "{event}: one Run for both copies");
+
+        let (st, body) = s
+            .send(forgejo_event(
+                &own,
+                secret.as_bytes(),
+                event,
+                &format!("new-hook-{i}-next"),
+                second,
+            ))
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{event}: {body}");
+        runs += 1;
+        assert_eq!(s.runs().await, runs, "{event}: the next event runs");
+    }
+    s.tdb.cleanup().await;
 }
 
 /// A post to a connection's endpoint is unauthenticated until its signature
@@ -828,5 +1237,299 @@ async fn unsigned_and_repeated_bad_posts_do_not_read_the_secret_each_time() {
         .send(push(&own, secret.as_bytes(), "acme", "app", "real-1"))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    s.tdb.cleanup().await;
+}
+
+/// The id a delivery is recorded under during a hook move is made by the
+/// server, so a delivery id a sender chose may not take its form (review
+/// A1): the signature covers only the body, and anyone holding any
+/// connection's secret could send a signed no-op under another
+/// connection's move id and mark it finished, so the real copies of that
+/// event would be answered as duplicates. Such a delivery is refused 400
+/// on both endpoints and under both headers, before it is recorded, and
+/// the event it names still runs.
+/// Kills: recording a header id in the move ids' namespace.
+#[tokio::test]
+async fn a_delivery_id_in_the_form_of_a_move_id_is_refused() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+    let forged = format!("hook-move:{id}:{}", "0".repeat(64));
+
+    let body = tag("cccc001");
+    for (uri, key) in [
+        (own.as_str(), secret.as_bytes()),
+        ("/webhooks/forgejo", SHARED_SECRET),
+    ] {
+        let (st, answer) = s
+            .send(forgejo_event(uri, key, "push", &forged, &body))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+        let mut gitea = forgejo_event(uri, key, "push", "unused", &body);
+        gitea.headers_mut().remove("x-forgejo-delivery");
+        gitea
+            .headers_mut()
+            .insert("x-gitea-delivery", forged.parse().unwrap());
+        let (st, answer) = s.send(gitea).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} (gitea): {answer}");
+    }
+    let (st, answer) = s
+        .send(forgejo_event(
+            &own,
+            secret.as_bytes(),
+            "push",
+            "real-1",
+            &body,
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    s.tdb.cleanup().await;
+}
+
+/// While a repository stays marked `shared` (a move that keeps failing),
+/// a payload is matched to the first copy only for an hour after that copy
+/// arrived, as on the connection's endpoint after the move: past it, a
+/// push with the same payload (a replay from Forgejo, a tag pushed again at
+/// the same commit) runs.
+/// Kills: a move id with no bound on the shared side (the later push is
+/// answered as a duplicate for as long as deliveries are kept).
+#[tokio::test]
+async fn a_move_id_is_matched_for_an_hour_while_the_repo_stays_shared() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let body = tag("dddd001");
+    let (st, answer) = s
+        .send(forgejo_event(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "push",
+            "old-1",
+            &body,
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    let (st, answer) = s
+        .send(forgejo_event(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "push",
+            "old-2",
+            &body,
+        ))
+        .await;
+    assert_eq!(ignored(&answer), "duplicate delivery", "{st} {answer}");
+    assert_eq!(s.runs().await, 1);
+
+    sqlx::query(
+        "UPDATE webhook_deliveries SET at = at - 2 * 60 * 60 * 1000
+         WHERE starts_with(id, 'hook-move:')",
+    )
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
+    let (st, answer) = s
+        .send(forgejo_event(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "push",
+            "old-3",
+            &body,
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(s.runs().await, 2);
+    s.tdb.cleanup().await;
+}
+
+/// A Forgejo connection `forgejo-old` of `acme` on `base`, made as a server
+/// before connections had their own webhook secrets made it (with none),
+/// and `acme/app` bound through it; the connection's id.
+async fn connection_from_before(s: &Stack, base: &str) -> &'static str {
+    let id = "forgejo-old";
+    s.pg.put_connection(&ForgeConnection {
+        id: id.into(),
+        kind: ForgeKind::Forgejo,
+        base_url: base.into(),
+        credential_ref: format!("{id}-credential"),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: format!("{id}-credential"),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.bind_repo(id, &app, "acme", "app").await.unwrap();
+    id
+}
+
+/// Two registrations of a repository whose connection has no webhook secret
+/// yet (one from before), at once: both read it as absent and each makes
+/// one. The first value stored is the one both sign their hook with, so the
+/// hook that stays carries the stored secret, whichever registration made
+/// it.
+/// Kills: a write that replaces a value another registration stored and
+/// signed a hook with (that hook, if it is the one kept, fails every
+/// delivery with 401 while the repository is marked moved).
+#[tokio::test]
+async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = connection_from_before(&s, &base).await;
+    assert!(s.stored_secret(id).await.is_none());
+    s.secret_race.armed.store(true, Ordering::SeqCst);
+
+    let uri = format!("/v1/connections/{id}/repos/acme/app/webhook");
+    let ((st_a, a), (st_b, b)) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(s.call("POST", &uri, None), s.call("POST", &uri, None))
+    })
+    .await
+    .expect("both registrations end");
+    assert_eq!((st_a, st_b), (StatusCode::OK, StatusCode::OK), "{a} {b}");
+
+    let secret = s.stored_secret(id).await.unwrap();
+    let made = stub.lock().unwrap().made.clone();
+    assert_eq!(made.len(), 2, "{made:?}");
+    for hook in &made {
+        assert_eq!(hook.secret.as_deref(), Some(secret.as_str()), "{made:?}");
+    }
+    let hooks = hooks_of(&stub, "acme/app");
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+    s.tdb.cleanup().await;
+}
+
+/// A connection whose stored webhook secret is empty has none (a
+/// zero-length HMAC key is no secret), so registering a hook stores a new
+/// one in its place and signs the hook with it.
+/// Kills: a first write that does nothing over the empty value
+/// (registration then reads back no secret and fails, and no hook is
+/// made).
+#[tokio::test]
+async fn registering_a_hook_replaces_an_empty_stored_webhook_secret() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = connection_from_before(&s, &base).await;
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: format!("{id}-webhook-secret"),
+                value: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (st, b) = s
+        .call(
+            "POST",
+            &format!("/v1/connections/{id}/repos/acme/app/webhook"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+
+    let secret = s.stored_secret(id).await.unwrap();
+    assert!(!secret.is_empty());
+    let hooks = hooks_of(&stub, "acme/app");
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+    s.tdb.cleanup().await;
+}
+
+/// For an hour after a repository is marked moved, a delivery on its
+/// connection's endpoint takes the move's id even when none is recorded
+/// under it yet, so a copy that reached the endpoint after the mark and one
+/// that read the repository as not moved before it meet on one id. Past
+/// the hour, a delivery with no copy recorded takes its own id.
+/// Kills: a store that does not record when the hook moved, or does not
+/// read it back (the second copy here starts a second Run); a window that
+/// never closes (the later pair is taken for one event).
+#[tokio::test]
+async fn a_repo_marked_moved_within_the_hour_takes_the_moves_id_on_its_endpoint() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+    let send = |delivery: &'static str, body: Value| {
+        let (s, own, secret) = (&s, &own, &secret);
+        async move {
+            s.send(forgejo_event(
+                own,
+                secret.as_bytes(),
+                "push",
+                delivery,
+                &body,
+            ))
+            .await
+        }
+    };
+
+    let (st, answer) = send("new-1", tag("eeee001")).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    let (st, answer) = send("new-2", tag("eeee001")).await;
+    assert_eq!(ignored(&answer), "duplicate delivery", "{st} {answer}");
+    assert_eq!(s.runs().await, 1);
+
+    sqlx::query(
+        "UPDATE forge_repos SET hook_moved_at = hook_moved_at - 2 * 60 * 60 * 1000
+         WHERE connection_id = $1",
+    )
+    .bind(&id)
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
+    let (st, answer) = send("new-3", tag("eeee002")).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    let (st, answer) = send("new-4", tag("eeee002")).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(s.runs().await, 3);
     s.tdb.cleanup().await;
 }

@@ -15330,7 +15330,7 @@
               "string",
               "null"
             ],
-            "description": "The Project holding them; `null` for the org's own values for the\nEnvironment."
+            "description": "The Project holding them, spelled as the org's repository is; for a\nrepository that is no Project of the org, the stored spelling first\nin byte order. `null` for the org's own values for the Environment."
           }
         }
       },

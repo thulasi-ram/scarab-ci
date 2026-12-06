@@ -2898,6 +2898,7 @@ version = "0.13.2"
 dependencies = [
  "cel",
  "chrono",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",

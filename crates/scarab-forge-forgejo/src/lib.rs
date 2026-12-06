@@ -300,6 +300,43 @@ fn hook_callback_url(hook: &Value) -> Option<&str> {
         .filter(|u| !u.is_empty())
 }
 
+/// The ids of the hooks a registration deletes, from the repo's hooks
+/// listed (every page) after it made its own (`made`, the id Forgejo answered the create
+/// with): every hook at a URL it replaces, and every hook at its callback
+/// URL but the one with the highest id. Pure.
+///
+/// Forgejo numbers hooks in the order they are made, so the highest id at
+/// the callback URL is the last hook made there. Every registration of the
+/// repo lists after its create, so the last one made is in every listing
+/// made after it and is never deleted, and the last registration's listing
+/// holds every hook made before. Two registrations at once agree on which
+/// stays, and the repo keeps one hook. A rule that kept the hook each made
+/// would have each delete the other's and leave none.
+fn superseded_hooks(
+    listed: &[Value],
+    made: Option<u64>,
+    hook: &scarab_forge::HookRegistration,
+) -> Vec<u64> {
+    let listed: Vec<(u64, &str)> = listed
+        .iter()
+        .filter_map(|h| Some((h.get("id")?.as_u64()?, hook_callback_url(h)?)))
+        .collect();
+    let newest = listed
+        .iter()
+        .filter(|(_, url)| *url == hook.callback_url)
+        .map(|(id, _)| *id)
+        .chain(made)
+        .max();
+    listed
+        .into_iter()
+        .filter(|(id, url)| match *url == hook.callback_url {
+            true => Some(*id) != newest,
+            false => hook.replaces.iter().any(|r| r == url),
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// One page of `/user/repos` as forge coordinates. Pure. Entries missing an owner
 /// or name are skipped rather than failing the page — one odd row must not hide
 /// every other repo from the pick-list.
@@ -981,33 +1018,27 @@ impl ForgePort for ForgejoForge {
     /// failure part way leaves a hook that delivers, and the server's startup
     /// pass, which moves every repository's hook, does not leave a repository
     /// with none. A push in the moment between may be delivered twice.
+    ///
+    /// The hooks are listed after the create, and [`superseded_hooks`]
+    /// decides which go, so two registrations of one repository at once
+    /// (the startup move and Register webhook, or a mover whose lease lapsed
+    /// and the replica that took it over) leave one hook between them
+    /// (review A1). Listed before the create, each kept the hook it made,
+    /// and the repository was left with two, each delivering every event.
     async fn register_webhook(
         &self,
         repo: &RepoRef,
         hook: &scarab_forge::HookRegistration,
     ) -> Result<(), ForgeError> {
-        let hooks_url = self.url(&format!("/repos/{}/{}/hooks", repo.owner, repo.name));
-        let resp = self.send(|| self.client.get(&hooks_url)).await?;
-        let hooks = ok_json(resp).await?;
-        let superseded: Vec<u64> = hooks
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter(|h| {
-                        hook_callback_url(h).is_some_and(|url| {
-                            url == hook.callback_url || hook.replaces.iter().any(|r| r == url)
-                        })
-                    })
-                    .filter_map(|h| h.get("id").and_then(Value::as_u64))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let hooks_path = format!("/repos/{}/{}/hooks", repo.owner, repo.name);
+        let hooks_url = self.url(&hooks_path);
         let body = hook_create_body(&hook.callback_url, hook.secret.as_deref());
         let resp = self
             .send(|| self.client.post(&hooks_url).json(&body))
             .await?;
-        ok_json(resp).await?;
-        for id in superseded {
+        let made = ok_json(resp).await?.get("id").and_then(Value::as_u64);
+        let hooks = self.get_all_pages(&hooks_path).await?;
+        for id in superseded_hooks(&hooks, made, hook) {
             let hook_url = format!("{hooks_url}/{id}");
             let resp = self.send(|| self.client.delete(&hook_url)).await?;
             let status = resp.status();

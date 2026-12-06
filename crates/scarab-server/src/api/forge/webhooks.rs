@@ -21,12 +21,29 @@ use crate::state::AppState;
 /// Forgejo `X-Forgejo-Delivery` / `X-Gitea-Delivery` on every delivery, so
 /// only a hand-made request lacks it. With no registry (dev) nothing is
 /// deduplicated and no id is needed.
+///
+/// An id that starts with [`HOOK_MOVE_ID_PREFIX`] is refused on every
+/// endpoint: those ids are the server's own ([`moving_hook_try_id`]), and
+/// the signature covers only the body, so a sender holding any connection's
+/// secret could otherwise record a delivery under another connection's
+/// move id and have the real copies of that event answered as duplicates.
+/// Forgejo and GitHub send UUIDs.
 fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError> {
     if st.connections.is_some() && delivery_id.is_empty() {
         return Err(ApiError::BadRequest("missing delivery id".into()));
     }
+    if delivery_id.starts_with(HOOK_MOVE_ID_PREFIX) {
+        return Err(ApiError::BadRequest(format!(
+            "a delivery id may not start with `{HOOK_MOVE_ID_PREFIX}`"
+        )));
+    }
     Ok(())
 }
+
+/// What every id the server records a delivery under during a hook move
+/// starts with ([`moving_hook_try_id`]); no sender's delivery id may
+/// ([`require_delivery_id`]).
+const HOOK_MOVE_ID_PREFIX: &str = "hook-move:";
 
 /// The answer to a delivery whose id was already recorded.
 fn duplicate_delivery() -> (StatusCode, Json<serde_json::Value>) {
@@ -303,6 +320,34 @@ impl Endpoint {
     }
 }
 
+/// What the registry says of a delivery's repository. Read once per try,
+/// before the try begins, and passed to every step that decides by it: the
+/// id the try is recorded under ([`moving_hook_try_id`]) and whether the
+/// endpoint reaches the repository ([`ingest_event`]). Read twice, a hook
+/// move marking the repository moved in between would have the first read
+/// pick the move's id and the second finish that id as "repository not
+/// enabled", and the copy on the connection's endpoint would then be
+/// answered as its duplicate: the event would start no Run.
+enum Binding {
+    /// No registry is wired (dev): nothing is bound, every event is taken.
+    Unchecked,
+    /// The repository's binding; `None` when it has no Project.
+    Read(Option<scarab_forge::ResolvedRepo>),
+}
+
+impl Binding {
+    async fn read(st: &AppState, event: &scarab_forge::Event) -> Result<Self, ApiError> {
+        let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) else {
+            return Ok(Binding::Unchecked);
+        };
+        connections
+            .resolve(repo)
+            .await
+            .map(Binding::Read)
+            .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
+    }
+}
+
 /// The shared tail of every webhook ingest: read in-repo `.scarab` config at
 /// the commit the delivery is pinned to, compile, and start Runs if a
 /// pipeline's `on:` matches (ADR-0010). Without a forge wired we can only
@@ -322,6 +367,7 @@ async fn ingest_event(
     st: &AppState,
     event: scarab_forge::Event,
     endpoint: &Endpoint,
+    binding: Binding,
     try_: Option<&DeliveryTryState>,
 ) -> (
     Result<(StatusCode, Json<serde_json::Value>), ApiError>,
@@ -344,11 +390,7 @@ async fn ingest_event(
     // the forge does not retry a delivery that will never be acted on (a
     // GitHub App delivers every covered repo's events, enabled or not).
     let mut connection_id = None;
-    if let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) {
-        let bound = match connections.resolve(repo).await {
-            Ok(bound) => bound,
-            Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
-        };
+    if let (Binding::Read(bound), Some(repo)) = (binding, event.repo()) {
         // A delivery reaches only a repository whose hook posts to the
         // endpoint it came in on (flow audit A1, [`Endpoint`]): a body signed
         // for one connection or forge and naming another's `owner/name` is
@@ -799,7 +841,11 @@ async fn github_delivery(
         }
         Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
     };
-    ingest_event(st, event, &Endpoint::GitHub, try_).await
+    let binding = match Binding::read(st, &event).await {
+        Ok(binding) => binding,
+        Err(e) => return (Err(e), false),
+    };
+    ingest_event(st, event, &Endpoint::GitHub, binding, try_).await
 }
 
 /// Do a verified delivery's work in its own task and wait for it (ADR-0081
@@ -955,10 +1001,18 @@ async fn forgejo_delivery(
     let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
         let kind = endpoint.kind();
-        let normalized = scarab_forge_forgejo::normalize(&delivery);
+        let normalized = match scarab_forge_forgejo::normalize(&delivery) {
+            Ok(event) => {
+                let binding = Binding::read(&st, &event).await?;
+                Ok((event, binding))
+            }
+            Err(e) => Err(e),
+        };
         let try_id = match &normalized {
-            Ok(event) => moving_hook_try_id(&st, &endpoint, event).await?,
-            Err(_) => None,
+            Ok((_, Binding::Read(Some(bound)))) => {
+                moving_hook_try_id(&st, &endpoint, &delivery, bound).await?
+            }
+            _ => None,
         };
         let try_id = try_id.as_deref().unwrap_or(&delivery.id);
         let try_ = match start_delivery_try(&st, kind, try_id).await? {
@@ -966,7 +1020,9 @@ async fn forgejo_delivery(
             TryStart::Run(t) => t,
         };
         let (answer, finished) = match normalized {
-            Ok(event) => ingest_event(&st, event, &endpoint, try_.as_ref()).await,
+            Ok((event, binding)) => {
+                ingest_event(&st, event, &endpoint, binding, try_.as_ref()).await
+            }
             Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => (
                 Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
                 true,
@@ -983,58 +1039,100 @@ async fn forgejo_delivery(
     .await
 }
 
-/// The id a Forgejo push's try is recorded under while its repository's
-/// hook moves off the shared endpoint, or `None` for the forge's delivery
-/// id (review A1).
+/// The id a Forgejo delivery's try is recorded under while its
+/// repository's hook moves off the shared endpoint, or `None` for the
+/// forge's delivery id (review A1).
 ///
 /// The move registers the hook on the connection's endpoint before it
-/// deletes the one on `/webhooks/forgejo`, so a push in between is sent to
-/// both, with two delivery ids. While the repository is still marked
-/// [`Shared`](scarab_forge::RepoHook::Shared), a push that either endpoint
-/// takes is recorded under an id made from the connection, the repository,
-/// the ref and the push's `before` and `after`, which both copies share:
-/// the second is a duplicate of the first, or 409 while the first runs.
-/// Only pushes: another event (a tag pushed again, a pull request reopened
-/// at the same head) can repeat with the same fields, so it keeps its
-/// delivery id, and its two copies during a move can each start a Run.
-/// Once the repository is marked moved, the delivery id is used again. A
-/// copy the connection's endpoint receives during the move and processes
-/// only after the mark can still start a second Run.
+/// deletes the one on `/webhooks/forgejo`, so an event in between is sent
+/// to both, with two delivery ids. While the repository is still marked
+/// [`Shared`](scarab_forge::RepoHook::Shared), a delivery either endpoint
+/// takes is recorded under an id made from the connection, the event
+/// header and the payload: the second copy is a duplicate of the first, or
+/// 409 while the first runs. This holds for every event kind, push, tag,
+/// pull request, release and comment alike.
+///
+/// Forgejo writes one event's payload to JSON once per hook, from the same
+/// value, and sends the stored text as the body (its `PrepareWebhook` and
+/// `NewRequest`), so both copies carry the same payload as long as that
+/// serialization gives the same text each time; were they ever to differ,
+/// the copies would be told apart and each could start a Run, as before.
+/// Two events differ in it: a pull request at a new head or a later
+/// `updated_at`, a tag at a new commit, another release or comment id. The
+/// payload is parsed and written again before it is hashed, so whitespace
+/// and key order do not count.
+///
+/// One rule decides which deliveries take the move's id:
+///
+/// * none is recorded under it yet: the repository is marked shared, or was
+///   marked moved at most [`HOOK_MOVE_COPY_WINDOW_MS`] ago (the first copy);
+/// * one is recorded and finished: it arrived at most that long ago (a
+///   duplicate of it);
+/// * one is recorded and did not finish (a try that ended 502 with some
+///   Pipelines decided): whatever its age, until the store prunes it, so a
+///   replay from Forgejo is a later try that decides only what the first
+///   left undecided.
+///
+/// The hour after the mark covers a copy that reaches the connection's
+/// endpoint after the mark while the copy the shared endpoint read before
+/// it has not recorded anything yet: both take the move's id, whatever
+/// order they are processed in. The mark is written only once the hook on
+/// the shared endpoint is deleted, so the two hooks exist together only
+/// while the repository is marked shared. Within the window an event with
+/// the same payload is taken for a copy: a tag deleted and pushed again at
+/// the same commit, a branch pushed back to where it was and forward again
+/// (the same `before` and `after`), a replay from Forgejo. Past it the same
+/// payload is an event of its own, recorded under its delivery id; were it
+/// sent to both hooks of a repository whose move keeps failing (still
+/// marked shared), each copy could start a Run.
 async fn moving_hook_try_id(
     st: &AppState,
     endpoint: &Endpoint,
-    event: &scarab_forge::Event,
+    delivery: &scarab_forge::WebhookDelivery,
+    bound: &scarab_forge::ResolvedRepo,
 ) -> Result<Option<String>, ApiError> {
-    let scarab_forge::Event::Push {
-        repo,
-        r#ref,
-        before,
-        after,
-        ..
-    } = event
-    else {
-        return Ok(None);
-    };
     let Some(connections) = st.connections.as_ref() else {
         return Ok(None);
     };
-    let bound = connections
-        .resolve(repo)
+    if bound.connection.kind != scarab_forge::ForgeKind::Forgejo || !endpoint.reaches(bound) {
+        return Ok(None);
+    }
+    let identity = serde_json::to_vec(&(&delivery.event, &delivery.payload))
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let id = format!("{HOOK_MOVE_ID_PREFIX}{}:{hex}", bound.connection.id);
+    let record = connections
+        .delivery_record(scarab_forge::ForgeKind::Forgejo, &id)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    let Some(bound) = bound.filter(|r| {
-        r.connection.kind == scarab_forge::ForgeKind::Forgejo
-            && r.hook == Some(scarab_forge::RepoHook::Shared)
-            && endpoint.reaches(r)
-    }) else {
-        return Ok(None);
+    // Moving: still marked shared, or marked moved within the hour. The
+    // shared endpoint reaches only a repository marked shared, so a copy
+    // after the mark comes in on the connection's endpoint.
+    let moving = match bound.hook {
+        Some(scarab_forge::RepoHook::Shared) => true,
+        Some(scarab_forge::RepoHook::Own) => bound
+            .hook_moved_age_ms
+            .is_some_and(|age| age <= HOOK_MOVE_COPY_WINDOW_MS),
+        None => false,
     };
-    let push = serde_json::to_vec(&(&repo.owner, &repo.name, r#ref, before, after))
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(&push);
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(Some(format!("hook-move:{}:{hex}", bound.connection.id)))
+    let matched = match record {
+        None => moving,
+        Some(r) => !r.finished || r.age_ms <= HOOK_MOVE_COPY_WINDOW_MS,
+    };
+    Ok(matched.then_some(id))
 }
+
+/// How long after the first copy of an event arrived during a hook move a
+/// delivery with the same payload is still matched to it, and how long
+/// after a repository is marked moved its deliveries still take the move's
+/// id ([`moving_hook_try_id`]): an hour, on both endpoints. Forgejo queues
+/// both copies when the event happens and sends each once, so a late copy
+/// is late by its delivery queue, seconds to minutes. A finished delivery's
+/// replay from Forgejo after the hour, or an event with the same payload (a
+/// tag pushed again at the same commit), runs. Measured by the store's
+/// clock.
+const HOOK_MOVE_COPY_WINDOW_MS: i64 = 60 * 60 * 1000;
 
 /// A Forgejo delivery's signature header (`X-Forgejo-Signature`, or
 /// Gitea's).

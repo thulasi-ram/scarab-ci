@@ -136,14 +136,23 @@ impl InMemoryState {
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
         hook: scarab_forge::RepoHook,
+        now: i64,
     ) -> Result<(), scarab_forge::RegistryError> {
+        use scarab_forge::RepoHook::{Own, Shared};
         let key = (repo.owner.clone(), repo.name.clone());
         if self
             .forge_repos
             .get(&key)
             .is_some_and(|(c, _, _)| c == connection_id)
         {
-            self.forge_repo_hooks.insert(key, hook);
+            // Mirrors Postgres: stamped on the step from shared to own, kept
+            // while own, cleared otherwise.
+            let moved_at = match (self.forge_repo_hooks.get(&key), hook) {
+                (Some((Shared, _)), Own) => Some(now),
+                (Some((Own, at)), Own) => *at,
+                _ => None,
+            };
+            self.forge_repo_hooks.insert(key, (hook, moved_at));
         }
         Ok(())
     }
@@ -162,7 +171,7 @@ impl InMemoryState {
                 let hook = self
                     .forge_repo_hooks
                     .get(&(r.owner.clone(), r.name.clone()))
-                    .copied();
+                    .map(|(hook, _)| *hook);
                 (r, hook)
             })
             .collect())
@@ -221,7 +230,12 @@ impl InMemoryState {
     fn resolve(
         &self,
         repo: &scarab_forge::RepoRef,
+        now: i64,
     ) -> Result<Option<scarab_forge::ResolvedRepo>, scarab_forge::RegistryError> {
+        let hook = self
+            .forge_repo_hooks
+            .get(&(repo.owner.clone(), repo.name.clone()))
+            .copied();
         Ok(self
             .forge_repos
             .get(&(repo.owner.clone(), repo.name.clone()))
@@ -236,10 +250,11 @@ impl InMemoryState {
                             .forge_repo_unreachable
                             .get(&(repo.owner.clone(), repo.name.clone()))
                             .copied(),
-                        hook: self
-                            .forge_repo_hooks
-                            .get(&(repo.owner.clone(), repo.name.clone()))
-                            .copied(),
+                        hook: hook.map(|(hook, _)| hook),
+                        hook_moved_age_ms: hook
+                            .filter(|(hook, _)| *hook == scarab_forge::RepoHook::Own)
+                            .and_then(|(_, at)| at)
+                            .map(|at| now.saturating_sub(at)),
                     })
             }))
     }
@@ -280,6 +295,21 @@ impl InMemoryState {
             pins: row.pins.clone(),
             token,
         })
+    }
+
+    fn delivery_record(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+        now: i64,
+    ) -> Option<scarab_forge::DeliveryRecord> {
+        let key = (forge.as_str().to_string(), delivery_id.to_string());
+        self.webhook_deliveries
+            .get(&key)
+            .map(|row| scarab_forge::DeliveryRecord {
+                age_ms: now.saturating_sub(row.at),
+                finished: !row.unfinished,
+            })
     }
 
     fn pin_delivery(
@@ -437,7 +467,8 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         repo: &scarab_forge::RepoRef,
         hook: scarab_forge::RepoHook,
     ) -> Result<(), scarab_forge::RegistryError> {
-        self.state().set_repo_hook(connection_id, repo, hook)
+        let now = self.store_now();
+        self.state().set_repo_hook(connection_id, repo, hook, now)
     }
 
     async fn repo_hooks(
@@ -454,7 +485,8 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         &self,
         repo: &scarab_forge::RepoRef,
     ) -> Result<Option<scarab_forge::ResolvedRepo>, scarab_forge::RegistryError> {
-        self.state().resolve(repo)
+        let now = self.store_now();
+        self.state().resolve(repo, now)
     }
 
     async fn begin_delivery_try(
@@ -467,6 +499,15 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         let now = self.store_now();
         self.state()
             .begin_delivery_try(forge, delivery_id, lease_ms, now)
+    }
+
+    async fn delivery_record(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+    ) -> Result<Option<scarab_forge::DeliveryRecord>, scarab_forge::RegistryError> {
+        let now = self.store_now();
+        Ok(self.state().delivery_record(forge, delivery_id, now))
     }
 
     async fn pin_delivery(

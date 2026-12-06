@@ -5,7 +5,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0126_revert.sql");
@@ -45,11 +45,15 @@ async fn seed_spellings(pool: &PgPool) {
     })
     .await
     .unwrap();
-    let repo = RepoRef {
-        owner: "acme".into(),
-        name: "Web-API".into(),
-    };
-    db.bind_repo("gh", &repo, "acme", "Web-API").await.unwrap();
+    // As a server before 0126 binds: the store's own bind writes the
+    // columns of later migrations.
+    sqlx::query(
+        "INSERT INTO forge_repos (connection_id, owner, name, org, project)
+         VALUES ('gh', 'acme', 'Web-API', 'acme', 'Web-API')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO org_environments
              (org, name, description, created_at, updated_at, updated_by)

@@ -382,6 +382,158 @@ async fn the_org_list_names_the_repository_as_it_is_spelled() {
     );
 }
 
+/// The secrets left under an Environment that no longer exists name a
+/// repository as the registry spells it, whatever spellings its values are
+/// stored under; a repository that is no Project keeps the stored spelling
+/// first in byte order, and the list is sorted by the names it shows.
+/// Kills: listing the stored spelling first in byte order (`WEB-API`, a
+/// repository the org's Repositories page does not show), or keeping the
+/// store's order after naming them (`Web-API` before `WEC`).
+#[tokio::test]
+async fn the_orphaned_list_names_the_repository_as_it_is_spelled() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    for (project, key) in [
+        ("web-api", "TOKEN"),
+        ("WEB-API", "OTHER"),
+        ("WEC", "X"),
+        ("zeta", "B"),
+        ("Zeta", "A"),
+    ] {
+        s.secrets
+            .put(
+                &SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: project.into(),
+                    environment: "staging".into(),
+                },
+                Secret {
+                    key: key.into(),
+                    value: b"left".to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (status, body) = send(&s.app, "GET", "/v1/orgs/acme/secrets/orphaned", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!([
+            { "environment": "staging", "project": "WEC", "keys": ["X"] },
+            { "environment": "staging", "project": "Web-API", "keys": ["OTHER", "TOKEN"] },
+            { "environment": "staging", "project": "Zeta", "keys": ["A", "B"] },
+        ])
+    );
+}
+
+/// An Environment's delete, refused while a Project holds secrets in it,
+/// and a new Environment refused while secrets of an earlier one of its
+/// name are left, both name the repository as the registry spells it.
+/// Kills: naming the stored spelling first in byte order (`WEB-API`).
+#[tokio::test]
+async fn the_environment_refusals_name_the_repository_as_it_is_spelled() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    for (project, environment, key) in [
+        ("web-api", "prod", "TOKEN"),
+        ("WEB-API", "prod", "OTHER"),
+        ("WEB-API", "staging", "LEFT"),
+    ] {
+        s.secrets
+            .put(
+                &SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: project.into(),
+                    environment: environment.into(),
+                },
+                Secret {
+                    key: key.into(),
+                    value: b"held".to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let (status, body) = send(&s.app, "DELETE", "/v1/orgs/acme/environments/prod", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body["secrets"],
+        serde_json::json!([{ "project": "Web-API", "keys": ["OTHER", "TOKEN"] }]),
+        "{body}"
+    );
+
+    let (status, body) = send(
+        &s.app,
+        "PUT",
+        "/v1/orgs/acme/environments/staging",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("(projects: Web-API)"), "{body}");
+}
+
+/// A Duplicate of an Environment copies a Project's values stored under
+/// another spelling of its name to the new Environment under the
+/// repository's spelling, and the copies open and are delivered.
+/// Kills: copying under the store's spelling first in byte order
+/// (`WEB-API`), which the org's pages would show as another repository.
+#[tokio::test]
+async fn a_duplicate_writes_the_copies_under_the_repositorys_spelling() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    for (project, key) in [("web-api", "TOKEN"), ("WEB-API", "OTHER")] {
+        s.secrets
+            .put(
+                &SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: project.into(),
+                    environment: "prod".into(),
+                },
+                Secret {
+                    key: key.into(),
+                    value: format!("{project}-value").into_bytes(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (status, body) = send(
+        &s.app,
+        "POST",
+        "/v1/orgs/acme/environments/prod/duplicate",
+        Some(serde_json::json!({ "name": "prod2" })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let copies: Vec<String> = stored_scopes(&s.pg)
+        .await
+        .into_iter()
+        .filter(|scope| scope.ends_with("/prod2"))
+        .collect();
+    assert_eq!(copies, ["env:acme/Web-API/prod2"; 2]);
+    let token = s
+        .secrets
+        .get(
+            &SecretScope::EnvironmentProject {
+                org: "acme".into(),
+                project: "Web-API".into(),
+                environment: "prod2".into(),
+            },
+            "TOKEN",
+        )
+        .await
+        .unwrap();
+    assert_eq!(token.value, b"web-api-value");
+}
+
 /// A request as `s` that confirms with `key` when the step-up guard asks.
 async fn stepped(
     h: &crate::step_up_harness::Harness,

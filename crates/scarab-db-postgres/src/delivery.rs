@@ -7,7 +7,7 @@ use scarab_engine::{
     DbError, DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, HeadQuery,
     OutcomeWrite, RunCreationState, RunId, Timestamp,
 };
-use scarab_forge::{DeliveryPins, DeliveryTry, ForgeKind, RegistryError};
+use scarab_forge::{DeliveryPins, DeliveryRecord, DeliveryTry, ForgeKind, RegistryError};
 
 use sqlx::PgPool;
 
@@ -15,7 +15,7 @@ use crate::{db_err, insert_outbox, reg_err, run_status_from_str};
 
 /// The database clock in unix ms: the delivery row's `at` and its lease are
 /// read and written with it, so every replica agrees on them.
-const NOW_MS: &str = "(extract(epoch from now()) * 1000)::bigint";
+pub(crate) const NOW_MS: &str = "(extract(epoch from now()) * 1000)::bigint";
 
 /// A fresh lease token for a try (ADR-0083 §7), made by the database.
 const NEW_TOKEN: &str = "md5(random()::text || clock_timestamp()::text)";
@@ -459,6 +459,25 @@ pub(crate) async fn begin_delivery_try(
         Some(false) => DeliveryTry::Finished,
         Some(true) | None => DeliveryTry::Held,
     })
+}
+
+pub(crate) async fn delivery_record(
+    pool: &PgPool,
+    forge: ForgeKind,
+    delivery_id: &str,
+) -> Result<Option<DeliveryRecord>, RegistryError> {
+    let row: Option<(i64, bool)> = sqlx::query_as(&format!(
+        "SELECT {NOW_MS} - at, unfinished FROM webhook_deliveries WHERE forge = $1 AND id = $2"
+    ))
+    .bind(forge.as_str())
+    .bind(delivery_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(reg_err)?;
+    Ok(row.map(|(age_ms, unfinished)| DeliveryRecord {
+        age_ms,
+        finished: !unfinished,
+    }))
 }
 
 pub(crate) async fn pin_delivery(

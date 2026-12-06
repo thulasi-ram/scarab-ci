@@ -88,6 +88,13 @@ impl SecretProvider for Secrets {
         self.puts.fetch_add(1, Ordering::SeqCst);
         self.inner.put(scope, secret).await
     }
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        self.inner.put_if_absent(scope, secret).await
+    }
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
         self.inner.list_scoped(scope).await
     }

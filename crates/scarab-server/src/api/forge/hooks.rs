@@ -58,10 +58,11 @@ pub(crate) async fn webhook_secret(
 ///
 /// The connection's create makes it, and the startup move makes it for a
 /// connection from before (or one an older server created during a rolling
-/// upgrade). The store has no create-if-absent, so what is stored is read
-/// back and returned; two writers at once could still each register a hook
-/// with their own value, and the loser's deliveries are refused until its
-/// webhook is registered again.
+/// upgrade). It is stored only when none is, or the one stored is empty
+/// ([`put_if_absent`](SecretProvider::put_if_absent)), and what is stored is
+/// read back and returned, so two callers making one at once (two
+/// registrations of a repository from before) both sign with the first
+/// value stored, and the hook kept carries it whichever made it.
 pub(crate) async fn ensure_webhook_secret(
     secrets: &dyn SecretProvider,
     connection_id: &str,
@@ -72,7 +73,7 @@ pub(crate) async fn ensure_webhook_secret(
     let mut bytes = [0u8; SECRET_BYTES];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
     secrets
-        .put(
+        .put_if_absent(
             &scope(),
             Secret {
                 key: secret_key(connection_id),

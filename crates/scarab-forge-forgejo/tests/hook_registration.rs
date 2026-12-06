@@ -38,12 +38,14 @@ async fn forgejo_with_hooks(hooks: Value) -> (String, Seen) {
                 .unwrap()
                 .push((method.clone(), uri.path().to_string(), parsed));
             let answer: Response = match (method, uri.path()) {
-                (Method::GET, "/api/v1/repos/acme/app/hooks") => axum::Json(hooks).into_response(),
+                (Method::GET, "/api/v1/repos/acme/app/hooks") => {
+                    axum::Json(page_of(&hooks, uri.query().unwrap_or_default())).into_response()
+                }
                 (Method::DELETE, p) if p.starts_with("/api/v1/repos/acme/app/hooks/") => {
                     StatusCode::NO_CONTENT.into_response()
                 }
                 (Method::POST, "/api/v1/repos/acme/app/hooks") => {
-                    (StatusCode::CREATED, axum::Json(json!({ "id": 8 }))).into_response()
+                    (StatusCode::CREATED, axum::Json(json!({ "id": MADE }))).into_response()
                 }
                 _ => StatusCode::NOT_FOUND.into_response(),
             };
@@ -54,6 +56,29 @@ async fn forgejo_with_hooks(hooks: Value) -> (String, Seen) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (base, seen)
+}
+
+/// The id the stub answers a hook create with: above every listed hook's.
+const MADE: u64 = 1000;
+
+/// The page of `hooks` that `query` asks for, as Forgejo pages a list: page
+/// 1 when none is named, 30 items when no `limit` is, at most 50.
+fn page_of(hooks: &Value, query: &str) -> Value {
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix(&format!("{name}=")))
+            .and_then(|v| v.parse::<usize>().ok())
+    };
+    let page = param("page").unwrap_or(1).max(1);
+    let limit = param("limit").unwrap_or(30).min(50);
+    let all = hooks.as_array().cloned().unwrap_or_default();
+    Value::Array(
+        all.into_iter()
+            .skip((page - 1) * limit)
+            .take(limit)
+            .collect(),
+    )
 }
 
 fn repo() -> RepoRef {
@@ -155,4 +180,31 @@ async fn a_hook_on_a_replaced_url_is_deleted_after_the_new_one_is_made() {
         (writes[1].0.clone(), writes[1].1.as_str()),
         (Method::DELETE, "/api/v1/repos/acme/app/hooks/4")
     );
+}
+
+/// A repo with more hooks at the callback URL than one page holds (an
+/// earlier race, or hand-made copies) ends with only the new one: every
+/// page of the list is read. One unpaged read saw Forgejo's first 30 and
+/// left the rest, each delivering every event.
+#[tokio::test]
+async fn hooks_past_the_first_page_are_deleted_too() {
+    let hooks: Vec<Value> = (1..=60)
+        .map(|id| json!({ "id": id, "url": CALLBACK }))
+        .chain([json!({ "id": 61, "url": "http://elsewhere.example/hook" })])
+        .collect();
+    let (base, seen) = forgejo_with_hooks(Value::Array(hooks)).await;
+    let forge = ForgejoForge::new(&base, "token");
+
+    forge
+        .register_webhook(&repo(), &hook(&[]))
+        .await
+        .expect("register over many hooks");
+
+    let mut deleted: Vec<u64> = writes(&seen)
+        .iter()
+        .filter(|(m, _, _)| *m == Method::DELETE)
+        .map(|(_, path, _)| path.rsplit('/').next().unwrap().parse().unwrap())
+        .collect();
+    deleted.sort();
+    assert_eq!(deleted, (1..=60).collect::<Vec<u64>>());
 }

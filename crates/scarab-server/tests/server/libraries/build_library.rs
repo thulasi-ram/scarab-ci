@@ -898,6 +898,13 @@ impl SecretProvider for UnreadableSecrets {
     async fn put(&self, _scope: &SecretScope, _secret: Secret) -> Result<(), SecretError> {
         Err(SecretError::Backend("the secret store went away".into()))
     }
+    async fn put_if_absent(
+        &self,
+        _scope: &SecretScope,
+        _secret: Secret,
+    ) -> Result<bool, SecretError> {
+        Err(SecretError::Backend("the secret store went away".into()))
+    }
     async fn list_scoped(&self, _scope: &SecretScope) -> Result<Vec<String>, SecretError> {
         Err(SecretError::Backend("the secret store went away".into()))
     }

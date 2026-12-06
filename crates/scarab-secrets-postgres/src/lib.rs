@@ -223,6 +223,9 @@ const MATCHES_SCOPE: &str = "scarab_secret_scope_match(scope) = scarab_secret_sc
 /// SQLSTATE `unique_violation`.
 const UNIQUE_VIOLATION: &str = "23505";
 
+/// The length of an AES-GCM tag: a sealed empty value is this long.
+const GCM_TAG_BYTES: usize = 16;
+
 /// A Postgres-backed, envelope-encrypting secret provider. Always connected:
 /// Postgres is mandatory (ADR-0048) — the unconnected construction was
 /// deleted, not guarded.
@@ -708,6 +711,69 @@ impl SecretProvider for PostgresSecrets {
             .await;
             match written {
                 Ok(_) => return Ok(()),
+                Err(sqlx::Error::Database(e))
+                    if attempt == 1 && e.code().as_deref() == Some(UNIQUE_VIOLATION) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(SecretError::Backend(e.to_string())),
+            }
+        }
+    }
+
+    /// One upsert that writes only over an empty value, sealed under the
+    /// spelling of the Project a row already holds the key under (as
+    /// [`put`](SecretProvider::put) does), so two callers at once store one
+    /// value. An empty value is told by its length: AES-GCM seals an empty
+    /// plaintext as its 16-byte tag alone.
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        let (active_fp, active_key) = self.keys.active();
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let stored: Option<String> = sqlx::query_scalar(&format!(
+                "SELECT scope FROM secrets WHERE {MATCHES_SCOPE} AND key = $2"
+            ))
+            .bind(scope_key(scope))
+            .bind(&secret.key)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|e| SecretError::Backend(e.to_string()))?;
+            let scope_text = stored.unwrap_or_else(|| scope_key(scope));
+            let aad = row_aad(&scope_text, &secret.key);
+            let data_key: [u8; 32] = random_bytes();
+            let (ciphertext, value_nonce) = encrypt(&data_key, &secret.value, &aad)?;
+            let (wrapped_key, key_nonce) = encrypt(active_key, &data_key, &aad)?;
+            let written = sqlx::query(&format!(
+                "INSERT INTO secrets
+                     (scope, key, ciphertext, value_nonce, wrapped_key, key_nonce, key_id, wrapped_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+                 ON CONFLICT (scope, key) DO UPDATE SET
+                     ciphertext = EXCLUDED.ciphertext,
+                     value_nonce = EXCLUDED.value_nonce,
+                     wrapped_key = EXCLUDED.wrapped_key,
+                     key_nonce = EXCLUDED.key_nonce,
+                     key_id = EXCLUDED.key_id,
+                     wrapped_at = EXCLUDED.wrapped_at
+                 WHERE octet_length(secrets.ciphertext) = {GCM_TAG_BYTES}"
+            ))
+            .bind(&scope_text)
+            .bind(&secret.key)
+            .bind(ciphertext)
+            .bind(value_nonce)
+            .bind(wrapped_key)
+            .bind(key_nonce)
+            .bind(active_fp)
+            .execute(self.pool())
+            .await;
+            match written {
+                Ok(done) => return Ok(done.rows_affected() == 1),
+                // Another spelling's first write won the folded index after
+                // the read: the second pass finds its row.
                 Err(sqlx::Error::Database(e))
                     if attempt == 1 && e.code().as_deref() == Some(UNIQUE_VIOLATION) =>
                 {

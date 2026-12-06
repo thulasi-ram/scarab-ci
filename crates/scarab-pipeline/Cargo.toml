@@ -19,3 +19,8 @@ sha2 = { workspace = true }
 # schedules are checked and their next fire time computed here (`cron.rs`),
 # from a time the caller passes in. Nothing here reads the clock.
 chrono = { workspace = true }
+# Admitted per ADR-0031 (I/O-free library, listed for pure crates in the root
+# manifest), already in the tree: a library's `requires: { scarab: <range> }`
+# is a semver requirement, matched here against this build's version
+# (`ir.rs`) before the rest of the library is parsed.
+semver = { workspace = true }

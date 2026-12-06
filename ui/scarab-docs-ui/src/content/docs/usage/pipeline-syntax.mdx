@@ -991,6 +991,10 @@ steps:
 The interface is checked at compile time: every required input present, no unknown extras, each
 value of its declared type, and every referenced output declared.
 
+A library may also set `requires: { scarab: ">=0.14.0" }`, the Scarab versions it works with. A
+server outside the range refuses the library by version before it reads the rest of the file
+([Requiring a Scarab version](/scarab-ci/usage/libraries/#requiring-a-scarab-version)).
+
 **Inputs are read at launch.** Inside a library step, `${{ inputs.<name> }}` in its `image`,
 `command`, `env`, `when:` and the `with:` of its own invokes reads the value its caller bound, so
 in the example above `plan` runs `plan us-east-1`. Inside a library, `inputs` never means the

@@ -138,7 +138,9 @@ impl ForgeConnectionStore for PostgresDb {
                  project = EXCLUDED.project,
                  unreachable_since = NULL,
                  hook = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
-                             THEN forge_repos.hook END
+                             THEN forge_repos.hook END,
+                 hook_moved_at = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
+                                      THEN forge_repos.hook_moved_at END
              WHERE forge_repos.connection_id = EXCLUDED.connection_id
                 OR NOT EXISTS (
                     SELECT 1 FROM forge_connections c
@@ -246,10 +248,16 @@ impl ForgeConnectionStore for PostgresDb {
         repo: &RepoRef,
         hook: scarab_forge::RepoHook,
     ) -> Result<(), RegistryError> {
-        sqlx::query(
-            "UPDATE forge_repos SET hook = $4
+        // Every SET expression reads the row as it was: the move time is
+        // stamped only on the step from 'shared' to 'own'.
+        sqlx::query(&format!(
+            "UPDATE forge_repos SET hook = $4,
+                 hook_moved_at = CASE WHEN $4 <> 'own' THEN NULL
+                                      WHEN hook = 'shared' THEN {NOW_MS}
+                                      WHEN hook = 'own' THEN hook_moved_at END
              WHERE connection_id = $1 AND owner = $2 AND name = $3",
-        )
+            NOW_MS = delivery::NOW_MS,
+        ))
         .bind(connection_id)
         .bind(&repo.owner)
         .bind(&repo.name)
@@ -313,13 +321,15 @@ impl ForgeConnectionStore for PostgresDb {
     }
 
     async fn resolve(&self, repo: &RepoRef) -> Result<Option<ResolvedRepo>, RegistryError> {
-        let row = sqlx::query(
+        let row = sqlx::query(&format!(
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,
                     c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since,
-                    r.hook
+                    r.hook,
+                    CASE WHEN r.hook = 'own' THEN {NOW_MS} - r.hook_moved_at END AS hook_moved_age_ms
              FROM forge_repos r JOIN forge_connections c ON c.id = r.connection_id
              WHERE r.owner = $1 AND r.name = $2",
-        )
+            NOW_MS = delivery::NOW_MS,
+        ))
         .bind(&repo.owner)
         .bind(&repo.name)
         .fetch_optional(self.pool())
@@ -331,6 +341,7 @@ impl ForgeConnectionStore for PostgresDb {
                 project: r.get::<String, _>("project"),
                 unreachable_since: r.get::<Option<i64>, _>("unreachable_since"),
                 hook: repo_hook(r.get::<Option<String>, _>("hook"))?,
+                hook_moved_age_ms: r.get::<Option<i64>, _>("hook_moved_age_ms"),
                 connection: connection_from_row(r)?,
             })
         })
@@ -344,6 +355,14 @@ impl ForgeConnectionStore for PostgresDb {
         lease_ms: i64,
     ) -> Result<scarab_forge::DeliveryTry, RegistryError> {
         delivery::begin_delivery_try(self.pool(), forge, delivery_id, lease_ms).await
+    }
+
+    async fn delivery_record(
+        &self,
+        forge: ForgeKind,
+        delivery_id: &str,
+    ) -> Result<Option<scarab_forge::DeliveryRecord>, RegistryError> {
+        delivery::delivery_record(self.pool(), forge, delivery_id).await
     }
 
     async fn pin_delivery(

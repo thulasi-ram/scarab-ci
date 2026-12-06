@@ -551,7 +551,7 @@ pub(crate) async fn put_org_environment(
         // A create (the claim is held) must not take over secrets an earlier
         // Environment of the name left behind.
         if let (true, Some(secrets)) = (creating, st.secrets.as_deref()) {
-            refuse_leftover_secrets(secrets, &environment.org, &environment.name).await?;
+            refuse_leftover_secrets(&st, secrets, &environment.org, &environment.name).await?;
         }
         crate::base::orgs::note_org(st.connections.as_deref(), &environment.org).await?;
         store

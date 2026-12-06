@@ -85,6 +85,8 @@ async fn migration_0125_marks_the_forgejo_repos_enabled_before_it_shared() {
         db.repo_hooks("github-install-7").await.unwrap(),
         vec![(app("globex"), None)]
     );
+    // The store reads the columns of the migrations after 0125 too.
+    apply(&pool, |v| v > 125).await;
     let resolved = db.resolve(&app("acme")).await.unwrap().unwrap();
     assert_eq!(resolved.hook, Some(RepoHook::Shared));
 
