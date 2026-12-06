@@ -324,6 +324,13 @@ export function approvalReleaseIn(s: EnvironmentGateLike, now: number): number |
   return Math.max(0, s.approval_release_at - now);
 }
 
+/** Time left on an open plugin gate's wait, in ms from `now`, or `null`
+ *  when the gate has no expiry. */
+export function pluginGateLeft(s: { plugin_gate?: { expires_at?: number | null } | null }, now: number): number | null {
+  const at = s.plugin_gate?.expires_at;
+  return at != null ? at - now : null;
+}
+
 /** What `POST …/gates/{step}/approve` answered (202). `releases_at` is set
  *  when the approvals are in and the wait timer still runs. */
 export type GateApprovalLike = { released: boolean; approvals?: string[] | null; releases_at?: number | null };

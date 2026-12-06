@@ -38,8 +38,6 @@ import {
   rerunStep,
   retryStep,
   cancelRun,
-  approveGate,
-  rejectGate,
   isTerminal,
   relaunchParams,
   runParams,
@@ -72,29 +70,17 @@ import {
 } from "../takes";
 import { stripTries as stripTriesOf } from "../attempts";
 import {
-  actionableGateIds,
   actionableGates,
-  addedByEnvironment,
   addedByLabel,
-  approvalNote,
   approvalReleaseIn,
   environmentGateLabel,
-  stepGateEnvironment,
-  stepGateKind,
   gateBlockers,
-  gateNoteFor,
-  gateNoteOn,
   gateStatus,
-  gateWaitHint,
-  isApprovable,
-  isRejectable,
-  openWait,
-  rejectReasonError,
-  type GateNote,
+  pluginGateLeft,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
 import { planDivergence, type ConfirmKind } from "../rerun-confirm";
-import { clock, clockLow, isYankRefusal, rerunYank, yankNote } from "../run-origin";
+import { clock, isYankRefusal, rerunYank, yankNote } from "../run-origin";
 import {
   clampRunUrl,
   defaultSelection,
@@ -126,7 +112,7 @@ import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
 import RunPolicies, { useRunPolicyDecisions } from "../components/RunPolicies";
 import { RunWithheldNotices } from "../components/Withheld";
-import { GateKindChip } from "../components/GateInbox";
+import RunGateBar from "../components/RunGateBar";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import Doodle from "../components/Doodle";
@@ -188,29 +174,12 @@ export default function RunDetail() {
   const clockTimer = setInterval(() => setNowTick(Date.now()), 1000);
   onCleanup(() => clearInterval(clockTimer));
   /** Time left on an open plugin gate's wait, in ms, or null. */
-  const gateLeft = (s: StepStatus): number | null => {
-    const at = s.plugin_gate?.expires_at;
-    return at != null ? at - nowTick() : null;
-  };
+  const gateLeft = (s: StepStatus): number | null => pluginGateLeft(s, nowTick());
   /** The Environment the Run names, with its display name. */
   const runEnv = () => run()?.environment ?? null;
   const [events, setEvents] = createSignal<RunEvent[]>([]);
   const [live, setLive] = createSignal(true);
   const [sel, setSel] = createSignal<string | null>(null);
-  // Each gate's last approve/reject note, kept with its wait (gateNoteFor).
-  const [gateNotes, setGateNotes] = createSignal<Record<string, GateNote>>({});
-  // Reject: the gate whose in-page reason form is open, its draft reason, and
-  // the gate a reject is in flight for. Confirmation is the form itself (a
-  // required reason and an explicit second click), never a browser
-  // `confirm()`, which the embedded viewers refuse.
-  const [rejectFor, setRejectFor] = createSignal<string | null>(null);
-  const [rejectReason, setRejectReason] = createSignal("");
-  // The wait the open reason form rejects, taken when the form opened: a
-  // poll that brings a new wait while the reason is typed does not move it.
-  const [rejectWait, setRejectWait] = createSignal<string | null>(null);
-  // Approve and Reject run per gate, keyed by its id: a request on one gate
-  // leaves the other gates' buttons alone.
-  const gateActs = useBusy();
   // The try the user picked, or null to follow the latest.
   const [selAttempt, setSelAttempt] = createSignal<string | null>(null);
   // A step's docked sidecar the user clicked: its `services:` index, or null.
@@ -886,101 +855,20 @@ export default function RunDetail() {
 
   // --- Gate approval ---
   // A manual gate holds StepStatus::Pending until release flips it to
-  // Succeeded. A run can suspend on SEVERAL gates, so this is a list and every
-  // gate carries its own action; there is no run-level "approve" button, which
-  // would be ambiguous about what it approved. Reject is offered for every gate
-  // kind; a gate whose needs are unmet lists with both disabled.
+  // Succeeded. The gate bar (RunGateBar) lists every gate awaiting a decision,
+  // each with its own Approve and Reject.
   const pendingGates = () => actionableGates(run()?.steps ?? []);
   // The Run's policy decisions: the notices card's Policies line.
   const policyViews = useRunPolicyDecisions(id, live);
-  // The gate bar iterates IDs, which survive a poll that replaces every step
-  // object, so an open row (and its Reject form) is never re-mounted.
-  const pendingGateIds = () => actionableGateIds(run()?.steps ?? []);
-  const gateStep = (gid: string) => pendingGates().find((s) => s.id === gid);
-
-  const needOf = (step: string) => (run()?.steps ?? []).find((s) => s.id === step);
-
-  const blockersOf = (g: StepStatus) => gateBlockers(g, needOf);
-
-  const noteGate = (step: string, text: string) =>
-    setGateNotes({ ...gateNotes(), [step]: gateNoteOn(gateStep(step) ?? {}, text) });
-
-  // The wait a decision names: the open wait the page shows. With none (a
-  // Rerun armed the gate and its new wait has not opened yet) nothing is
-  // sent.
-  const NO_OPEN_WAIT = "its wait has not opened yet; try again in a moment";
-
-  function onApprove(step: string) {
-    const wait = openWait(gateStep(step) ?? {});
-    if (wait === null) {
-      noteGate(step, NO_OPEN_WAIT);
-      return;
+  // After an approve or reject: read the run again and keep polling.
+  const afterGateDecision = async () => {
+    try {
+      setLive(true);
+      await refresh();
+    } finally {
+      if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
     }
-    void gateActs.run(step, async () => {
-      try {
-        const res = await approveGate(id(), step, wait);
-        // `released: false` is normal: the approval counted, and either more
-        // approvals are needed or the wait timer still runs.
-        noteGate(step, approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()));
-      } catch (e) {
-        noteGate(step, e instanceof Error ? e.message : "approve failed");
-        return;
-      }
-      // The approval is recorded whether or not this read works: a failed
-      // read leaves the note, and the poll reads again.
-      try {
-        setLive(true);
-        await refresh();
-      } catch {
-        // The poll below reads the run again.
-      } finally {
-        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
-      }
-    });
-  }
-
-  function openReject(step: string) {
-    setRejectFor(step);
-    setRejectReason("");
-    setRejectWait(openWait(gateStep(step) ?? {}));
-  }
-
-  function onReject(step: string) {
-    const reason = rejectReason();
-    const invalid = rejectReasonError(reason);
-    if (invalid) {
-      noteGate(step, invalid);
-      return;
-    }
-    const wait = rejectWait() ?? openWait(gateStep(step) ?? {});
-    if (wait === null) {
-      noteGate(step, NO_OPEN_WAIT);
-      return;
-    }
-    void gateActs.run(step, async () => {
-      try {
-        await rejectGate(id(), step, wait, reason.trim());
-      } catch (e) {
-        // The server's own words; the reason form stays open to fix and retry.
-        noteGate(step, e instanceof Error ? e.message : "reject failed");
-        return;
-      }
-      noteGate(step, "rejected");
-      // The form closes once the run is read again, so its button shows the
-      // request running until then. The gate is rejected whether or not that
-      // read works: a failed read leaves the note, and the poll reads again.
-      try {
-        setLive(true);
-        await refresh();
-      } catch {
-        // The poll below reads the run again.
-      } finally {
-        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
-        setRejectFor(null);
-        setRejectReason("");
-      }
-    });
-  }
+  };
 
   // Cancel run asks first, like Rerun and Retry.
   const [confirmingCancel, setConfirmingCancel] = createSignal<{ top: number; left: number } | null>(
@@ -1352,154 +1240,14 @@ export default function RunDetail() {
             <Show when={pendingGates().length > 0 || policyViews().length > 0}>
               <div class="rh-notices" classList={{ reserved: timeTraveling() && policyViews().length === 0 }}>
                 <Show when={pendingGates().length > 0}>
-                  <div
-                    class="gate-bar"
-                    classList={{ reserved: timeTraveling() }}
-                    aria-hidden={timeTraveling() ? "true" : undefined}
-                  >
-                    {/* Keyed by gate ID: a poll replaces every step object, and a
-                        row keyed by object would re-mount an open Reject form. */}
-                    <For each={pendingGateIds()}>
-                      {(gid) => (
-                        <Show when={gateStep(gid)}>
-                          {(g) => (
-                            <div class="gate-row" classList={{ blocked: blockersOf(g()).length > 0 }}>
-                              <Icon icon="shield-check" size={14} class="gate-ico" />
-                              <GateKindChip kind={stepGateKind(g())} />
-                              {/* The step says which gate, so it shows only
-                                  when two or more wait. */}
-                              <Show when={pendingGates().length > 1}>
-                                <span class="gate-step mono">{g().id}</span>
-                              </Show>
-                              <Show when={stepGateEnvironment(g(), runEnv())}>
-                                {(text) => (
-                                  <span
-                                    class="gate-env"
-                                    title={
-                                      addedByEnvironment(g()) !== null
-                                        ? "The pipeline has no approval gate here: the environment added this one. Its approvers release it."
-                                        : "A step after this gate uses the environment's authority (its secrets, a privilege grant, a k8s_overlay, a write forge token or the deploy mark): its approvers release it."
-                                    }
-                                  >
-                                    {text()}
-                                  </span>
-                                )}
-                              </Show>
-                              <span class="gate-hint" title={gateWaitHint(g(), needOf)}>
-                                {gateWaitHint(g(), needOf)}
-                              </span>
-                              <Show when={approvalReleaseIn(g(), nowTick())}>
-                                {(left) => (
-                                  <span class="gate-clock">
-                                    releases at{" "}
-                                    <b class="mono">{new Date(g().approval_release_at!).toLocaleTimeString()}</b> · in{" "}
-                                    <b class="mono">{clock(left())}</b>
-                                  </span>
-                                )}
-                              </Show>
-                              <Show when={g().plugin_gate}>
-                                {(pg) => (
-                                  <>
-                                    <span class="gate-who">
-                                      {pg().releaser}/{pg().gate}
-                                    </span>
-                                    <Show when={gateLeft(g()) != null}>
-                                      <span class="gate-clock" classList={{ low: clockLow(gateLeft(g())!) }}>
-                                        expires in <b class="mono">{clock(gateLeft(g())!)}</b>
-                                      </span>
-                                    </Show>
-                                    <Show when={pg().plugin_state === "killed"}>
-                                      <span class="gate-note" style={{ color: "var(--danger)" }}>
-                                        {pg().installation} is killed: this gate waits for its expiry or a
-                                        reject
-                                      </span>
-                                    </Show>
-                                  </>
-                                )}
-                              </Show>
-                              <Show when={gateNoteFor(g(), gateNotes()[g().id])}>
-                                {(note) => <span class="gate-note">{note()}</span>}
-                              </Show>
-                              <Show
-                                when={rejectFor() === g().id}
-                                fallback={
-                                  <span class="gate-actions">
-                                    <button
-                                      class="btn btn-sm btn-ghost"
-                                      onClick={() => openReject(g().id)}
-                                      disabled={gateActs.busy(g().id) || !isRejectable(g(), needOf)}
-                                      title={
-                                        blockersOf(g()).length > 0
-                                          ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
-                                          : `reject ${g().id} — fail it with a reason; the run fails`
-                                      }
-                                    >
-                                      Reject
-                                    </button>
-                                    <Show when={isApprovable(g())}>
-                                      <BusyButton
-                                        class="btn btn-sm btn-primary"
-                                        onClick={() => onApprove(g().id)}
-                                        busy={gateActs.busy(g().id)}
-                                        busyLabel="Approving…"
-                                        disabled={blockersOf(g()).length > 0}
-                                        title={
-                                          blockersOf(g()).length > 0
-                                            ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
-                                            : `approve ${g().id}`
-                                        }
-                                      >
-                                        Approve
-                                      </BusyButton>
-                                    </Show>
-                                  </span>
-                                }
-                              >
-                                {/* The in-page confirm: a required reason, then an
-                                    explicit "Reject gate". */}
-                                <form
-                                  class="gate-reject"
-                                  onSubmit={(e) => {
-                                    e.preventDefault();
-                                    onReject(g().id);
-                                  }}
-                                >
-                                  <input
-                                    class="input input-sm"
-                                    type="text"
-                                    required
-                                    maxlength={1024}
-                                    placeholder="why reject? (required)"
-                                    aria-label={`reason for rejecting ${g().id}`}
-                                    value={rejectReason()}
-                                    onInput={(e) => setRejectReason(e.currentTarget.value)}
-                                    ref={(el) => queueMicrotask(() => el.focus())}
-                                  />
-                                  <BusyButton
-                                    type="submit"
-                                    class="btn btn-sm btn-danger"
-                                    busy={gateActs.busy(g().id)}
-                                    busyLabel="Rejecting gate…"
-                                    disabled={rejectReasonError(rejectReason()) !== null}
-                                  >
-                                    Reject gate
-                                  </BusyButton>
-                                  <button
-                                    type="button"
-                                    class="btn btn-sm btn-ghost"
-                                    onClick={() => setRejectFor(null)}
-                                    disabled={gateActs.busy(g().id)}
-                                  >
-                                    Cancel
-                                  </button>
-                                </form>
-                              </Show>
-                            </div>
-                          )}
-                        </Show>
-                      )}
-                    </For>
-                  </div>
+                  <RunGateBar
+                    runId={id()}
+                    steps={stepList()}
+                    environment={runEnv()}
+                    now={nowTick()}
+                    hidden={timeTraveling()}
+                    onDecided={afterGateDecision}
+                  />
                 </Show>
                 <RunPolicies views={policyViews()} />
               </div>
