@@ -123,7 +123,7 @@ impl ApproverStanding<'_> {
         {
             return Ok(true);
         }
-        let names = principal_names(self.identities, approver).await;
+        let names = crate::base::people::principal_names(self.identities, approver).await;
         if self.owners.iter().any(|o| names.iter().any(|n| n == o)) {
             return Ok(true);
         }
@@ -153,7 +153,7 @@ impl ApproverStanding<'_> {
         let Some(log) = self.security_events else {
             return Ok(false);
         };
-        let names = principal_names(self.identities, approver).await;
+        let names = crate::base::people::principal_names(self.identities, approver).await;
         let filter = SecurityEventFilter {
             org: Some(org.to_string()),
             subject: Some(approver.to_string()),
@@ -173,25 +173,4 @@ impl ApproverStanding<'_> {
             .iter()
             .any(|e| e.target.as_deref() == Some(environment)))
     }
-}
-
-/// `subject`'s names: its id, its handle, and the ids and handles of the
-/// Principals merged into it. An owners entry is typed as a handle and may
-/// be an id (ADR-0080 §4). A store failure leaves the names it could not
-/// read out, which only ever costs authority.
-pub(crate) async fn principal_names(
-    identities: Option<&dyn IdentityStore>,
-    subject: &str,
-) -> Vec<String> {
-    let mut names = vec![subject.to_string()];
-    if let Some(store) = identities {
-        if let Ok(Some(p)) = store.principal(subject).await {
-            names.push(p.handle);
-        }
-        for a in store.aliases_of(subject).await.unwrap_or_default() {
-            names.push(a.id);
-            names.push(a.handle);
-        }
-    }
-    names
 }

@@ -119,6 +119,24 @@ impl People {
     }
 }
 
+/// `subject`'s names: its id, its handle, and the ids and handles of the
+/// Principals merged into it. An owners entry is typed as a handle and may
+/// be an id (ADR-0080 §4). A store failure leaves the names it could not
+/// read out, which only ever costs authority.
+pub async fn principal_names(identities: Option<&dyn IdentityStore>, subject: &str) -> Vec<String> {
+    let mut names = vec![subject.to_string()];
+    if let Some(store) = identities {
+        if let Ok(Some(p)) = store.principal(subject).await {
+            names.push(p.handle);
+        }
+        for a in store.aliases_of(subject).await.unwrap_or_default() {
+            names.push(a.id);
+            names.push(a.handle);
+        }
+    }
+    names
+}
+
 /// `refs` mapped to ids through the store (one lookup), order kept and
 /// duplicates dropped: what approval counting compares (ADR-0080 §3).
 pub async fn canonical_ids(store: Option<&dyn IdentityStore>, refs: &[String]) -> Vec<String> {

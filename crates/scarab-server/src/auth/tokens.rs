@@ -179,16 +179,7 @@ pub(crate) async fn token_owner_roles<S: AuthState + ?Sized>(
     // means them (ADR-0069 §6). A store failure only ever costs authority.
     // An entry is typed as a handle and may be an id (ADR-0080 §4), so both
     // of each name count.
-    let mut names = vec![subject.to_string()];
-    if let Some(store) = st.identities.as_ref() {
-        if let Ok(Some(p)) = store.principal(subject).await {
-            names.push(p.handle);
-        }
-        for a in store.aliases_of(subject).await.unwrap_or_default() {
-            names.push(a.id);
-            names.push(a.handle);
-        }
-    }
+    let names = crate::base::people::principal_names(st.identities, subject).await;
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     // The owners list is install-wide (ADR-0069), so any provider's view of it
     // answers; `max` keeps this correct should they ever differ.
