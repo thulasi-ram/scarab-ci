@@ -395,9 +395,10 @@ async fn an_authored_origin_is_refused_and_inlined_steps_carry_the_library_hash(
         forge_with(&spoof),
     ))
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
-        body.as_str()
+        body["refused"][0]["reason"]
+            .as_str()
             .unwrap()
             .contains("step `x`: `origin` is written by the compiler"),
         "{body}"

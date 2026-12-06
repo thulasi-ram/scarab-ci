@@ -17,6 +17,24 @@ use crate::base::run_facts::run_scope;
 use crate::exec::retention;
 use crate::state::AppState;
 
+/// Refuse a body on a route that reads none (rerun, retry, cancel): options
+/// a client sends are refused, not ignored (flow audit 0.14.0 L4). An empty
+/// body and any JSON that reads as `{}` or `null` (`{ }`, `{\n}`) are taken,
+/// as clients send them (pre-release review 0.14.0 A6). Called after the
+/// caller is authorized, so a caller with no credential is 401 either way.
+fn refuse_body(body: &axum::body::Bytes) -> Result<(), ApiError> {
+    if body.trim_ascii().is_empty() {
+        return Ok(());
+    }
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Null) => Ok(()),
+        Ok(serde_json::Value::Object(fields)) if fields.is_empty() => Ok(()),
+        _ => Err(ApiError::BadRequest(
+            "this route takes no body; send none".to_string(),
+        )),
+    }
+}
+
 /// Map a rerun/retry outcome to the API's error space (the success half rides
 /// through untouched — the POST handlers return the **executed plan** as their
 /// `202` body, git-bug 4afaa3e). `404` for an unknown step; `409` when the
@@ -45,7 +63,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             e @ (RerunError::NotAManualGate(_)
             | RerunError::GateNotPending { .. }
             | RerunError::GateNotReached { .. }
-            | RerunError::NotARejectableGate(_)),
+            | RerunError::NotARejectableGate(_)
+            | RerunError::StaleWait { .. }),
         ) => Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
     }
@@ -65,6 +84,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
     ),
     responses(
         (status = 202, description = "rerun accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
+        (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run or step"),
         (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again)")
     )
@@ -73,6 +93,7 @@ pub(crate) async fn rerun_step(
     State(st): State<AppState>,
     headers: HeaderMap,
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
@@ -80,6 +101,7 @@ pub(crate) async fn rerun_step(
     // event it emits carries WHO pressed it — the same attribution pattern as
     // gate approval — and how the request arrived (ADR-0086 §6).
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
     let via = caller.delegation_trail();
     let oracle = snapshot_oracle(&st);
     // The EXECUTED plan comes back as the body (git-bug 4afaa3e): the preview →
@@ -131,6 +153,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
     ),
     responses(
         (status = 202, description = "retry accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
+        (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run or step"),
         (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again)")
     )
@@ -139,10 +162,12 @@ pub(crate) async fn retry_step(
     State(st): State<AppState>,
     headers: HeaderMap,
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
     let via = caller.delegation_trail();
     let oracle = snapshot_oracle(&st);
     let plan = rerun_outcome(
@@ -410,6 +435,7 @@ async fn current_snapshot_retention(
     params(("id" = String, Path, description = "run id")),
     responses(
         (status = 202, description = "cancellation recorded; Pods tear down asynchronously"),
+        (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run"),
         (status = 409, description = "run already terminal, or the Run kept changing while cancelling (try again)")
     )
@@ -418,10 +444,12 @@ pub(crate) async fn cancel_run(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Result<StatusCode, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
     let via = caller.delegation_trail();
     let Some(status) = st.db.run_status(&run).await? else {
         return Err(ApiError::NotFound);

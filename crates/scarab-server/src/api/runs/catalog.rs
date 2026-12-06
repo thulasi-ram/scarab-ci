@@ -20,8 +20,10 @@ use crate::state::AppState;
 /// Query for the manual-dispatch catalog + interface describe endpoints
 /// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit
 /// SHA, which is echoed back so the form and the eventual dispatch see
-/// byte-identical config. Absent = `HEAD`.
+/// byte-identical config. Absent = `HEAD`. Another key is 400, naming it
+/// (flow audit 0.14.0 L4).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineRefQuery {
     #[serde(default = "default_pipeline_ref")]
     pub r#ref: String,
@@ -48,8 +50,9 @@ pub struct PipelineCatalogResponse {
 /// opts into `manual` / `api` dispatch (its `on:` includes that trigger).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CatalogEntry {
-    /// The bare selection name (e.g. `deploy`) — what a describe/dispatch call
-    /// passes as `pipeline`.
+    /// What a describe/dispatch call passes as `pipeline`: the bare name
+    /// (e.g. `deploy`), or the file's path (`.scarab/deploy.yml`) when a
+    /// `.yaml` and a `.yml` share the bare name.
     pub name: String,
     /// This pipeline declares `on: manual` — it appears in the human catalog.
     pub manual: bool,
@@ -64,6 +67,7 @@ pub struct CatalogEntry {
 /// Query for the ref picker (ADR-0046): an optional case-insensitive substring
 /// the ref name must contain. Absent/blank returns every branch and tag.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RefsQuery {
     #[serde(default)]
     pub q: Option<String>,
@@ -157,23 +161,33 @@ pub(crate) async fn list_pipelines(
     // catalog reflects exactly it.
     let sha = resolve_ref_commit(forge.as_ref(), &repo, &q.r#ref).await?;
 
-    // Enumerate the pipeline files. An absent `.scarab/` (a forge API miss) is an
-    // empty catalog, not an error — the same tolerance webhook discovery has.
-    let entries = match forge.list_dir_at_ref(&repo, &sha, CONFIG_DIR).await {
-        Ok(e) => e,
-        Err(scarab_forge::ForgeError::Api(_)) => Vec::new(),
-        Err(e) => return Err(ApiError::BadRequest(e.to_string())),
-    };
+    // Enumerate the pipeline files. An absent `.scarab/` is an empty list by
+    // the adapters' contract; any error is the forge's, never an empty
+    // catalog (flow audit 0.14.0 L8).
+    let entries = forge
+        .list_dir_at_ref(&repo, &sha, CONFIG_DIR)
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("could not list `{CONFIG_DIR}/`: {e}")))?;
     let mut paths: Vec<String> = entries
         .into_iter()
         .filter(|p| is_pipeline_file(p))
         .collect();
     paths.sort();
+    // A `.yaml` and a `.yml` of one bare name are two pipelines: each is
+    // named by its path, which a dispatch reads verbatim.
+    let shared = |name: &str| {
+        paths
+            .iter()
+            .filter(|p| bare_pipeline_name(p) == name)
+            .count()
+            > 1
+    };
 
     let mut pipelines = Vec::with_capacity(paths.len());
-    for path in paths {
-        let name = bare_pipeline_name(&path);
-        let entry = match forge.read_file_at_ref(&repo, &sha, &path).await {
+    for path in &paths {
+        let bare = bare_pipeline_name(path);
+        let name = if shared(&bare) { path.clone() } else { bare };
+        let entry = match forge.read_file_at_ref(&repo, &sha, path).await {
             Ok(bytes) => match String::from_utf8(bytes) {
                 // A library is not dispatchable (ADR-0076 §2): leave it out.
                 Ok(yaml) if scarab_pipeline::is_library(&yaml) => continue,
@@ -200,10 +214,15 @@ pub(crate) async fn list_pipelines(
                 },
             },
             // A file that vanished between list and read → skip it.
-            Err(scarab_forge::ForgeError::Api(_) | scarab_forge::ForgeError::NotFound(_)) => {
-                continue
-            }
-            Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+            Err(scarab_forge::ForgeError::NotFound(_)) => continue,
+            // Any other error is listed against the file, as a parse error
+            // is, so the pipeline is not missing from the catalog.
+            Err(e) => CatalogEntry {
+                name,
+                manual: false,
+                api: false,
+                error: Some(format!("could not read the file: {e}")),
+            },
         };
         pipelines.push(entry);
     }
@@ -309,13 +328,13 @@ pub(crate) async fn list_refs(
     params(
         ("org" = String, Path, description = "repo owner"),
         ("repo" = String, Path, description = "repo name"),
-        ("name" = String, Path, description = "pipeline name (bare, e.g. `deploy`)"),
+        ("name" = String, Path, description = "the pipeline: a bare name (`deploy`), a file name (`deploy.yml`) or a `.scarab/` path, percent-encoded"),
         ("ref" = Option<String>, Query, description = "ref to read the config at (default HEAD)")
     ),
     responses(
         (status = 200, description = "the compiled typed parameter schema", body = PipelineInterfaceResponse),
         (status = 404, description = "no pipeline by that name at the ref"),
-        (status = 400, description = "the pipeline failed to compile: each error with its fields", body = CompileErrorResponse)
+        (status = 400, description = "the pipeline failed to compile: each error with its fields; or `name` is not a name, a file name or a path of a file directly under `.scarab/`", body = CompileErrorResponse)
     )
 )]
 pub(crate) async fn pipeline_interface(

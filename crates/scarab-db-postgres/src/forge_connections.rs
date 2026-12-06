@@ -5,8 +5,8 @@ use crate::delivery;
 use crate::{reg_err, PostgresDb};
 use async_trait::async_trait;
 use scarab_forge::{
-    ForgeConnection, ForgeConnectionStore, ForgeKind, OrgAssignView, RegistryError, RepoRef,
-    ResolvedRepo,
+    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, OrgAssignView, RegistryError,
+    RepoRef, ResolvedRepo,
 };
 use sqlx::Row;
 
@@ -24,7 +24,12 @@ impl ForgeConnectionStore for PostgresDb {
         }
         // A known account id and login are kept when the writer does not know
         // them (boot provisioning, the connection form): they are facts about
-        // the forge account, recorded only from an installation delivery.
+        // the forge account, recorded from an installation delivery (GitHub)
+        // or read from the forge with the connection's credential (Forgejo).
+        // A Forgejo connection's account is the one its org names, so when
+        // its org changes the old account's id and login go with it. Moved
+        // to another host (pre-release verification 0.14.0 N2), they are the
+        // old host's, so they go with the old URL whatever the kind.
         sqlx::query(
             "INSERT INTO forge_connections
                  (id, kind, base_url, credential_ref, org, installation_id, account_id,
@@ -36,8 +41,20 @@ impl ForgeConnectionStore for PostgresDb {
                  credential_ref = EXCLUDED.credential_ref,
                  org = EXCLUDED.org,
                  installation_id = EXCLUDED.installation_id,
-                 account_id = COALESCE(EXCLUDED.account_id, forge_connections.account_id),
-                 account_login = COALESCE(EXCLUDED.account_login, forge_connections.account_login)",
+                 account_id = CASE
+                     WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
+                          OR (EXCLUDED.kind <> 'github'
+                              AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
+                     THEN EXCLUDED.account_id
+                     ELSE COALESCE(EXCLUDED.account_id, forge_connections.account_id)
+                 END,
+                 account_login = CASE
+                     WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
+                          OR (EXCLUDED.kind <> 'github'
+                              AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
+                     THEN EXCLUDED.account_login
+                     ELSE COALESCE(EXCLUDED.account_login, forge_connections.account_login)
+                 END",
         )
         .bind(&conn.id)
         .bind(conn.kind.as_str())
@@ -116,6 +133,39 @@ impl ForgeConnectionStore for PostgresDb {
                     name: repo.name.clone(),
                 });
             }
+        }
+        // One spelling per repository in an Org (flow audit L29), checked
+        // under that Org's lock: every bind path (the API, configuration, a
+        // re-sync) comes here, and the check reads only the Org's own
+        // bindings, so two binds of spellings of one repository into one
+        // Org run one after the other. Orgs are named exactly: `Acme`'s
+        // repositories are not `acme`'s (pre-release review 0.14.0 C-3).
+        // Only a binding that does not exist yet is refused: two spellings
+        // bound before the refusal stay bindable, so the configuration that
+        // declares one of them still applies at each start (C-2).
+        let other: Option<(String, String)> = sqlx::query_as(&format!(
+            "SELECT owner, name FROM forge_repos
+             WHERE org = $3
+               AND {name_key} = {asked_key}
+               AND NOT (owner = $1 AND name = $2)
+               AND NOT EXISTS (SELECT 1 FROM forge_repos WHERE owner = $1 AND name = $2)
+             ORDER BY owner COLLATE \"C\", name COLLATE \"C\"
+             LIMIT 1",
+            name_key = crate::project_key_sql("name"),
+            asked_key = crate::project_key_sql("$2::text"),
+        ))
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(reg_err)?;
+        if let Some((owner, name)) = other {
+            return Err(RegistryError::SpelledOtherwise {
+                owner: repo.owner.clone(),
+                name: repo.name.clone(),
+                bound: format!("{owner}/{name}"),
+            });
         }
         sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
             .bind(org)
@@ -268,6 +318,70 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(())
     }
 
+    async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError> {
+        sqlx::query(
+            "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL, forge_repo_id = NULL,
+                 forge_repo_id_by_admin = false
+             WHERE connection_id = $1",
+        )
+        .bind(connection_id)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(())
+    }
+
+    async fn record_repo_forge_id(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        forge_repo_id: u64,
+        read: ForgeIdRead,
+    ) -> Result<Option<u64>, RegistryError> {
+        // The right-hand sides read the row as it was before the update.
+        let recorded: Option<Option<i64>> = sqlx::query_scalar(
+            "UPDATE forge_repos SET forge_repo_id = COALESCE(forge_repo_id, $4),
+                 forge_repo_id_by_admin = forge_repo_id_by_admin
+                     OR ($5 AND COALESCE(forge_repo_id, $4) = $4)
+             WHERE connection_id = $1 AND owner = $2 AND name = $3
+             RETURNING forge_repo_id",
+        )
+        .bind(connection_id)
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .bind(forge_repo_id as i64)
+        .bind(read == ForgeIdRead::ByAdmin)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(recorded.flatten().and_then(|id| u64::try_from(id).ok()))
+    }
+
+    async fn repos_with_forge_id(
+        &self,
+        kind: ForgeKind,
+        forge_repo_id: u64,
+    ) -> Result<Vec<RepoRef>, RegistryError> {
+        let rows = sqlx::query(
+            "SELECT r.owner, r.name FROM forge_repos r
+             JOIN forge_connections c ON c.id = r.connection_id
+             WHERE r.forge_repo_id = $1 AND c.kind = $2
+             ORDER BY r.owner, r.name",
+        )
+        .bind(forge_repo_id as i64)
+        .bind(kind.as_str())
+        .fetch_all(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RepoRef {
+                owner: r.get::<String, _>("owner"),
+                name: r.get::<String, _>("name"),
+            })
+            .collect())
+    }
+
     async fn repo_hooks(
         &self,
         connection_id: &str,
@@ -324,7 +438,7 @@ impl ForgeConnectionStore for PostgresDb {
         let row = sqlx::query(&format!(
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,
                     c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since,
-                    r.hook,
+                    r.hook, r.forge_repo_id, r.forge_repo_id_by_admin,
                     CASE WHEN r.hook = 'own' THEN {NOW_MS} - r.hook_moved_at END AS hook_moved_age_ms
              FROM forge_repos r JOIN forge_connections c ON c.id = r.connection_id
              WHERE r.owner = $1 AND r.name = $2",
@@ -342,6 +456,10 @@ impl ForgeConnectionStore for PostgresDb {
                 unreachable_since: r.get::<Option<i64>, _>("unreachable_since"),
                 hook: repo_hook(r.get::<Option<String>, _>("hook"))?,
                 hook_moved_age_ms: r.get::<Option<i64>, _>("hook_moved_age_ms"),
+                forge_repo_id: r
+                    .get::<Option<i64>, _>("forge_repo_id")
+                    .and_then(|i| u64::try_from(i).ok()),
+                forge_repo_id_by_admin: r.get::<bool, _>("forge_repo_id_by_admin"),
                 connection: connection_from_row(r)?,
             })
         })
@@ -382,6 +500,33 @@ impl ForgeConnectionStore for PostgresDb {
         finished: bool,
     ) -> Result<(), RegistryError> {
         delivery::end_delivery_try(self.pool(), forge, delivery_id, token, finished).await
+    }
+
+    async fn shared_hook_cutoff(
+        &self,
+    ) -> Result<Option<scarab_forge::SharedHookCutoff>, RegistryError> {
+        // Migration 0125 gave each Forgejo connection its own endpoint; the
+        // shared one closes a fixed time after it ran (flow audit M1). A
+        // revert deletes its row, so running it again starts a new window.
+        let row = sqlx::query(&format!(
+            "WITH m AS (
+                 SELECT installed_on + make_interval(secs => $1::double precision / 1000) AS closes
+                 FROM _sqlx_migrations WHERE version = 125 AND success)
+             SELECT (EXTRACT(EPOCH FROM closes) * 1000)::BIGINT AS closes_at,
+                    to_char(closes AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS closes_on,
+                    (EXTRACT(EPOCH FROM closes) * 1000)::BIGINT <= {NOW_MS} AS closed
+             FROM m",
+            NOW_MS = delivery::NOW_MS,
+        ))
+        .bind(scarab_forge::SHARED_HOOK_GRACE_MS)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(row.map(|r| scarab_forge::SharedHookCutoff {
+            closes_at: r.get::<i64, _>("closes_at"),
+            closes_on: r.get::<String, _>("closes_on"),
+            closed: r.get::<bool, _>("closed"),
+        }))
     }
 
     async fn last_delivery_at(&self, forge: ForgeKind) -> Result<Option<i64>, RegistryError> {
@@ -534,22 +679,29 @@ impl ForgeConnectionStore for PostgresDb {
         if let Some(reason) = decide(&view) {
             return Ok(Err(reason));
         }
-        sqlx::query("UPDATE forge_connections SET org = $2 WHERE id = $1")
-            .bind(id)
-            .bind(org)
-            .execute(&mut *tx)
-            .await
-            .map_err(reg_err)?;
+        // A Forgejo connection's account is the one its org names: a new org
+        // is another account, read again from the forge.
+        sqlx::query(
+            "UPDATE forge_connections
+                SET org = $2,
+                    account_id = CASE WHEN kind <> 'github' AND org IS DISTINCT FROM $2
+                                      THEN NULL ELSE account_id END,
+                    account_login = CASE WHEN kind <> 'github' AND org IS DISTINCT FROM $2
+                                         THEN NULL ELSE account_login END
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(org)
+        .execute(&mut *tx)
+        .await
+        .map_err(reg_err)?;
         sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
             .bind(org)
             .execute(&mut *tx)
             .await
             .map_err(reg_err)?;
         tx.commit().await.map_err(reg_err)?;
-        Ok(Ok(ForgeConnection {
-            org: Some(org.to_string()),
-            ..view.conn
-        }))
+        Ok(Ok(scarab_forge::reassigned(view.conn, org)))
     }
 
     async fn config_owned_connection_ids(&self) -> Result<Vec<String>, RegistryError> {

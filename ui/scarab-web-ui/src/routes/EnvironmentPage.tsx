@@ -74,7 +74,7 @@ import Icon from "../components/Icon";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import Modal, { ModalMessage } from "../components/Modal";
 import { Checkbox, Field, Input, Select } from "../components/Field";
-import { splitList } from "../environment-overlays";
+import { listedGrantTag, sameProjectName, splitList } from "../environment-overlays";
 import Pill from "../components/Pill";
 
 /**
@@ -676,12 +676,16 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const [project, setProject] = createSignal("");
   const [rows, setRows] = createSignal<ImageGrantRow[]>([blank()]);
   const [permitOverlay, setPermitOverlay] = createSignal(false);
-  // The project whose grant the form was loaded with. Typing another name
-  // starts a blank grant, so a loaded grant is never saved to another project.
+  // The project whose grant the form was loaded with, and that grant's tag.
+  // Typing another project's name starts a blank grant, so a loaded grant is
+  // never saved to another project; the same name in another case is the
+  // same project.
   const [loadedFor, setLoadedFor] = createSignal<string | null>(null);
+  const [loadedTag, setLoadedTag] = createSignal<string | null | undefined>(null);
   const retype = (name: string) => {
     setProject(name);
-    if (loadedFor() !== null && name.trim() !== loadedFor()) {
+    const loaded = loadedFor();
+    if (loaded !== null && !sameProjectName(name.trim(), loaded)) {
       setLoadedFor(null);
       setRows([blank()]);
       setPermitOverlay(false);
@@ -698,11 +702,13 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const load = (name: string) => void loading.run(name, async () => {
     setError(null);
     try {
-      const grant = (await listEnvironmentProjects(props.org, props.env)).find(
-        (p) => p.project === name,
-      )?.privilege_grant;
+      const listed = (await listEnvironmentProjects(props.org, props.env)).find((p) =>
+        sameProjectName(p.project, name),
+      );
+      const grant = listed?.privilege_grant;
       setProject(name);
       setLoadedFor(name);
+      setLoadedTag(listedGrantTag(listed));
       setPermitOverlay(grant?.permit_k8s_overlay ?? false);
       setRows(
         grant && grant.privileged_images.length > 0
@@ -721,7 +727,14 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
     setError(null);
     try {
-      await putPrivilegeGrant(props.org, props.env, project().trim(), body);
+      // The grant the form was loaded with, or none: a Save for a project the
+      // form was not loaded for creates only, so it never replaces a grant
+      // its author did not see.
+      const name = project().trim();
+      const stored = await putPrivilegeGrant(props.org, props.env, name, body, loadedFor() !== null ? loadedTag() : null);
+      // The form now holds the grant as stored: the next Save replaces it.
+      setLoadedFor(name);
+      setLoadedTag(stored.etag ?? undefined);
       props.onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save the grant.");

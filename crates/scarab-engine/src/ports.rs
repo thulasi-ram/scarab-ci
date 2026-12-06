@@ -1208,6 +1208,20 @@ pub trait GateStore: Send + Sync {
         attempt: &AttemptId,
     ) -> Result<Option<(String, Timestamp)>, DbError>;
 
+    /// Append `event` while gate `step`'s wait `attempt` is open (the gate
+    /// `Pending`, the Attempt `Running`), in one transaction that holds the
+    /// wait until the event is stored: a fact about one wait (an approval,
+    /// the approvals meeting the rules) never lands after the re-arm that
+    /// closed it, where it would count for the next wait. Returns whether
+    /// it was appended.
+    async fn append_on_open_wait(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        event: &EventKind,
+    ) -> Result<bool, DbError>;
+
     /// The open waits of `plugin` gates released by `releaser` in Runs of org
     /// `org` (ADR-0076 §7): the gate `Pending`, its last Attempt `Running`
     /// with its inputs stored. Ordered by [`PendingGateKey`], those after

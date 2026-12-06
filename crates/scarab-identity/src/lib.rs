@@ -164,6 +164,20 @@ impl Scope {
             Scope::Project { org, .. } => org,
         }
     }
+
+    /// Is `other` this same scope? The org exactly, a Project's name
+    /// ignoring ASCII case (flow audit 0.14.0 M7): GitHub and Forgejo name a
+    /// repository case-insensitively, so `web-api` and `Web-API` are one
+    /// Project, as overlays, grants and secrets already match them.
+    pub fn is(&self, other: &Scope) -> bool {
+        match (self, other) {
+            (Scope::Org(a), Scope::Org(b)) => a == b,
+            (Scope::Project { org: a, name: n }, Scope::Project { org: b, name: m }) => {
+                a == b && n.eq_ignore_ascii_case(m)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// One RBAC grant: `subject` holds `role` within `scope`.
@@ -206,7 +220,7 @@ impl Rbac {
         let org_scope = Scope::Org(scope.org().to_string());
         self.bindings
             .iter()
-            .filter(|b| b.subject == subject && (&b.scope == scope || b.scope == org_scope))
+            .filter(|b| b.subject == subject && (b.scope.is(scope) || b.scope == org_scope))
             .map(|b| b.role)
             .max()
     }
@@ -266,6 +280,15 @@ pub trait RbacStore: Send + Sync {
     /// scope (ADR-0069 §6 unlink): a forge account the person no longer holds
     /// stops granting roles. Native rows are untouched. Returns how many.
     async fn drop_imports(&self, subject: &str, via: &str) -> Result<u64, IdentityError>;
+    /// Delete every `import` row for `subject` within `org`, Org- and
+    /// Project-scoped, whichever provider seeded it (flow audit 0.14.0 M9):
+    /// the person left the forge org. Native rows and native revokes are
+    /// untouched. Returns the bindings deleted.
+    async fn drop_org_imports(
+        &self,
+        subject: &str,
+        org: &str,
+    ) -> Result<Vec<Binding>, IdentityError>;
 }
 
 /// A server-side login session for a [`Principal`] (ADR-0032: PG-backed in
@@ -641,9 +664,7 @@ impl PrincipalToken {
     pub fn covers(&self, scope: &Scope) -> bool {
         match &self.scope {
             Scope::Org(org) => scope.org() == org,
-            Scope::Project { org, name } => {
-                matches!(scope, Scope::Project { org: o, name: n } if o == org && n == name)
-            }
+            Scope::Project { .. } => self.scope.is(scope),
         }
     }
 

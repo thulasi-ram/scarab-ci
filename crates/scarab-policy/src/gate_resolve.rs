@@ -1,5 +1,7 @@
 //! The `gate.resolve` PolicyCheckpoint's input (ADR-0075 §2): consulted when
-//! someone approves a `manual` gate, before the approval is recorded.
+//! someone approves a `manual` gate, before the approval is recorded, and
+//! again for each approval when the wait timer of an Environment approval
+//! gate runs out, before the gate releases.
 //!
 //! Only `deny` is evaluated here for now; `require_approval` and
 //! `require_step_up` are refused when a Policy is saved. The Environment's

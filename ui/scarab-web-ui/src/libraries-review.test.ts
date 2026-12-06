@@ -29,6 +29,11 @@ describe("trust", () => {
     expect(trustNote(lib, [])).toBeNull();
     expect(trustNote(lib, [{ source: "github.com/acme/libs//x.yaml", trusted_by: "a.kim" }])).toMatch(/by a\.kim/);
   });
+  it("matches a trust's host, owner and repository ignoring case, not its file path", () => {
+    const lib = { source: `github.com/acme/libs//x.yaml@${C}` };
+    expect(trustNote(lib, [{ source: "github.com/Acme/Libs//x.yaml", trusted_by: "a.kim" }])).toMatch(/by a\.kim/);
+    expect(trustNote(lib, [{ source: "github.com/acme/libs//X.yaml", trusted_by: "a.kim" }])).toBeNull();
+  });
   it("trusts no library by default, whoever publishes it", () => {
     const clone = { source: `github.com/scarab-ci/source//clone.yaml@${C}` };
     expect(trustNote(clone, [])).toBeNull();

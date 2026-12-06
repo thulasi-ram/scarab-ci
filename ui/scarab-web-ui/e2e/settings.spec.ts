@@ -1154,7 +1154,8 @@ test("a connection's page holds its credential, deliveries, app check, re-sync a
   // Removing it asks for its id typed exactly.
   await page_.getByRole("button", { name: "Remove connection" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("This also removes its 7 projects");
+  await expect(dialog).toContainText("This also disables its 7 repositories");
+  await expect(dialog).toContainText("are kept, not deleted");
   const go = dialog.getByRole("button", { name: "Remove connection" });
   await expect(go).toBeDisabled();
   await dialog.getByRole("textbox", { name: "Type gh-acme to confirm" }).fill("gh-acme");

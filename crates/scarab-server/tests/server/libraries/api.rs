@@ -1316,6 +1316,67 @@ async fn untrusting_a_source_without_naming_a_grant_leaves_it_no_grant() {
     assert_eq!(list["trusted_sources"], json!([]), "{list}");
 }
 
+// Attack (flow audit 0.14.0 L41): an admin means to remove only the
+// registry credential grant and misspells the key (`grants`); the server
+// reads no grant, which means "every grant", and the source loses all
+// three. Safe outcome: 400 naming the key, and the source keeps them.
+#[tokio::test]
+async fn a_misspelt_untrust_key_is_refused_and_removes_nothing() {
+    let h = harness();
+    for grant in ["forge_credentials", "registry_credential"] {
+        let (st, b) = call(
+            &h.app,
+            "POST",
+            "/v1/orgs/acme/library-trust",
+            Some(json!({ "source": "github.com/acme/libs//build.yaml", "grant": grant })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{grant}: {b}");
+    }
+    let uri = "/v1/orgs/acme/library-trust?source=github.com%2Facme%2Flibs%2F%2Fbuild.yaml\
+               &grants=registry_credential";
+    let (st, b) = call(&h.app, "DELETE", uri, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(
+        b.to_string().contains("grants"),
+        "the refusal names the key: {b}"
+    );
+    let (_, list) = call(&h.app, "GET", "/v1/orgs/acme/libraries", None).await;
+    assert_eq!(
+        list["trusted_sources"].as_array().unwrap().len(),
+        2,
+        "{list}"
+    );
+
+    // A yank body is strict too: a misspelt `cancel_run` is not read as
+    // "leave the Runs running".
+    let (st, b) = call(
+        &h.app,
+        "POST",
+        "/v1/orgs/acme/library-yanks",
+        Some(json!({ "content_hash": "x", "reason": "bad", "cancel_run": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+}
+
+// Flow audit 0.14.0 L39: a source given with `https://` is the same source.
+// Before, the trust was stored under `https://github.com/...`, a key no
+// installed library's source has, so it never applied.
+#[tokio::test]
+async fn a_source_trusted_with_its_scheme_is_stored_without_it() {
+    let h = harness();
+    let (st, b) = call(
+        &h.app,
+        "POST",
+        "/v1/orgs/acme/library-trust",
+        Some(json!({ "source": "https://github.com/acme/libs//push.yaml" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["source"], "github.com/acme/libs//push.yaml", "{b}");
+}
+
 /// `POST …/library-installations` in `acme` from browser session `s`. The
 /// install asks for a passkey confirmation of its own (mode `action`):
 /// `soft` signs that challenge and the same request is sent again.

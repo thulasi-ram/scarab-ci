@@ -1,0 +1,85 @@
+{
+  "about": "The requests Organization settings › Members and API tokens send to list, grant and revoke role bindings, re-sync a repository's collaborators, and list, mint and revoke API tokens. `{token}` stands for the id of the token the last mint made. src/identity-requests.test.ts checks the client sends exactly these, the content type included; crates/scarab-server/tests/server/auth/rbac.rs (identity_requests_contract) sends each one in order to the real router and checks the status, minting one more token before the admin revoke. Change both sides together.",
+  "cases": [
+    {
+      "name": "list role bindings",
+      "method": "GET",
+      "path": "/v1/orgs/acme/bindings",
+      "body": null,
+      "content_type": null,
+      "status": 200
+    },
+    {
+      "name": "grant a project role",
+      "method": "PUT",
+      "path": "/v1/orgs/acme/bindings",
+      "body": { "subject": "amy", "role": "member", "project": "app" },
+      "content_type": "application/json",
+      "status": 204
+    },
+    {
+      "name": "grant an org role",
+      "method": "PUT",
+      "path": "/v1/orgs/acme/bindings",
+      "body": { "subject": "amy", "role": "viewer" },
+      "content_type": "application/json",
+      "status": 204
+    },
+    {
+      "name": "revoke a project role",
+      "method": "DELETE",
+      "path": "/v1/orgs/acme/bindings?subject=amy&project=app",
+      "body": null,
+      "content_type": "application/json",
+      "status": 204
+    },
+    {
+      "name": "import from the forge",
+      "method": "POST",
+      "path": "/v1/repos/acme/app/bindings/import",
+      "body": {},
+      "content_type": "application/json",
+      "status": 200
+    },
+    {
+      "name": "mint a token",
+      "method": "POST",
+      "path": "/v1/me/tokens",
+      "body": { "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 30 },
+      "content_type": "application/json",
+      "status": 201
+    },
+    {
+      "name": "list own tokens",
+      "method": "GET",
+      "path": "/v1/me/tokens",
+      "body": null,
+      "content_type": null,
+      "status": 200
+    },
+    {
+      "name": "list org tokens",
+      "method": "GET",
+      "path": "/v1/orgs/acme/tokens?sort=use_count",
+      "body": null,
+      "content_type": null,
+      "status": 200
+    },
+    {
+      "name": "revoke own token",
+      "method": "DELETE",
+      "path": "/v1/me/tokens/{token}",
+      "body": null,
+      "content_type": null,
+      "status": 204
+    },
+    {
+      "name": "revoke a token as admin",
+      "method": "DELETE",
+      "path": "/v1/orgs/acme/tokens/{token}",
+      "body": null,
+      "content_type": null,
+      "status": 204
+    }
+  ]
+}

@@ -39,6 +39,21 @@ pub enum DispatchError {
     /// No `.scarab` pipeline by that name exists at the resolved commit.
     #[error("no pipeline `{0}` found at the requested ref")]
     PipelineNotFound(String),
+    /// A `pipeline` that is not a bare name, a file name or a `.scarab/`
+    /// path of a file directly under `.scarab/` (pre-release review 0.14.0
+    /// A1). Refused before anything is read.
+    #[error(
+        "`{0}` is not a Pipeline: pass its name (`deploy`), its file name (`deploy.yaml`) or \
+         its path (`.scarab/deploy.yaml`)"
+    )]
+    NotAPipelineName(String),
+    /// A bare name that both `.scarab/<name>.yaml` and `.scarab/<name>.yml`
+    /// have. Refused rather than guessed (flow audit 0.14.0 L8).
+    #[error(
+        "`{0}` names both `.scarab/{0}.yaml` and `.scarab/{0}.yml`: pass the path of the one \
+         to run"
+    )]
+    AmbiguousPipeline(String),
     #[error("config is not valid UTF-8")]
     NotUtf8,
     #[error("pipeline: {0}")]
@@ -410,45 +425,68 @@ async fn ref_names_commit(
     Ok(false)
 }
 
-/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to. A full
-/// `.scarab/**.yaml`/`.yml` path (or any path containing `/`) is taken verbatim;
-/// a bare name maps to `.scarab/<name>.yaml` then `.yml`.
-fn dispatch_candidate_paths(pipeline: &str) -> Vec<String> {
-    if pipeline.contains('/') || is_pipeline_file(pipeline) {
-        vec![pipeline.to_string()]
+/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to: a
+/// path `.scarab/<file>` is that file; a file name (`deploy.yaml`) is the
+/// file of that name under `.scarab/`; a bare name maps to
+/// `.scarab/<name>.yaml` and `.scarab/<name>.yml`. A Pipeline is a
+/// `.yaml`/`.yml` file directly under `.scarab/` (what discovery and the
+/// catalog read), so anything else is refused
+/// ([`DispatchError::NotAPipelineName`]): another directory, an empty, `.`
+/// or `..` segment, and a `?`, `#`, `%`, `\` or control character, which
+/// the forge URL the name goes into would read as more than a file name
+/// (pre-release review 0.14.0 A1).
+fn dispatch_candidate_paths(pipeline: &str) -> Result<Vec<String>, DispatchError> {
+    let file = pipeline
+        .strip_prefix(&format!("{CONFIG_DIR}/"))
+        .filter(|file| is_pipeline_file(file))
+        .unwrap_or(pipeline);
+    let plain = !file.is_empty()
+        && file != "."
+        && file != ".."
+        && !file
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'));
+    if !plain {
+        return Err(DispatchError::NotAPipelineName(pipeline.to_string()));
+    }
+    Ok(if is_pipeline_file(file) {
+        vec![format!("{CONFIG_DIR}/{file}")]
     } else {
         vec![
-            format!("{CONFIG_DIR}/{pipeline}.yaml"),
-            format!("{CONFIG_DIR}/{pipeline}.yml"),
+            format!("{CONFIG_DIR}/{file}.yaml"),
+            format!("{CONFIG_DIR}/{file}.yml"),
         ]
-    }
+    })
 }
 
-/// Read the authored YAML of a named pipeline at a resolved commit, trying each
-/// [`dispatch_candidate_paths`] candidate in turn. Returns the `(path, yaml)`
-/// that resolved, or [`DispatchError::PipelineNotFound`] if no candidate exists
-/// at `sha`. Shared by [`dispatch_run`] (before compile+admit) and the interface
-/// describe endpoint (before compile-for-interface) so both address a pipeline
-/// identically (a bare name or a full `.scarab/*.yaml` path).
+/// Read the authored YAML of a named pipeline at a resolved commit
+/// ([`dispatch_candidate_paths`]). Returns the `(path, yaml)` that resolved;
+/// [`DispatchError::PipelineNotFound`] when the forge says no candidate is
+/// there, and [`DispatchError::AmbiguousPipeline`] when a bare name finds both
+/// a `.yaml` and a `.yml`. Only the forge's "not found" reads as absent: any
+/// other forge error is returned, never read as a missing pipeline (flow audit
+/// 0.14.0 L8). Shared by [`dispatch_run`] (before compile+admit) and the
+/// interface describe endpoint (before compile-for-interface) so both address
+/// a pipeline identically.
 pub(crate) async fn read_named_pipeline(
     forge: &dyn scarab_forge::ForgePort,
     repo: &scarab_forge::RepoRef,
     sha: &str,
     pipeline: &str,
 ) -> Result<(String, String), DispatchError> {
-    for candidate in dispatch_candidate_paths(pipeline) {
+    let mut found: Option<(String, Vec<u8>)> = None;
+    for candidate in dispatch_candidate_paths(pipeline)? {
         match forge.read_file_at_ref(repo, sha, &candidate).await {
-            Ok(bytes) => {
-                let yaml = String::from_utf8(bytes).map_err(|_| DispatchError::NotUtf8)?;
-                return Ok((candidate, yaml));
-            }
-            Err(scarab_forge::ForgeError::Api(_) | scarab_forge::ForgeError::NotFound(_)) => {
-                continue
-            }
+            Ok(bytes) if found.is_none() => found = Some((candidate, bytes)),
+            Ok(_) => return Err(DispatchError::AmbiguousPipeline(pipeline.to_string())),
+            Err(scarab_forge::ForgeError::NotFound(_)) => continue,
             Err(e) => return Err(DispatchError::Forge(e)),
         }
     }
-    Err(DispatchError::PipelineNotFound(pipeline.to_string()))
+    let (path, bytes) =
+        found.ok_or_else(|| DispatchError::PipelineNotFound(pipeline.to_string()))?;
+    let yaml = String::from_utf8(bytes).map_err(|_| DispatchError::NotUtf8)?;
+    Ok((path, yaml))
 }
 
 /// Dispatch a single named pipeline at a repo + ref — the manual/api trigger
@@ -517,6 +555,8 @@ pub async fn dispatch_run_via(
     // byte-identical config (no branch-moved skew), and the Run is
     // reproducible (ADR-0043 §4). Config is read and pinned at the commit,
     // while allowed_refs (ADR-0037) matches the symbolic ref.
+    // A name that is no Pipeline file is refused before the forge is asked.
+    dispatch_candidate_paths(&pipeline)?;
     let DispatchRef { sym, sha, named } = resolve_dispatch_ref(forge, &repo, &r#ref).await?;
     // The pinned commit reaches `git fetch` in the clone container as an
     // argument; a forge answer that is not a hex SHA never becomes a Run.

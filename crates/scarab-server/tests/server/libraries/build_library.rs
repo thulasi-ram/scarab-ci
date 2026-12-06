@@ -178,6 +178,49 @@ async fn stored(db: &InMemoryDb, run: &RunId, id: &str) -> StepSpec {
 // Run creation
 // ---------------------------------------------------------------------------
 
+/// Flow audit 0.14.0 L40: a trust names its source's host, owner and
+/// repository ignoring ASCII case, as GitHub and Forgejo do, so a trust typed
+/// `github.com/Scarab-CI/Image//build.yaml` covers the library fetched from
+/// `github.com/scarab-ci/image//build.yaml`. The file path keeps its case.
+/// Kills: comparing the stored trust key exactly at Run creation.
+#[tokio::test]
+async fn a_trust_in_another_case_of_the_owner_and_repository_admits_the_library() {
+    let db = InMemoryDb::new();
+    let libs = build_library(&[]).await;
+    for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
+        libs.trust_source(&TrustedSource {
+            org: "acme".into(),
+            source: "github.com/Scarab-CI/Image//build.yaml".into(),
+            grant,
+            trusted_by: "amy".into(),
+            trusted_at: 2,
+            step_up_ref: Some("su-1".into()),
+        })
+        .await
+        .unwrap();
+    }
+    let out = trigger(&db, &libs, &push()).await;
+    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+
+    // Another case of the file path is another file: not trusted.
+    let db = InMemoryDb::new();
+    let libs = build_library(&[]).await;
+    for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
+        libs.trust_source(&TrustedSource {
+            org: "acme".into(),
+            source: "github.com/scarab-ci/image//Build.yaml".into(),
+            grant,
+            trusted_by: "amy".into(),
+            trusted_at: 2,
+            step_up_ref: Some("su-1".into()),
+        })
+        .await
+        .unwrap();
+    }
+    let out = trigger(&db, &libs, &push()).await;
+    assert!(out.runs.is_empty(), "{:?}", out.runs);
+}
+
 /// The build library from a source the org has not trusted for the sandbox
 /// is refused, naming the missing trust; trust with forge credentials alone
 /// does not count. Trusted for the sandbox (and with the registry
@@ -496,10 +539,11 @@ async fn executor_with(
             EnvironmentProjectEligibility::AllProjects,
         );
     }
-    executor_over(inner, libs, secrets, fork, deploy, governance).await
+    executor_over(inner, libs, secrets, fork, deploy, governance, None).await
 }
 
-/// [`executor_with`] over the Environment store `governance`.
+/// [`executor_with`] over the Environment store `governance`, for a Run
+/// whose stored pipeline is `ir` (none when `None`).
 async fn executor_over(
     inner: Arc<FakeExecutor>,
     libs: Arc<InMemoryLibraries>,
@@ -507,10 +551,16 @@ async fn executor_over(
     fork: bool,
     deploy: Option<DeployContext>,
     governance: InMemoryEnvironmentGovernance,
+    ir: Option<&scarab_pipeline::PipelineIr>,
 ) -> ForgeCredentialExecutor {
     let db = Arc::new(InMemoryDb::new());
     let run = RunId("r1".into());
     db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    if let Some(ir) = ir {
+        db.store_run_ir(&run, &serde_json::to_value(ir).unwrap())
+            .await
+            .unwrap();
+    }
     if let Some(ctx) = &deploy {
         db.set_run_deploy_context(&run, ctx).await.unwrap();
     }
@@ -845,9 +895,11 @@ async fn registry_auth_takes_the_environments_value_first() {
 }
 
 /// A push Step its Environment does not admit yet resolves the repository's
-/// value, not the Environment's. The Environment has approvers and the Run
-/// has no stored pipeline, so no approval gate is upstream of the Step and
-/// it is before approval. Only a Step the Environment admits (approved, or
+/// value, not the Environment's. The Environment has approvers and the
+/// Run's stored pipeline has no approval gate upstream of the Step, so it
+/// is before approval; the push Step uses no Environment authority, so it
+/// still launches. (A Run with no stored pipeline is refused here since
+/// flow audit 0.14.0 L18.) Only a Step the Environment admits (approved, or
 /// no approvers) reads the Environment's chain.
 #[tokio::test]
 async fn a_push_step_before_approval_takes_the_repository_value() {
@@ -873,6 +925,7 @@ async fn a_push_step_before_approval_takes_the_repository_value() {
         false,
         Some(prod(false)),
         governance,
+        Some(&compiled(BUILD_YAML)),
     )
     .await;
     let handle = exec
@@ -1233,14 +1286,14 @@ async fn trigger_on(
     .unwrap()
 }
 
-/// The error a push Run of `yaml` fails with when its Pipeline does not
+/// The reason a push of `yaml` is refused when its Pipeline does not
 /// compile: no Run is created.
 async fn compile_error(libs: &InMemoryLibraries, yaml: &str) -> String {
     let forge = FakeForge::new()
         .with_file(".scarab/ci.yaml", yaml)
         .with_commit("refs/heads/main", SHA);
     let db = InMemoryDb::new();
-    let err = trigger_runs_from_event(
+    let outcome = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1_000),
@@ -1248,8 +1301,13 @@ async fn compile_error(libs: &InMemoryLibraries, yaml: &str) -> String {
         &push(),
     )
     .await
-    .expect_err("the Pipeline does not compile")
-    .to_string();
+    .expect("a Pipeline that does not compile is refused");
+    assert_eq!(
+        outcome.refused.len(),
+        1,
+        "the Pipeline does not compile: {outcome:?}"
+    );
+    let err = outcome.refused[0].reason.clone();
     assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run: {err}");
     err
 }

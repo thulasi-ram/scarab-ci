@@ -223,3 +223,39 @@ async fn a_run_being_created_is_not_active_until_finished() {
 
     tdb.cleanup().await;
 }
+
+/// The project cap counts a Project's Runs under any spelling of its name,
+/// so Runs recorded as `acme/Web-API` and `acme/web-api` (before and after a
+/// rename that changed only case) share one cap (pre-release review 0.14.0
+/// A2). The owner is compared as written.
+#[tokio::test]
+async fn the_project_cap_counts_every_spelling_of_the_project() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    seed_run(&db, "a", "acme/Web-API", 0, 1).await;
+    seed_run(&db, "b", "acme/web-api", 0, 2).await;
+    seed_run(&db, "c", "ACME/web-api", 0, 3).await;
+
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(&db, &clock, &exec, "sched-1").with_project_run_cap(1);
+    admit_pass(&sched, &db).await;
+
+    assert_eq!(status(&db, "a").await, RunStatus::Running);
+    assert_eq!(
+        status(&db, "b").await,
+        RunStatus::Pending,
+        "another spelling of a's Project is held by its cap"
+    );
+    assert_eq!(status(&db, "c").await, RunStatus::Running, "another owner");
+    assert_eq!(db.count_running_runs("acme/WEB-API").await.unwrap(), 1);
+    assert_eq!(
+        db.count_in_flight_runs(Some("acme/WEB-API")).await.unwrap(),
+        1
+    );
+    tdb.cleanup().await;
+}

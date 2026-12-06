@@ -12,9 +12,10 @@ use crate::api::forge::connections::{
     authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
 use crate::api::forge::hooks::try_register_webhook;
+use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::auth::authenticate;
-use crate::base::connections_config::connection_adapter;
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::forge::connections_config::connection_adapter;
 use crate::base::orgs::refuse_reserved_org;
 use crate::state::AppState;
 
@@ -229,8 +230,11 @@ pub(crate) async fn available_repos(
     Ok(Json(out))
 }
 
-/// `GET /v1/orgs/{org}/repos` query: a page of the org's repositories.
+/// `GET /v1/orgs/{org}/repos` query: a page of the org's repositories. A
+/// key it does not name is 400 (flow audit L31): a misspelt `connection`
+/// listed every connection's repositories.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrgReposQuery {
     /// 1-based page number (default 1).
     pub page: Option<u32>,
@@ -274,11 +278,46 @@ pub struct OrgRepoDto {
     /// May the caller enable or disable it here? Needs Administer on the
     /// connection's org, and a connection not managed by configuration.
     pub can_change: bool,
-    /// An enabled Forgejo repository whose webhook still posts to the shared
-    /// `/webhooks/forgejo`, signed with the server-wide secret, because it
-    /// has not moved to its connection's own endpoint and secret yet.
-    /// Register webhook moves it.
-    pub webhook_not_moved: bool,
+    /// Is its connection managed by configuration? Then Enable, Disable and
+    /// Register webhook are refused here, and the server registers or moves
+    /// the repository's webhook at each start.
+    pub managed_by_config: bool,
+    /// Where an enabled Forgejo repository's webhook posts, as the server
+    /// last recorded it; `null` for a GitHub repository (the App has one
+    /// webhook for all of them) and for one not enabled.
+    pub webhook: Option<RepoWebhookDto>,
+}
+
+/// Where an enabled Forgejo repository's webhook posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoWebhookDto {
+    /// Its connection's own endpoint, signed with the connection's secret.
+    Own,
+    /// The shared `/webhooks/forgejo`, signed with the server-wide secret:
+    /// enabled before each connection had its own secret, and not moved
+    /// yet. While that endpoint is open, anyone holding the secret can start
+    /// Runs in it (`shared_webhook_open`); otherwise its deliveries are
+    /// refused.
+    Shared,
+    /// No webhook recorded (flow audit L22): enabled by an older server
+    /// during a rolling upgrade, or its registration failed when it was
+    /// enabled. Its events start no Run until its webhook is registered.
+    Missing,
+}
+
+impl RepoWebhookDto {
+    /// What an enabled repository's binding records, for a Forgejo one.
+    fn of(kind: scarab_forge::ForgeKind, hook: Option<scarab_forge::RepoHook>) -> Option<Self> {
+        if kind != scarab_forge::ForgeKind::Forgejo {
+            return None;
+        }
+        Some(match hook {
+            Some(scarab_forge::RepoHook::Own) => RepoWebhookDto::Own,
+            Some(scarab_forge::RepoHook::Shared) => RepoWebhookDto::Shared,
+            None => RepoWebhookDto::Missing,
+        })
+    }
 }
 
 /// A connection of the org that could not list its repositories, and why.
@@ -304,6 +343,15 @@ pub struct OrgReposPageDto {
     /// Connections whose repositories could not be listed. Their enabled
     /// repositories are still in the list; the ones not enabled are not.
     pub unlisted: Vec<UnlistedConnectionDto>,
+    /// Does `/webhooks/forgejo` take deliveries: `SCARAB_FORGEJO_WEBHOOK_SECRET`
+    /// is set and the endpoint has not closed? A repository whose `webhook`
+    /// is `shared` is then a security exposure (flow audit M1): anyone
+    /// holding the secret can sign a push for it and start a Run there.
+    pub shared_webhook_open: bool,
+    /// Unix ms: when `/webhooks/forgejo` closes, or closed, seven days after
+    /// the upgrade that gave each Forgejo connection its own endpoint; after
+    /// it, a delivery there is refused with 410. `null` when unknown.
+    pub shared_webhook_closes_at: Option<i64>,
 }
 
 /// The repositories of an org, one page at a time: every enabled one (a
@@ -356,6 +404,7 @@ pub(crate) async fn org_repos(
         .map_err(registry)?
         .into_iter()
         .collect();
+    let cutoff = connections.shared_hook_cutoff().await.map_err(registry)?;
 
     // May the caller bind and unbind through `conn` for this org? The same
     // rule the bind and unbind endpoints apply, so a row never offers an
@@ -394,7 +443,8 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
-                    webhook_not_moved: resolved.hook == Some(scarab_forge::RepoHook::Shared),
+                    managed_by_config: config_owned.contains(&conn.id),
+                    webhook: RepoWebhookDto::of(conn.kind, resolved.hook),
                 },
             );
         }
@@ -449,7 +499,8 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
-                    webhook_not_moved: false,
+                    managed_by_config: config_owned.contains(&conn.id),
+                    webhook: None,
                 });
         }
     }
@@ -488,6 +539,12 @@ pub(crate) async fn org_repos(
         per_page,
         can_administer,
         unlisted,
+        shared_webhook_open: st
+            .forgejo_webhook_secret
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+            && !cutoff.as_ref().is_some_and(|c| c.closed),
+        shared_webhook_closes_at: cutoff.map(|c| c.closes_at),
     }))
 }
 
@@ -558,11 +615,11 @@ pub(crate) async fn bind_repo(
     // registry allows (git-bug 19b0a45), which is how a repo leaves a legacy
     // connection for its own Org's. The registry checks the same rule in the
     // write itself, so a concurrent bind is refused too.
-    if let Some(existing) = connections
+    let existing = connections
         .resolve(&repo)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-    {
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(existing) = &existing {
         if existing.connection.id != id
             && existing.connection.org.as_deref() == Some(repo.owner.as_str())
         {
@@ -572,11 +629,21 @@ pub(crate) async fn bind_repo(
             )));
         }
     }
+    // A repository that moves here off another Forgejo connection keeps
+    // that connection's hook, whose endpoint now answers "repository not
+    // enabled" to every event: the registration replaces it, as a re-sync's
+    // move does (pre-release review 0.14.0 C-7).
+    let former_hooks: Vec<String> = existing
+        .filter(|e| e.connection.id != id && e.connection.kind == scarab_forge::ForgeKind::Forgejo)
+        .map(|e| crate::api::forge::hooks::connection_webhook_url(&st.public_url, &e.connection.id))
+        .into_iter()
+        .collect();
 
     // A Project is one repository whatever the case of its name (flow audit
     // B16): a second spelling of a bound one would be a second Project
-    // sharing the first one's overlays and Policies. Checked here, not in the
-    // write, so two binds of two spellings at once can still both land.
+    // sharing the first one's overlays and Policies. Checked here for the
+    // message, and again in the write under the Org's lock, which every bind
+    // path goes through (flow audit L29).
     if let Some(bound) = connections
         .project_named(&repo.owner, &repo.name)
         .await
@@ -599,11 +666,31 @@ pub(crate) async fn bind_repo(
         .bind_repo(&id, &repo, &repo.owner, &repo.name)
         .await
         .map_err(|e| match e {
-            scarab_forge::RegistryError::BoundElsewhere { .. } => ApiError::Conflict(e.to_string()),
+            scarab_forge::RegistryError::BoundElsewhere { .. }
+            | scarab_forge::RegistryError::SpelledOtherwise { .. } => {
+                ApiError::Conflict(e.to_string())
+            }
             e => ApiError::BadRequest(e.to_string()),
         })?;
+    // Which repository on the forge this Project is (flow audit B11),
+    // recorded now when none is. A Forgejo hook's registration reads it
+    // itself, before it makes the hook.
+    if conn.kind != scarab_forge::ForgeKind::Forgejo || !req.register_webhook {
+        if let Ok(forge) =
+            connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await
+        {
+            pin_repo_identity(
+                connections.as_ref(),
+                forge.as_ref(),
+                &conn,
+                &repo,
+                scarab_forge::ForgeIdRead::ByAdmin,
+            )
+            .await;
+        }
+    }
     let (webhook_registered, webhook_error) = if req.register_webhook {
-        match try_register_webhook(&st, &conn, &repo, Vec::new()).await {
+        match try_register_webhook(&st, &conn, &repo, former_hooks).await {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e)),
         }

@@ -586,7 +586,7 @@ async fn admit_unrecorded(
     };
     // ADR-0076 §9: the `event` values the Pipeline's templates read, checked
     // and fixed now, before any Policy is consulted.
-    let facts = match forge_token::event_facts(event, clone_url.as_deref(), ir) {
+    let facts = match forge_token::event_facts(event, clone_url.as_deref(), read.sha, ir) {
         Ok(facts) => facts,
         Err(messages) => {
             return Ok(Admission::Refused(AdmissionRefusal::EventField {

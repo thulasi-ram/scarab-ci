@@ -85,6 +85,12 @@ fn assert_too_large(err: ForgeError, case: &str) {
         "{case}: {msg}"
     );
     assert!(!msg.contains(MARKER), "{case}: the error quotes the body");
+    // A failed answer is named by its class, as for one under the cap: an
+    // org admin chooses a Forgejo connection's base URL and reads this text.
+    assert!(
+        !msg.contains("500"),
+        "{case}: the error names the status: {msg}"
+    );
 }
 
 /// `set_status` reads its answer through `ok_json`.

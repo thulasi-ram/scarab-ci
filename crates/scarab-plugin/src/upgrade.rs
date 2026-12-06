@@ -12,9 +12,9 @@
 //! operation (one whose match, `may` or writes changed counts as added:
 //! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
 //! as added), a link slot, or it stops naming the image repository it named,
-//! or names another. A link slot is wider because the first base URL set on
-//! a slot that was never set needs no passkey: an upgrade that adds one is
-//! where that slot is asked about. Removing anything and adding a config key
+//! or names another. An added link slot is wider so that the upgrade's
+//! review names it; setting the slot's first base URL later asks for a
+//! passkey of its own as well. Removing anything and adding a config key
 //! are not wider: a config value is set by the admin, never by the plugin.
 //! Neither is changing a link slot's description or prefill: its binding is
 //! kept as it was. The server decides this from the two manifests it holds,
@@ -74,10 +74,10 @@ pub struct ManifestDiff {
     /// UI contributions by point (`step_panel`), each compared whole: one
     /// whose entry, tier or height changed is in both `removed` and `added`.
     pub ui: SetDiff<String>,
-    /// Link slot names. `added` widens: the first base URL set on a slot
-    /// that was never set needs no passkey, so the upgrade that adds the
-    /// slot is asked about instead. `removed` does not: a slot in it loses
-    /// its binding when the upgrade applies, and keeps its last base URL.
+    /// Link slot names. `added` widens, so the upgrade's review names the
+    /// slot; its first base URL asks for a passkey of its own when it is
+    /// set. `removed` does not: a slot in it loses its binding when the
+    /// upgrade applies, and keeps its last base URL.
     pub links: SetDiff<String>,
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed: kept, with their binding.
@@ -88,6 +88,8 @@ pub struct ManifestDiff {
     /// Endpoint operations in both manifests whose definition changed, each
     /// as its approval line (match, `may`, writes) before and after.
     pub endpoint_operations_changed: Vec<ItemChange>,
+    /// Gates only the new manifest has, each with its interface line.
+    pub new_gates: Vec<ItemAdded>,
     /// Gates in both manifests whose definition changed, before and after.
     pub gates_changed: Vec<ItemChange>,
     /// UI contributions at a point both manifests use whose entry, tier or
@@ -218,6 +220,16 @@ impl ManifestDiff {
                 endpoint_operation_change(&name, was, now)
             })
             .collect();
+        let new_gates = new
+            .gates
+            .iter()
+            .filter(|(name, _)| !old.gates.contains_key(*name))
+            .map(|(name, g)| ItemAdded {
+                name: name.clone(),
+                line: g.description.clone(),
+                what: gate_line(g),
+            })
+            .collect();
         let gates_changed = new
             .gates
             .iter()
@@ -285,6 +297,7 @@ impl ManifestDiff {
                 .collect(),
             new_endpoint_operations,
             endpoint_operations_changed,
+            new_gates,
             gates_changed,
             ui_changed,
         }
@@ -317,7 +330,10 @@ impl ManifestDiff {
         for g in &self.gates.added {
             match changed(&self.gates_changed, g) {
                 Some(what) => out.push(format!("changes gate `{g}`: {what}")),
-                None => out.push(format!("adds gate `{g}`")),
+                None => match self.new_gates.iter().find(|a| a.name == *g) {
+                    Some(added) => out.push(format!("adds gate `{g}` with {}", added.what)),
+                    None => out.push(format!("adds gate `{g}`")),
+                },
             }
         }
         // An endpoint operation is one approval: a new one, or any change to
@@ -346,8 +362,8 @@ impl ManifestDiff {
                 None => out.push(format!("adds UI at `{point}`")),
             }
         }
-        // A new link slot's first base URL is set with no passkey, so the
-        // upgrade that adds the slot is where it is asked about.
+        // A new link slot is named in the review; its first base URL asks
+        // for a passkey of its own when it is set.
         for s in &self.links.added {
             out.push(format!("adds link slot `{s}`"));
         }
@@ -642,7 +658,9 @@ mod tests {
                     let g = m.gates["wait-live"].clone();
                     m.gates.insert("wait-synced".into(), g);
                 }),
-                "adds gate `wait-synced`",
+                // A new gate is named with its interface, as a new
+                // endpoint operation is with what it may do.
+                "adds gate `wait-synced` with inputs app (string); outputs none",
             ),
             (
                 Box::new(|m| m.gates.get_mut("wait-live").unwrap().description = "x".into()),
@@ -686,8 +704,8 @@ mod tests {
         assert!(!d.widens());
     }
 
-    /// Link slots are named in the diff. Only an added slot widens: its
-    /// first base URL is set with no passkey. A removed slot and a slot
+    /// Link slots are named in the diff. Only an added slot widens, so the
+    /// review names it. A removed slot and a slot
     /// whose description changed do not; the changed one is kept, with its
     /// old and new description.
     #[test]

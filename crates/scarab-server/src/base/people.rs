@@ -119,6 +119,28 @@ impl People {
     }
 }
 
+/// `subject`'s names: its id, its handle, and the ids and handles of the
+/// Principals merged into it. An owners entry is typed as a handle and may
+/// be an id (ADR-0080 §4). A store failure is an error for the caller to
+/// handle: fewer names only cost authority when matched against owners
+/// entries, but can hide an event that stops an approval counting.
+pub async fn principal_names(
+    identities: Option<&dyn IdentityStore>,
+    subject: &str,
+) -> Result<Vec<String>, scarab_identity::IdentityError> {
+    let mut names = vec![subject.to_string()];
+    if let Some(store) = identities {
+        if let Some(p) = store.principal(subject).await? {
+            names.push(p.handle);
+        }
+        for a in store.aliases_of(subject).await? {
+            names.push(a.id);
+            names.push(a.handle);
+        }
+    }
+    Ok(names)
+}
+
 /// `refs` mapped to ids through the store (one lookup), order kept and
 /// duplicates dropped: what approval counting compares (ADR-0080 §3).
 pub async fn canonical_ids(store: Option<&dyn IdentityStore>, refs: &[String]) -> Vec<String> {

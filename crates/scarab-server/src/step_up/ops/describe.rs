@@ -109,6 +109,23 @@ pub fn describe_library_unyank(op: &Op, input: &OpInput) -> OpSummary {
     }
 }
 
+/// `library.trust`: the operation names the grant the source is trusted
+/// with (flow audit 0.14.0 L42), forge credentials when the body names
+/// none, as the handler reads it.
+pub fn describe_library_trust(op: &Op, input: &OpInput) -> OpSummary {
+    let generic = describe_generic(op, input);
+    let operation = match input.body.get("grant").and_then(Value::as_str) {
+        None | Some("forge_credentials") => "Trust a library source with forge credentials",
+        Some("build_sandbox") => "Trust a library source for the build sandbox",
+        Some("registry_credential") => "Trust a library source with the registry credential",
+        Some(_) => return generic,
+    };
+    OpSummary {
+        operation: operation.to_string(),
+        ..generic
+    }
+}
+
 /// `secret.match`: the org only. The pasted text is never part of a
 /// summary, not even redacted: nothing about it is shown, stored with the
 /// request or written to an event.
@@ -313,8 +330,8 @@ pub fn redact(body: &Value, redact: &[&str]) -> Value {
 mod tests {
     use super::*;
     use crate::step_up::ops::catalog::{
-        BINDING_PUT, CONNECTION_DELETE, LIBRARY_INSTALL, LIBRARY_UNYANK, RUN_READ, SECRET_DELETE,
-        SECRET_MATCH, SECRET_PUT,
+        BINDING_PUT, CONNECTION_DELETE, LIBRARY_INSTALL, LIBRARY_TRUST, LIBRARY_UNYANK, RUN_READ,
+        SECRET_DELETE, SECRET_MATCH, SECRET_PUT,
     };
     use crate::step_up::ops::tests::input;
     use crate::step_up::ops::OpInput;
@@ -330,6 +347,36 @@ mod tests {
         let all = format!("{s:?}");
         assert!(!all.contains("hunter2"), "{all}");
         assert!(s.changes.contains(&"value = (hidden)".to_string()));
+    }
+
+    /// Flow audit 0.14.0 L42: the passkey prompt names the grant asked
+    /// for, not forge credentials for every trust.
+    #[test]
+    fn a_library_trust_names_its_grant() {
+        let trust = |body: Value| {
+            LIBRARY_TRUST
+                .summary(&OpInput {
+                    method: "POST".into(),
+                    path: "/v1/orgs/acme/library-trust".into(),
+                    params: vec![("org".into(), "acme".into())],
+                    query: vec![],
+                    body,
+                })
+                .operation
+        };
+        let source = "github.com/acme/libs//build.yaml";
+        assert_eq!(
+            trust(json!({ "source": source })),
+            "Trust a library source with forge credentials"
+        );
+        assert_eq!(
+            trust(json!({ "source": source, "grant": "build_sandbox" })),
+            "Trust a library source for the build sandbox"
+        );
+        assert_eq!(
+            trust(json!({ "source": source, "grant": "registry_credential" })),
+            "Trust a library source with the registry credential"
+        );
     }
 
     #[test]

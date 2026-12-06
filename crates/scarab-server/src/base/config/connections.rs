@@ -177,12 +177,7 @@ fn resolve_connection(
             raw.kind
         )
     })?;
-    let base_url = raw.base_url.trim().trim_end_matches('/').to_string();
-    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-        return Err(format!(
-            "connection `{id}`: base_url `{base_url}` must be an absolute http(s) URL"
-        ));
-    }
+    let base_url = forge_base_url(&raw.base_url).map_err(|e| format!("connection `{id}`: {e}"))?;
 
     // Exactly one credential source. Zero means the connection can never
     // authenticate; more than one reintroduces a precedence question.
@@ -357,6 +352,38 @@ fn resolve_connection(
         org,
         installation_id,
     })
+}
+
+/// A forge connection's base URL, checked the same for one declared in
+/// configuration and one created through the API: an absolute http(s) URL
+/// with a host, and no credentials, query or fragment, which a base URL
+/// never has and which would ride along on every request the adapter builds
+/// from it. A path is kept (a Forgejo served under one). Returned trimmed,
+/// without a trailing `/`. Which hosts it may name is not limited: an
+/// in-cluster Forgejo over `http` is a common setup. The refusal does not
+/// quote the URL, which may carry a password.
+pub(crate) fn forge_base_url(raw: &str) -> Result<String, String> {
+    let base_url = raw.trim().trim_end_matches('/').to_string();
+    let bad = |why: &str| {
+        format!(
+            "base_url must be an absolute http(s) URL of the forge, e.g. \
+             https://codeberg.org: {why}"
+        )
+    };
+    let url = reqwest::Url::parse(&base_url).map_err(|e| bad(&e.to_string()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(bad("the scheme is not http or https"));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(bad("it names no host"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(bad("it carries credentials; put the token in `credential`"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(bad("it has a query or a fragment"));
+    }
+    Ok(base_url)
 }
 
 /// Redact the password in a connection URL for logging

@@ -7,6 +7,15 @@ use axum::http::Method;
 use serde_json::Value;
 
 use super::ops::{self, Op};
+use crate::base::error::ApiError;
+
+/// A route's body check, run by the guard before a crown jewel asks for a
+/// passkey: `crate::base::error::check_body` for the handler's body type.
+pub type BodyCheck = fn(&[u8]) -> Result<(), ApiError>;
+
+/// A route's query check, run by the guard before a crown jewel asks for a
+/// passkey: `crate::base::error::check_query` for the handler's query type.
+pub type QueryCheck = fn(&axum::http::Uri) -> Result<(), ApiError>;
 
 /// One registered (method, path) and how it is governed: the guard's lookup
 /// record. `crate::serve::routes` fills the table, one entry per route it registers.
@@ -17,6 +26,12 @@ pub struct RouteEntry {
     /// `MatchedPath` reports for a request.
     pub path: &'static str,
     pub op: &'static Op,
+    /// Set for a crown jewel whose handler reads a strict body: a body it
+    /// would refuse is 400 before any passkey is asked for.
+    pub body_check: Option<BodyCheck>,
+    /// Set for a crown jewel whose handler reads a strict query: a query it
+    /// would refuse is 400 before any passkey is asked for.
+    pub query_check: Option<QueryCheck>,
 }
 
 /// The body limit the guard buffers within: axum's default

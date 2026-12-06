@@ -16,7 +16,7 @@ use scarab_forge::{
     ForgeError, ForgeKind, ForgePort, ForgeRef, Permissions, RepoRef, Status, WebhookDelivery,
 };
 
-use crate::base::connections_config::{resolve_connection_credential, CredentialOverrides};
+use crate::base::forge::connections_config::{resolve_connection_credential, CredentialOverrides};
 
 /// A registry-routed [`ForgePort`]. See the module docs.
 pub struct RegistryForge {
@@ -74,7 +74,7 @@ impl RegistryForge {
     ) -> Result<Arc<dyn ForgePort>, ForgeError> {
         let credential = || async {
             let credential =
-                resolve_connection_credential(&self.overrides, self.secrets.as_ref(), conn)
+                resolve_connection_credential(&self.overrides, Some(self.secrets.as_ref()), conn)
                     .await
                     .map_err(|e| {
                         ForgeError::Api(format!(
@@ -133,10 +133,12 @@ impl RegistryForge {
     ) -> Result<Arc<dyn ForgePort>, ForgeError> {
         // Keyed by the Org and the installation too: a connection a global
         // admin assigns to an Org gets an adapter held to it, not the
-        // unpinned one cached before.
+        // unpinned one cached before. And by the base URL: a connection
+        // moved to another host is never served by the old host's adapter.
         let key = format!(
-            "{}#{}#{}",
+            "{}#{}#{}#{}",
             conn.id,
+            conn.base_url,
             conn.org.as_deref().unwrap_or(""),
             pinned_installation(conn)
                 .map(|i| i.to_string())
@@ -244,6 +246,21 @@ impl ForgePort for RegistryForge {
 
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
         self.adapter_for(repo).await?.default_branch(repo).await
+    }
+
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        self.adapter_for(repo).await?.repository_id(repo).await
+    }
+
+    async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
+        self.adapter_for(repo).await?.webhook_urls(repo).await
+    }
+
+    async fn repository_owner(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoOwner, ForgeError> {
+        self.adapter_for(repo).await?.repository_owner(repo).await
     }
 
     async fn read_file_at_ref(

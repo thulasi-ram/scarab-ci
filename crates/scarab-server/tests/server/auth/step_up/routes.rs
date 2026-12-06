@@ -1102,20 +1102,28 @@ fn crown_jewels() -> Vec<&'static scarab_server::RouteEntry> {
 
 /// (d) Every unconditional crown jewel, called by an Owner from a browser
 /// with a valid CSRF token and no confirmation, answers 403
-/// `step_up_required` — whatever the body. First with no passkey (mode
-/// `enroll`), then with one (the op's own mode, with a ready challenge).
+/// `step_up_required` — whatever the body, unless its route checks the body
+/// or the query first (one that route's handler refuses is 400 before any
+/// passkey: `body_check.rs`), when it is a well-formed request. First with no passkey
+/// (mode `enroll`), then with one (the op's own mode, with a ready
+/// challenge).
 #[tokio::test]
 async fn every_crown_jewel_needs_a_step_up_even_for_an_owner() {
     let h = harness();
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     let s = h.browser_session(owner("amy")).await;
-    let body = || Some(json!({ "anything": "at all" }));
+    let request = |r: &scarab_server::RouteEntry| {
+        if r.body_check.is_some() || r.query_check.is_some() {
+            well_formed(r)
+        } else {
+            (concrete(r.path), Some(json!({ "anything": "at all" })))
+        }
+    };
     let jewels = crown_jewels();
     assert!(jewels.len() >= 15, "the sweep must cover the list");
     for r in &jewels {
-        let (st, b) = h
-            .cookie(r.method.as_str(), &concrete(r.path), body(), &s)
-            .await;
+        let (uri, body) = request(r);
+        let (st, b) = h.cookie(r.method.as_str(), &uri, body, &s).await;
         assert!(is_step_up(st, &b), "{} {}: {st} {b}", r.method, r.path);
         assert_eq!(b["mode"], "enroll", "{} {}: {b}", r.method, r.path);
         assert_eq!(b["op"], r.op.id);
@@ -1126,9 +1134,8 @@ async fn every_crown_jewel_needs_a_step_up_even_for_an_owner() {
     let mut soft = passkey();
     h.enroll(&s, &mut soft, "Laptop").await;
     for r in &jewels {
-        let (st, b) = h
-            .cookie(r.method.as_str(), &concrete(r.path), body(), &s)
-            .await;
+        let (uri, body) = request(r);
+        let (st, b) = h.cookie(r.method.as_str(), &uri, body, &s).await;
         assert!(is_step_up(st, &b), "{} {}: {st} {b}", r.method, r.path);
         let want = match r.op.class {
             Class::CrownJewel(m) => m.as_str(),

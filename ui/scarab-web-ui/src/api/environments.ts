@@ -81,13 +81,16 @@ export async function putEnvironmentOverlay(
   return { ...((await res.json()) as EnvironmentOverlay), etag: answeredTag(res) };
 }
 
-/** Remove a Project's overlay: its deploys fall back to the baseline. */
+/** Remove a Project's overlay: its deploys fall back to the baseline. With
+ *  the overlay's listed `etag`, only the overlay the page showed: one
+ *  another admin changed since is refused (412), not removed unseen. */
 export async function deleteEnvironmentOverlay(
   org: string,
   env: string,
   project: string,
+  etag?: string | null,
 ): Promise<void> {
-  await send(`${projectPath(org, env, project)}/overlay`, "DELETE");
+  await send(`${projectPath(org, env, project)}/overlay`, "DELETE", undefined, etag ? { "If-Match": etag } : {});
 }
 
 // --- Org-level Environments — the place deploys land in: its
@@ -273,15 +276,20 @@ export async function listEnvironmentProjects(
   return data;
 }
 
-/** Grant a Project privileges in an Environment (replaces any grant). */
+/** Grant a Project privileges in an Environment, replacing its grant.
+ *  `etag` is the tag of the grant the form was loaded with (its listed
+ *  `privilege_grant_etag`), `null` when the form saw no grant (create only),
+ *  `undefined` for one listed without a tag. A grant another admin changed
+ *  since is refused (412), not replaced. */
 export async function putPrivilegeGrant(
   org: string,
   env: string,
   project: string,
   body: PutPrivilegeGrantRequest,
-): Promise<PrivilegeGrant> {
-  const res = await send(`${projectPath(org, env, project)}/privilege-grant`, "PUT", body);
-  return (await res.json()) as PrivilegeGrant;
+  etag: string | null | undefined,
+): Promise<Tagged<PrivilegeGrant>> {
+  const res = await send(`${projectPath(org, env, project)}/privilege-grant`, "PUT", body, preconditionHeaders(etag));
+  return { ...((await res.json()) as PrivilegeGrant), etag: answeredTag(res) };
 }
 
 /** Withdraw a Project's privilege grant. */

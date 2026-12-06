@@ -249,7 +249,8 @@ pub struct LaunchFacts<'a> {
     pub protection: &'a EffectiveProtection,
     pub step: &'a str,
     /// Whether the Step uses the Environment's authority; `None` when the
-    /// Run has no stored pipeline or the Step is not in it.
+    /// Run has no stored pipeline or the Step is not in it, which is
+    /// refused as a Step that uses it.
     pub uses_authority: Option<bool>,
     /// The Environment approval gates upstream of the Step, in Pipeline
     /// order.
@@ -309,7 +310,9 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
         refusal(f)
     };
     let before_approval = unqualified.is_some();
-    let refusal = unqualified.filter(|_| f.uses_authority == Some(true));
+    // A Step the stored pipeline does not describe is refused, as the
+    // approve route refuses (flow audit 0.14.0 L18).
+    let refusal = unqualified.filter(|_| f.uses_authority != Some(false));
     let outcome = match &refusal {
         None => PolicyOutcome::Passed,
         Some(r) => PolicyOutcome::Denied {
@@ -323,6 +326,109 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
         refusal,
         before_approval,
     }
+}
+
+/// What the release-time re-check of an Environment approval gate reads.
+#[derive(Clone, Copy, Debug)]
+pub struct ReleaseFacts<'a> {
+    pub environment: &'a str,
+    /// The Run's symbolic ref.
+    pub git_ref: &'a str,
+    /// The Environment's effective rules for the Run's Project, now.
+    pub protection: &'a EffectiveProtection,
+    pub gate: &'a str,
+    /// The approver set and required count the gate's approvals met, as
+    /// its current wait recorded them.
+    pub met: &'a (Vec<String>, Option<u32>),
+    /// When the gate's current wait began: the wait timer counts from it.
+    /// `None` when the gate has no open wait, which no timer holds.
+    pub wait_began_ms: Option<i64>,
+    /// The approvals of the gate's current wait that still count (ids).
+    pub counted: &'a [String],
+    /// Why each other approval does not count, naming its approver.
+    pub uncounted: &'a [String],
+    pub now_ms: i64,
+}
+
+/// The launch-time re-check, made when an Environment approval gate whose
+/// approvals met the rules releases on its own (the wait timer ran out)
+/// (flow audit 0.14.0 L9): the Run's ref is still allowed and the
+/// Environment's approver set is still the one the approvals met. A change
+/// to the Environment's rules while the gate waits is refused at the
+/// release, with the reason a launch behind the gate would give, instead
+/// of at that launch. The approval's age counts from the release, so the
+/// maximum approval age never refuses here. An Environment that has no
+/// approvers now checks the ref only, as a launch does.
+///
+/// The wait timer is the Environment's as it is now: the release was
+/// scheduled for when the timer the approvals met ran out, and a timer
+/// lengthened since has not run out yet. That release is refused too; a
+/// shortened timer only means the gate released later than it had to.
+///
+/// An approval whose approver no longer holds Write on the Project, or
+/// left the org after approving, does not count: when the approvals that
+/// still count no longer meet the rules, the release is refused with why
+/// each other one does not.
+pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
+    let gates = [UpstreamGateFacts {
+        gate: f.gate.to_string(),
+        released_at: Some(f.now_ms),
+        met: Some(f.met.clone()),
+    }];
+    let launch = LaunchFacts {
+        environment: f.environment,
+        git_ref: f.git_ref,
+        protection: f.protection,
+        step: f.gate,
+        uses_authority: Some(true),
+        approval_gates: &gates,
+        now_ms: f.now_ms,
+    };
+    if f.protection.approvers.is_empty() {
+        return (!f.protection.ref_allowed(f.git_ref)).then(|| ref_no_longer_allowed(launch));
+    }
+    refusal(launch)
+        .or_else(|| timer_not_run_out(f))
+        .or_else(|| approvals_no_longer_count(f))
+}
+
+/// The refusal of a release whose approvals that still count no longer
+/// meet the rules.
+fn approvals_no_longer_count(f: ReleaseFacts<'_>) -> Option<String> {
+    if f.uncounted.is_empty() {
+        return None;
+    }
+    f.protection
+        .release(f.git_ref, f.counted, f.wait_began_ms.unwrap_or(f.now_ms))
+        .is_err()
+        .then(|| {
+            format!(
+                "the approvals of Environment approval gate `{}` no longer meet environment \
+                 `{}`'s rules: {}; rerun the gate to ask the approvers again",
+                f.gate,
+                f.environment,
+                f.uncounted.join("; ")
+            )
+        })
+}
+
+/// The refusal of a release before the Environment's wait timer, counted
+/// from the start of the gate's wait, has run out.
+fn timer_not_run_out(f: ReleaseFacts<'_>) -> Option<String> {
+    let timer_s = f.protection.wait_timer_s;
+    let release_at = f
+        .wait_began_ms?
+        .saturating_add(i64::from(timer_s).saturating_mul(1000));
+    (f.now_ms < release_at).then(|| {
+        format!(
+            "environment `{}`'s wait timer is now {timer_s} s, longer than when the approvals \
+             of Environment approval gate `{}` met the rules, and runs for {} s more; rerun \
+             the gate to ask the approvers again",
+            f.environment,
+            f.gate,
+            (release_at - f.now_ms + 999) / 1000
+        )
+    })
 }
 
 fn ref_no_longer_allowed(f: LaunchFacts<'_>) -> String {
@@ -369,8 +475,9 @@ fn refusal(f: LaunchFacts<'_>) -> Option<String> {
                     )
                 } else if gate.met.as_ref().is_some_and(|m| *m != p.approver_set()) {
                     format!(
-                        "environment `{env}`'s approvers changed since Environment approval gate \
-                         `{}` released; rerun the gate to ask the approvers again",
+                        "environment `{env}`'s approvers changed since the approvals of \
+                         Environment approval gate `{}` met them; rerun the gate to ask the \
+                         approvers again",
                         gate.gate
                     )
                 } else {
@@ -516,6 +623,32 @@ steps:
             r.contains("`prod-gate`") && r.contains("has not released"),
             "{r}"
         );
+    }
+
+    /// A Step the stored pipeline does not describe (`uses_authority:
+    /// None`) is refused before approval, as the approve route refuses on
+    /// the same condition (flow audit 0.14.0 L18). A Step known not to use
+    /// the authority still launches, with `env=none`.
+    /// Kills: an unknown Step treated as one that uses no authority.
+    #[test]
+    fn a_step_the_pipeline_does_not_describe_is_refused_before_approval() {
+        let p = protection(&["amy"], false);
+        let check = |uses_authority| {
+            launch_recheck(LaunchFacts {
+                environment: "prod",
+                git_ref: "refs/heads/main",
+                protection: &p,
+                step: "deploy",
+                uses_authority,
+                approval_gates: &[],
+                now_ms: 0,
+            })
+        };
+        let unknown = check(None);
+        assert!(unknown.before_approval);
+        assert!(unknown.refusal.is_some(), "{unknown:?}");
+        let plain = check(Some(false));
+        assert_eq!((plain.refusal, plain.before_approval), (None, true));
     }
 
     /// Review round 2 (red team): a Step that does not use the

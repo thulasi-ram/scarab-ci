@@ -380,6 +380,12 @@ async fn the_waiting_list_holds_the_gates_the_caller_may_approve() {
         w.h.cookie("GET", "/v1/gates/waiting?org=", None, &bob)
             .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A misspelt parameter is refused, not read as no filter (flow audit
+    // 0.14.0 L19).
+    for uri in ["/v1/gates/waiting?orgs=globex", "/v1/gates/failed?snice=0"] {
+        let (st, _) = w.h.cookie("GET", uri, None, &bob).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}");
+    }
 
     // With `prod` gone, the deploy's gate is held: no approval releases
     // it, so it waits on nobody. The gates of Runs no Environment governs
@@ -418,6 +424,7 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
             oauth_client: Some("claude.ai".into()),
             plugin_installation: Some("inst-removed".into()),
         }),
+        None,
     )
     .await
     .unwrap();
@@ -426,14 +433,15 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
     // Today: bob rejects the web gate in his browser, and amy's API token
     // rejects the deploy gate.
     let bob = w.h.browser_session(scoped("bob")).await;
-    let reason = json!({ "reason": "not today" });
+    let reason = crate::common::reject_body(w.h.db.as_ref(), &web, "approve", "not today").await;
     let (st, b) =
-        w.h.cookie("POST", &reject_uri(&web), Some(reason.clone()), &bob)
+        w.h.cookie("POST", &reject_uri(&web), Some(reason), &bob)
             .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     w.h.clock.advance(1_000);
+    let reason = crate::common::reject_body(w.h.db.as_ref(), &deploy, "approve", "not today").await;
     let (st, b) =
-        w.h.bearer("POST", &reject_uri(&deploy), Some(reason.clone()), &token)
+        w.h.bearer("POST", &reject_uri(&deploy), Some(reason), &token)
             .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     // acme/secret's gate, rejected today too, is not bob's to see.
@@ -444,6 +452,7 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
         &StepId("approve".into()),
         "amy",
         "no",
+        None,
         None,
     )
     .await
@@ -572,6 +581,7 @@ async fn the_failed_list_holds_expired_gates_but_not_a_system_s_fail() {
             &StepId("approve".into()),
             by,
             "failed by a system",
+            None,
             None,
         )
         .await
@@ -802,10 +812,24 @@ async fn an_environment_approval_gate_waits_on_its_approvers_only() {
     let mut soft = passkey();
     w.h.enroll(&amy, &mut soft, "Laptop").await;
     w.h.open_window(&amy, &mut soft).await;
-    let (st, b) = w.h.cookie("POST", &approve_uri(&run), None, &amy).await;
+    let (st, b) =
+        w.h.cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(crate::common::approve_body(w.h.db.as_ref(), &run, "approve").await),
+            &amy,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(b["released"], false, "{b}");
-    let (st, b) = w.h.cookie("POST", &approve_uri(&run), None, &bob).await;
+    let (st, b) =
+        w.h.cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(crate::common::approve_body(w.h.db.as_ref(), &run, "approve").await),
+            &bob,
+        )
+        .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
     assert_eq!(b["code"], "not_an_approver", "{b}");
 

@@ -142,7 +142,8 @@ const orgRepo = (
   repo_url:
     connection === "gh-acme" ? `https://github.com/acme/${name}` : `https://git.acme.dev/acme/${name}`,
   can_change: true,
-  webhook_not_moved: false,
+  managed_by_config: false,
+  webhook: enabled && connection !== "gh-acme" ? "own" : null,
 });
 export const orgRepos: OrgRepoDto[] = [
   ...projects.map((p) => orgRepo(p.name, "gh-acme", true, p.unreachable_since)),
@@ -197,6 +198,8 @@ export function orgReposPage(org: string, search: string): Response {
     per_page: perPage,
     can_administer: admin,
     unlisted: [],
+    shared_webhook_open: false,
+    shared_webhook_closes_at: null,
   });
 }
 

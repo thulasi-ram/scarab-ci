@@ -1153,11 +1153,14 @@ async fn an_authored_origin_with_an_unknown_field_is_still_refused() {
             AdmissionPorts::default(),
             &push_to("web"),
         )
-        .await;
-        match out {
-            Err(e) => assert!(e.to_string().contains("origin"), "{e}"),
-            Ok(o) => panic!("an authored origin was not refused at compile: {o:?}"),
-        }
+        .await
+        .expect("the Pipeline is refused on its own");
+        assert!(out.runs.is_empty(), "{out:?}");
+        assert_eq!(out.refused.len(), 1, "{out:?}");
+        assert!(
+            out.refused[0].reason.contains("origin"),
+            "an authored origin was not refused at compile: {out:?}"
+        );
     }
 }
 

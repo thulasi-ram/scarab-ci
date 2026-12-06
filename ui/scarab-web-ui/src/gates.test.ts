@@ -366,7 +366,11 @@ describe("Environment approval gates", () => {
     expect(isEnvironmentApprovalGate(plain)).toBe(false);
     expect(environmentGateLabel(plain, prod)).toBeNull();
     expect(gateWaitHint(plain, statusOf)).toBe("waiting for a decision");
-    expect(gateWaitHint(authored, statusOf)).toBe("waiting for the environment's approvers");
+    expect(gateWaitHint({ ...authored, approvers_needed: true }, statusOf)).toBe(
+      "waiting for the environment's approvers",
+    );
+    // An Environment with no approvers: the first approval releases it.
+    expect(gateWaitHint(authored, statusOf)).toBe("waiting for a decision");
   });
 
   it("a Run page gate row names the kind once, then the Environment", () => {

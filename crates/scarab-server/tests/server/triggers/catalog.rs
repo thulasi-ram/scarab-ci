@@ -69,6 +69,26 @@ async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, serde_json::Val
     (status, body)
 }
 
+/// A GET whose answer is read as text: a refusal's body is plain text.
+async fn get_text(app: &axum::Router, uri: &str) -> (StatusCode, String) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[tokio::test]
 async fn catalog_lists_pipelines_with_flags_and_resolved_sha_excluding_lib() {
     let forge = scarab_testkit::FakeForge::new()
@@ -214,5 +234,79 @@ async fn interface_of_a_pipeline_that_fails_to_compile_is_a_structured_4xx() {
         status,
         StatusCode::BAD_REQUEST,
         "compile error is a fail-closed 4xx"
+    );
+}
+
+/// `deploy.yaml` and `deploy.yml` side by side are two pipelines (flow audit
+/// 0.14.0 L8, old C6): the catalog names each by its path, so each can be
+/// picked, and a bare `deploy` is refused naming both. Before, both listed
+/// as `deploy` and every read of it found the `.yaml`.
+#[tokio::test]
+async fn a_yaml_and_a_yml_of_one_name_are_told_apart() {
+    let yml = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: only_yml, type: string }\nsteps: [{ id: b, image: busybox }]\n";
+    let forge = scarab_testkit::FakeForge::new()
+        .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
+        .with_file(".scarab/deploy.yml", yml)
+        .with_file(".scarab/ci.yml", CI_YAML);
+    let app = app(forge);
+
+    let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<&str> = body["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["ci", ".scarab/deploy.yaml", ".scarab/deploy.yml"]
+    );
+
+    let (status, body) = get_json(
+        &app,
+        "/v1/repos/acme/web/pipelines/.scarab%2Fdeploy.yml/interface",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["inputs"][0]["name"], "only_yml");
+
+    let (status, text) = get_text(&app, "/v1/repos/acme/web/pipelines/deploy/interface").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(
+        text.contains(".scarab/deploy.yaml") && text.contains(".scarab/deploy.yml"),
+        "{text}"
+    );
+}
+
+/// A forge error reading a pipeline file is the forge's error, never "no
+/// pipeline" or a pipeline left out of the catalog (flow audit 0.14.0 L8,
+/// old C7). Only the forge's "not found" means the file is absent.
+#[tokio::test]
+async fn a_forge_error_reading_a_pipeline_is_not_a_missing_pipeline() {
+    let forge = scarab_testkit::FakeForge::new()
+        .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
+        .with_file(".scarab/ci.yml", CI_YAML);
+    forge.set_read_error_for(".scarab/deploy.yaml", Some("502 Bad Gateway"));
+    let app = app(forge);
+
+    let (status, text) = get_text(&app, "/v1/repos/acme/web/pipelines/deploy/interface").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains("502 Bad Gateway"), "{text}");
+
+    let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let deploy = body["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "deploy")
+        .unwrap_or_else(|| panic!("the catalog lists deploy: {body}"));
+    assert!(
+        deploy["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("502 Bad Gateway"),
+        "{deploy}"
     );
 }

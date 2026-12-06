@@ -74,7 +74,8 @@ impl ScheduleStore for PostgresDb {
     ) -> Result<Vec<ScheduleEntry>, DbError> {
         let rows = sqlx::query(
             "SELECT org, project, pipeline, schedule, next_fire_at, source_sha
-             FROM pipeline_schedules WHERE org = $1 AND project = $2
+             FROM pipeline_schedules
+             WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
              ORDER BY pipeline, schedule",
         )
         .bind(org)
@@ -188,7 +189,8 @@ impl ScheduleStore for PostgresDb {
         let rows = sqlx::query(
             "SELECT DISTINCT ON (pipeline)
                     org, project, pipeline, schedule, slot_at, fired_at, outcome, run_id
-             FROM schedule_fires WHERE org = $1 AND project = $2
+             FROM schedule_fires
+             WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
              ORDER BY pipeline, slot_at DESC",
         )
         .bind(org)

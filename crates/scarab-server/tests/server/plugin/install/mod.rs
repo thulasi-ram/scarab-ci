@@ -341,7 +341,7 @@ async fn an_install_body_that_names_the_plugin_or_skips_the_review_is_refused() 
             Some(body.clone()),
         )
         .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {msg}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {msg}");
     }
     assert_eq!(fetcher.asked(), Vec::<String>::new(), "no source was read");
     assert_eq!(installed(&apps.public, "acme").await, Vec::<String>::new());
@@ -746,6 +746,15 @@ async fn storage_is_set_at_install_changed_and_cleared() {
     }
     let (_, body) = call(&app, "GET", plugin, None, None).await;
     assert_eq!(body["storage"], Value::Null);
+    // The page names the storage removed last, which setting again needs no
+    // passkey for (flow audit 0.14.0 L37); the list says the same.
+    assert_eq!(body["last_storage"]["claim"], "argocd-state-v2", "{body}");
+    assert_eq!(body["last_storage"]["mount_path"], "/var/lib/argocd");
+    let (_, list) = call(&app, "GET", "/v1/orgs/acme/plugins", None, None).await;
+    assert_eq!(
+        list[0]["last_storage"]["claim"], "argocd-state-v2",
+        "{list}"
+    );
 
     // No such installation.
     let (status, _) = call(

@@ -747,6 +747,125 @@ async fn dispatch_endpoint_creates_a_run_and_returns_its_id() {
     assert_eq!(stored["region"], json!("eu-west-1"));
 }
 
+/// A dispatch's `pipeline` names a Pipeline file directly under `.scarab/`
+/// and nothing else (pre-release review 0.14.0 A1). Written into the forge
+/// URL as typed, `deploy.yaml?ref=x&y=` read branch `x`'s file while the
+/// Run was recorded at `main` (past `allowed_refs`), and a `..` path read
+/// another repository's file. Each is refused with 400 before any file is
+/// read; the fake serves the injected name as the forge would have, so a
+/// server that read it would create a Run.
+#[tokio::test]
+async fn dispatch_refuses_a_pipeline_that_is_not_a_file_under_scarab() {
+    for pipeline in [
+        ".scarab/ship.yaml?ref=x&y=",
+        "ship.yaml?ref=x&y=",
+        "ship?ref=x&y=",
+        ".scarab/ship.yaml#",
+        "../../other/contents/.scarab/ship.yaml",
+        ".scarab/../.scarab/ship.yaml",
+        ".scarab/sub/ship.yaml",
+        "ci/ship.yaml",
+        "ship.yaml%3F",
+        "ship\nx",
+        ".scarab/",
+        "",
+    ] {
+        let fake = scarab_testkit::FakeForge::new()
+            .with_file(".scarab/ship.yaml", MANUAL_YAML)
+            .with_file(pipeline, MANUAL_YAML)
+            .with_file(format!(".scarab/{pipeline}"), MANUAL_YAML)
+            .with_file(format!(".scarab/{pipeline}.yaml"), MANUAL_YAML);
+        let fake = Arc::new(fake);
+        let forge: Arc<dyn scarab_forge::ForgePort> = fake.clone();
+        let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            db.clone(),
+        ));
+        let app = router(
+            AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs).with_forge(forge),
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/repos/acme/web/dispatch")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "ref": "refs/heads/main",
+                            "pipeline": pipeline,
+                            "params": { "region": "eu-west-1" }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{pipeline:?}: {text}");
+        assert!(text.contains("is not a Pipeline"), "{pipeline:?}: {text}");
+        assert_eq!(fake.file_reads(), 0, "{pipeline:?} was read");
+        assert!(db.active_runs().await.unwrap().is_empty(), "{pipeline:?}");
+
+        // The describe endpoint reads a pipeline the same way.
+        let name: String = pipeline.bytes().map(|b| format!("%{b:02X}")).collect();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/repos/acme/web/pipelines/{name}/interface"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // An empty name matches no route.
+        if !pipeline.is_empty() {
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{pipeline:?}");
+        }
+        assert_eq!(fake.file_reads(), 0, "{pipeline:?} was read");
+    }
+
+    // The three forms that name `.scarab/ship.yaml` still dispatch.
+    for pipeline in ["ship", "ship.yaml", ".scarab/ship.yaml"] {
+        let forge: Arc<dyn scarab_forge::ForgePort> =
+            Arc::new(scarab_testkit::FakeForge::new().with_file(".scarab/ship.yaml", MANUAL_YAML));
+        let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            db.clone(),
+        ));
+        let app = router(
+            AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs).with_forge(forge),
+        );
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/repos/acme/web/dispatch")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "ref": "refs/heads/main",
+                            "pipeline": pipeline,
+                            "params": { "region": "eu-west-1" }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "{pipeline:?}");
+    }
+}
+
 // --- ADR-0057: the dispatch reason becomes the run Headline -------------------
 
 #[tokio::test]
@@ -1572,4 +1691,81 @@ async fn dispatch_reads_changed_paths_known_as_false() {
         })
         .collect();
     assert!(notes.is_empty(), "{notes:?}");
+}
+
+/// A dispatch names a Project; it reads the Pipeline from whatever
+/// repository holds the name on the forge now. One deleted and created
+/// again under the name (another forge id than the one recorded when it was
+/// enabled) is refused with 409 and no Run, as its pushes and cron slots
+/// are (flow audit B11): the person dispatching has a role on the Project,
+/// not on the new repository, and its code would run with the Project's
+/// secrets. The recorded repository dispatches as before.
+#[tokio::test]
+async fn a_dispatch_to_a_repository_created_again_under_the_name_is_refused() {
+    use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
+    let fake =
+        Arc::new(scarab_testkit::FakeForge::new().with_file(".scarab/ship.yaml", MANUAL_YAML));
+    let forge: Arc<dyn scarab_forge::ForgePort> = fake.clone();
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let web = RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    };
+    db.put_connection(&ForgeConnection {
+        id: "forgejo-a".into(),
+        kind: ForgeKind::Forgejo,
+        base_url: "https://git.acme.test".into(),
+        credential_ref: "forgejo-a-credential".into(),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    db.bind_repo("forgejo-a", &web, "acme", "web")
+        .await
+        .unwrap();
+    db.record_repo_forge_id("forgejo-a", &web, 7, scarab_forge::ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let app = router(
+        AppState::new(db.clone(), clock, logs)
+            .with_forge(forge)
+            .with_forge_connections(db.clone()),
+    );
+    let dispatch = || {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/repos/acme/web/dispatch")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "ref": "refs/heads/main",
+                    "pipeline": "ship",
+                    "params": { "region": "eu-west-1" }
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+
+    fake.set_repo_id("acme", "web", 8);
+    let resp = app.clone().oneshot(dispatch()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("created again"), "{text}");
+    assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
+
+    fake.set_repo_id("acme", "web", 7);
+    let resp = app.oneshot(dispatch()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
 }

@@ -1,5 +1,5 @@
-// The requests the manage page's Save, the overlay dialog and the New secret
-// dialog send: built by the same functions the pages use and sent through the
+// The requests the manage page's Save, the overlay dialog and its Remove
+// rules, the privilege grant form and the New secret dialog send: built by the same functions the pages use and sent through the
 // real API client, with only `fetch` replaced. The server suite posts the same
 // requests (environments/edit_contract.rs): a change to what the UI sends
 // fails one side or the other (git-bug a58dadf, flow audit B15).
@@ -36,8 +36,15 @@ const net = vi.hoisted(() => {
   return state;
 });
 
-import { putEnvironmentOverlay, putEnvironmentProtection, putSecret, sendEnvironmentWrite } from "./api/client";
-import { toProtectionBody, type RulesForm } from "./environment-overlays";
+import {
+  deleteEnvironmentOverlay,
+  putEnvironmentOverlay,
+  putEnvironmentProtection,
+  putPrivilegeGrant,
+  putSecret,
+  sendEnvironmentWrite,
+} from "./api/client";
+import { toGrantBody, toProtectionBody, type ImageGrantRow, type RulesForm } from "./environment-overlays";
 import { planSave, runSave, toEditForm, type EditableEnvironmentLike } from "./org-environments";
 import contract from "./fixtures/environment-requests.json";
 
@@ -95,6 +102,16 @@ describe("the UI's secret and Environment requests", () => {
         const built = toProtectionBody(c.overlay_form as RulesForm);
         expect(built.error).toBeUndefined();
         await putEnvironmentOverlay(contract.org, stored.name, contract.project, built.body!, null);
+      } else if ("grant_form" in c) {
+        // The grant form: loaded for a project with a grant (`seed`), its
+        // tag sent back; else a project with none, created only.
+        const form = c.grant_form as { rows: ImageGrantRow[]; permit_k8s_overlay: boolean };
+        const built = toGrantBody(form.rows, form.permit_k8s_overlay);
+        expect(built.error).toBeUndefined();
+        await putPrivilegeGrant(contract.org, stored.name, contract.project, built.body!, "seed" in c ? READ : null);
+      } else if ("remove_overlay" in c) {
+        // Remove rules, with the tag of the overlay the list showed.
+        await deleteEnvironmentOverlay(contract.org, stored.name, contract.project, READ);
       } else if ("secret" in c) {
         await putSecret({ org: contract.org, ...c.secret });
       } else {

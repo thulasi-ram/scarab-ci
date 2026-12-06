@@ -114,14 +114,20 @@ impl InMemoryState {
         Ok(self.run_project.get(run).cloned())
     }
 
+    /// Is the Run `r` in `project` (`owner/name`): the owner as written and
+    /// the name ignoring ASCII case, as in Postgres.
+    fn in_project(&self, r: &RunId, project: &str) -> bool {
+        self.run_project.get(r).is_some_and(|p| {
+            p.split('/').next() == project.split('/').next() && p.eq_ignore_ascii_case(project)
+        })
+    }
+
     fn count_in_flight_runs(&self, project: Option<&str>) -> Result<u32, DbError> {
         let n = self
             .runs
             .iter()
             .filter(|(_, s)| matches!(s, RunStatus::Running | RunStatus::Suspended))
-            .filter(|(r, _)| {
-                project.is_none_or(|p| self.run_project.get(*r).map(String::as_str) == Some(p))
-            })
+            .filter(|(r, _)| project.is_none_or(|p| self.in_project(r, p)))
             .count();
         Ok(n as u32)
     }
@@ -131,7 +137,7 @@ impl InMemoryState {
             .runs
             .iter()
             .filter(|(_, s)| matches!(s, RunStatus::Running))
-            .filter(|(r, _)| self.run_project.get(*r).map(String::as_str) == Some(project))
+            .filter(|(r, _)| self.in_project(r, project))
             .count();
         Ok(n as u32)
     }

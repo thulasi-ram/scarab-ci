@@ -262,3 +262,32 @@ async fn one_whole_org_lists_the_same_rows_on_either_query() {
     );
     tdb.cleanup().await;
 }
+
+/// A Project's Runs are listed under any spelling of its name, as a role on
+/// it is (pre-release review 0.14.0 A2, B-5): a binding kept as `web-api`
+/// lists the Runs of `Web-API`. The org is compared as written.
+#[tokio::test]
+async fn a_project_s_runs_are_listed_under_any_spelling_of_its_name() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    for (id, at, org, project) in [
+        ("w1", 1_000, "acme", "Web-API"),
+        ("o1", 2_000, "acme", "other"),
+    ] {
+        let run = RunId(id.into());
+        db.create_run(&run, 1, 1, Timestamp(at)).await.unwrap();
+        db.set_run_tenant(&run, org, project).await.unwrap();
+    }
+    let ids = |rows: Vec<scarab_engine::RunSummary>| {
+        rows.into_iter().map(|r| r.run.0).collect::<Vec<_>>()
+    };
+    let spelled = scarab_engine::TenantScope::project("acme", "web-api");
+    assert_eq!(ids(db.list_runs_in(&spelled, 50).await.unwrap()), ["w1"]);
+    let other_org = scarab_engine::TenantScope::project("ACME", "web-api");
+    assert!(db.list_runs_in(&other_org, 50).await.unwrap().is_empty());
+    tdb.cleanup().await;
+}

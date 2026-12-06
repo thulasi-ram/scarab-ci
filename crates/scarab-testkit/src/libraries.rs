@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, trust_key, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
-    LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
+    pinned_at, trust_key, trust_match_key, LibraryInstallation, LibraryStore, LibraryStoreError,
+    LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
 };
 
 #[derive(Default)]
@@ -27,7 +27,8 @@ struct State {
     yanks: BTreeMap<(String, String), LibraryYank>,
     /// (org, hash) of every version installed at least once.
     installed_once: BTreeSet<(String, String)>,
-    /// (org, source, grant) → trust.
+    /// (org, source match key, grant) → trust: one trust per key, as
+    /// Postgres holds it (`trust_match_key`).
     trusted: BTreeMap<(String, String, TrustGrant), TrustedSource>,
 }
 
@@ -111,11 +112,11 @@ impl State {
         else {
             return Err(LibraryStoreError::UnknownVersion(new.content_hash.clone()));
         };
-        let key = trust_key(&v.source);
+        let key = trust_match_key(&v.source);
         let held: BTreeSet<TrustGrant> = self
             .trusted
             .keys()
-            .filter(|(o, s, _)| *o == new.org && s == key)
+            .filter(|(o, s, _)| *o == new.org && *s == key)
             .map(|(_, _, g)| *g)
             .collect();
         if &held != carry_grants {
@@ -254,7 +255,7 @@ impl State {
 
     fn trust_source(&mut self, t: &TrustedSource) -> TrustedSource {
         self.trusted
-            .entry((t.org.clone(), t.source.clone(), t.grant))
+            .entry((t.org.clone(), trust_match_key(&t.source), t.grant))
             .or_insert_with(|| t.clone())
             .clone()
     }
@@ -266,7 +267,7 @@ impl State {
         grant: TrustGrant,
     ) -> Option<TrustedSource> {
         self.trusted
-            .remove(&(org.to_string(), source.to_string(), grant))
+            .remove(&(org.to_string(), trust_match_key(source), grant))
     }
 }
 

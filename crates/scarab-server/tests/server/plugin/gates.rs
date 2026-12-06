@@ -824,7 +824,9 @@ async fn a_person_can_reject_a_plugin_gate_but_not_pass_it() {
         "POST",
         &format!("/v1/runs/{}/gates/live/reject", w.run.0),
         None,
-        Some(json!({ "reason": "rolled back by hand" })),
+        Some(
+            crate::common::reject_body(w.pg.as_ref(), &w.run, "live", "rolled back by hand").await,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");

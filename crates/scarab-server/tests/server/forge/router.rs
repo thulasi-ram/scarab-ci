@@ -9,7 +9,7 @@ use scarab_forge::{
     ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef, Status, StatusState,
 };
 use scarab_secrets::SecretScope;
-use scarab_server::forge_router::RegistryForge;
+use scarab_server::forge::router::RegistryForge;
 use scarab_server::FORGE_CREDENTIALS_ORG;
 use scarab_testkit::{FakeSecrets, InMemoryDb};
 

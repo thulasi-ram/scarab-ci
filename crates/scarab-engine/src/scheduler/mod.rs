@@ -36,9 +36,10 @@ pub use self::gate_wait::{
     current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
 };
 pub use self::gates::{
-    environment_approval_met, gate_approvers, gate_released_at, note_plugin_gate,
-    record_gate_approval, reject_gate, release_gate, releases_plugin_gate, resolve_plugin_gate,
-    wait_began_at, EnvironmentApproval, PluginGateError, PluginGateVerdict, GATE_NO_LONGER_NEEDED,
+    approvable_gate_wait, environment_approval_met, gate_approvers, gate_released_at,
+    note_plugin_gate, record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
+    releases_plugin_gate, resolve_plugin_gate, wait_began_at, EnvironmentApproval, PluginGateError,
+    PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{
     pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened, retry_step, retry_step_widened,
@@ -280,6 +281,12 @@ pub enum RerunError {
     /// gate. Mapped to 409.
     #[error("step {0:?} is not a gate that can be rejected")]
     NotARejectableGate(StepId),
+    /// Gate approval, release or reject refused: the request names wait
+    /// `wait`, and the gate is no longer waiting on it (a Rerun or a retry
+    /// closed it, and the gate waits again, or will). A decision is about
+    /// one wait, so it never moves the next one. Mapped to 409.
+    #[error("gate {step:?} is no longer waiting on `{}`: read the Run again", .wait.0)]
+    StaleWait { step: StepId, wait: AttemptId },
     /// Rerun, retry or a gate action refused: the run's creation never
     /// finished ([`RunCreationStore::run_creation_unfinished`]) — it failed partway, or is
     /// still being written. Its step set may be partial, and the scheduler
@@ -331,6 +338,10 @@ struct Config {
     project_run_cap: Option<u32>,
     /// Max in-flight runs globally (backpressure). Default unbounded.
     global_run_cap: u32,
+    /// Whether the server takes the results a step writes. False on k8s
+    /// with no results egress, where a step that declares results fails
+    /// naming that config (flow audit 0.14.0 L3). Default true.
+    collects_results: bool,
     /// The global default step deadline (ADR-0047), used when a step declares
     /// no `timeout:`. Default 1h — mandatory, so a hung Pod can never wedge a
     /// run forever.
@@ -520,6 +531,7 @@ impl<'a> Scheduler<'a> {
                 outbox_visibility_ms: 30_000,
                 project_run_cap: None,
                 global_run_cap: u32::MAX,
+                collects_results: true,
                 default_step_timeout_ms: 3_600_000,
                 service_ready_timeout_ms: 300_000,
                 tick_failure_deadline_ms: 300_000,
@@ -596,6 +608,15 @@ impl<'a> Scheduler<'a> {
     /// Override the global in-flight cap (backpressure).
     pub fn with_global_run_cap(mut self, cap: u32) -> Self {
         self.cfg.global_run_cap = cap;
+        self
+    }
+
+    /// Say whether the server collects the results steps write: false on
+    /// k8s with no results egress. A step that declares results then fails
+    /// naming the server's config instead of telling its author to write
+    /// the file.
+    pub fn with_results_collected(mut self, collects: bool) -> Self {
+        self.cfg.collects_results = collects;
         self
     }
 

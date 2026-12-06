@@ -65,7 +65,7 @@ use scarab_plugin::{
 };
 
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::plugin::admin::manifest_sha256;
@@ -75,8 +75,8 @@ use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_erro
 use crate::step_up::GuardCtx;
 
 use crate::api::plugin::admin::dto::{
-    broker_journal_dto, connection_dto, installation_dto, installation_view,
-    BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
+    broker_journal_dto, connection_dto, installation_view, BROKER_JOURNAL_DEFAULT_LIMIT,
+    BROKER_JOURNAL_MAX_LIMIT,
 };
 
 /// Check a manifest's endpoint registrations against this server
@@ -253,7 +253,7 @@ pub(crate) async fn fetch_plugin_manifest(
     State(st): State<PluginState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<FetchPluginManifestRequest>,
+    StrictJson(body): StrictJson<FetchPluginManifestRequest>,
 ) -> Result<Json<FetchedPluginManifestDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
@@ -334,7 +334,7 @@ pub(crate) async fn install_plugin(
     State(st): State<PluginState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<InstallPluginRequest>,
+    StrictJson(body): StrictJson<InstallPluginRequest>,
 ) -> Result<(StatusCode, Json<PluginInstallationDto>), ApiError> {
     let approved_by = org_admin(&st, &headers, &org).await?;
     crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
@@ -350,8 +350,16 @@ pub(crate) async fn install_plugin(
     let image = parse_image(&st.plugin_policy, &body.image)?;
     // The admin approves (digest, manifest): read the manifest again and
     // install it only if it is the one they reviewed.
-    let (src, _, manifest) =
-        read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
+    // Trimmed, and blank read as none, as the upgrade reads it (flow audit
+    // 0.14.0 L44): the stored connection is the one the manifest was read
+    // through.
+    let connection = body
+        .connection
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(String::from);
+    let (src, _, manifest) = read_manifest(&st, &org, &body.source, connection.as_deref()).await?;
     let sha = manifest_sha256(&manifest);
     if sha != body.manifest_sha256 {
         return Err(ApiError::Conflict(format!(
@@ -384,7 +392,7 @@ pub(crate) async fn install_plugin(
         manifest_sha256: sha,
         manifest,
         source: Some(src.to_string()),
-        source_connection: body.connection,
+        source_connection: connection,
         config: body.config,
         state: InstallationState::Enabled,
         state_version: 0,
@@ -473,7 +481,7 @@ pub(crate) async fn get_plugin_by_id(
         .map_err(plugin_store_api_error)?
         .filter(|i| i.org == org)
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(installation_dto(&installation)))
+    Ok(Json(installation_view(&st, &installation).await))
 }
 
 /// Uninstall. Removes its connections (and their credentials), and retires
@@ -703,7 +711,7 @@ pub(crate) async fn fetch_plugin_upgrade(
     State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
-    Json(body): Json<FetchPluginUpgradeRequest>,
+    StrictJson(body): StrictJson<FetchPluginUpgradeRequest>,
 ) -> Result<Json<FetchedPluginUpgradeDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let store = store(&st)?;
@@ -812,7 +820,7 @@ pub(crate) async fn upgrade_plugin(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
-    Json(body): Json<UpgradePluginRequest>,
+    StrictJson(body): StrictJson<UpgradePluginRequest>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let store = store(&st)?;
@@ -926,8 +934,9 @@ pub(crate) async fn upgrade_plugin(
 /// and the next review starts there, so recording another one asks on
 /// every upgrade path (flow audit B14): the version installed, and a
 /// same-or-narrower manifest on the installed image. When the manifest or
-/// image already asks, the human confirms that, and the source is recorded
-/// with it. The review and the upgrade judge with this.
+/// image already asks, the source lines follow its reasons, so a token's
+/// confirmation page names a moved source too (flow audit 0.14.0 L34).
+/// The review and the upgrade judge with this.
 fn upgrade_step_up(
     current: &PluginInstallation,
     manifest: &PluginManifest,
@@ -935,10 +944,11 @@ fn upgrade_step_up(
     source: &str,
     connection: Option<&str>,
 ) -> (ManifestDiff, Vec<String>) {
-    let (diff, reasons) = ManifestDiff::upgrade(current, manifest, image);
+    let (diff, mut reasons) = ManifestDiff::upgrade(current, manifest, image);
     if reasons.is_empty() {
         return (diff, source_change_lines(current, source, connection));
     }
+    reasons.extend(source_change_lines(current, source, connection));
     (diff, reasons)
 }
 
@@ -1048,7 +1058,7 @@ pub(crate) async fn put_plugin_storage(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
-    Json(body): Json<PluginStorageRequest>,
+    StrictJson(body): StrictJson<PluginStorageRequest>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let storage = body.validated()?;
@@ -1288,7 +1298,7 @@ pub(crate) async fn put_plugin_connection(
     State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name, slot)): Path<(String, String, String)>,
-    Json(body): Json<PutPluginConnectionRequest>,
+    StrictJson(body): StrictJson<PutPluginConnectionRequest>,
 ) -> Result<Json<PluginConnectionDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let store = store(&st)?;
@@ -1376,7 +1386,7 @@ pub(crate) async fn put_plugin_connection(
     summary = "Unbind a plugin connection and delete its credential",
     responses(
         (status = 204, description = "unbound"),
-        (status = 400, description = "unknown slot"),
+        (status = 400, description = "a slot the manifest does not declare, with nothing bound to it"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such installation or binding, or plugins not configured")
     )
@@ -1387,19 +1397,42 @@ pub(crate) async fn delete_plugin_connection(
     Path((org, name, slot)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
-    let (installation, slot) = installation_and_slot(&st, &org, &name, &slot).await?;
-    let removed = store(&st)?
-        .delete_connection(&installation.id, &slot.name)
+    let store = store(&st)?;
+    let installation = store
+        .installation(&org, &name)
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
+    // A binding is removed whether or not the manifest still declares its
+    // slot, so one an older server kept past an upgrade can be cleared
+    // (flow audit 0.14.0 L44). With none bound, an undeclared slot is 400.
+    let Some(removed) = store
+        .delete_connection(&installation.id, &slot)
+        .await
+        .map_err(plugin_store_api_error)?
+    else {
+        return Err(
+            if installation
+                .manifest
+                .connections
+                .iter()
+                .any(|s| s.name == slot)
+            {
+                ApiError::NotFound
+            } else {
+                ApiError::BadRequest(format!(
+                    "plugin installation `{name}` declares no connection slot `{slot}`"
+                ))
+            },
+        );
+    };
     delete_connection_credential(&st, &removed.credential_ref).await;
     // WARN: the row is gone, so this line is the only record of who unbound
     // it, and must survive `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,
-        slot = %slot.name,
+        slot = %slot,
         by,
         "plugin connection unbound (ADR-0072 §5)"
     );

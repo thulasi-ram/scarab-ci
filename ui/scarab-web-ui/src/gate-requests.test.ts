@@ -30,6 +30,11 @@ const sent = vi.hoisted(() => {
 });
 
 import { approveGate, rejectGate } from "./api/runs";
+import { rememberStepKeys } from "./api/client";
+
+// The page names a gate by its step key once the Run is read.
+const KEY = "abcdefghjkmn";
+rememberStepKeys("r-1", [{ id: "approve", key: KEY }]);
 
 const request = (name: string) => {
   const r = contract.requests.find((c) => c.name === name);
@@ -38,25 +43,24 @@ const request = (name: string) => {
 };
 
 describe("the Run page's gate requests", () => {
-  it("approve sends the fixture's request", async () => {
+  it("approve sends the fixture's request, to the gate's key, naming its open wait", async () => {
     sent.length = 0;
     const r = request("approve");
-    await approveGate("r-1", "approve-prod");
+    await approveGate("r-1", "approve", contract.wait);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.method).toBe("POST");
-    expect(new URL(sent[0]!.url).pathname).toBe(`/v1/runs/r-1/gates/approve-prod/${r.action}`);
-    expect(r.body).toBeNull();
-    expect(sent[0]!.body).toBe("");
+    expect(new URL(sent[0]!.url).pathname).toBe(`/v1/runs/r-1/gates/${KEY}/${r.action}`);
+    expect(JSON.parse(sent[0]!.body)).toStrictEqual(r.body);
     expect(sent[0]!.contentType).toBe(r.content_type);
   });
 
-  it("reject sends the fixture's request", async () => {
+  it("reject sends the fixture's request, to the gate's key, naming its open wait", async () => {
     sent.length = 0;
     const r = request("reject");
-    await rejectGate("r-1", "approve-prod", r.reason!);
+    await rejectGate("r-1", "approve", contract.wait, r.reason!);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.method).toBe("POST");
-    expect(new URL(sent[0]!.url).pathname).toBe(`/v1/runs/r-1/gates/approve-prod/${r.action}`);
+    expect(new URL(sent[0]!.url).pathname).toBe(`/v1/runs/r-1/gates/${KEY}/${r.action}`);
     expect(JSON.parse(sent[0]!.body)).toStrictEqual(r.body);
     expect(sent[0]!.contentType).toBe(r.content_type);
   });

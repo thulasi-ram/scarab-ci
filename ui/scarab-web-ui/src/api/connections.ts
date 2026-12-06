@@ -142,9 +142,9 @@ export async function createConnection(body: {
 
 /**
  * Delete a connection (`DELETE /v1/connections/{id}`). `unbindRepos` is the
- * server's required acknowledgement that the connection's Projects — and the
- * Environments, secrets and RBAC on them — go with it; without it a connection
- * that still has bindings answers 409.
+ * server's required acknowledgement that the connection's repositories are
+ * disabled with it (their overlays, grants, secrets and role bindings are kept);
+ * without it a connection that still has bindings answers 409.
  */
 export async function deleteConnection(id: string, unbindRepos = false): Promise<void> {
   const { error, response } = await api.DELETE("/v1/connections/{id}", {

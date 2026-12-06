@@ -70,6 +70,18 @@ describe("wording", () => {
     );
   });
 
+  // Results that were not delivered are not the forge's doing, and a
+  // repository's own `registry_auth` Step has no library to blame (flow
+  // audit 0.14.0 L2).
+  it("words results not delivered and a Step from no trusted library", () => {
+    expect(withheldEntryText({ kind: "results", cause: "unavailable" })).toBe(
+      "results: not delivered to the server",
+    );
+    expect(withheldEntryText({ kind: "registry_credential", cause: "not_trusted" })).toBe(
+      "the registry credential: not from a library the org trusts with it",
+    );
+  });
+
   it("names the steps of a step entry, and none for an entry about the run", () => {
     const step = { kind: "results", cause: "not_collected", steps: ["build"] };
     const run = { kind: "concurrency", cause: "queued", steps: [] };

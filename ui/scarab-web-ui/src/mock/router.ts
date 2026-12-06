@@ -96,8 +96,10 @@ import {
   plugins,
 } from "./plugins";
 import {
+  forgetOrphanedSecret,
   mockSecretMatch,
   orgSecretMatrix,
+  orphanedSecretsList,
   orgSecretNames,
   orgSecretScopes,
   secretMatrix,
@@ -311,10 +313,13 @@ export function route(pathname: string, search: string, method: string, body = "
         { status: 400 },
       );
     }
-    const entry = mockCatalog.find((c) => c.name === name);
+    // Named by its bare name or, as "New run with these inputs" names it, by
+    // its file's path, as the server reads it.
+    const bare = name.replace(/^\.scarab\//, "").replace(/\.ya?ml$/, "");
+    const entry = mockCatalog.find((c) => c.name === name || c.name === bare);
     if (!entry || entry.error) return new Response(`no pipeline "${name}"`, { status: 404 });
     const sha = (!/^[0-9a-f]{7,40}$/.test(ref) && mockMovedSha()) || MOCK_PIPELINE_SHA;
-    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[name] ?? [] });
+    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[entry.name] ?? [] });
   }
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/dispatch$/.test(p) && method === "POST") {
     return mockDispatch(body);
@@ -808,6 +813,7 @@ export function route(pathname: string, search: string, method: string, body = "
     return mockSecretMatch(decodeURIComponent(m[1]!), body);
   }
   if (/^\/v1\/orgs\/[^/]+\/secrets\/matrix$/.test(p)) return json(orgSecretMatrix());
+  if (/^\/v1\/orgs\/[^/]+\/secrets\/orphaned$/.test(p)) return json(orphanedSecretsList());
   if (p === "/v1/secrets") {
     const q = new URLSearchParams(search);
     const scoped = q.has("repo");
@@ -826,9 +832,13 @@ export function route(pathname: string, search: string, method: string, body = "
       const environment = q.get("environment") ?? "";
       if (!environment) orgSecretNames.names = orgSecretNames.names.filter((n) => n !== name);
       orgSecretScopes.get(name)?.delete(environment);
+      forgetOrphanedSecret(name, environment, null);
       return new Response(null, { status: 204 });
     }
-    if (method === "DELETE") return new Response(null, { status: 204 });
+    if (method === "DELETE") {
+      forgetOrphanedSecret(q.get("name") ?? "", q.get("environment") ?? "", q.get("repo"));
+      return new Response(null, { status: 204 });
+    }
     return json(scoped ? secretNames : orgSecretNames);
   }
 

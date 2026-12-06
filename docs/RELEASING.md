@@ -80,6 +80,7 @@ Name the audit, its date and its findings in the release pull request.
 | Date | Release | Findings |
 |---|---|---|
 | 2026-12-05 | 0.13.2 (first run, after the release) | 2 high, 17 medium, 22 low; git-bug a1bc9e9, bc5bfbb, 3558d96, 062187a, 976a8e9, 75ecb50, 0364456, 8d1b97b |
+| 2026-12-06 | 0.14.0 | 0 high, 10 medium, 52 low, and 14 findings of 2026-12-05 not or only partly fixed; fixed in the release pull request #284, two left for an owner decision |
 
 ## 3. Tag
 

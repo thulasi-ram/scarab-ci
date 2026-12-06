@@ -403,6 +403,40 @@ connections:
     }
 }
 
+/// A config-declared base URL passes the checks a connection created through
+/// the API does: one host, no credentials, query or fragment. A URL with
+/// `user:pass@` would be stored, shown on the org page and sent on every
+/// request; the refusal does not print the password.
+#[test]
+fn a_base_url_with_credentials_a_query_or_no_host_refuses_to_boot() {
+    for (base_url, expect) in [
+        ("https://ci:hunter2@git.example.com", "credentials"),
+        ("https://git.example.com/?token=x", "query or a fragment"),
+        ("https://git.example.com/#top", "query or a fragment"),
+        ("https://", "base_url"),
+    ] {
+        let block = format!(
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: \"{base_url}\"\n    credential: {{ secret_ref: t }}\n"
+        );
+        let err = connections_from_env(&move |k: &str| match k {
+            "SCARAB_CONNECTIONS" => Some(block.clone()),
+            _ => None,
+        })
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, ConfigError::InvalidConnections(_)), "{msg}");
+        assert!(
+            msg.contains(expect),
+            "{base_url}: want {expect:?} in: {msg}"
+        );
+        assert!(
+            !msg.contains("hunter2"),
+            "the refusal prints the password: {msg}"
+        );
+    }
+}
+
 /// git-bug 19b0a45: in App mode a config-declared GitHub connection is
 /// pinned to one installation. `installation_id:` names it, or a
 /// `github-install-<id>` id does; without either the boot is refused,

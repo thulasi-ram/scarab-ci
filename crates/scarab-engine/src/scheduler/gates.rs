@@ -26,6 +26,7 @@ pub async fn release_gate(
     clock: &dyn Clock,
     run: &RunId,
     step: &StepId,
+    wait: Option<&AttemptId>,
 ) -> Result<(), RerunError> {
     ensure_creation_finished(db, run).await?;
     // The target must be a known gate step.
@@ -36,6 +37,9 @@ pub async fn release_gate(
     if gate.status == StepStatus::Pending && !gate_reached(gate, &steps) {
         return Err(RerunError::GateNotReached { step: step.clone() });
     }
+    if gate.status == StepStatus::Pending {
+        ensure_waiting_on(gate, wait)?;
+    }
 
     let verdict = GateVerdict {
         passed: true,
@@ -43,10 +47,42 @@ pub async fn release_gate(
         expired: false,
     };
     // Already resolved (or never gated) — exactly-once: do not resume again.
-    if !resolve_gate(db, clock, run, gate, &verdict, None, None, None).await? {
-        return Ok(());
+    // Fenced on `wait` when one is named: a wait closed since is not
+    // released, and the gate's next wait is not either.
+    if !resolve_gate(db, clock, run, gate, &verdict, None, None, wait.cloned()).await? {
+        return match wait {
+            Some(w) if !gate_succeeded(db, run, step).await? => Err(RerunError::StaleWait {
+                step: step.clone(),
+                wait: w.clone(),
+            }),
+            _ => Ok(()),
+        };
     }
     reopen_if_runnable(db, clock, run).await
+}
+
+/// Refuse a decision about wait `wait` of `gate` (a `Pending` gate) when
+/// it is not the gate's open wait ([`RerunError::StaleWait`]). `None`
+/// names no wait and is not checked.
+fn ensure_waiting_on(gate: &StepRun, wait: Option<&AttemptId>) -> Result<(), RerunError> {
+    match wait {
+        Some(w) if open_gate_attempt(gate).map(|a| &a.id) != Some(w) => {
+            Err(RerunError::StaleWait {
+                step: gate.step.clone(),
+                wait: w.clone(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether gate `step` of `run` is `Succeeded` now.
+async fn gate_succeeded(db: &dyn Db, run: &RunId, step: &StepId) -> Result<bool, DbError> {
+    Ok(db
+        .steps_of_run(run)
+        .await?
+        .iter()
+        .any(|s| &s.step == step && s.status == StepStatus::Succeeded))
 }
 
 /// Reject gate `step`: fail its wait **with a reason** (slice b, criterion 3;
@@ -73,6 +109,7 @@ pub async fn reject_gate(
     by: &str,
     reason: &str,
     via: Option<DelegationTrail>,
+    wait: Option<&AttemptId>,
 ) -> Result<bool, RerunError> {
     ensure_creation_finished(db, run).await?;
     let steps = db.steps_of_run(run).await?;
@@ -94,6 +131,7 @@ pub async fn reject_gate(
     if !gate_reached(gate, &steps) {
         return Err(RerunError::GateNotReached { step: step.clone() });
     }
+    ensure_waiting_on(gate, wait)?;
     let verdict = GateVerdict {
         passed: false,
         reason: reason.to_string(),
@@ -107,7 +145,7 @@ pub async fn reject_gate(
         &verdict,
         Some(by.to_string()),
         via,
-        None,
+        wait.cloned(),
     )
     .await?;
     if resolved {
@@ -1009,16 +1047,57 @@ fn behind_waiting_gate<'a>(
     behind
 }
 
+/// The open wait of `manual` gate `step` among `steps` (its Run's), as an
+/// approval needs it: the step exists ([`RerunError::StepNotFound`], a
+/// 404), is a `manual` gate ([`RerunError::NotAManualGate`]: timer and
+/// external gates are released by other means, ADR-0034), is `Pending`
+/// ([`RerunError::GateNotPending`]: a skipped, cancelled, failed or
+/// released gate cannot be reopened, and an approval there would forge a
+/// `GateApproved` that releases nothing) and is reached
+/// ([`RerunError::GateNotReached`]: there is no wait until every need is
+/// met). `None` when the gate is reached and its wait not opened yet (the
+/// scheduler opens it on its next pass). Reads only, so the approve route
+/// asks it before anything else, a step-up included.
+pub fn approvable_gate_wait<'a>(
+    steps: &'a [StepRun],
+    step: &StepId,
+) -> Result<Option<&'a Attempt>, RerunError> {
+    let Some(gate) = steps.iter().find(|s| &s.step == step) else {
+        return Err(RerunError::StepNotFound(step.clone()));
+    };
+    if gate.gate_kind.as_deref() != Some("manual") {
+        return Err(RerunError::NotAManualGate(step.clone()));
+    }
+    if gate.status != StepStatus::Pending {
+        return Err(RerunError::GateNotPending {
+            step: step.clone(),
+            status: gate.status,
+        });
+    }
+    if !gate_reached(gate, steps) {
+        return Err(RerunError::GateNotReached { step: step.clone() });
+    }
+    Ok(open_gate_attempt(gate))
+}
+
 /// Record a single approval against a `manual` gate `step` by principal `by`
 /// (ADR-0037). This is **append-only**: it emits a [`GateApproved`] event and
 /// does *not* transition the step or resume the run — accumulation toward a
 /// quorum and the decision to [`release_gate`] belong to the policy layer
 /// (the server, which knows the environment's approver rules).
 ///
+/// The gate must take an approval ([`approvable_gate_wait`]). With `wait`
+/// named, the approval is of that wait only: refused
+/// ([`RerunError::StaleWait`]) when it is not the open wait, and appended
+/// in the same transaction that checks it is still open
+/// ([`GateStore::append_on_open_wait`]), so it never counts for a wait a
+/// Rerun opened since.
+///
 /// Idempotent per `(step, by)`: a repeat approval from the same principal is a
 /// no-op, so a retried request never inflates the approver count.
 ///
 /// [`GateApproved`]: EventPayload::GateApproved
+/// [`GateStore::append_on_open_wait`]: crate::stores::GateStore::append_on_open_wait
 pub async fn record_gate_approval(
     db: &dyn Db,
     clock: &dyn Clock,
@@ -1026,34 +1105,50 @@ pub async fn record_gate_approval(
     step: &StepId,
     by: &str,
     via: Option<DelegationTrail>,
+    wait: Option<&AttemptId>,
+) -> Result<(), RerunError> {
+    append_gate_approval(db, clock, run, step, by, via, wait, false).await
+}
+
+/// [`record_gate_approval`], appended though `by` already approved the
+/// current wait: the server stopped counting their earlier approval (they
+/// left the org after giving it) and they approve again now. The new
+/// record dates their approval; the count stays one per principal
+/// ([`gate_approvers`]).
+pub async fn record_gate_approval_again(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    by: &str,
+    via: Option<DelegationTrail>,
+    wait: Option<&AttemptId>,
+) -> Result<(), RerunError> {
+    append_gate_approval(db, clock, run, step, by, via, wait, true).await
+}
+
+#[allow(clippy::too_many_arguments)] // record_gate_approval's arguments plus `again`
+async fn append_gate_approval(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    by: &str,
+    via: Option<DelegationTrail>,
+    wait: Option<&AttemptId>,
+    again: bool,
 ) -> Result<(), RerunError> {
     ensure_creation_finished(db, run).await?;
-    // The target must be a known step (404 otherwise) ...
     let steps = db.steps_of_run(run).await?;
-    let Some(gate) = steps.iter().find(|s| &s.step == step) else {
-        return Err(RerunError::StepNotFound(step.clone()));
+    let open = approvable_gate_wait(&steps, step)?;
+    let stale = |w: &AttemptId| RerunError::StaleWait {
+        step: step.clone(),
+        wait: w.clone(),
     };
-    // ... that is a `manual` gate (timer/external gates are released by other
-    // means, ADR-0034). A step that exists but isn't a manual gate is a
-    // distinct 409, not a 404.
-    if gate.gate_kind.as_deref() != Some("manual") {
-        return Err(RerunError::NotAManualGate(step.clone()));
-    }
-    // ... and is currently awaiting approval. A skipped/cancelled/failed/
-    // already-released gate is terminal and cannot be reopened; recording an
-    // approval on it would forge a phantom `GateApproved` while releasing
-    // nothing. Reject
-    // so the API returns 409 and the durable log stays honest.
-    if gate.status != StepStatus::Pending {
-        return Err(RerunError::GateNotPending {
-            step: step.clone(),
-            status: gate.status,
-        });
-    }
-    // ... and is reached: an approval counts toward a wait, and there is no
-    // wait until every need has Succeeded.
-    if !gate_reached(gate, &steps) {
-        return Err(RerunError::GateNotReached { step: step.clone() });
+    if let Some(w) = wait {
+        if open.map(|a| &a.id) != Some(w) {
+            return Err(stale(w));
+        }
     }
 
     // Best-effort dedup: skip if this principal already approved this gate's
@@ -1064,12 +1159,12 @@ pub async fn record_gate_approval(
     let already = gate_approvers(&db.events(run).await?, step)
         .iter()
         .any(|b| b == by);
-    if already {
+    if already && !again {
         return Ok(());
     }
 
     let now = clock.now().await;
-    db.append_event(&EventKind {
+    let event = EventKind {
         version: EVENT_VERSION,
         run: run.clone(),
         kind: EventPayload::GateApproved {
@@ -1078,8 +1173,19 @@ pub async fn record_gate_approval(
             via,
         },
         at: now,
-    })
-    .await?;
+    };
+    match wait {
+        Some(w) => {
+            if !db.append_on_open_wait(run, step, w, &event).await? {
+                // The gate moved since the read above: say how (released,
+                // failed, cancelled), or that the wait closed.
+                let steps = db.steps_of_run(run).await?;
+                approvable_gate_wait(&steps, step)?;
+                return Err(stale(w));
+            }
+        }
+        None => db.append_event(&event).await?,
+    }
     Ok(())
 }
 

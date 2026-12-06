@@ -38,6 +38,20 @@ export async function deleteSecret(scope: SecretScope, name: string): Promise<vo
   }
 }
 
+/** The org's secrets under Environment names that no longer exist
+ *  (`GET /v1/orgs/{org}/secrets/orphaned`). Names only. */
+export async function listOrphanedSecrets(
+  org: string,
+): Promise<components["schemas"]["OrphanedSecretsDto"][]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/secrets/orphaned", {
+    params: { path: { org } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not list left-over secrets (${response.status})`);
+  }
+  return data;
+}
+
 /** `POST /v1/orgs/{org}/secrets/match`. */
 export type SecretMatchAnswer = components["schemas"]["SecretMatchResponse"];
 

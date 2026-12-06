@@ -90,6 +90,10 @@ connections under **Settings › Connections** (`/orgs/<org>/settings/connection
 see another org's connections, and `GET /v1/connections` lists only the connections of orgs you
 administer (`?org=<org>` narrows it to one).
 
+Scarab does not restrict the host a Forgejo connection names. Whoever can create a connection (an
+org admin) can therefore learn whether an address the server reaches answers, and whether it
+answers 401, 403 or 404.
+
 - **An org's first connection** is created by a global admin: in Organization settings, pick
   **New organization…** at the bottom of the org dropdown (`/orgs/_new`), name the org and add its
   Forgejo connection, or call `POST /v1/connections` with an `org` field. After that, the org's
@@ -158,7 +162,9 @@ runs in the last 24 hours, and runs waiting on a gate. An org admin sees:
   type `<org>/<repository>` to confirm. Pushes stop starting runs. Only the binding is deleted: the
   repository's Environment overlays, privilege grants, secrets and role bindings stay, and apply
   again if it, or a new repository of the same name, is enabled later. Remove them first if they
-  should not. Disabling sticks: no later installation event or re-sync enables the repository
+  should not. These records match the repository's name ignoring ASCII case, so one stored as
+  `web-api` applies to `Web-API`; a new one for a name that is no enabled repository of the org
+  is refused (409). Disabling sticks: no later installation event or re-sync enables the repository
   again.
 
 Anyone who can read the org sees the same list without the buttons. The list comes from
@@ -175,8 +181,25 @@ it.
 
 Events of a repository that is not enabled (a push to a repository the App covers, for example)
 are acknowledged with `200 {"ignored": "repository not enabled"}` and start nothing, so the forge
-does not retry them. A **Re-sync** (`POST /v1/connections/{id}/resync`) lists the repositories the
-forge reaches that are not enabled in `available` and binds none of them.
+does not retry them.
+
+Scarab records the forge's own id of each enabled repository, read from the forge with the
+connection's credential when the repository is enabled, re-synced, or its webhook registered
+(for a connection declared in `scarab.connections`, at the next start); it never takes
+the id from a delivery. A repository deleted on the forge and created again under the same name
+has another id. Its events are answered `200 {"ignored": "repository created again on the
+forge"}`, logged as a warning, and start nothing, and **Register webhook** refuses it. Its cron
+slots are skipped, each recorded as a refused run that gives the reason, and a manual run answers
+409. Neither reads the new repository's pipelines, though the pipeline catalog still lists
+them. To make the new repository the project, disable it and enable it again; its overlays, grants, secrets
+and role bindings stay, as above. A repository renamed on the forge keeps its id, but Scarab
+does not follow the rename: its events name the new name, which is not enabled, and a warning
+names both. Disable the old name and enable the new one. A repository enabled before 0.14.0 has
+no id recorded until the next of those steps, and takes every delivery until then. A
+repository of a connection declared in `scarab.connections` whose id the start cannot read (in
+GitHub App mode, one the App has no installation token for) keeps none, takes every delivery,
+and is read again at the next start. A **Re-sync** (`POST /v1/connections/{id}/resync`) lists
+the repositories the forge reaches that are not enabled in `available` and binds none of them.
 
 Repositories that an earlier release bound when the App was installed stay enabled after an
 upgrade; nothing is unbound.
@@ -190,6 +213,35 @@ run answers 409, and any other forge call for it (a status post, a clone) fails 
 names the reason. The mark clears when GitHub covers the repository again (an
 `installation_repositories` delivery that adds it, or an `unsuspend`), or when a re-sync lists it.
 To stop its runs, disable the repository, on the org page or on its Settings tab.
+
+#### Two spellings of one repository
+
+Scarab matches a repository's name ignoring ASCII case, and refuses to enable `acme/Web` while
+`acme/web` is enabled in the same org. A server before 0.14.0 did not, so a database can hold
+both. Both rows share one Project's overlays, grants and secrets. The server starts anyway, and
+logs a warning at each start that lists every spelling with its connection and how to remove it.
+To list them yourself:
+
+```sql
+SELECT r.connection_id, r.owner, r.name
+FROM forge_repos r
+JOIN (SELECT owner, lower(name) AS n FROM forge_repos
+      GROUP BY 1, 2 HAVING count(*) > 1) d
+  ON r.owner = d.owner AND lower(r.name) = d.n
+ORDER BY r.owner, lower(r.name), r.name;
+```
+
+Keep the spelling the forge uses now, and remove the others:
+
+- On a connection added in **Settings › Connections**, disable the stale spelling on its Settings
+  tab, or call `DELETE /v1/connections/{id}/repos/{owner}/{name}`.
+- On a connection declared in `scarab.connections`, Scarab refuses to disable a repository, and
+  taking a name out of the connection's `repos:` does not unbind it. Take the stale spelling out
+  of `repos:`, then delete its row:
+  `DELETE FROM forge_repos WHERE connection_id = '<id>' AND owner = '<owner>' AND name = '<name>';`
+
+As with a disable, only the binding goes: the Project's overlays, grants, secrets and role bindings
+stay with the spelling you keep.
 
 ### Connections without an org
 
@@ -209,7 +261,8 @@ reports in `skipped`, so the UI does not offer Re-sync on it.
 
 Each row names the forge account: its login and immutable id, and for GitHub the installation
 id, as the last `installation` delivery recorded them (the login follows a rename on the next
-delivery; a row no delivery has reached since the upgrade shows neither). A global admin assigns
+delivery; a row no delivery has reached since the upgrade shows neither). A Forgejo connection
+names the account as it last read it from Forgejo. A global admin assigns
 it there with **Assign to an organization**, or makes a new org from it with **Create a new
 organization from it**, whose name starts as the account's login. Both call `PUT /v1/connections/{id}/org` with
 `{ "org": "<name>" }`; a name no org has yet creates the org. It asks for step-up confirmation and
@@ -240,35 +293,52 @@ another connection is answered `200 {"ignored": "repository not enabled"}` and l
 warning with its delivery id. An unknown connection id and a wrong signature are both answered
 401.
 
-**Register webhook** on a repository's Settings tab, and a **Re-sync** of its connection,
-register the hook again with the connection's secret. Scarab deletes the repository's older
-Scarab hooks once the new one is made.
+**Register webhook** on a repository's Settings tab registers the hook again with the
+connection's secret. A **Re-sync** of the connection registers the hook of a repository it moves
+to the connection and of one whose hook is still on `/webhooks/forgejo`; it leaves a repository
+with no hook recorded alone. Scarab deletes the repository's older Scarab hooks once the new one
+is made.
 
 A connection declared in `scarab.connections` cannot be changed from the UI, and nobody can
 read its secret, so the server registers the hook of each repository in its `repos:` at startup.
-Its token needs permission to manage the repository's hooks. **Register webhook** and **Re-sync**
-are refused for such a connection, so a registration that failed is tried again only at the next
-start.
+At each start it also lists the hooks of each repository whose hook is recorded, and registers it
+again when it is gone (deleted in Forgejo, or `SCARAB_PUBLIC_URL` changed). Its token needs
+permission to manage the repository's hooks. **Register webhook** and **Re-sync** are refused for
+such a connection, so a registration that failed is tried again only at the next start.
+
+An enabled Forgejo repository with no hook recorded (an older server enabled it during a rolling
+upgrade, or registering its hook failed when it was enabled) gets no Runs. The org's
+**Repositories** page marks it "no webhook", and each start logs a warning that lists it. Press
+**Register webhook** on it; for a connection declared in `scarab.connections`, the next start
+registers it.
 
 #### Hooks from before each connection had its own secret
 
 Before, every Forgejo hook posted to `/webhooks/forgejo`, signed with the one server-wide
-`SCARAB_FORGEJO_WEBHOOK_SECRET` (`secrets.forgejoWebhookSecret`). At startup, one server replica
-moves each such hook: it registers the hook on the connection's own endpoint and deletes the old
-one, and logs each step with the connection id. Until a repository's hook has moved,
-`/webhooks/forgejo` still takes that repository's deliveries with the old secret; once it has
-moved, it refuses them. With the old secret unset or empty, `/webhooks/forgejo` refuses every
-delivery. A push made while a repository's hook moves reaches both endpoints; the second copy is
-answered as a duplicate and starts no Run.
+`SCARAB_FORGEJO_WEBHOOK_SECRET` (`secrets.forgejoWebhookSecret`). At startup, the server replicas
+take turns under a lease to move each such hook: one registers the hook on the connection's own
+endpoint and deletes the old one, and logs each step with the connection id. Until a
+repository's hook has moved, `/webhooks/forgejo` still takes that repository's deliveries with
+the old secret; once it has moved, it refuses them. With the old secret unset or empty,
+`/webhooks/forgejo` refuses every delivery. A push made while a repository's hook moves reaches
+both endpoints; the second copy is answered as a duplicate and starts no Run.
+
+**`/webhooks/forgejo` closes seven days after the upgrade**, counted from when migration 0125
+ran. After that it answers every delivery with 410, records the delivery and logs a warning with
+the repository it names; the delivery starts no Run. Every Forgejo host the old secret was given
+to can sign a delivery for a repository whose hook has not moved, and the closing date bounds
+how long. The org's **Repositories** page and each start's warning give the date.
 
 If the server cannot reach a Forgejo at startup, that connection's hooks stay on
-`/webhooks/forgejo` and keep working, a warning names the connection, and the move is tried
-again at the next start, at a re-sync of the connection, and by **Register webhook**. At each
-start the server logs a warning that lists, per connection, the repositories whose hook has not
-moved, and the org's **Repositories** page marks each such repository. Every Forgejo host the old
-secret was given to can still sign a delivery for those repositories, so treat the old secret as
-known to them. Once no repository is listed, remove `secrets.forgejoWebhookSecret` (or set
-`SCARAB_FORGEJO_WEBHOOK_SECRET` to nothing).
+`/webhooks/forgejo` and keep working until it closes, a warning names the connection, and the
+move is tried again at the next start, at a re-sync of the connection, and by **Register
+webhook**. At each start every replica logs a warning that lists, per connection, the
+repositories whose hook has not moved; while `/webhooks/forgejo` is open the warning calls this
+a security exposure. The org's **Repositories** page marks each such repository "security
+exposure". Fix what stops the move before the closing date, most often a token that may not
+manage the repository's hooks, and press **Register webhook** (for a connection declared in
+`scarab.connections`, fix its token and restart). Once no repository is listed, remove
+`secrets.forgejoWebhookSecret` (or set `SCARAB_FORGEJO_WEBHOOK_SECRET` to nothing).
 
 During a rolling upgrade, the first new server moves the hooks while older servers still take
 requests. An older server answers `/webhooks/forgejo/<connection id>` with 404, and Forgejo does
@@ -288,10 +358,11 @@ delivery is missing and no Run twice. The forge's delivery log shows the answer:
 
 | Answer | What happened | What to do |
 |---|---|---|
-| 202 | Runs were created; the body lists their ids. `earlier` lists what an earlier try of the same delivery decided | Nothing |
-| 200 | Nothing started: `{"ignored": "<reason>"}` (for example `no matching pipeline`, or `duplicate delivery` when every Pipeline is already decided), or `refused` lists the Pipelines that were refused | Nothing |
-| 400 | A Pipeline file does not compile (the text says why; its check is posted as failed), the body is not an event Scarab reads, or the delivery has no id header (with forge connections configured) | Fix the Pipeline and push again; a hand-made request needs the forge's delivery id header |
-| 401 | The signature does not match the webhook secret, or (Forgejo) the URL names no Forgejo connection | GitHub: check the secret on both sides. Forgejo: press **Register webhook** on the repository |
+| 202 | Runs were created; the body lists their ids. `refused` lists the Pipelines that were refused beside them, and `earlier` what an earlier try of the same delivery decided | Fix a refused Pipeline and push again |
+| 200 | Nothing started: `{"ignored": "<reason>"}` (for example `no matching pipeline`, or `duplicate delivery` when every Pipeline is already decided), or `refused` lists the Pipelines that were refused, a Pipeline file that does not compile among them (its check is posted as failed) | Fix a refused Pipeline and push again |
+| 400 | The body is not an event Scarab reads, or the delivery has no id header (with forge connections configured) | A hand-made request needs the forge's delivery id header |
+| 401 | The signature does not match the webhook secret, the signature header is missing, or (Forgejo) the URL names no Forgejo connection. Logged at most once a minute, with a count | GitHub: check the secret on both sides. Forgejo: press **Register webhook** on the repository (for a connection declared in `scarab.connections`, restart the server) |
+| 410 | (Forgejo) The hook posts to `/webhooks/forgejo`, which closed seven days after the upgrade | Press **Register webhook** on the repository (for a connection declared in `scarab.connections`, restart the server) |
 | 409 | Another try of this delivery is running, on this server replica or another, or a Run of it is still being created. The lease of a try lasts 10 minutes | Redeliver it later |
 | 502 | The forge could not be read (three tries, 0.5 and 2 seconds apart), or a Pipeline was left undecided: its file could not be read, or its Run could not be created. The body lists `run_ids`, `refused`, `earlier` and `undecided` | Redeliver it from the forge's webhook page |
 | 503 | 64 deliveries were already running and none ended within 10 seconds. Nothing was recorded | Redeliver it later |
@@ -313,7 +384,10 @@ On a redelivery:
   replacement, and rerun, retry and gate actions on it answer 409.
 
 GitHub's Redeliver sends the same id, so it repairs the delivery. A Forgejo Replay sends a new
-id: Scarab treats it as a new delivery and starts its Runs again. Neither forge redelivers on
+id: Scarab treats it as a new delivery and starts its Runs again, except for a repository whose
+hook is moving off `/webhooks/forgejo` (see [Forgejo webhooks](#forgejo-webhooks)): there a
+delivery with the same payload as one received within the hour, or as one that did not finish,
+counts as a copy of it. Neither forge redelivers on
 its own, so a delivery answered 502 or 409 waits until someone redelivers it (GitHub keeps
 deliveries for 3 days).
 
@@ -373,11 +447,27 @@ each sign-in through a login provider with a `forge_url`. On GitHub, each org's 
 checks the person's login (`GET /orgs/{org}/members/{login}`), which needs the App's
 Organization permission **Members: read**; the login provider needs no extra scope. Until an
 installation approves that permission, GitHub answers `403`, sign-in still works, and whatever an
-earlier sign-in recorded for that org stays. On Forgejo, Scarab lists the person's orgs with their
-own token (`GET /api/v1/user/orgs`) and matches them to the connection by login: if the Forgejo
-org is renamed and someone creates a new org under the old name, that org's members are listed
-while the connection names the old login. A connection to a user account lists its owner only when it has
-recorded the account's id. The row of someone with no role says when the forge last confirmed the
+earlier sign-in recorded for that org stays. Scarab asks under the org's login as its App
+installation names it at the time, so a renamed org is checked under its new name. GitHub answers
+`404` both for someone who is not a member and for an org name it no longer knows, so a `404`
+counts as "not a member" only when the org still answers under that name with the same account
+id (`GET /orgs/{org}`). On Forgejo, Scarab lists the person's orgs with their
+own token (`GET /api/v1/user/orgs`, read to its last page; a list of more than 10 pages counts
+as no answer) and matches them to the connection by the Forgejo org's id.
+The connection reads that id from Forgejo with its own credential (`GET /api/v1/orgs/{org}`, or
+`/api/v1/users/{name}` for a user account) when it is created or assigned to an org, at each
+re-sync, and at the first sign-in that needs it. The read is by name, and the org may have been
+renamed and its old name taken by another org since the connection was set up, so at a re-sync or
+a sign-in the first id is recorded only when that account owns a repository enabled through the
+connection whose forge id Forgejo still answers, where that id was read while an admin acted: when
+the repository was enabled, its webhook registered, or the connection re-synced. An id the server
+read at its start with nobody acting (for a repository enabled before 0.14.0, or one on a
+connection declared in `scarab.connections`) does not count; a re-sync of the connection makes it
+count. A connection declared in `scarab.connections` cannot be re-synced, so it records no account
+id. Until then the connection has no account id. Renaming the org on Forgejo changes nothing in Scarab. While Forgejo cannot be read with the connection's credential, an org listed under the
+connection's name counts, and an org not listed under it is taken as no answer: the row stays and
+nothing is taken away. A connection to a user account lists its owner once it has read the
+account's id. The row of someone with no role says when the forge last confirmed the
 membership ("last checked 3d ago"); a sign-in the forge did not answer for leaves that time as it
 was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing.
 
@@ -388,6 +478,20 @@ rows from the list, so someone who left drops off without signing in again. Some
 yet for any of that host's orgs is still checked at sign-in, so a new member is listed at once. An
 org whose list fails on any page, or that GitHub rate-limits, keeps its rows until the next
 listing.
+
+When the forge says someone with a row has left the org (the listing no longer lists them, or a
+sign-in's check answers that they are not a member), Scarab takes away what came from the forge:
+it deletes the roles a forge import gave them in the org, removes them from the approver lists of
+the org's Environments, and revokes their API tokens scoped to the org. Roles an admin granted
+stay. An Environment's only approver stays on its list, because an Environment with no approvers
+lets anyone with write approve. So does an approver whose removal would leave fewer approvers than
+the Environment's required count: with 2 required of alice and bob, removing bob would let alice
+alone approve. Each removal, and each approver kept, is a `left_org.` event in the
+org's security log. A removal is made in one transaction with its event: when the log cannot
+record it, nothing is taken away, and the next listing or sign-in tries again. A failed or empty listing, and an org whose App installation is not recorded,
+take nothing away, and so does a Forgejo org whose id the connection has not read. With 5 or
+fewer GitHub org connections on a host, and on Forgejo, this happens only when the person signs in
+again: until then their tokens keep working.
 
 **Grant role**, at the right of the list's header,
 grants an org role to anyone in a dialog. **Manage** on a row opens the person's page
@@ -917,8 +1021,11 @@ Open the installation's page and choose **Upgrade**, or use the API, in two step
 
 A new image digest is new code, so an upgrade to one asks you to confirm with your passkey, as an
 install does, even when the manifest is the same or narrower. So does a manifest that adds a
-capability, a connection slot, an auth scheme, a read rule or a gate, or that stops naming its
-image or names another, and so does a manifest read from another repository or file, or through
+capability, a connection slot, an auth scheme, a read rule, a gate, an endpoint operation, a UI
+contribution or a link slot, or that stops naming its image or names another. A gate, endpoint
+operation or UI contribution whose definition changed counts as added; the review lists a changed
+gate by name and what changed in it. A link slot the upgrade adds asks for a passkey again when
+its first base URL is set. So does a manifest read from another repository or file, or through
 another connection, than the one recorded. The one upgrade that needs no passkey keeps the
 installed image, removes from the manifest or keeps it as it is, and reads it from the recorded
 file and connection, at any commit. Scarab decides this from the installation and the

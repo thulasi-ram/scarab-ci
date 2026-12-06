@@ -158,13 +158,16 @@ ones with their defaults, then an optional reason, which becomes the Run's title
 that required inputs are set and that values have the right type and are allowed options; the
 pipeline's `validate:` rules run on the server when you press **Run**.
 
-A Run started at a commit that no branch or tag of the repository points at, or at a pull request
-from another repository, runs as **fork code**. It gets the limits a fork's pull request gets: no
-secrets, the `env=none` OIDC subject in an Environment and no OIDC token outside one (see
+A Run started at a commit rather than a branch or tag, or at a pull request from another repository,
+runs as **fork code**. It gets the limits a fork's pull request gets: no secrets, the `env=none` OIDC
+subject in an Environment and no OIDC token outside one (see
 [Step OIDC tokens](/scarab-ci/usage/oidc-tokens/)), a read-only clone token and no image push, whoever started
-it. Scarab asks the forge which branch, tag or pull request points at the commit it resolved, so
-spelling the ref differently (a short SHA, `pull/5/head`) does not change the answer. When the
-forge cannot answer, the Run is refused. `HEAD`, the CLI's default ref, means the default branch.
+it. A Run is the repository's own code only when the ref you name is a branch or tag of the
+repository and the forge says that branch or tag points at the commit the Run runs, or when it is
+`refs/pull/<n>/head` and pull request `n` comes from a branch of the repository at that commit.
+A commit SHA, short or full, is fork code even when a branch points at it: name the branch instead.
+When the forge cannot answer, the Run is refused. `HEAD`, the CLI's default ref, means the default
+branch.
 An org can also hold every Run of fork code at an approval gate until someone with write on the
 repository approves it: see [Fork Run approval](/scarab-ci/usage/fork-run-approval/).
 
@@ -176,7 +179,24 @@ Run's branch. A Run with no branch uses its own commit. When the Run's branch no
 (a forge often deletes a pull request's branch when it merges), the form reads the pipeline at
 the repository's default branch and says so. An input whose earlier value no longer
 passes the form's checks, such as an option the pipeline has since removed, starts from its
-default, and the form names it. Inputs the pipeline no longer declares are left out.
+default, and the form names it. Inputs the pipeline no longer declares are left out. The form
+opens the pipeline file the Run was created from, as its Manifest tab names it, so a pipeline
+whose `name:` differs from its file name opens too.
+
+### From the CLI
+
+`scarab run` starts a Run through the same request as the form:
+
+```sh
+scarab run acme/web deploy --ref main --param version=1.2.0 --reason "hotfix for #12"
+```
+
+The pipeline is its file name without `.yaml` (`deploy`), its file name (`deploy.yml`), or its path
+(`.scarab/deploy.yml`). A name that both a `.yaml` and a `.yml` file have is refused: name the file.
+`--sha <commit>` refuses the Run when the ref no longer points at that commit. `--api` starts the
+`on: api` trigger instead of `on: manual`, and `--describe` prints the pipeline's inputs instead of
+starting a Run. `scarab retry <run> <step>` tries a failed step again, and `scarab rerun <run>
+<step>` runs a step and the steps after it again.
 
 ## The Inputs tab
 

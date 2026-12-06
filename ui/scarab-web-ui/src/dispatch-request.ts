@@ -122,6 +122,15 @@ export function matchRefs(typed: string, listed: ForgeRef[]): ForgeRef[] {
   return [...exact, ...hits.filter((r) => !exact.includes(r))];
 }
 
+/** What the launcher's field takes for a suggestion picked from the list:
+ * its name, or its full ref when a branch and a tag share the name, since the
+ * server refuses a bare name that is both. */
+export function pickedRef(picked: ForgeRef, listed: ForgeRef[]): string {
+  const shared = listed.some((r) => r.name === picked.name && r.kind !== picked.kind);
+  if (!shared) return picked.name;
+  return picked.kind === "tag" ? `refs/tags/${picked.name}` : `refs/heads/${picked.name}`;
+}
+
 /** What a run's trigger recorded about where it started. */
 export type RunStart = { branch?: string; ref?: string; sha?: string; tag?: string };
 
@@ -145,4 +154,18 @@ export function relaunchAt(t: RunStart): {
   const tagRef = t.ref?.startsWith("refs/tags/") ? t.ref : t.tag ? `refs/tags/${t.tag}` : null;
   if (!tagRef) return null;
   return { gitRef: tagRef, refName: tagRef, at: formRefOf(tagRef), branchMayBeGone: false };
+}
+
+/** The pipeline "New run with these inputs" names for a run: the file the
+ * run was created from, as its manifest recorded it. The run's own
+ * `pipeline` is the file's `name:` when the file has one, and the server
+ * finds a pipeline by its file, not its `name:`. A run created before
+ * Scarab recorded the file names its `pipeline`, which is the file name
+ * when the file has no `name:`. Null for an inline run. */
+export function relaunchPipeline(
+  pipeline: string | null | undefined,
+  manifest: { recorded: boolean; path?: string | null } | null,
+): string | null {
+  if (!pipeline) return null;
+  return (manifest?.recorded && manifest.path) || pipeline;
 }

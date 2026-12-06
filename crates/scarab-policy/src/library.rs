@@ -229,6 +229,34 @@ pub fn trust_key(source: &str) -> &str {
     }
 }
 
+/// What two trust keys are compared by: [`trust_key`] with its host, owner
+/// and repository folded to ASCII lower case, as GitHub and Forgejo name a
+/// repository; the file path keeps its case (flow audit 0.14.0 L40). Every
+/// check that a source is trusted compares these, and the store holds one
+/// trust per key and grant.
+pub fn trust_match_key(source: &str) -> String {
+    source_repo_folded(trust_key(source))
+}
+
+/// `s` with its first three `/`-separated segments (a source's host, owner
+/// and repository) folded to ASCII lower case, and the rest as it is.
+pub fn source_repo_folded(s: &str) -> String {
+    let mut slashes = 0;
+    s.chars()
+        .map(|c| {
+            let c = if slashes < 3 {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            };
+            if c == '/' {
+                slashes += 1;
+            }
+            c
+        })
+        .collect()
+}
+
 /// The commit a pinned source names: what follows its last `@`, or `""`
 /// when it has none.
 pub fn pinned_commit(source: &str) -> &str {

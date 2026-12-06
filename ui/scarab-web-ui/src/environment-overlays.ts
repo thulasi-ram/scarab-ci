@@ -198,6 +198,24 @@ export function tightenable<T extends { name: string; eligible: boolean; overlay
 }
 
 /** One whitelist row as the grant form holds it. */
+/** Do `a` and `b` name one Project? The server matches a Project's name
+ *  ignoring ASCII case (`web-api` is `Web-API`), and only ASCII. */
+export function sameProjectName(a: string, b: string): boolean {
+  const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return fold(a) === fold(b);
+}
+
+/** The tag of a listed privilege grant, as the grant form sends it back:
+ *  `privilege_grant_etag`, `null` when the Project has no grant, `undefined`
+ *  when it has one and the list carries no tag (an older server). */
+export function listedGrantTag(p: {
+  privilege_grant?: unknown;
+  privilege_grant_etag?: string | null;
+} | undefined): string | null | undefined {
+  if (!p?.privilege_grant) return null;
+  return p.privilege_grant_etag ?? undefined;
+}
+
 export type ImageGrantRow = { digest: string; privileged: boolean; capabilities: string };
 
 /** The privilege-grant PUT body. */

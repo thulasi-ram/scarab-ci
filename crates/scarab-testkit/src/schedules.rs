@@ -83,7 +83,7 @@ impl ScheduleStore for InMemorySchedules {
             .lock()
             .unwrap()
             .values()
-            .filter(|e| e.org == org && e.project == project)
+            .filter(|e| e.org == org && e.project.eq_ignore_ascii_case(project))
             .cloned()
             .collect())
     }
@@ -169,7 +169,7 @@ impl ScheduleStore for InMemorySchedules {
     async fn last_fires(&self, org: &str, project: &str) -> Result<Vec<ScheduleFire>, DbError> {
         let mut last: BTreeMap<String, ScheduleFire> = BTreeMap::new();
         for f in self.fires.lock().unwrap().values() {
-            if f.org != org || f.project != project {
+            if f.org != org || !f.project.eq_ignore_ascii_case(project) {
                 continue;
             }
             match last.get(&f.pipeline) {

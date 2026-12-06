@@ -97,15 +97,25 @@ pub async fn repo_clone_url(
 
 /// The `event` values to store with a Run (ADR-0076 §9): the trigger's
 /// allowlisted fields that pass their check, with `repo.clone_url` set to
-/// `clone_url` ([`repo_clone_url`]). `Ok(Err(reasons))` refuses the Run:
-/// the Pipeline reads a field the trigger lacks, or one whose value fails
-/// its check.
+/// `clone_url` ([`repo_clone_url`]). A tag or release names no commit, so
+/// its `sha` is `read_sha`, the commit the tag pointed at when the delivery
+/// was pinned and `.scarab/` was read (flow audit 0.14.0, old C13); without
+/// one it has no `sha`. `Ok(Err(reasons))` refuses the Run: the Pipeline
+/// reads a field the trigger lacks, or one whose value fails its check.
 pub fn event_facts(
     event: &scarab_forge::Event,
     clone_url: Option<&str>,
+    read_sha: Option<&str>,
     ir: &PipelineIr,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Vec<String>> {
     let mut fields = event.template_fields();
+    if let (scarab_forge::Event::Tag { .. } | scarab_forge::Event::Release { .. }, Some(sha)) =
+        (event, read_sha)
+    {
+        fields
+            .entry("sha")
+            .or_insert_with(|| serde_json::Value::String(sha.to_string()));
+    }
     if let Some(url) = clone_url {
         if let Some(serde_json::Value::Object(r)) = fields.get_mut("repo") {
             r.insert(
@@ -279,11 +289,12 @@ async fn library_trusted(
     else {
         return Ok(false);
     };
-    Ok(trusted_sources.contains(scarab_policy::library::trust_key(&version.source)))
+    Ok(trusted_sources.contains(&scarab_policy::library::trust_match_key(&version.source)))
 }
 
 /// The sources the org trusts with `grant`, as [`library_trusted`] reads
-/// them.
+/// them: each by its match key, so a trust names its source's owner and
+/// repository ignoring ASCII case (flow audit 0.14.0 L40).
 async fn trusted_sources(
     libraries: &dyn LibraryStore,
     org: &str,
@@ -295,7 +306,7 @@ async fn trusted_sources(
         .map_err(|e| format!("library store: {e}"))?
         .into_iter()
         .filter(|t| t.grant == grant)
-        .map(|t| t.source)
+        .map(|t| scarab_policy::library::trust_match_key(&t.source))
         .collect())
 }
 

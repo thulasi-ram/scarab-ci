@@ -47,8 +47,11 @@ pub struct RunStatusResponse {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
-    /// The pipeline this run executed (the bare `.scarab/<name>` selection).
-    /// Absent for inline runs and runs created before pipeline-stamping.
+    /// The pipeline this run executed: its file's `name:`, else the file name
+    /// without `.scarab/` and the extension. Not a selection a dispatch can
+    /// find the file by when the file has a `name:`; the Run's manifest
+    /// names the file. Absent for inline runs and runs created before
+    /// pipeline-stamping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// The run **Headline** — the one human line saying what this run
@@ -231,8 +234,11 @@ pub struct RunSummaryDto {
     /// and runs created before head-stamping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_pr_head: Option<String>,
-    /// The pipeline this run executed (the bare `.scarab/<name>` selection).
-    /// Absent for inline runs and runs created before pipeline-stamping.
+    /// The pipeline this run executed: its file's `name:`, else the file name
+    /// without `.scarab/` and the extension. Not a selection a dispatch can
+    /// find the file by when the file has a `name:`; the Run's manifest
+    /// names the file. Absent for inline runs and runs created before
+    /// pipeline-stamping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// The run **Headline** — the one human line saying what this run
@@ -488,6 +494,13 @@ pub struct StepStatusDto {
     /// Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_release_at: Option<i64>,
+    /// A waiting Environment approval gate that waits on the Environment's
+    /// approvers: the Environment has approvers, or its rules cannot be read
+    /// now. Omitted when false; on a waiting Environment approval gate that
+    /// means the Environment has no approvers, and the first approval of
+    /// anyone with write on the repository releases it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approvers_needed: bool,
     /// A waiting `gate: plugin` node: why its plugin has not answered yet,
     /// as the plugin last said. Absent when the gate is not waiting or the
     /// plugin posted no note.
@@ -691,6 +704,7 @@ pub(crate) fn service_status_dto(s: &scarab_engine::RunService) -> ServiceStatus
 
 /// Query for [`list_runs`]: an optional page size and org.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListRunsQuery {
     /// Max runs to return (default [`DEFAULT_RUNS_LIMIT`], capped at [`MAX_RUNS_LIMIT`]).
     pub limit: Option<u32>,
@@ -701,6 +715,7 @@ pub struct ListRunsQuery {
 
 /// Query for [`list_repo_runs`]: a page size plus an optional Environment.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListRepoRunsQuery {
     /// Max runs to return (default [`DEFAULT_RUNS_LIMIT`], capped at [`MAX_RUNS_LIMIT`]).
     pub limit: Option<u32>,
@@ -865,6 +880,8 @@ pub(crate) async fn get_run(
     // What each Step was given less of than the Pipeline declares: derived
     // from the deploy context and the stored specs, and recorded at launch.
     let deploy_context = st.db.run_deploy_context(&run).await?;
+    // Read once, for the first waiting Environment approval gate.
+    let mut approvers_needed: Option<bool> = None;
     let withheld_log = scarab_engine::WithheldLog::from_events(&events);
     // What this server's config withholds, and the stored Pipeline, read
     // only when a Step needs it.
@@ -955,6 +972,27 @@ pub(crate) async fn get_run(
             .map(|a| attempt_dto(a, attempt_ends.finished_at(&s.step.0, a)))
             .collect();
         let allowed_failure = s.is_allowed_failure();
+        let waits_on_approvers = if origin_view.environment_approval_gate
+            && s.status == StepStatus::Pending
+            && s.attempts
+                .last()
+                .is_some_and(|a| a.outcome == scarab_engine::AttemptOutcome::Running)
+        {
+            match approvers_needed {
+                Some(needed) => needed,
+                None => {
+                    let needed = crate::govern::gate_release::approval_waits_on_approvers(
+                        st.environment_governance.as_deref(),
+                        deploy_context.as_ref(),
+                    )
+                    .await;
+                    approvers_needed = Some(needed);
+                    needed
+                }
+            }
+        } else {
+            false
+        };
         step_dtos.push(StepStatusDto {
             key: s.key.unwrap_or_else(|| s.step.0.clone()),
             id: s.step.0,
@@ -973,6 +1011,7 @@ pub(crate) async fn get_run(
             plugin_gate: origin_view.plugin_gate,
             environment_approval_gate: origin_view.environment_approval_gate,
             approval_release_at: view.approval_release_at,
+            approvers_needed: waits_on_approvers,
             gate_note: view.gate_note,
             secrets_withheld,
             withheld,

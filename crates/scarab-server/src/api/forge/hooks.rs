@@ -7,103 +7,22 @@
 //! and Scarab gave it to every Forgejo host an org admin connected: any of
 //! them could sign a push naming another org's repository.
 //!
-//! The secret is made when the connection is created, kept in the secret
-//! store beside the connection's credential, read by nothing but the
-//! endpoint and hook registration, and removed with the connection. Hooks
-//! made before (on the shared endpoint) are moved at the server's start
+//! The secret is kept in [`crate::base::forge::webhook_secrets`]. Hooks made
+//! before (on the shared endpoint) are moved at the server's start
 //! ([`crate::serve::forgejo_hook_move`]). Registering a bound repo's
 //! webhook (enabling it, its Register webhook action, a connection's
 //! re-sync) goes through [`try_register_webhook`].
 
 use scarab_forge::{
-    ForgeConnection, ForgeConnectionStore, ForgePort, HookRegistration, RepoHook, RepoRef,
+    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgePort, HookRegistration, RepoHook,
+    RepoRef,
 };
-use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
+use scarab_secrets::SecretProvider;
 
-use crate::base::connections_config::connection_adapter;
-use crate::base::orgs::FORGE_CREDENTIALS_ORG;
+use crate::api::forge::repo_identity::{pin_repo_identity, recreated_refusal, RepoIdentity};
+use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::webhook_secrets::ensure_webhook_secret;
 use crate::state::AppState;
-
-/// Random bytes in a connection's webhook secret (sent hex-encoded).
-const SECRET_BYTES: usize = 32;
-
-fn scope() -> SecretScope {
-    SecretScope::Org {
-        org: FORGE_CREDENTIALS_ORG.to_string(),
-    }
-}
-
-/// The key, in [`FORGE_CREDENTIALS_ORG`], of `connection_id`'s webhook secret.
-fn secret_key(connection_id: &str) -> String {
-    format!("{connection_id}-webhook-secret")
-}
-
-/// `connection_id`'s webhook secret, or `None` when it has none. A stored
-/// empty value is none: a zero-length HMAC key is no secret.
-pub(crate) async fn webhook_secret(
-    secrets: &dyn SecretProvider,
-    connection_id: &str,
-) -> Result<Option<String>, SecretError> {
-    match secrets.get(&scope(), &secret_key(connection_id)).await {
-        Ok(secret) => String::from_utf8(secret.value)
-            .map(|s| Some(s).filter(|s| !s.is_empty()))
-            .map_err(|_| SecretError::Backend("a webhook secret is not UTF-8".into())),
-        Err(SecretError::NotFound) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// `connection_id`'s webhook secret, made and stored now when it has none:
-/// [`SECRET_BYTES`] from the operating system's generator, hex-encoded.
-///
-/// The connection's create makes it, and the startup move makes it for a
-/// connection from before (or one an older server created during a rolling
-/// upgrade). It is stored only when none is, or the one stored is empty
-/// ([`put_if_absent`](SecretProvider::put_if_absent)), and what is stored is
-/// read back and returned, so two callers making one at once (two
-/// registrations of a repository from before) both sign with the first
-/// value stored, and the hook kept carries it whichever made it.
-pub(crate) async fn ensure_webhook_secret(
-    secrets: &dyn SecretProvider,
-    connection_id: &str,
-) -> Result<String, SecretError> {
-    if let Some(secret) = webhook_secret(secrets, connection_id).await? {
-        return Ok(secret);
-    }
-    let mut bytes = [0u8; SECRET_BYTES];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
-    secrets
-        .put_if_absent(
-            &scope(),
-            Secret {
-                key: secret_key(connection_id),
-                value: to_hex(&bytes).into_bytes(),
-            },
-        )
-        .await?;
-    webhook_secret(secrets, connection_id)
-        .await?
-        .ok_or(SecretError::NotFound)
-}
-
-/// Remove `connection_id`'s webhook secret; one already gone is not an error.
-pub(crate) async fn delete_webhook_secret(
-    secrets: &dyn SecretProvider,
-    connection_id: &str,
-) -> Result<(), SecretError> {
-    match secrets.delete(&scope(), &secret_key(connection_id)).await {
-        Ok(()) | Err(SecretError::NotFound) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
 
 /// The shared endpoint hooks posted to before each connection had its own.
 pub(crate) fn shared_webhook_url(public_url: &str) -> String {
@@ -155,18 +74,31 @@ pub(crate) struct HookPorts<'a> {
     /// The adapter of the connection the hook is for.
     pub forge: &'a dyn ForgePort,
     pub public_url: &'a str,
+    /// Whether an admin registers the hook now, or the server's start does
+    /// ([`ForgeIdRead`]): what the repository's id is recorded as read for.
+    pub read: ForgeIdRead,
 }
 
 /// Put `repo`'s hook on `conn`'s own endpoint, signed with its secret, and
 /// record that it is there ([`RepoHook::Own`]). Replaces a hook on the
 /// shared endpoint and on any URL in `replaces` (a connection the repo was
 /// bound through before). The answer is the reason it failed, for a person.
+/// A repository the forge now answers another id for than the one recorded
+/// (deleted and created again) gets no hook.
 pub(crate) async fn register_hook(
     ports: &HookPorts<'_>,
     conn: &ForgeConnection,
     repo: &RepoRef,
     mut replaces: Vec<String>,
 ) -> Result<(), String> {
+    // A repository created again on the forge under the name is not this
+    // Project (flow audit B11): its events are refused, so no hook is made
+    // for it. Its id is recorded here when none is.
+    if let RepoIdentity::Recreated { recorded, now } =
+        pin_repo_identity(ports.connections, ports.forge, conn, repo, ports.read).await
+    {
+        return Err(recreated_refusal(repo, recorded, now));
+    }
     let secret = ensure_webhook_secret(ports.secrets, &conn.id)
         .await
         .map_err(|e| format!("the connection's webhook secret could not be read or stored: {e}"))?;
@@ -247,6 +179,7 @@ pub(crate) async fn try_register_webhook(
             secrets,
             forge: forge.as_ref(),
             public_url: &st.public_url,
+            read: ForgeIdRead::ByAdmin,
         },
         conn,
         repo,

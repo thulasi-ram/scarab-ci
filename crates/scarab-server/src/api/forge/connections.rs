@@ -15,10 +15,15 @@ use uuid::Uuid;
 use crate::api::auth::me::administrable_orgs;
 use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
+use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::auth::{authenticate, Caller};
-use crate::base::connections_config;
-use crate::base::connections_config::{connection_adapter, connection_credential};
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::forge::connections_config;
+use crate::base::forge::connections_config::{
+    connection_adapter, remove_connection_secrets, resolve_connection_credential,
+};
+use crate::base::forge::webhook_secrets;
+use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
 use crate::state::AppState;
 
@@ -200,14 +205,15 @@ pub struct ConnectionDto {
     /// The GitHub App installation this connection is (`github-install-<n>`);
     /// `null` for every other kind.
     pub installation_id: Option<u64>,
-    /// The forge's immutable id of the account the connection serves (a
-    /// GitHub installation's `account.id`), recorded from its installation
-    /// delivery; `null` until one arrives, and for every other kind.
+    /// The forge's immutable id of the account the connection serves: a
+    /// GitHub installation's `account.id`, recorded from its installation
+    /// delivery, or the Forgejo org (or user) its org names, read from
+    /// Forgejo with the connection's credential. `null` until recorded.
     pub account_id: Option<u64>,
     /// That account's login, for display: refreshed on every installation
-    /// delivery, so a renamed account shows its current name. Never what
-    /// decides which Org the connection may serve (`account_id` does).
-    /// `null` until a delivery records it, and for every other kind.
+    /// delivery, and each time a Forgejo connection reads its account, so a
+    /// renamed account shows its current name. Never what decides which Org
+    /// the connection may serve (`account_id` does). `null` until recorded.
     pub account_login: Option<String>,
 }
 
@@ -245,8 +251,10 @@ pub struct CreatedConnectionDto {
     pub credential_ref: String,
 }
 
-/// `GET /v1/connections` query.
+/// `GET /v1/connections` query. A key it does not name is 400 (flow audit
+/// L31): a misspelt `org` listed every connection the caller administers.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListConnectionsQuery {
     /// Only the connections serving this Org.
     #[serde(default)]
@@ -464,13 +472,10 @@ pub(crate) async fn list_connections(
 /// though `SecretProvider` has never heard of it, and reporting it as MISSING
 /// would be a lie that sends operators hunting a healthy connection.
 async fn credential_present(st: &AppState, conn: &scarab_forge::ForgeConnection) -> bool {
-    if st.credential_overrides.covers(conn) {
-        return true;
-    }
-    match st.secrets.as_ref() {
-        Some(secrets) => connection_credential(secrets.as_ref(), conn).await.is_ok(),
-        None => false,
-    }
+    let secrets = st.secrets.as_deref();
+    resolve_connection_credential(&st.credential_overrides, secrets, conn)
+        .await
+        .is_ok()
 }
 
 /// One capability Scarab needs of a forge app, as the preflight reports it
@@ -770,8 +775,8 @@ pub(crate) async fn github_app_info(
 /// legacy connection.
 ///
 /// It **never unbinds**. Unbinding on a forge's say-so would let one failed
-/// API page delete governance — Environments, secrets and RBAC hang off a
-/// Project — so removal stays an explicit human act. `confirmed` reports the
+/// API page disable Projects and stop their Runs, so disabling stays an
+/// explicit human act. `confirmed` reports the
 /// overlap so a stale binding is still visible.
 #[utoipa::path(
     post,
@@ -810,6 +815,10 @@ pub(crate) async fn resync_connection(
     // connection-scoped question, and a connection whose registry drifted to
     // empty has no repo left to route through.
     let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await?;
+    // The account the connection serves, read again: a Forgejo org renamed
+    // since shows its new login, under the id recorded. A first id must own
+    // a bound repository: nobody named the account now.
+    record_account_or_warn(&st, &conn, AccountProof::OwnsABoundRepository).await;
 
     let reported = match forge.list_accessible_repos().await {
         Ok(repos) => repos,
@@ -832,6 +841,7 @@ pub(crate) async fn resync_connection(
     let mut moved = Vec::new();
     let mut skipped = Vec::new();
     let mut confirmed = 0usize;
+    let mut reached = std::collections::BTreeSet::new();
     for repo in reported {
         let label = format!("{}/{}", repo.owner, repo.name);
         if known.contains(&repo) {
@@ -842,6 +852,7 @@ pub(crate) async fn resync_connection(
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             confirmed += 1;
+            reached.insert(repo);
             continue;
         }
         // A connection serves only its own Org's repos (git-bug 19b0a45). A
@@ -887,6 +898,39 @@ pub(crate) async fn resync_connection(
             Some(_) => skipped.push(label),
         }
     }
+    // Which repository on the forge each Project is (flow audit B11): read
+    // for every binding of this connection the forge reaches that has no
+    // id recorded yet (bound before ids were, or the forge could not be
+    // read then), or one the server's start read with nobody acting, which
+    // this re-sync marks read by an admin when the forge answers the same
+    // id (pre-release verification 0.14.0 F2). A recorded id is never
+    // replaced: another answer is a repository created again, which
+    // pin_repo_identity logs.
+    for repo in connections
+        .repos_of(&id)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    {
+        let label = format!("{}/{}", repo.owner, repo.name);
+        if !(reached.contains(&repo) || moved.contains(&label)) {
+            continue;
+        }
+        let read_by_admin = connections
+            .resolve(&repo)
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .is_some_and(|r| r.forge_repo_id_by_admin);
+        if !read_by_admin {
+            pin_repo_identity(
+                connections.as_ref(),
+                forge.as_ref(),
+                &conn,
+                &repo,
+                scarab_forge::ForgeIdRead::ByAdmin,
+            )
+            .await;
+        }
+    }
     // A hook still on the shared endpoint (its move at the server's start
     // failed) is moved now (flow audit A1). A repo with no hook recorded is
     // left alone: it may have been enabled without one.
@@ -911,6 +955,35 @@ pub(crate) async fn resync_connection(
 
 fn moved_repo(moved: &[String], repo: &scarab_forge::RepoRef) -> bool {
     moved.contains(&format!("{}/{}", repo.owner, repo.name))
+}
+
+/// Read the Forgejo account `conn` serves from the forge, with the
+/// connection's own credential, and record its id and login
+/// ([`record_forgejo_account`]), recording a first id on `proof`. A failure
+/// is logged and changes nothing else: a sign-in that needs the id reads it
+/// again.
+async fn record_account_or_warn(
+    st: &AppState,
+    conn: &scarab_forge::ForgeConnection,
+    proof: AccountProof,
+) {
+    if conn.kind != scarab_forge::ForgeKind::Forgejo {
+        return;
+    }
+    let Some(connections) = st.connections.as_ref() else {
+        return;
+    };
+    let Ok(adapter) =
+        connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    else {
+        tracing::warn!(connection = %conn.id, "no forge adapter to read the connection's Forgejo account with; a sign-in reads it later");
+        return;
+    };
+    if let Err(why) =
+        record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn, proof).await
+    {
+        tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
+    }
 }
 
 /// Register `repo`'s hook during a re-sync; a failure is logged, and the
@@ -1026,12 +1099,8 @@ pub(crate) async fn create_connection(
                 .into(),
         ));
     }
-    let base_url = req.base_url.trim().trim_end_matches('/').to_string();
-    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-        return Err(ApiError::BadRequest(
-            "base_url must be an http(s) URL, e.g. https://codeberg.org".into(),
-        ));
-    }
+    let base_url =
+        crate::base::config::forge_base_url(&req.base_url).map_err(ApiError::BadRequest)?;
     if req.credential.trim().is_empty() {
         return Err(ApiError::BadRequest("credential is required".into()));
     }
@@ -1053,7 +1122,15 @@ pub(crate) async fn create_connection(
         )));
     }
 
-    let (id, credential_ref) = mint_connection_ids(kind);
+    // The id carries 32 random bits and the row is written by id, so one
+    // that names a connection already there is minted again rather than
+    // written over it (flow audit 0.14.0 L32).
+    let (id, credential_ref) = loop {
+        let minted = mint_connection_ids(kind);
+        if !existing.iter().any(|c| c.id == minted.0) {
+            break minted;
+        }
+    };
     let connection = scarab_forge::ForgeConnection {
         id: id.clone(),
         kind,
@@ -1091,13 +1168,59 @@ pub(crate) async fn create_connection(
     // The connection's own webhook secret (flow audit A1): its hooks are
     // signed with it, and only its endpoint verifies with it. Made before
     // the row, as the credential is; never returned.
-    forgejo_hooks::ensure_webhook_secret(secrets.as_ref(), &id)
+    webhook_secrets::ensure_webhook_secret(secrets.as_ref(), &id)
         .await
         .map_err(secret_err)?;
+    // The checks above read the list without a lock, so two creates for
+    // one Org could both pass them (flow audit 0.14.0 L32). The row is
+    // written unassigned and then assigned under the Org's lock, which
+    // decides the same two rules again against the connections assigned to
+    // the Org then; a refusal removes what this request wrote.
+    let registry = |e: scarab_forge::RegistryError| ApiError::BadRequest(e.to_string());
     connections
-        .put_connection(&connection)
+        .put_connection(&scarab_forge::ForgeConnection {
+            org: None,
+            ..connection
+        })
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(registry)?;
+    let assigned = connections
+        .assign_connection_org(&id, &org, &|view| {
+            let assigned = || {
+                view.servers
+                    .iter()
+                    .filter(|c| c.org.as_deref() == Some(org.as_str()))
+            };
+            if let Some(dupe) = assigned().find(|c| same_forge(c, &view.conn)) {
+                return Some(format!(
+                    "connection `{}` already serves {} for org `{org}`",
+                    dupe.id, dupe.base_url
+                ));
+            }
+            assigned().next().map(|other| {
+                format!(
+                    "org `{org}` has connection `{}` to {}, another forge or host than {}; an \
+                     account of the same name there is not known to be the same account",
+                    other.id, other.base_url, view.conn.base_url
+                )
+            })
+        })
+        .await;
+    let refusal = match assigned {
+        Ok(Ok(conn)) => {
+            record_account_or_warn(&st, &conn, AccountProof::NamedNow).await;
+            None
+        }
+        Ok(Err(reason)) => Some(ApiError::Conflict(reason)),
+        Err(e) => Some(registry(e)),
+    };
+    if let Some(refusal) = refusal {
+        connections.delete_connection(&id).await.map_err(registry)?;
+        remove_connection_secrets(secrets.as_ref(), &id, Some(&credential_ref))
+            .await
+            .map_err(secret_err)?;
+        return Err(refusal);
+    }
     Ok((
         StatusCode::CREATED,
         Json(CreatedConnectionDto { id, credential_ref }),
@@ -1168,23 +1291,30 @@ pub(crate) async fn assign_connection_org(
             .assign_connection_org(&id, &org, &|view| admin_assign_refusal(view, &org))
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-        if let Err(reason) = outcome {
-            return Err(ApiError::Conflict(format!(
-                "connection `{id}` cannot serve org `{org}`: {reason}"
-            )));
+        match outcome {
+            // A Forgejo connection serves the account its new org names.
+            Ok(assigned) => record_account_or_warn(&st, &assigned, AccountProof::NamedNow).await,
+            Err(reason) => {
+                return Err(ApiError::Conflict(format!(
+                    "connection `{id}` cannot serve org `{org}`: {reason}"
+                )))
+            }
         }
     }
     Ok(Json(ConnectionOrgDto { id, org }))
 }
 
 /// Query for [`delete_connection`]: the acknowledgement that removing a
-/// connection removes the Projects it serves. A key it does not name is 400.
+/// connection disables the repositories it serves. A key it does not name is
+/// 400.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteConnectionQuery {
-    /// Confirm that the connection's repo bindings — i.e. its **Projects**, and
-    /// the Environments, secrets and RBAC hanging off them — go with it.
-    /// Without it, a connection that still has bindings is refused.
+    /// Confirm that the connection's repo bindings (its **Projects**) go with
+    /// it, so those repositories stop running. Their overlays, privilege
+    /// grants, secrets and role bindings are keyed by the Project's name and
+    /// stay (flow audit M6). Without it, a connection that still has bindings
+    /// is refused.
     #[serde(default)]
     pub unbind_repos: bool,
 }
@@ -1195,10 +1325,11 @@ pub struct DeleteConnectionQuery {
 /// Two deliberate safeties:
 ///
 ///  1. **Bound repos block the delete** unless `unbind_repos=true`. A Project
-///     *is* a repo binding, so deleting a connection deletes
-///     governance — the same reasoning that stops `resync` from ever unbinding.
-///     A one-word query parameter is cheap; a silently deleted Environment is
-///     not recoverable from the UI.
+///     *is* a repo binding, so deleting a connection disables its Projects,
+///     as unbinding each would: the bindings go, and the overlays, privilege
+///     grants, secrets and role bindings keyed by their names stay, and apply
+///     again if a repo of that name is bound later (flow audit M6). The
+///     forge-side hooks stay too.
 ///  2. **A shared credential survives.** Every GitHub App installation points at
 ///     the one `github-app` handle, so deleting one installation must not pull
 ///     the material out from under the others. The secret is removed only when
@@ -1209,7 +1340,7 @@ pub struct DeleteConnectionQuery {
     summary = "Delete a forge connection and its unreferenced credential",
     params(
         ("id" = String, Path, description = "connection id"),
-        ("unbind_repos" = Option<bool>, Query, description = "acknowledge that the connection's Projects go with it")
+        ("unbind_repos" = Option<bool>, Query, description = "acknowledge that the connection's Projects are disabled with it; their settings are kept")
     ),
     responses(
         (status = 204, description = "connection deleted"),
@@ -1264,7 +1395,7 @@ pub(crate) async fn delete_connection(
             .map(|r| format!("{}/{}", r.owner, r.name))
             .collect();
         return Err(ApiError::Conflict(format!(
-            "connection `{id}` still serves {} project(s): {} — pass unbind_repos=true to remove them with it",
+            "connection `{id}` still serves {} project(s): {} — pass unbind_repos=true to disable them with it (their settings are kept)",
             names.len(),
             names.join(", ")
         )));
@@ -1284,19 +1415,8 @@ pub(crate) async fn delete_connection(
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
             .iter()
             .any(|c| c.credential_ref == conn.credential_ref);
-        if !still_referenced {
-            secrets
-                .delete(
-                    &scarab_secrets::SecretScope::Org {
-                        org: FORGE_CREDENTIALS_ORG.to_string(),
-                    },
-                    &conn.credential_ref,
-                )
-                .await
-                .map_err(secret_err)?;
-        }
-        // The connection's webhook secret is its alone (flow audit A1).
-        forgejo_hooks::delete_webhook_secret(secrets.as_ref(), &id)
+        let credential_ref = (!still_referenced).then_some(conn.credential_ref.as_str());
+        remove_connection_secrets(secrets.as_ref(), &id, credential_ref)
             .await
             .map_err(secret_err)?;
     }
@@ -1304,10 +1424,6 @@ pub(crate) async fn delete_connection(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Resolve a [`scarab_forge::ForgeConnection`]'s credential material at
-/// use-time (ADR-0046): the bytes an adapter authenticates with, fetched from
-/// `SecretProvider` under the reserved [`FORGE_CREDENTIALS_ORG`] scope by the
-/// connection's `credential_ref` handle.
 /// Refuse a write to a connection that **configuration owns** (ADR-0060 part D).
 ///
 /// A config-declared connection is authoritative and read-only in-product: its

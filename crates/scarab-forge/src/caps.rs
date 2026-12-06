@@ -125,12 +125,18 @@ impl CappedBody {
     }
 }
 
-/// The error for a forge answer over `cap` bytes, with the answer's `status`.
-/// It names the cap and carries none of the body.
-pub fn body_too_large(status: impl std::fmt::Display, cap: usize) -> ForgeError {
-    ForgeError::Api(format!(
-        "{status}: the forge's answer was over {cap} bytes and was not read"
-    ))
+/// The error for a forge answer over `cap` bytes. It names the cap and
+/// carries none of the body. A failed answer is named by its class, not its
+/// status: an org admin chooses a Forgejo connection's base URL and reads
+/// this text, so the exact status would tell them what any address the
+/// server reaches answers.
+pub fn body_too_large(status: u16, cap: usize) -> ForgeError {
+    let answer = match status {
+        200..=299 => "the forge's answer",
+        400..=499 => "the forge refused the request, and its answer",
+        _ => "the forge answered with an error, and its answer",
+    };
+    ForgeError::Api(format!("{answer} was over {cap} bytes and was not read"))
 }
 
 #[cfg(test)]

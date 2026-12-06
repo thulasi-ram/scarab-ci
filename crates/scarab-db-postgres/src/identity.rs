@@ -121,8 +121,9 @@ impl scarab_identity::RbacStore for PostgresDb {
                 sqlx::query(
                     "INSERT INTO rbac_bindings (subject, org, project, role, origin)
                      VALUES ($1, $2, $3, $4, 'native')
-                     ON CONFLICT (subject, org, project)
-                     DO UPDATE SET role = EXCLUDED.role, origin = 'native'",
+                     ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+                     DO UPDATE SET role = EXCLUDED.role, origin = 'native',
+                                   project = EXCLUDED.project",
                 )
                 .bind(&binding.subject)
                 .bind(org)
@@ -138,8 +139,8 @@ impl scarab_identity::RbacStore for PostgresDb {
                 sqlx::query(
                     "INSERT INTO rbac_bindings (subject, org, project, role, origin)
                      VALUES ($1, $2, $3, $4, 'import')
-                     ON CONFLICT (subject, org, project)
-                     DO UPDATE SET role = EXCLUDED.role
+                     ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+                     DO UPDATE SET role = EXCLUDED.role, project = EXCLUDED.project
                      WHERE rbac_bindings.origin = 'import'",
                 )
                 .bind(&binding.subject)
@@ -163,8 +164,8 @@ impl scarab_identity::RbacStore for PostgresDb {
         sqlx::query(
             "INSERT INTO rbac_bindings (subject, org, project, role, origin)
              VALUES ($1, $2, $3, NULL, 'native')
-             ON CONFLICT (subject, org, project)
-             DO UPDATE SET role = NULL, origin = 'native'",
+             ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+             DO UPDATE SET role = NULL, origin = 'native', project = EXCLUDED.project",
         )
         .bind(subject)
         .bind(org)
@@ -181,11 +182,14 @@ impl scarab_identity::RbacStore for PostgresDb {
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
         let (org, project) = scope_cols(scope);
-        // Exact scope + the enclosing org (Org role inherits down, ADR-0049);
-        // tombstones (role NULL) grant nothing.
+        // The scope, its Project's name ignoring ASCII case (flow audit
+        // 0.14.0 M7; migration 0129 keeps one row per spelling), + the
+        // enclosing org (Org role inherits down, ADR-0049); tombstones (role
+        // NULL) grant nothing.
         let rows = sqlx::query(
             "SELECT role FROM rbac_bindings
-             WHERE subject = $1 AND org = $2 AND (project = $3 OR project = '')
+             WHERE subject = $1 AND org = $2
+               AND (lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") OR project = '')
                AND role IS NOT NULL",
         )
         .bind(subject)
@@ -326,8 +330,9 @@ impl scarab_identity::RbacStore for PostgresDb {
             sqlx::query(
                 "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
                  VALUES ($1, $2, $3, $4, 'import', $5)
-                 ON CONFLICT (subject, org, project)
-                 DO UPDATE SET role = EXCLUDED.role, imported_via = EXCLUDED.imported_via
+                 ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+                 DO UPDATE SET role = EXCLUDED.role, imported_via = EXCLUDED.imported_via,
+                               project = EXCLUDED.project
                  WHERE rbac_bindings.origin = 'import'",
             )
             .bind(subject)
@@ -344,7 +349,8 @@ impl scarab_identity::RbacStore for PostgresDb {
             let keep: Vec<&str> = seeds.iter().map(|(s, _)| s.as_str()).collect();
             pruned = sqlx::query(
                 "DELETE FROM rbac_bindings
-                 WHERE org = $1 AND project = $2 AND origin = 'import'
+                 WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
+                   AND origin = 'import'
                    AND (imported_via = $3 OR imported_via IS NULL)
                    AND NOT (subject = ANY($4))",
             )
@@ -376,6 +382,43 @@ impl scarab_identity::RbacStore for PostgresDb {
         .await
         .map_err(identity_err)?
         .rows_affected())
+    }
+
+    async fn drop_org_imports(
+        &self,
+        subject: &str,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::Binding>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(
+            "DELETE FROM rbac_bindings
+             WHERE subject = $1 AND org = $2 AND origin = 'import' AND role IS NOT NULL
+             RETURNING project, role",
+        )
+        .bind(subject)
+        .bind(org)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let role = role_from_str(&r.get::<String, _>("role"))?;
+                let project = r.get::<String, _>("project");
+                let scope = if project.is_empty() {
+                    scarab_identity::Scope::Org(org.to_string())
+                } else {
+                    scarab_identity::Scope::Project {
+                        org: org.to_string(),
+                        name: project,
+                    }
+                };
+                Some(scarab_identity::Binding {
+                    subject: subject.to_string(),
+                    scope,
+                    role,
+                })
+            })
+            .collect())
     }
 }
 
@@ -473,7 +516,9 @@ async fn merge_principal(
         let via: Option<String> = r.get("imported_via");
         let theirs = sqlx::query(
             "SELECT role, origin FROM rbac_bindings
-             WHERE subject = $1 AND org = $2 AND project = $3 FOR UPDATE",
+             WHERE subject = $1 AND org = $2
+               AND lower(project COLLATE \"C\") = lower($3 COLLATE \"C\")
+             FOR UPDATE",
         )
         .bind(into)
         .bind(&org)
@@ -499,7 +544,8 @@ async fn merge_principal(
         };
         if keep_from {
             sqlx::query(
-                "DELETE FROM rbac_bindings WHERE subject = $1 AND org = $2 AND project = $3",
+                "DELETE FROM rbac_bindings WHERE subject = $1 AND org = $2
+                   AND lower(project COLLATE \"C\") = lower($3 COLLATE \"C\")",
             )
             .bind(into)
             .bind(&org)

@@ -191,7 +191,7 @@ async fn record_gate_approval_accumulates_without_resuming() {
     assert_eq!(status(&db, "run-accum").await, RunStatus::Suspended);
 
     // Alice approves: recorded as an event, but the gate does NOT resume.
-    record_gate_approval(&db, &clock, &run, &g, "alice", None)
+    record_gate_approval(&db, &clock, &run, &g, "alice", None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -206,7 +206,7 @@ async fn record_gate_approval_accumulates_without_resuming() {
     assert_eq!(approval_count(&db, &run).await, 1);
 
     // Alice approves again: idempotent, still exactly one approval event.
-    record_gate_approval(&db, &clock, &run, &g, "alice", None)
+    record_gate_approval(&db, &clock, &run, &g, "alice", None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -216,14 +216,14 @@ async fn record_gate_approval_accumulates_without_resuming() {
     );
 
     // Bob approves: a second distinct approval; run still suspended.
-    record_gate_approval(&db, &clock, &run, &g, "bob", None)
+    record_gate_approval(&db, &clock, &run, &g, "bob", None, None)
         .await
         .unwrap();
     assert_eq!(approval_count(&db, &run).await, 2);
     assert_eq!(status(&db, "run-accum").await, RunStatus::Suspended);
 
     // Only an explicit release finalizes and resumes.
-    release_gate(&db, &clock, &run, &g).await.unwrap();
+    release_gate(&db, &clock, &run, &g, None).await.unwrap();
     assert_eq!(status(&db, "run-accum").await, RunStatus::Running);
     assert_eq!(
         step_status(&db.steps_of_run(&run).await.unwrap(), "gate"),
@@ -305,7 +305,7 @@ async fn gate_suspends_survives_restart_and_resumes_once() {
     );
 
     // Approve the gate: it completes and the run resumes.
-    release_gate(&db, &clock, &run, &g).await.unwrap();
+    release_gate(&db, &clock, &run, &g, None).await.unwrap();
     assert_eq!(
         status(&db, "run-1").await,
         RunStatus::Running,
@@ -317,7 +317,7 @@ async fn gate_suspends_survives_restart_and_resumes_once() {
     );
 
     // A second approval is a no-op (exactly-once) — no double transition.
-    release_gate(&db, &clock, &run, &g).await.unwrap();
+    release_gate(&db, &clock, &run, &g, None).await.unwrap();
     assert_eq!(status(&db, "run-1").await, RunStatus::Running);
 
     // Drive to completion: B runs and the run settles.

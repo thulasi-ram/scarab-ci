@@ -111,6 +111,7 @@ fn listed_failure(f: &GateFailure) -> Option<GateFailureOutcome> {
 /// `GET /v1/gates/waiting` query.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct WaitingGatesQuery {
     /// Only this org's gates. Must not be empty.
     pub org: Option<String>,
@@ -123,6 +124,7 @@ pub struct WaitingGatesQuery {
 /// `GET /v1/gates/failed` query.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct FailedGatesQuery {
     /// Only this org's gates. Must not be empty.
     pub org: Option<String>,

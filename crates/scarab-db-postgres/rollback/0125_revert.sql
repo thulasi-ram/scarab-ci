@@ -16,9 +16,15 @@
 -- starting the older server (with `SCARAB_FORGEJO_WEBHOOK_SECRET` set),
 -- register each Forgejo repository's webhook again from its Settings tab,
 -- and delete the hooks that post to `/webhooks/forgejo/...` in Forgejo (the
--- older server does not delete them). The connections' own webhook secrets
--- stay in the secret store, unused. If 0125 runs again later, every Forgejo
--- repository's hook is taken as on `/webhooks/forgejo` again and moved at
+-- older server does not delete them). An older server refuses Register
+-- webhook for a connection declared in `scarab.connections` and registers
+-- no hook at start, and the newer server deleted any hook made by hand at
+-- `{SCARAB_PUBLIC_URL}/webhooks/forgejo` when it moved it: for each of that
+-- connection's repositories, add the hook in Forgejo itself (the
+-- repository's Settings > Webhooks) with that URL, content type
+-- `application/json`, and `SCARAB_FORGEJO_WEBHOOK_SECRET` as its secret.
+-- The connections' own webhook secrets stay in the secret store, unused.
+-- If 0125 runs again later, every Forgejo repository's hook is taken as on `/webhooks/forgejo` again and moved at
 -- the next start.
 --
 -- To go back further, run 0124_revert.sql next, then the scripts it names.

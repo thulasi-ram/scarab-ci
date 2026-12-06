@@ -7,7 +7,9 @@
 //! answers `GET /orgs/{org}/members/{login}` and the paged
 //! `GET /orgs/{org}/members` only to that org's own installation token. As
 //! Forgejo it serves `GET /api/v1/user/orgs` to the
-//! person's own token. A second stub, on another port, answers every
+//! person's own token, and `GET /api/v1/orgs/{name}` only to a connection's
+//! own credential ([`FORGEJO_TOKEN`]), redirecting a renamed org's old name
+//! to its new one as Forgejo does. A second stub, on another port, answers every
 //! membership check with 204: where a redirect to another host leads. The
 //! forge router is the production one in App mode; stores are the in-memory
 //! fakes.
@@ -27,7 +29,7 @@ use scarab_engine::stores::LeaseStore;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{Binding, BindingOrigin, RbacStore, Role, Scope};
 use scarab_server::config::OAuthConfig;
-use scarab_server::forge_router::RegistryForge;
+use scarab_server::forge::router::RegistryForge;
 use scarab_server::oauth::{OAuthAuthenticator, OrgMemberListing, ORG_LISTING_LEASE};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
@@ -39,16 +41,29 @@ use scarab_testkit::{
 const ACME: (u64, u64) = (500, 71);
 const GLOBEX: (u64, u64) = (600, 72);
 
+/// The credential of every Forgejo connection on the stub, the only token
+/// `GET /api/v1/orgs/{name}` answers.
+pub(super) const FORGEJO_TOKEN: &str = "forgejo-connection-token";
+
 /// What the stub forge says right now.
 #[derive(Clone)]
-struct Forge {
-    base: String,
+pub(super) struct Forge {
+    pub(super) base: String,
     /// Who signs in (the `/user` body).
     user: Arc<Mutex<serde_json::Value>>,
     /// GitHub's answer to `/orgs/{org}/members/{login}`; 404 when unset.
     members: Arc<Mutex<HashMap<(String, String), StatusCode>>>,
-    /// Forgejo's answer to `/api/v1/user/orgs`.
+    /// Forgejo's answer to `/api/v1/user/orgs`, served in pages.
     user_orgs: Arc<Mutex<serde_json::Value>>,
+    /// The most orgs Forgejo puts on one page, whatever `limit` asks for
+    /// (its `[api] MAX_RESPONSE_ITEMS`).
+    forgejo_page_cap: Arc<Mutex<usize>>,
+    /// Forgejo's orgs by the name asked for: `(id, current name)`. A name
+    /// that is not the current one redirects to it (a renamed org).
+    forgejo_orgs: Arc<Mutex<HashMap<String, (u64, String)>>>,
+    /// Forgejo's repositories by `owner/name`: `(repository id, owner id)`,
+    /// as `GET /api/v1/repos/{owner}/{name}` answers a connection.
+    forgejo_repos: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     /// Each org's installation; only its token is answered for the org.
     installations: Arc<Mutex<HashMap<String, u64>>>,
     /// GitHub's pages of `/orgs/{org}/members`: each a list of account ids,
@@ -79,16 +94,67 @@ async fn elsewhere() -> String {
 }
 
 impl Forge {
-    fn signs_in(&self, user: serde_json::Value) {
+    pub(super) fn signs_in(&self, user: serde_json::Value) {
         *self.user.lock().unwrap() = user;
     }
 
     /// GitHub lists `org`'s members as these pages.
-    fn lists(&self, org: &str, pages: Vec<Result<Vec<u64>, StatusCode>>) {
+    pub(super) fn lists(&self, org: &str, pages: Vec<Result<Vec<u64>, StatusCode>>) {
         self.listings.lock().unwrap().insert(org.into(), pages);
     }
 
-    fn says(&self, org: &str, login: &str, status: StatusCode) {
+    /// Forgejo lists the person's orgs as `orgs` (`/api/v1/user/orgs`).
+    pub(super) fn forgejo_lists(&self, orgs: serde_json::Value) {
+        *self.user_orgs.lock().unwrap() = orgs;
+    }
+
+    /// Forgejo puts at most `n` orgs on a page of `/api/v1/user/orgs`.
+    pub(super) fn forgejo_pages_of(&self, n: usize) {
+        *self.forgejo_page_cap.lock().unwrap() = n;
+    }
+
+    /// GitHub org `from` is renamed `to`: its installation, account and
+    /// memberships follow, and its old name answers 404.
+    pub(super) fn github_renames(&self, from: &str, to: &str) {
+        let installation = self.installations.lock().unwrap().remove(from).unwrap();
+        self.installations
+            .lock()
+            .unwrap()
+            .insert(to.into(), installation);
+        if let Some((_, login)) = self.accounts.lock().unwrap().get_mut(&installation) {
+            *login = to.into();
+        }
+        let mut members = self.members.lock().unwrap();
+        let moved: Vec<_> = members
+            .iter()
+            .filter(|((org, _), _)| org == from)
+            .map(|((_, login), status)| (login.clone(), *status))
+            .collect();
+        members.retain(|(org, _), _| org != from);
+        for (login, status) in moved {
+            members.insert((to.into(), login), status);
+        }
+    }
+
+    /// Forgejo answers `GET /api/v1/repos/{full_name}` with repository `id`,
+    /// owned by account `owner_id`.
+    pub(super) fn forgejo_repo(&self, full_name: &str, id: u64, owner_id: u64) {
+        self.forgejo_repos
+            .lock()
+            .unwrap()
+            .insert(full_name.into(), (id, owner_id));
+    }
+
+    /// Forgejo answers `GET /api/v1/orgs/{name}` with org `id`, now named
+    /// `current` (a redirect when that is not `name`).
+    pub(super) fn forgejo_org(&self, name: &str, id: u64, current: &str) {
+        self.forgejo_orgs
+            .lock()
+            .unwrap()
+            .insert(name.into(), (id, current.into()));
+    }
+
+    pub(super) fn says(&self, org: &str, login: &str, status: StatusCode) {
         self.members
             .lock()
             .unwrap()
@@ -96,7 +162,7 @@ impl Forge {
     }
 }
 
-async fn forge() -> Forge {
+pub(super) async fn forge() -> Forge {
     let elsewhere = elsewhere().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let f = Forge {
@@ -104,6 +170,9 @@ async fn forge() -> Forge {
         user: Arc::new(Mutex::new(serde_json::Value::Null)),
         members: Arc::new(Mutex::new(HashMap::new())),
         user_orgs: Arc::new(Mutex::new(serde_json::json!([]))),
+        forgejo_page_cap: Arc::new(Mutex::new(50)),
+        forgejo_orgs: Arc::new(Mutex::new(HashMap::new())),
+        forgejo_repos: Arc::new(Mutex::new(HashMap::new())),
         installations: Arc::new(Mutex::new(HashMap::from([
             ("acme".to_string(), ACME.1),
             ("globex".to_string(), GLOBEX.1),
@@ -122,6 +191,10 @@ async fn forge() -> Forge {
         f.no_members_read.clone(),
     );
     let accounts = f.accounts.clone();
+    let forgejo_orgs = f.forgejo_orgs.clone();
+    let forgejo_repos = f.forgejo_repos.clone();
+    let forgejo_page_cap = f.forgejo_page_cap.clone();
+    let (org_installations, org_accounts) = (f.installations.clone(), f.accounts.clone());
     let (checks, lists, base) = (f.checks.clone(), f.lists.clone(), f.base.clone());
     let app = axum::Router::new()
         .route(
@@ -278,17 +351,102 @@ async fn forge() -> Forge {
             get(|| async { StatusCode::NOT_FOUND }),
         )
         .route(
-            "/api/v1/user/orgs",
-            get(move |headers: HeaderMap| {
-                let user_orgs = user_orgs.clone();
+            "/orgs/{org}",
+            get(move |Path(org): Path<String>| {
+                let (installations, accounts) = (org_installations.clone(), org_accounts.clone());
                 async move {
-                    // The person's own token, as the sign-in got it.
+                    // An org GitHub knows by this name now.
+                    let installation = installations.lock().unwrap().get(&org).copied();
+                    let account =
+                        installation.and_then(|i| accounts.lock().unwrap().get(&i).cloned());
+                    match account {
+                        Some((id, login)) if login == org => {
+                            axum::Json(serde_json::json!({ "id": id, "login": login }))
+                                .into_response()
+                        }
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v1/user/orgs",
+            get(
+                move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| {
+                    let user_orgs = user_orgs.clone();
+                    let cap = *forgejo_page_cap.lock().unwrap();
+                    async move {
+                        // The person's own token, as the sign-in got it.
+                        if headers.get("authorization").and_then(|v| v.to_str().ok())
+                            != Some("Bearer at")
+                        {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let num = |k: &str, d: usize| {
+                            q.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d)
+                        };
+                        let per = num("limit", cap).min(cap);
+                        let page = num("page", 1).max(1);
+                        let all = user_orgs.lock().unwrap().as_array().cloned().unwrap_or_default();
+                        let this: Vec<_> =
+                            all.into_iter().skip((page - 1) * per).take(per).collect();
+                        axum::Json(this).into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}",
+            get(
+                move |Path((owner, name)): Path<(String, String)>, headers: HeaderMap| {
+                    let forgejo_repos = forgejo_repos.clone();
+                    async move {
+                        let token = format!("token {FORGEJO_TOKEN}");
+                        if headers.get("authorization").and_then(|v| v.to_str().ok())
+                            != Some(token.as_str())
+                        {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let full = format!("{owner}/{name}");
+                        let Some((id, owner_id)) = forgejo_repos.lock().unwrap().get(&full).cloned()
+                        else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        axum::Json(serde_json::json!({
+                            "id": id,
+                            "full_name": full,
+                            "owner": { "id": owner_id }
+                        }))
+                        .into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/v1/orgs/{name}",
+            get(move |Path(name): Path<String>, headers: HeaderMap| {
+                let forgejo_orgs = forgejo_orgs.clone();
+                async move {
+                    // A connection's own credential, never the person's.
+                    let token = format!("token {FORGEJO_TOKEN}");
                     if headers.get("authorization").and_then(|v| v.to_str().ok())
-                        != Some("Bearer at")
+                        != Some(token.as_str())
                     {
                         return StatusCode::UNAUTHORIZED.into_response();
                     }
-                    axum::Json(user_orgs.lock().unwrap().clone()).into_response()
+                    let Some((id, current)) = forgejo_orgs.lock().unwrap().get(&name).cloned()
+                    else {
+                        return StatusCode::NOT_FOUND.into_response();
+                    };
+                    if current != name {
+                        return (
+                            StatusCode::MOVED_PERMANENTLY,
+                            [("location", format!("/api/v1/orgs/{current}"))],
+                        )
+                            .into_response();
+                    }
+                    axum::Json(serde_json::json!({ "id": id, "name": current, "username": current }))
+                        .into_response()
                 }
             }),
         );
@@ -297,7 +455,7 @@ async fn forge() -> Forge {
 }
 
 /// One throwaway App key for the whole binary: 2048-bit keygen is slow.
-fn app_pem() -> String {
+pub(super) fn app_pem() -> String {
     static PEM: OnceLock<String> = OnceLock::new();
     PEM.get_or_init(|| {
         use rsa::pkcs8::EncodePrivateKey;
@@ -342,6 +500,25 @@ fn forgejo_connection(f: &Forge, org: &str) -> ForgeConnection {
         installation_id: None,
         account_id: None,
         account_login: Some(org.into()),
+    }
+}
+
+/// Sign-in through the stub forge as provider `default`, with `boss` a
+/// configured owner.
+pub(super) fn oauth_config(f: &Forge) -> OAuthConfig {
+    OAuthConfig {
+        client_id: "cid".into(),
+        client_secret: "sekret".into(),
+        authorize_url: format!("{}/authorize", f.base),
+        token_url: format!("{}/token", f.base),
+        userinfo_url: format!("{}/user", f.base),
+        oidc_issuer: None,
+        scopes: "read:user".into(),
+        owners: vec!["boss".into()],
+        provider_id: "default".into(),
+        unqualified_ids: true,
+        name: "Forge".into(),
+        forge_url: Some(f.base.clone()),
     }
 }
 
@@ -398,22 +575,9 @@ async fn served_as(
     });
     let identities = Arc::new(InMemoryIdentities::new());
     let login = Arc::new(
-        OAuthAuthenticator::new(OAuthConfig {
-            client_id: "cid".into(),
-            client_secret: "sekret".into(),
-            authorize_url: format!("{}/authorize", f.base),
-            token_url: format!("{}/token", f.base),
-            userinfo_url: format!("{}/user", f.base),
-            oidc_issuer: None,
-            scopes: "read:user".into(),
-            owners: vec!["boss".into()],
-            provider_id: "default".into(),
-            unqualified_ids: true,
-            name: "Forge".into(),
-            forge_url: Some(f.base.clone()),
-        })
-        .with_identities(identities.clone())
-        .with_forge_org_memberships(db.clone(), adapters.clone()),
+        OAuthAuthenticator::new(oauth_config(f))
+            .with_identities(identities.clone())
+            .with_forge_org_memberships(db.clone(), adapters.clone()),
     );
     let listing = {
         let (db, identities, base) = (db.clone(), identities.clone(), f.base.clone());
@@ -471,14 +635,14 @@ fn cookie(resp: &axum::response::Response, name: &str) -> Option<String> {
 
 /// A browser session: its cookie and the CSRF token an Administer request
 /// sends back.
-struct Session {
+pub(super) struct Session {
     cookie: String,
     csrf: String,
 }
 
 /// A browser sign-in as whoever the stub says; returns the session and the
 /// signed-in Principal's id.
-async fn sign_in(app: &axum::Router) -> (Session, String) {
+pub(super) async fn sign_in(app: &axum::Router) -> (Session, String) {
     let resp = app
         .clone()
         .oneshot(Request::get("/v1/auth/login").body(Body::empty()).unwrap())
@@ -775,7 +939,7 @@ async fn seen_at_is_listed_and_kept_when_the_forge_does_not_answer() {
 
 /// `n` GitHub org connections on the stub forge: acme, globex, then
 /// `org3`, `org4`, ... each with its own installation.
-fn github_orgs(f: &Forge, n: usize) -> Vec<ForgeConnection> {
+pub(super) fn github_orgs(f: &Forge, n: usize) -> Vec<ForgeConnection> {
     let mut out = vec![
         github_connection(f, "acme", ACME),
         github_connection(f, "globex", GLOBEX),
@@ -1140,4 +1304,34 @@ async fn a_listing_pass_drops_the_rows_of_an_org_whose_app_is_not_installed() {
             "{n} orgs"
         );
     }
+}
+
+/// A GitHub connection in token mode serves acme, and Ada is its member.
+/// acme is renamed on GitHub, so its old name answers 404 for the org
+/// itself: that says nothing about Ada, and her row stays.
+/// Kills: a 404 for an org that no longer answers under its stored name
+/// read as "not a member".
+#[tokio::test]
+async fn a_404_for_a_renamed_github_org_keeps_the_row() {
+    let f = forge().await;
+    let scope = scarab_secrets::SecretScope::Org {
+        org: scarab_server::FORGE_CREDENTIALS_ORG.into(),
+    };
+    let mut c = github_connection(&f, "acme", ACME);
+    c.credential_ref = "token-acme".into();
+    let secrets =
+        FakeSecrets::new().with_secret(&scope, "token-acme", format!("ghs_{}", ACME.1).as_bytes());
+    let (app, _, _) = served_as(&f, Arc::new(InMemoryRbac::new()), vec![c], false, secrets).await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let (_, id) = sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id.clone()]);
+
+    f.github_renames("acme", "acme-inc");
+    f.signs_in(ada);
+    sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id]);
 }

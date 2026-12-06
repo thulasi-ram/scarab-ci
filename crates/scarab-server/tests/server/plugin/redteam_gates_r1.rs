@@ -766,6 +766,7 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
         "ada",
         "rolled back",
         None,
+        None,
     )
     .await
     .unwrap();

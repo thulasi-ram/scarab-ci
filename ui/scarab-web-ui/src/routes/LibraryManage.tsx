@@ -39,6 +39,7 @@ import {
   shortHash,
   grantLabel,
   untrustEffect,
+  trustCovers,
   trustKey,
   versionLabel,
   yankButtonLabel,
@@ -155,7 +156,7 @@ function Installation(props: {
 }) {
   const l = () => props.lib;
   const trustOf = (grant: TrustGrant) =>
-    props.libs.trusted_sources.find((t) => t.source === trustKey(l().source) && t.grant === grant);
+    props.libs.trusted_sources.find((t) => trustCovers(t, l().source) && t.grant === grant);
   const trust = () => trustOf("forge_credentials");
   const sandboxTrust = () => trustOf("build_sandbox");
   const registryTrust = () => trustOf("registry_credential");

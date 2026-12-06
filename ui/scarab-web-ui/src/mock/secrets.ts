@@ -1,5 +1,6 @@
-// Secrets in the mock: secret names, the coverage matrix, and the
-// leaked-value check.
+// Secrets in the mock: secret names, the coverage matrix, the values left
+// under removed Environments, and the leaked-value check.
+import type { components } from "../api/schema";
 import { json, min } from "./base";
 import { leakCheckLimits } from "./identity";
 import { orgEnvironments } from "./environments";
@@ -87,6 +88,31 @@ export function orgSecretMatrix() {
       return { key, status, repos_with_own };
     });
   return { columns: ["", ...environments], environments, keys };
+}
+
+/**
+ * The values left under Environment names that no longer exist
+ * (`GET /v1/orgs/{org}/secrets/orphaned`): the org's own for `preview`, and
+ * scarab's own for it. A delete from the page removes the key for the life of
+ * the page.
+ */
+export const orphanedSecrets: components["schemas"]["OrphanedSecretsDto"][] = [
+  { environment: "preview", keys: ["PREVIEW_DEPLOY_TOKEN"], project: null },
+  { environment: "preview", keys: ["DATABASE_URL"], project: "scarab" },
+];
+
+/** A `DELETE /v1/secrets` of `name` at a scope removes it from the left-over
+ *  values when it is one of them. */
+export function forgetOrphanedSecret(name: string, environment: string, project: string | null) {
+  for (const g of orphanedSecrets) {
+    if (g.environment === environment && (g.project ?? null) === project) {
+      g.keys = g.keys.filter((k) => k !== name);
+    }
+  }
+}
+
+export function orphanedSecretsList() {
+  return orphanedSecrets.filter((g) => g.keys.length > 0);
 }
 
 // "Check a leaked value" (`POST /v1/orgs/{org}/secrets/match`). Three stored

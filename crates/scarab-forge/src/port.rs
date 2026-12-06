@@ -25,6 +25,44 @@ pub struct HookRegistration {
     pub replaces: Vec<String>,
 }
 
+/// The id in a forge's answer for repository `repo` (`GET
+/// /repos/{owner}/{name}` on GitHub and Forgejo), checked against the name
+/// asked for: both forges answer for a renamed repository's old name with
+/// the repository it is now, whose id is not the one asked about (flow
+/// audit B11). Names compare ignoring ASCII case, as the forges do.
+pub fn repository_id_from(repo: &RepoRef, answer: &serde_json::Value) -> Result<u64, ForgeError> {
+    let asked = format!("{}/{}", repo.owner, repo.name);
+    let named = answer
+        .get("full_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ForgeError::Api("the repository's full_name is missing".into()))?;
+    if !named.eq_ignore_ascii_case(&asked) {
+        return Err(ForgeError::Api(format!(
+            "the forge answered for `{asked}` with `{named}`: renamed on the forge"
+        )));
+    }
+    answer
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| ForgeError::Api("the repository's id is missing".into()))
+}
+
+/// A repository's id and its owner's id, from one answer of the forge
+/// ([`ForgePort::repository_owner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepoOwner {
+    pub repo_id: u64,
+    pub owner_id: u64,
+}
+
+/// A forge account as the forge names it now: its immutable id and its
+/// current login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeAccount {
+    pub id: u64,
+    pub login: String,
+}
+
 /// Outbound port to a code forge, expressed as **forge-agnostic capabilities**
 /// (ADR-0046): resolve a ref to a commit, read a file/dir at a ref, post a
 /// status, ingest a normalized event, register a webhook, mint a scoped
@@ -43,6 +81,27 @@ pub trait ForgePort: Send + Sync {
     /// [`Unsupported`](ForgeError::Unsupported).
     async fn default_branch(&self, _repo: &RepoRef) -> Result<String, ForgeError> {
         Err(ForgeError::Unsupported("reading the default branch".into()))
+    }
+
+    /// The forge's own id of the repository `repo` names now (flow audit
+    /// B11), read with the connection's credential. A repository deleted and
+    /// created again under the name has another id; one renamed keeps it.
+    /// An answer for another name (a forge that follows a renamed
+    /// repository to its new name) is an error, not that repository's id.
+    /// Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn repository_id(&self, _repo: &RepoRef) -> Result<u64, ForgeError> {
+        Err(ForgeError::Unsupported("reading a repository's id".into()))
+    }
+
+    /// The forge's id of the repository `repo` names now and of the account
+    /// that owns it, from one read with the connection's credential, checked
+    /// as [`repository_id`](Self::repository_id) is. It ties a Forgejo
+    /// connection's account to a repository whose id was recorded when it
+    /// was enabled. Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn repository_owner(&self, _repo: &RepoRef) -> Result<RepoOwner, ForgeError> {
+        Err(ForgeError::Unsupported(
+            "reading a repository's owner".into(),
+        ))
     }
 
     async fn read_file_at_ref(
@@ -93,6 +152,17 @@ pub trait ForgePort: Send + Sync {
             .map(|r| r.sha))
     }
 
+    /// The callback URLs of `repo`'s webhooks, as the forge lists them: what
+    /// the server's start checks before it registers a hook again
+    /// (pre-release review 0.14.0 C-6). Defaults to
+    /// [`Unsupported`](ForgeError::Unsupported) (a GitHub App's hooks are not
+    /// per repository).
+    async fn webhook_urls(&self, _repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported(
+            "listing a repository's webhooks".into(),
+        ))
+    }
+
     /// Put `hook` on `repo`: create it, then remove the repo's hooks that
     /// post to one it [`replaces`](HookRegistration::replaces) and every
     /// hook at its callback URL but one, so two registrations at once leave
@@ -133,12 +203,30 @@ pub trait ForgePort: Send + Sync {
         Err(ForgeError::Unsupported("listing repo collaborators".into()))
     }
 
+    /// The account (an org, or a user) the forge names `login` now, asked
+    /// with this connection's own credential: what a connection records as
+    /// the account it serves, so a rename does not change which account that
+    /// is. A forge that sends a renamed account's old name on to the new one
+    /// answers with the new login. An `Err` means the forge did not say.
+    async fn account(&self, _login: &str) -> Result<ForgeAccount, ForgeError> {
+        Err(ForgeError::Unsupported("reading an account".into()))
+    }
+
     /// Whether the forge account `user` (a login) is a member of the org
     /// account `org`, asked with this connection's own credential (git-bug
-    /// 205c39b). `Ok(true)` is a member, `Ok(false)` is not. An `Err` means
-    /// the forge did not say (the credential may not read the org's members,
-    /// or the call failed), and a caller keeps what it knew before.
-    async fn is_org_member(&self, _org: &str, _user: &str) -> Result<bool, ForgeError> {
+    /// 205c39b). `account_id` is the forge's immutable id of the org the
+    /// connection serves, when known: `Ok(false)` only for that org, under
+    /// its name now, so a renamed org is not taken for one its member left.
+    /// `Ok(true)` is a member, `Ok(false)` is not. An `Err` means the forge
+    /// did not say (the credential may not read the org's members, the org
+    /// does not answer under that name, or the call failed), and a caller
+    /// keeps what it knew before.
+    async fn is_org_member(
+        &self,
+        _org: &str,
+        _user: &str,
+        _account_id: Option<u64>,
+    ) -> Result<bool, ForgeError> {
         Err(ForgeError::Unsupported("checking org membership".into()))
     }
 

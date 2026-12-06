@@ -756,14 +756,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // declared in config that already exists as a DB-owned row is a single-owner
     // collision that REFUSES the boot rather than picking a winner.
     let credential_overrides = Arc::new(
-        scarab_server::connections_config::CredentialOverrides::from_specs(&config.connections)
-            .with_github_app_pem(github_app_pem.clone(), config.github_app_id.is_some()),
+        scarab_server::forge::connections_config::CredentialOverrides::from_specs(
+            &config.connections,
+        )
+        .with_github_app_pem(github_app_pem.clone(), config.github_app_id.is_some()),
     );
     {
-        let provisioned =
-            scarab_server::connections_config::provision(pg.as_ref(), &config.connections)
-                .await
-                .map_err(|e| format!("refusing to start: {e}"))?;
+        let provisioned = scarab_server::forge::connections_config::provision(
+            pg.as_ref(),
+            secrets.as_ref(),
+            &config.connections,
+        )
+        .await
+        .map_err(|e| format!("refusing to start: {e}"))?;
         if !provisioned.owned.is_empty() {
             tracing::info!(
                 connections = ?provisioned.owned,
@@ -774,6 +779,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Ownership released, not deleted: a Project (and its Environments,
         // secrets, RBAC) hangs off a repo binding, so undeclaring a connection
         // hands it back to the UI instead of destroying governance.
+        // A config-declared connection moved to another host (flow audit
+        // L32): the old host holds its webhook secret, so it gets a new one;
+        // the startup move makes it and registers the hooks on the new host.
+        for id in &provisioned.rehosted {
+            tracing::warn!(
+                connection = %id,
+                "startup: the connection's base_url changed: its webhook secret is replaced \
+                 and its hooks are registered on the new host"
+            );
+        }
+        for (declared, bound) in &provisioned.refused_spellings {
+            tracing::warn!(
+                declared = %declared,
+                enabled = %bound,
+                "startup: the `connections:` config declares a repository whose other spelling \
+                 is enabled; a repository's name is matched ignoring case, so it is left \
+                 unbound. Declare it as it is enabled, or take the other spelling out first"
+            );
+        }
+        for rows in &provisioned.twice_bound {
+            // How to remove each spelling: a connection made in Settings
+            // disables it there; one declared in `scarab.connections`
+            // cannot be disabled, and taking a spelling out of `repos:`
+            // does not unbind it.
+            let how: Vec<String> = rows
+                .iter()
+                .map(|r| {
+                    let (owner, name) = r.repo.split_once('/').unwrap_or((&r.repo, ""));
+                    if r.managed_by_config {
+                        format!(
+                            "{} (connection `{}`, declared in scarab.connections): take it out \
+                             of the connection's `repos:`, then DELETE FROM forge_repos WHERE \
+                             connection_id = '{}' AND owner = '{owner}' AND name = '{name}'",
+                            r.repo, r.connection, r.connection
+                        )
+                    } else {
+                        format!(
+                            "{} (connection `{}`): Disable on its Settings tab, or DELETE \
+                             /v1/connections/{}/repos/{owner}/{name}",
+                            r.repo, r.connection, r.connection
+                        )
+                    }
+                })
+                .collect();
+            tracing::warn!(
+                spellings = %how.join("; "),
+                "startup: one repository is enabled under more than one spelling, bound before \
+                 a second spelling was refused; they share one Project's overlays, grants and \
+                 secrets. Remove each spelling the forge no longer names, as given for it \
+                 (\"Two spellings of one repository\" on the Deploy with Helm page)"
+            );
+        }
         for id in &provisioned.released {
             tracing::warn!(
                 connection = %id,
@@ -793,7 +850,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // need (a connection with nothing bound yet has no repo to route through).
     // They share the adapter cache by construction.
     let registry_forge = Arc::new(
-        scarab_server::forge_router::RegistryForge::new(
+        scarab_server::forge::router::RegistryForge::new(
             pg.clone(),
             secrets.clone(),
             config.github_app_id.clone(),
@@ -815,11 +872,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match pg.list_connections().await {
             Ok(conns) => {
                 for conn in conns {
-                    if credential_overrides.covers(&conn) {
-                        continue;
-                    }
                     if let Err(e) =
-                        scarab_server::connection_credential(secrets.as_ref(), &conn).await
+                        scarab_server::forge::connections_config::resolve_connection_credential(
+                            &credential_overrides,
+                            Some(secrets.as_ref()),
+                            &conn,
+                        )
+                        .await
                     {
                         tracing::warn!(
                             connection = %conn.id,
@@ -966,6 +1025,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_policies(pg.clone())
                     // ADR-0080 §3: a recorded approver set compares as ids.
                     .with_identities(pg.clone());
+                    // flow audit 0.14.0 L9: at a timer release an approval
+                    // counts only while its approver holds Write on the
+                    // Project and has not left the org since. With
+                    // authentication off every caller is an Owner.
+                    if !config.oauth.is_empty() {
+                        secret_exec = secret_exec.with_approver_standing(
+                            pg.clone(),
+                            config
+                                .oauth
+                                .iter()
+                                .flat_map(|p| p.owners.iter().cloned())
+                                .collect(),
+                            pg.clone(),
+                        );
+                    }
                     // Per-attempt OIDC federation tokens (ADR-0015),
                     // tmpfs-delivered.
                     if let Some((issuer, oidc_cfg)) = oidc {
@@ -1038,6 +1112,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (config.step_timeout_secs as i64).saturating_mul(1000),
                 config.project_run_cap,
                 config.public_url.clone(),
+                // A k8s server with no results egress takes no results.
+                matches!(config.executor, ExecutorKind::Local) || results_egress.is_some(),
                 health,
             ));
             tracing::info!("converged driver started");
@@ -1226,6 +1302,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // OAuth config the process only booted under SCARAB_DEV_INSECURE (ADR-0048
     // default-deny) — sessions stay unwired and authz is off, loudly.
     if !config.oauth.is_empty() {
+        // Someone the forge says left an org loses the roles a forge import
+        // seeded there, their place on its Environments' approver lists and
+        // their API tokens scoped to it (flow audit 0.14.0 M9).
+        let left_org = Arc::new(scarab_server::oauth::LeftOrg::new(pg.clone()));
         // Every sign-in is pinned to a Principal by the provider's immutable id
         // (ADR-0069), so a recycled login can never inherit someone's grants.
         let providers: Vec<_> = config
@@ -1238,7 +1318,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .with_identities(pg.clone())
                         // A forge's sign-in records the orgs the person
                         // belongs to there (git-bug 205c39b).
-                        .with_forge_org_memberships(pg.clone(), registry_forge.clone()),
+                        .with_forge_org_memberships(pg.clone(), registry_forge.clone())
+                        .with_left_org(left_org.clone()),
                 )
             })
             .collect();
@@ -1257,6 +1338,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect(),
                 replica_id.clone(),
             )
+            .with_left_org(left_org)
             .spawn();
             tracing::info!(
                 "org listing: loop started (lease {})",
@@ -1570,8 +1652,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     });
     // Forgejo hooks still on the shared `/webhooks/forgejo` move to their
-    // connection's own endpoint and secret (flow audit A1): once, under a
-    // lease, on whichever replica takes it.
+    // connection's own endpoint and secret (flow audit A1): under a lease,
+    // each replica in turn, and each warns of what is left (flow audit L23).
     scarab_server::forgejo_hook_move::spawn_hook_move(scarab_server::forgejo_hook_move::HookMove {
         db: db.clone(),
         connections: pg.clone(),
@@ -1579,6 +1661,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         adapters: registry_forge.clone(),
         public_url: config.public_url.clone(),
         owner: replica_id.clone(),
+        shared_secret_set: config.forgejo_webhook_secret.is_some(),
     });
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.

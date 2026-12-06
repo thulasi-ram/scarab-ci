@@ -199,9 +199,10 @@ export function gateWaitHint(
   const blockers = gateBlockers(s, needOf);
   if (blockers.length > 0) return `waiting on ${blockers.join(", ")}`;
   if (isEnvironmentApprovalGate(s) || addedByEnvironment(s) !== null) {
-    return s.approval_release_at != null
-      ? "approvals in · waiting for the wait timer"
-      : "waiting for the environment's approvers";
+    if (s.approval_release_at != null) return "approvals in · waiting for the wait timer";
+    // With no approvers the Environment's gate is released by the first
+    // approval, as a plain gate is.
+    if (s.approvers_needed === true) return "waiting for the environment's approvers";
   }
   switch (s.gate) {
     case "timer":
@@ -230,6 +231,9 @@ export type EnvironmentGateLike = GateLike & {
   environment_approval_gate?: boolean | null;
   /** Unix ms: the approvals are in and the wait timer runs out then. */
   approval_release_at?: number | null;
+  /** A waiting Environment approval gate waits on the Environment's
+   *  approvers; absent when the Environment has none. */
+  approvers_needed?: boolean | null;
   origin?: readonly { kind: string; name: string }[] | null;
 };
 
@@ -318,6 +322,13 @@ export function stepGateEnvironment(
 export function approvalReleaseIn(s: EnvironmentGateLike, now: number): number | null {
   if (!isGateOpen(s) || s.approval_release_at == null) return null;
   return Math.max(0, s.approval_release_at - now);
+}
+
+/** Time left on an open plugin gate's wait, in ms from `now`, or `null`
+ *  when the gate has no expiry. */
+export function pluginGateLeft(s: { plugin_gate?: { expires_at?: number | null } | null }, now: number): number | null {
+  const at = s.plugin_gate?.expires_at;
+  return at != null ? at - now : null;
 }
 
 /** What `POST …/gates/{step}/approve` answered (202). `releases_at` is set

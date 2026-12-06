@@ -195,3 +195,39 @@ where
         }
     }
 }
+
+/// A request body with refusals its handler makes before it reads any
+/// store: an unknown field (every such type denies them), a name or value
+/// out of its rules. The step-up guard runs [`check_body`] with it before it
+/// asks for a passkey (flow audit 0.14.0 L45), so a body the handler would
+/// refuse with 400 never asks; the handler applies the same rules.
+pub trait BodyRules: serde::de::DeserializeOwned {
+    /// Why the handler refuses this body with 400, if it does.
+    fn refusal(&self) -> Option<String> {
+        None
+    }
+}
+
+/// `uri`'s query read as the handler's `Query<T>` reads it: 400 with
+/// axum's text when it does not fit `T` (an unknown key under
+/// `#[serde(deny_unknown_fields)]`, a missing or mistyped one), as the
+/// handler answers.
+pub fn check_query<T: serde::de::DeserializeOwned>(uri: &axum::http::Uri) -> Result<(), ApiError> {
+    axum::extract::Query::<T>::try_from_uri(uri)
+        .map(|_| ())
+        .map_err(|e| ApiError::BadRequest(e.body_text()))
+}
+
+/// `bytes` read as [`StrictJson`] reads a body, then `T`'s
+/// [`BodyRules::refusal`]: 400 with the handler's text either way.
+pub fn check_body<T: BodyRules>(bytes: &[u8]) -> Result<(), ApiError> {
+    let body: T = serde_json::from_slice(bytes).map_err(|e| {
+        ApiError::BadRequest(format!(
+            "Failed to deserialize the JSON body into the target type: {e}"
+        ))
+    })?;
+    match body.refusal() {
+        Some(why) => Err(ApiError::BadRequest(why)),
+        None => Ok(()),
+    }
+}

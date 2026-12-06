@@ -25,6 +25,7 @@ use axum::Router;
 use crate::api::libraries as lib;
 use crate::api::org_environments as oe;
 use crate::api::policies as pol;
+use crate::base::error::{check_body, check_query, BodyRules};
 use crate::state::AppState;
 use crate::step_up::guard::RouteEntry;
 use crate::step_up::ops::{self, Op};
@@ -37,6 +38,9 @@ pub(crate) struct Routes {
     /// Which routes of the list this router serves: every one for the main
     /// API; for PluginApi, only those a delegated call may use.
     keep: fn(&'static str, &'static Op) -> bool,
+    /// The table index of the route just added; `None` when `keep` left it
+    /// out, so [`Self::strict_body`] marks nothing.
+    last: Option<usize>,
 }
 
 impl Routes {
@@ -50,6 +54,7 @@ impl Routes {
             router: Router::new(),
             table: Vec::new(),
             keep,
+            last: None,
         }
     }
 
@@ -61,12 +66,41 @@ impl Routes {
         mr: MethodRouter<AppState>,
     ) -> Self {
         if !(self.keep)(path, op) {
+            self.last = None;
             return self;
         }
         // axum merges method routers registered on the same path, and panics
         // on a duplicate (path, method) — so the table cannot hold one either.
         self.router = self.router.route(path, mr);
-        self.table.push(RouteEntry { method, path, op });
+        self.table.push(RouteEntry {
+            method,
+            path,
+            op,
+            body_check: None,
+            query_check: None,
+        });
+        self.last = Some(self.table.len() - 1);
+        self
+    }
+
+    /// The route just added reads a strict `B` body: the step-up guard
+    /// checks it before a crown jewel asks for a passkey, so a body the
+    /// handler refuses with 400 is 400 at once (flow audit 0.14.0 L45).
+    fn strict_body<B: BodyRules>(mut self) -> Self {
+        if let Some(i) = self.last {
+            self.table[i].body_check = Some(check_body::<B>);
+        }
+        self
+    }
+
+    /// The route just added reads a strict `Q` query (it denies unknown
+    /// keys): the step-up guard checks it before a crown jewel asks for a
+    /// passkey, as [`Self::strict_body`] does for a body (pre-release
+    /// review 0.14.0 B-6).
+    fn strict_query<Q: serde::de::DeserializeOwned>(mut self) -> Self {
+        if let Some(i) = self.last {
+            self.table[i].query_check = Some(check_query::<Q>);
+        }
         self
     }
 
@@ -340,6 +374,7 @@ fn route_list(routes: Routes) -> Routes {
         // The caller's own API tokens (git-bug a4cb94f).
         .get("/v1/me/tokens", &ops::ACCOUNT_READ, list_own_api_tokens)
         .post("/v1/me/tokens", &ops::TOKEN_MINT_OWN, mint_own_api_token)
+        .strict_body::<crate::api::auth::tokens::MintOwnTokenRequest>()
         .delete(
             "/v1/me/tokens/{id}",
             &ops::TOKEN_REVOKE_OWN,
@@ -405,11 +440,13 @@ fn route_list(routes: Routes) -> Routes {
         )
         .get("/v1/orgs/{org}/bindings", &ops::ACCESS_READ, list_bindings)
         .put("/v1/orgs/{org}/bindings", &ops::BINDING_PUT, put_binding)
+        .strict_body::<crate::api::auth::rbac::BindingRequest>()
         .delete(
             "/v1/orgs/{org}/bindings",
             &ops::BINDING_DELETE,
             delete_binding,
         )
+        .strict_query::<crate::api::auth::rbac::BindingQuery>()
         .get(
             "/v1/orgs/{org}/principals",
             &ops::ACCESS_READ,
@@ -419,6 +456,7 @@ fn route_list(routes: Routes) -> Routes {
         .get("/v1/orgs/{org}/members/{id}", &ops::ACCESS_READ, get_member)
         .get("/v1/orgs/{org}/tokens", &ops::ACCESS_READ, list_api_tokens)
         .post("/v1/orgs/{org}/tokens", &ops::TOKEN_MINT, mint_api_token)
+        .strict_body::<crate::api::auth::tokens::MintTokenRequest>()
         .delete(
             "/v1/orgs/{org}/tokens/{id}",
             &ops::TOKEN_REVOKE,
@@ -429,6 +467,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::BINDINGS_IMPORT,
             import_bindings,
         )
+        .strict_body::<crate::api::auth::rbac::ImportBindingsRequest>()
         .get("/v1/repos", &ops::REPO_READ, list_projects)
         .get(
             "/v1/repos/{org}/{repo}/runs",
@@ -589,8 +628,10 @@ fn route_list(routes: Routes) -> Routes {
             get_attempt_consumed,
         )
         .post("/v1/secrets", &ops::SECRET_PUT, put_secret)
+        .strict_body::<crate::api::secrets::PutSecretRequest>()
         .get("/v1/secrets", &ops::SECRET_NAMES_READ, list_secrets)
         .delete("/v1/secrets", &ops::SECRET_DELETE, delete_secret)
+        .strict_query::<crate::api::secrets::SecretScopeQuery>()
         .get(
             "/v1/repos/{org}/{repo}/environments",
             &ops::SETTINGS_READ,
@@ -646,11 +687,13 @@ fn route_list(routes: Routes) -> Routes {
             &ops::ENVIRONMENT_DELETE,
             oe::delete::delete_org_environment,
         )
+        .strict_query::<oe::delete::DeleteOrgEnvironmentQuery>()
         .post(
             "/v1/orgs/{org}/environments/{env}/duplicate",
             &ops::ENVIRONMENT_DUPLICATE,
             oe::duplicate::duplicate_org_environment,
         )
+        .strict_body::<oe::duplicate::DuplicateOrgEnvironmentRequest>()
         .put(
             "/v1/orgs/{org}/environments/{env}/eligibility",
             &ops::ELIGIBILITY_PUT,
@@ -853,6 +896,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::LIBRARY_TRUST,
             lib::trust_library_source,
         )
+        .strict_body::<lib::TrustSourceRequest>()
         .delete(
             "/v1/orgs/{org}/library-trust",
             &ops::LIBRARY_UNTRUST,
@@ -878,6 +922,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::PLUGIN_INSTALL,
             crate::api::plugin::admin::install_plugin,
         )
+        .strict_body::<crate::api::plugin::admin::InstallPluginRequest>()
         .get(
             "/v1/orgs/{org}/plugins/{name}",
             &ops::SETTINGS_READ,
@@ -964,6 +1009,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::PLUGIN_CONNECTION_PUT,
             crate::api::plugin::admin::put_plugin_connection,
         )
+        .strict_body::<crate::api::plugin::admin::PutPluginConnectionRequest>()
         .delete(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_DELETE,
@@ -990,16 +1036,19 @@ fn route_list(routes: Routes) -> Routes {
             &ops::CONNECTION_CREATE,
             create_connection,
         )
+        .strict_body::<crate::api::forge::connections::CreateConnectionRequest>()
         .delete(
             "/v1/connections/{id}",
             &ops::CONNECTION_DELETE,
             delete_connection,
         )
+        .strict_query::<crate::api::forge::connections::DeleteConnectionQuery>()
         .put(
             "/v1/connections/{id}/org",
             &ops::CONNECTION_ASSIGN_ORG,
             assign_connection_org,
         )
+        .strict_body::<crate::api::forge::connections::AssignConnectionOrgRequest>()
         .post(
             "/v1/connections/{id}/resync",
             &ops::CONNECTION_RESYNC,
@@ -1026,6 +1075,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::CONNECTION_BIND_REPO,
             bind_repo,
         )
+        .strict_body::<crate::api::forge::repos::BindRepoRequest>()
         .delete(
             "/v1/connections/{id}/repos/{owner}/{name}",
             &ops::CONNECTION_UNBIND_REPO,
@@ -1195,3 +1245,17 @@ mod plugin_api_tests {
         }
     }
 }
+
+// The strict bodies of crown jewels whose handlers refuse nothing more
+// before reading a store: an unknown field is their one shape refusal.
+// `PutSecretRequest` states its own rules beside its handler.
+impl BodyRules for crate::api::auth::tokens::MintOwnTokenRequest {}
+impl BodyRules for crate::api::auth::tokens::MintTokenRequest {}
+impl BodyRules for crate::api::auth::rbac::BindingRequest {}
+impl BodyRules for crate::api::auth::rbac::ImportBindingsRequest {}
+impl BodyRules for lib::TrustSourceRequest {}
+impl BodyRules for crate::api::plugin::admin::InstallPluginRequest {}
+impl BodyRules for crate::api::plugin::admin::PutPluginConnectionRequest {}
+impl BodyRules for crate::api::forge::connections::CreateConnectionRequest {}
+impl BodyRules for crate::api::forge::connections::AssignConnectionOrgRequest {}
+impl BodyRules for crate::api::forge::repos::BindRepoRequest {}

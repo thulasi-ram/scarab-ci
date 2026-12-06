@@ -106,7 +106,7 @@ async fn a_github_push_whose_pipeline_does_not_compile_fails_its_check_once() {
         .oneshot(push_request("gh-broken-1"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::OK, "refused, listed in the body");
     assert!(db.active_runs().await.unwrap().is_empty());
     assert_compile_failure_status(&statuses_on_push(&forge, &db).await);
 
@@ -140,7 +140,7 @@ async fn a_forgejo_push_whose_pipeline_does_not_compile_fails_its_check_once() {
         .oneshot(forgejo_request("push", "fj-broken-1", &body, &sig))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::OK, "refused, listed in the body");
     assert!(db.active_runs().await.unwrap().is_empty());
     assert_compile_failure_status(&statuses_on_push(&forge, &db).await);
 
@@ -180,7 +180,7 @@ async fn a_pushed_pipeline_that_does_not_parse_is_refused_with_its_error() {
     let app = multi_forge_app_arc(db.clone(), forge.clone());
 
     let resp = app.oneshot(push_request("gh-env-map-1")).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::OK, "refused, listed in the body");
     assert!(db.active_runs().await.unwrap().is_empty());
 
     let rows = db.refused_runs_for_tenant("acme", "app", 10).await.unwrap();
@@ -262,13 +262,13 @@ async fn an_undecidable_when_refuses_its_pipeline_and_the_next_file_still_runs()
     );
 }
 
-/// A delivery with a Pipeline file that does not compile starts no Run, not
-/// even for the files before it (ADR-0009), and no check waits on the
-/// commit: the broken `checks` fails with its diagnostic, and the CI
-/// Pipeline beside it fails as not run, naming the broken file. A replay of
-/// the delivery posts nothing new.
+/// A Pipeline file that does not compile refuses its own Pipeline, and the
+/// CI Pipeline beside it runs (flow audit 0.14.0 M5; before, nothing ran and
+/// the CI check failed as not run). The broken `checks` fails its check with
+/// its diagnostic. A replay of the delivery starts nothing and posts
+/// nothing new.
 #[tokio::test]
-async fn a_broken_pipeline_fails_the_check_of_every_pipeline_in_the_delivery_once() {
+async fn a_broken_pipeline_fails_only_its_own_check_once() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
     let forge = Arc::new(
@@ -279,38 +279,72 @@ async fn a_broken_pipeline_fails_the_check_of_every_pipeline_in_the_delivery_onc
     let app = multi_forge_app_arc(db.clone(), forge.clone());
 
     // The delivery, then its replay.
-    for expected in [StatusCode::BAD_REQUEST, StatusCode::OK] {
+    for expected in [StatusCode::ACCEPTED, StatusCode::OK] {
         let resp = app.clone().oneshot(push_request("gh-two-1")).await.unwrap();
         assert_eq!(resp.status(), expected);
-        assert!(db.active_runs().await.unwrap().is_empty(), "no Run at all");
+        assert_eq!(db.active_runs().await.unwrap().len(), 1, "the CI Run");
 
-        let statuses = statuses_on_push(&forge, &db).await;
-        assert_eq!(statuses.len(), 2, "one each, posted once: {statuses:?}");
-        assert!(statuses
-            .iter()
-            .all(|s| s.state == scarab_forge::StatusState::Failure
-                && s.target_url == "https://scarab.example/acme/app"));
-        let broken = statuses
-            .iter()
-            .find(|s| s.context == "scarab/checks")
-            .expect("the broken Pipeline's check");
+        let failed: Vec<_> = statuses_on_push(&forge, &db)
+            .await
+            .into_iter()
+            .filter(|s| s.state == scarab_forge::StatusState::Failure)
+            .collect();
+        assert_eq!(failed.len(), 1, "posted once: {failed:?}");
+        assert_eq!(failed[0].context, "scarab/checks");
+        assert_eq!(failed[0].target_url, "https://scarab.example/acme/app");
         assert!(
-            broken
+            failed[0]
                 .description
                 .as_deref()
                 .unwrap_or_default()
                 .contains("needs unknown step `ghost`"),
-            "{broken:?}"
-        );
-        let other = statuses
-            .iter()
-            .find(|s| s.context == "scarab/a")
-            .expect("the other Pipeline's check");
-        assert_eq!(
-            other.description.as_deref(),
-            Some("not run: .scarab/b.yaml failed to compile")
+            "{failed:?}"
         );
     }
+}
+
+/// A Pipeline whose Step reads secrets with no `environment:` to give them:
+/// a compile error since 0.14.0.
+const SECRETS_NO_ENV_YAML: &str = r#"
+name: release
+on:
+  push: {}
+steps:
+  - { id: ship, image: busybox, command: ["true"], secrets: [TOKEN] }
+"#;
+
+/// Flow audit 0.14.0 M5: one old file with a `secrets:` Step and no
+/// `environment:` stopped every Pipeline of the repository on a push. A file
+/// that does not compile refuses its own Pipeline: the delivery names it
+/// under `refused` with its diagnostic, its check fails, and the CI
+/// Pipeline beside it starts its Run.
+#[tokio::test]
+async fn a_file_with_secrets_and_no_environment_refuses_only_its_own_pipeline() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
+    let forge = Arc::new(
+        FakeForge::new()
+            .with_file(".scarab/ci.yaml", CI_YAML)
+            .with_file(".scarab/release.yaml", SECRETS_NO_ENV_YAML),
+    );
+    let app = multi_forge_app_arc(db.clone(), forge.clone());
+
+    let resp = app.oneshot(push_request("gh-m5-1")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let v = json_of(resp).await;
+    assert_eq!(v["run_ids"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(db.active_runs().await.unwrap().len(), 1);
+    let refused = v["refused"].as_array().expect("refused listed");
+    assert_eq!(refused.len(), 1, "{v}");
+    assert_eq!(refused[0]["pipeline"], ".scarab/release.yaml");
+    assert!(
+        refused[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("names no `environment:`"),
+        "{v}"
+    );
+    assert_eq!(failed_contexts(&forge, &db).await, ["scarab/release"]);
 }
 
 /// A Pipeline kept to `main` by its trigger's `when:`.
@@ -365,13 +399,12 @@ fn broken_ci_and_release() -> Arc<FakeForge> {
     )
 }
 
-/// REV-m9: a broken file stops the delivery, and only the Pipelines the
-/// event would have started fail their checks. A push to a feature branch
-/// fails the broken file's check and the CI Pipeline's; the Pipeline kept
-/// to `main` by its `when:` would not have run, and gets no red check
-/// because another file is broken.
+/// REV-m9, since flow audit 0.14.0 M5: a broken file refuses only itself.
+/// A push to a feature branch fails the broken file's check and runs the CI
+/// Pipeline; the Pipeline kept to `main` by its `when:` does not match and
+/// posts nothing.
 #[tokio::test]
-async fn a_broken_file_fails_only_the_pipelines_this_event_would_have_started() {
+async fn a_broken_file_fails_only_its_own_check_on_a_feature_branch() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
     let forge = broken_ci_and_release();
@@ -381,12 +414,9 @@ async fn a_broken_file_fails_only_the_pipelines_this_event_would_have_started() 
         .oneshot(push_request_to("gh-feature-1", "refs/heads/feature"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert!(db.active_runs().await.unwrap().is_empty(), "no Run at all");
-    assert_eq!(
-        failed_contexts(&forge, &db).await,
-        ["scarab/checks", "scarab/ci"]
-    );
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    assert_eq!(db.active_runs().await.unwrap().len(), 1, "the CI Run");
+    assert_eq!(failed_contexts(&forge, &db).await, ["scarab/checks"]);
     assert!(
         forge
             .statuses_on("abc123")
@@ -396,10 +426,10 @@ async fn a_broken_file_fails_only_the_pipelines_this_event_would_have_started() 
     );
 }
 
-/// The same files pushed to `main`: every Pipeline would have run, so every
-/// check fails.
+/// The same files pushed to `main`: CI and the release both run, and only
+/// the broken file's check fails.
 #[tokio::test]
-async fn a_broken_file_on_main_fails_every_matching_pipeline() {
+async fn a_broken_file_on_main_leaves_every_matching_pipeline_to_run() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
     let forge = broken_ci_and_release();
@@ -409,24 +439,17 @@ async fn a_broken_file_on_main_fails_every_matching_pipeline() {
         .oneshot(push_request_to("gh-main-1", "refs/heads/main"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
     assert_eq!(
-        failed_contexts(&forge, &db).await,
-        ["scarab/checks", "scarab/ci", "scarab/release"]
+        db.active_runs().await.unwrap().len(),
+        2,
+        "CI and the release"
     );
-    let release = forge
-        .statuses_on("abc123")
-        .into_iter()
-        .find(|s| s.context == "scarab/release")
-        .expect("the release check");
-    assert_eq!(
-        release.description.as_deref(),
-        Some("not run: .scarab/broken.yaml failed to compile")
-    );
+    assert_eq!(failed_contexts(&forge, &db).await, ["scarab/checks"]);
 }
 
-/// A Pipeline whose trigger `when:` cannot be decided may have run, so in a
-/// delivery a broken file stopped its check fails too (fail closed).
+/// A Pipeline whose trigger `when:` cannot be decided is refused on its own
+/// beside a broken file: each fails its own check (fail closed).
 #[tokio::test]
 async fn an_undecidable_when_in_a_broken_delivery_still_fails_its_check() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
@@ -439,7 +462,11 @@ async fn an_undecidable_when_in_a_broken_delivery_still_fails_its_check() {
     let app = multi_forge_app_arc(db.clone(), forge.clone());
 
     let resp = app.oneshot(push_request("gh-undecided-1")).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "both refused, listed in the body"
+    );
     assert_eq!(
         failed_contexts(&forge, &db).await,
         ["scarab/a", "scarab/checks"]

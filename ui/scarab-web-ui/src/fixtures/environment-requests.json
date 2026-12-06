@@ -1,5 +1,5 @@
 {
-  "about": "The requests the web UI sends to write a secret and to edit an Environment: the manage page's Save (details, baseline, eligibility), the repository's overlay dialog and the New secret dialog. `stored` is the Environment the form was read from: GET /v1/orgs/acme/environments/prod answers each of its fields with these values. Each case is an edit of that form and the request it makes, with its content type and the precondition it carries (`if_match`: the ETag the form was read with; `if_none_match`: `*`, the overlay did not exist). src/environment-requests.test.ts checks the UI builds and sends exactly these; crates/scarab-server/tests/server/environments/edit_contract.rs reads `stored` back, posts each request with its headers and asserts the outcome and whether a step-up is asked. Change both sides together.",
+  "about": "The requests the web UI sends to write a secret and to edit an Environment: the manage page's Save (details, baseline, eligibility), the repository's overlay dialog and its Remove rules, the privilege grant form and the New secret dialog. `stored` is the Environment the form was read from: GET /v1/orgs/acme/environments/prod answers each of its fields with these values. Each case is an edit of that form and the request it makes, with its content type and the precondition it carries (`if_match`: the ETag the form was read with; `if_none_match`: `*`, the record did not exist). A case with `seed` starts with that record stored for project `web` (`overlay`: approvers dave; `grant`: digest sha256:abc privileged, raw k8s_overlay permitted), and its `if_match` is that record's tag. src/environment-requests.test.ts checks the UI builds and sends exactly these; crates/scarab-server/tests/server/environments/edit_contract.rs reads `stored` back, posts each request with its headers and asserts the outcome and whether a step-up is asked. Change both sides together.",
   "org": "acme",
   "project": "web",
   "stored": {
@@ -112,6 +112,55 @@
         "precondition": null,
         "content_type": "application/json",
         "body": { "org": "acme", "environment": "prod", "name": "DEPLOY_TOKEN", "value": "s3cret-value" }
+      },
+      "expect": { "status": 403, "step_up": true }
+    },
+    {
+      "name": "secret-repo",
+      "secret": { "repo": "web", "environment": "prod", "name": "DEPLOY_TOKEN", "value": "s3cret-value" },
+      "request": {
+        "method": "POST",
+        "path": "/v1/secrets",
+        "precondition": null,
+        "content_type": "application/json",
+        "body": { "org": "acme", "repo": "web", "environment": "prod", "name": "DEPLOY_TOKEN", "value": "s3cret-value" }
+      },
+      "expect": { "status": 403, "step_up": true }
+    },
+    {
+      "name": "grant-created",
+      "grant_form": { "rows": [{ "digest": "sha256:abc123", "privileged": true, "capabilities": "" }], "permit_k8s_overlay": false },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod/projects/web/privilege-grant",
+        "precondition": "if_none_match",
+        "content_type": "application/json",
+        "body": { "privileged_images": [{ "image_digest": "sha256:abc123", "privileged": true, "capabilities": [] }], "permit_k8s_overlay": false }
+      },
+      "expect": { "status": 403, "step_up": true }
+    },
+    {
+      "name": "grant-narrowed",
+      "seed": "grant",
+      "grant_form": { "rows": [], "permit_k8s_overlay": false },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod/projects/web/privilege-grant",
+        "precondition": "if_match",
+        "content_type": "application/json",
+        "body": { "privileged_images": [], "permit_k8s_overlay": false }
+      },
+      "expect": { "status": 200, "step_up": false }
+    },
+    {
+      "name": "overlay-removed",
+      "seed": "overlay",
+      "remove_overlay": true,
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/orgs/acme/environments/prod/projects/web/overlay",
+        "precondition": "if_match",
+        "content_type": "application/json"
       },
       "expect": { "status": 403, "step_up": true }
     }

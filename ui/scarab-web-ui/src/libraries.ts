@@ -202,6 +202,26 @@ export function trustKey(source: string): string {
   return at < 0 ? s : s.slice(0, at);
 }
 
+/** What two trusts are compared by: the trust key with its host, owner
+ *  and repository (up to the third `/`) in ASCII lower case, as the forges
+ *  name a repository; the file path keeps its case
+ *  (`scarab_policy::library::trust_match_key`). */
+export function trustMatchKey(source: string): string {
+  const key = trustKey(source);
+  let slashes = 0;
+  let i = 0;
+  while (i < key.length && slashes < 3) {
+    if (key[i] === "/") slashes++;
+    i++;
+  }
+  return key.slice(0, i).replace(/[A-Z]/g, (c) => c.toLowerCase()) + key.slice(i);
+}
+
+/** Whether trust `t` is kept for the source `source` was fetched from. */
+export function trustCovers(t: { source: string }, source: string): boolean {
+  return trustMatchKey(t.source) === trustMatchKey(source);
+}
+
 /** Why an installation may receive a long-lived forge credential: its
  *  source is one the org trusts. `null` = it may not. No library is trusted
  *  by default, whoever publishes it. */
@@ -209,7 +229,7 @@ export function trustNote(
   l: { source: string },
   trusted: { source: string; trusted_by: string; grant?: string }[],
 ): string | null {
-  const t = trusted.find((t) => t.source === trustKey(l.source) && isForgeTrust(t));
+  const t = trusted.find((t) => trustCovers(t, l.source) && isForgeTrust(t));
   return t ? `Source trusted with forge credentials by ${t.trusted_by}.` : null;
 }
 
@@ -496,14 +516,14 @@ export function libraryChips(
   const trust = trustNote(l, trusted);
   if (trust) {
     out.push({ label: "trusted source", tone: "ok", title: trust });
-  } else if (!trusted.some((t) => t.source === trustKey(l.source))) {
+  } else if (!trusted.some((t) => trustCovers(t, l.source))) {
     out.push({
       label: "untrusted source",
       tone: "muted",
       title: "The org trusts this source with nothing: no Step from it receives a long-lived forge token, the build sandbox or the registry credential.",
     });
   }
-  const sandbox = trusted.find((t) => t.source === trustKey(l.source) && t.grant === "build_sandbox");
+  const sandbox = trusted.find((t) => trustCovers(t, l.source) && t.grant === "build_sandbox");
   if (sandbox) {
     out.push({
       label: "build sandbox",
@@ -511,7 +531,7 @@ export function libraryChips(
       title: `Source trusted with the build sandbox by ${sandbox.trusted_by}.`,
     });
   }
-  const registry = trusted.find((t) => t.source === trustKey(l.source) && t.grant === "registry_credential");
+  const registry = trusted.find((t) => trustCovers(t, l.source) && t.grant === "registry_credential");
   if (registry) {
     out.push({
       label: "registry credential",
@@ -614,7 +634,7 @@ export function strayTrust<T extends { source: string }>(
   trusted: readonly T[],
   installed: readonly { source: string }[],
 ): T[] {
-  return trusted.filter((t) => !installed.some((i) => trustKey(i.source) === t.source));
+  return trusted.filter((t) => !installed.some((i) => trustCovers(t, i.source)));
 }
 
 /** Each trusted source with the installations that come from it now, for
@@ -624,5 +644,5 @@ export function trustedSourceRows<T extends { source: string }, I extends { sour
   trusted: readonly T[],
   installed: readonly I[],
 ): (T & { libraries: I[] })[] {
-  return trusted.map((t) => ({ ...t, libraries: installed.filter((i) => trustKey(i.source) === t.source) }));
+  return trusted.map((t) => ({ ...t, libraries: installed.filter((i) => trustCovers(t, i.source)) }));
 }

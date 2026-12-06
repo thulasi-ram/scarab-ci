@@ -503,7 +503,7 @@ impl ForgejoForge {
                 .header("user-agent", "scarab")
                 .send()
                 .await
-                .map_err(|e| ForgeError::Api(e.to_string()))?;
+                .map_err(unreachable)?;
             if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
                 return Ok(resp);
             }
@@ -568,7 +568,7 @@ impl ForgejoForge {
         if !status.is_success() {
             return Err(refused(status, &body));
         }
-        serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
+        serde_json::from_slice(&body).map_err(not_json)
     }
 }
 
@@ -718,11 +718,7 @@ async fn read_capped(
     cap: usize,
 ) -> Result<Option<Vec<u8>>, ForgeError> {
     let mut body = scarab_forge::CappedBody::new(cap);
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| ForgeError::Api(e.to_string()))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(unreachable)? {
         if !body.push(&chunk) {
             return Ok(None);
         }
@@ -737,17 +733,21 @@ async fn read_body(resp: reqwest::Response) -> Result<Vec<u8>, ForgeError> {
     let status = resp.status();
     read_capped(resp, scarab_forge::FORGE_BODY_MAX_BYTES)
         .await?
-        .ok_or_else(|| scarab_forge::body_too_large(status, scarab_forge::FORGE_BODY_MAX_BYTES))
+        .ok_or_else(|| {
+            scarab_forge::body_too_large(status.as_u16(), scarab_forge::FORGE_BODY_MAX_BYTES)
+        })
 }
 
 /// How many bytes of a failed answer's body the DEBUG log keeps.
 const LOGGED_BODY_BYTES: usize = 512;
 
-/// The error for a non-2xx answer: its status and a fixed reason, never its
-/// body (flow audit B12). An org admin chooses a connection's base URL and the
-/// error text reaches the org page, so a quoted body would let them read what
-/// any address the server can reach answers. The start of the body goes to the
-/// DEBUG log only.
+/// The error for a non-2xx answer: a fixed reason, never its body (flow
+/// audit B12), and the exact status only where it tells an admin what to fix
+/// in the token (401, 403, 404); any other status is named by its class
+/// (flow audit L30). An org admin chooses a connection's base URL and the
+/// error text reaches the org page, so a quoted body or status would let
+/// them read what any address the server can reach answers. The status and
+/// the start of the body go to the DEBUG log.
 fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
     let shown = &body[..body.len().min(LOGGED_BODY_BYTES)];
     tracing::debug!(
@@ -755,13 +755,31 @@ fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
         body = %String::from_utf8_lossy(shown),
         "Forgejo refused a request"
     );
-    let hint = match status.as_u16() {
-        401 => ": the token was refused",
-        403 => ": the token lacks a permission this needs",
-        404 => ": not found, or the token cannot see it",
-        _ => "",
-    };
-    ForgeError::Api(format!("Forgejo answered {status}{hint}"))
+    ForgeError::Api(
+        match status.as_u16() {
+            401 => "Forgejo answered 401: the token was refused",
+            403 => "Forgejo answered 403: the token lacks a permission this needs",
+            404 => "Forgejo answered 404: not found, or the token cannot see it",
+            400..=499 => "Forgejo refused the request",
+            _ => "Forgejo answered with an error",
+        }
+        .into(),
+    )
+}
+
+/// The error for a request that got no answer (flow audit L30): the
+/// address, the operating system's reason and any TLS detail go to the WARN
+/// log, not into the text that reaches the org page.
+fn unreachable(e: reqwest::Error) -> ForgeError {
+    tracing::warn!(error = %e, "Forgejo could not be reached");
+    ForgeError::Api("Forgejo could not be reached; the server log says why".into())
+}
+
+/// The error for an answer that is not JSON (flow audit L30): the parser's
+/// detail goes to the DEBUG log.
+fn not_json(e: serde_json::Error) -> ForgeError {
+    tracing::debug!(error = %e, "Forgejo's answer is not JSON");
+    ForgeError::Api("Forgejo's answer is not the JSON its API sends".into())
 }
 
 /// [`refused`] for an answer whose body is not read yet: read under the cap,
@@ -784,7 +802,7 @@ async fn ok_json(resp: reqwest::Response) -> Result<Value, ForgeError> {
     if !status.is_success() {
         return Err(refused(status, &body));
     }
-    serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
+    serde_json::from_slice(&body).map_err(not_json)
 }
 
 /// A Forgejo user object → `(numeric id, login)`. Older instances spell the
@@ -868,12 +886,17 @@ impl ForgePort for ForgejoForge {
         r#ref: &str,
         path: &str,
     ) -> Result<Vec<u8>, ForgeError> {
-        // The raw endpoint serves file bytes directly.
+        // The raw endpoint serves file bytes directly. Path segments and the
+        // ref are encoded: a `?` or `#` in either must not name another ref
+        // or cut the URL short, and a `..` segment names no file of the
+        // repository.
+        let encoded =
+            scarab_forge::repo_path_url(path).ok_or_else(|| ForgeError::NotFound(path.into()))?;
         let url = self.url(&format!(
-            "/repos/{}/{}/raw/{path}?ref={ref}",
+            "/repos/{}/{}/raw/{encoded}?ref={}",
             repo.owner,
             repo.name,
-            r#ref = r#ref
+            scarab_forge::encode_url_component(r#ref)
         ));
         let (status, bytes) = self.get_conditional(&url).await?;
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -883,6 +906,27 @@ impl ForgePort for ForgejoForge {
             return Err(refused(status, &bytes));
         }
         Ok(bytes)
+    }
+
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        scarab_forge::repository_id_from(repo, &ok_json(resp).await?)
+    }
+
+    async fn repository_owner(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoOwner, ForgeError> {
+        let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        let answer = ok_json(resp).await?;
+        let repo_id = scarab_forge::repository_id_from(repo, &answer)?;
+        let owner_id = answer
+            .pointer("/owner/id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ForgeError::Api("the repository's owner id is missing".into()))?;
+        Ok(scarab_forge::RepoOwner { repo_id, owner_id })
     }
 
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
@@ -902,11 +946,14 @@ impl ForgePort for ForgejoForge {
         r#ref: &str,
         dir: &str,
     ) -> Result<Vec<String>, ForgeError> {
+        let Some(encoded) = scarab_forge::repo_path_url(dir) else {
+            return Ok(vec![]); // no such directory => empty by contract
+        };
         let url = self.url(&format!(
-            "/repos/{}/{}/contents/{dir}?ref={ref}",
+            "/repos/{}/{}/contents/{encoded}?ref={}",
             repo.owner,
             repo.name,
-            r#ref = r#ref
+            scarab_forge::encode_url_component(r#ref)
         ));
         let resp = self.send(|| self.client.get(&url)).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -1048,6 +1095,17 @@ impl ForgePort for ForgejoForge {
             }
         }
         Ok(())
+    }
+
+    async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
+        let hooks = self
+            .get_all_pages(&format!("/repos/{}/{}/hooks", repo.owner, repo.name))
+            .await?;
+        Ok(hooks
+            .iter()
+            .filter_map(hook_callback_url)
+            .map(str::to_string)
+            .collect())
     }
 
     /// Every repo the configured token can reach, via `/user/repos` — the
@@ -1229,6 +1287,39 @@ impl ForgePort for ForgejoForge {
         let payload = serde_json::json!({ "body": body });
         let resp = self.send(|| self.client.post(&url).json(&payload)).await?;
         ok_json(resp).await.map(|_| ())
+    }
+
+    /// An org first, then a user: `/orgs/{name}` answers 404 for a user.
+    /// Forgejo answers a renamed account's old name with a redirect to the
+    /// new one, which is followed, so the answer names the account now.
+    async fn account(&self, login: &str) -> Result<scarab_forge::ForgeAccount, ForgeError> {
+        let name = scarab_forge::encode_url_component(login);
+        let org_url = self.url(&format!("/orgs/{name}"));
+        let org = self.send(|| self.client.get(&org_url)).await?;
+        let (body, keys) = if org.status() == reqwest::StatusCode::NOT_FOUND {
+            let user_url = self.url(&format!("/users/{name}"));
+            let user = ok_json(self.send(|| self.client.get(&user_url)).await?).await?;
+            (user, ["login", "username"])
+        } else {
+            (ok_json(org).await?, ["username", "name"])
+        };
+        let id = body
+            .get("id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| ForgeError::Api(format!("account `{login}`: id missing")))?;
+        let login = keys
+            .iter()
+            .find_map(|k| {
+                body.get(k)
+                    .and_then(Value::as_str)
+                    .filter(|l| !l.is_empty())
+            })
+            .ok_or_else(|| ForgeError::Api(format!("account `{login}`: login missing")))?;
+        Ok(scarab_forge::ForgeAccount {
+            id,
+            login: login.to_string(),
+        })
     }
 
     /// Forgejo has no single "everyone with access" list, so this assembles

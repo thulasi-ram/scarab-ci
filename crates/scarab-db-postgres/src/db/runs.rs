@@ -243,10 +243,14 @@ impl RunStore for PostgresDb {
         limit: u32,
     ) -> Result<Vec<RunSummary>, DbError> {
         // A NULL parameter disengages its filter. Both apply in the WHERE,
-        // before the LIMIT, so a filtered page is the newest matches.
+        // before the LIMIT, so a filtered page is the newest matches. The
+        // Project name is compared ignoring ASCII case, as a role on it is
+        // (pre-release review 0.14.0 A2), written as
+        // `runs_tenant_project_key_idx` (migration 0132) has it.
         let rows = sqlx::query(&run_summaries_sql(
             "SELECT * FROM runs
-             WHERE tenant_org = $1 AND tenant_project = $2
+             WHERE tenant_org = $1
+               AND lower(tenant_project COLLATE \"C\") = lower($2 COLLATE \"C\")
                AND ($3::text IS NULL OR deploy_environment = $3)
                AND ($4::boolean IS NULL OR is_deploy_run = $4)
              ORDER BY created_at DESC, id DESC

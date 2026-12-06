@@ -1,6 +1,7 @@
 //! Org names and scopes: which org names are reserved or malformed, the RBAC
-//! scope of an org or a repo, a typed subject resolved to a Principal, and a
-//! secret-store error as an API error.
+//! scope of an org or a repo, a typed subject resolved to a Principal, a
+//! typed Project name resolved to the Project, and a secret-store error as
+//! an API error.
 //!
 //! Org names Scarab keeps for itself ([`is_reserved_org`]): every
 //! `_`-prefixed name. Its own credential scopes live there —
@@ -61,6 +62,25 @@ pub(crate) fn rbac_scope(org: &str, repo: Option<&str>) -> scarab_identity::Scop
         },
         None => scarab_identity::Scope::Org(org.to_string()),
     }
+}
+
+/// The Project of `org` that `typed` names, spelled as the forge registry
+/// stores it: matched by [`scarab_forge::project_name_key`], so `web-api`
+/// finds `Web-API`. `Ok(None)` when the org has no such Project. A server
+/// with no registry wired (some tests) has no Project list to check
+/// against, and answers `typed` as given.
+pub(crate) async fn stored_project_name(
+    connections: Option<&dyn scarab_forge::ForgeConnectionStore>,
+    org: &str,
+    typed: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(connections) = connections else {
+        return Ok(Some(typed.to_string()));
+    };
+    connections
+        .project_named(org, typed)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
 }
 
 pub(crate) fn secret_err(e: scarab_secrets::SecretError) -> ApiError {

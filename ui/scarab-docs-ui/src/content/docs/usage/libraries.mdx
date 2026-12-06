@@ -349,7 +349,10 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/source//clone.yaml", "grant": "forge_credentials"}'
 ```
 
-`grant` is `forge_credentials` when you leave it out.
+`grant` is `forge_credentials` when you leave it out. A source given with `https://` is stored
+without it. The host, owner and repository match ignoring ASCII case, as the forges name a
+repository, so a trust in `github.com/Acme/Libs//x.yaml` covers a library fetched from
+`github.com/acme/libs//x.yaml`; the file path keeps its case.
 
 Trust is for the source without a commit, so it holds when you upgrade the library from the same
 source, and each upgrade still shows you its diff and asks you to confirm the grants it carries
@@ -528,10 +531,11 @@ The value is a [semver requirement](https://docs.rs/semver/1/semver/struct.Versi
 such as `">=0.14.0"` or `">=0.14, <2"`. Quote it: unquoted, `>=0.14.0` starts a YAML block
 scalar and the file does not parse.
 
-A server outside the range refuses the library and names both versions:
+A server outside the range refuses the library and names both versions. A library that requires
+`">=0.15.0"`, on Scarab 0.14.0:
 
 ```
-library `scarab-ci::image::build` needs Scarab >=0.14.0; this Scarab is 0.13.2
+library `scarab-ci::image::build` needs Scarab >=0.15.0; this Scarab is 0.14.0
 ```
 
 The server reads `requires:` before the rest of the file, so it refuses by version even when

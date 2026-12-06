@@ -47,21 +47,44 @@ pub struct ForgeConnection {
     pub installation_id: Option<u64>,
     /// The forge's immutable id of the account the connection serves: a
     /// GitHub installation's `account.id`, recorded from its installation
-    /// delivery (git-bug 19b0a45). A login can be renamed and then taken by
-    /// someone else; this id cannot, so an installation joins an existing
-    /// Org only when a connection already serving it has the same id.
-    /// `None` = not known (every other kind, and rows from before it was
-    /// recorded).
+    /// delivery (git-bug 19b0a45), or the id of the Forgejo org (or user)
+    /// its `org` names, read from the forge with the connection's own
+    /// credential. A login can be renamed and then taken by someone else;
+    /// this id cannot, so an installation joins an existing Org only when a
+    /// connection already serving it has the same id, and a sign-in matches
+    /// a person's Forgejo orgs to the connection by it. A Forgejo
+    /// connection assigned to another org drops it ([`reassigned`]).
+    /// `None` = not known (rows from before it was recorded, and a Forgejo
+    /// connection whose forge could not be read yet).
     #[serde(default)]
     pub account_id: Option<u64>,
-    /// The account's login (a GitHub installation's `account.login`), for
-    /// display only. Updated on every installation delivery, so a renamed
-    /// account shows its current name. Never used to decide anything: a login
-    /// can be renamed and then taken by someone else, so the org check uses
-    /// `account_id`. `None` = not known yet (every other kind, and rows from
-    /// before it was recorded).
+    /// The account's login (a GitHub installation's `account.login`, a
+    /// Forgejo account's name as the forge last answered for `account_id`).
+    /// Updated on every installation delivery, and when a Forgejo
+    /// connection's account is read again, so a renamed account shows its
+    /// current name. Never used to decide anything when `account_id` is
+    /// known: a login can be renamed and then taken by someone else. `None`
+    /// = not known yet.
     #[serde(default)]
     pub account_login: Option<String>,
+}
+
+/// Connection `conn` assigned to Org `org`. A Forgejo connection's account
+/// is the one its org names, so a new org drops the old account's id and
+/// login, to be read again from the forge. A GitHub connection's account is
+/// its installation's, whatever the org.
+pub fn reassigned(conn: ForgeConnection, org: &str) -> ForgeConnection {
+    let moved = conn.org.as_deref() != Some(org) && conn.kind != ForgeKind::GitHub;
+    ForgeConnection {
+        org: Some(org.to_string()),
+        account_id: if moved { None } else { conn.account_id },
+        account_login: if moved {
+            None
+        } else {
+            conn.account_login.clone()
+        },
+        ..conn
+    }
 }
 
 /// The GitHub App installation id a `github-install-<id>` connection id
@@ -129,6 +152,33 @@ pub struct ResolvedRepo {
     /// before the store recorded it (read as moved long ago).
     #[serde(default)]
     pub hook_moved_age_ms: Option<i64>,
+    /// The forge's own id of the repository, as the forge answered for its
+    /// name with the connection's credential when it was enabled, re-synced
+    /// or its hook registered (flow audit B11); `None` until then. A
+    /// delivery naming the repository with another id is from a repository
+    /// deleted and created again under the name, and is refused.
+    #[serde(default)]
+    pub forge_repo_id: Option<u64>,
+    /// Whether [`forge_repo_id`](Self::forge_repo_id) was read while an
+    /// admin acted on the repository ([`ForgeIdRead::ByAdmin`]): only such
+    /// an id ties the connection's account to the repository's owner.
+    #[serde(default)]
+    pub forge_repo_id_by_admin: bool,
+}
+
+/// What a repository's forge id was read for (pre-release verification
+/// 0.14.0 F2). The id is read by name either way; it says which account
+/// the connection serves only when an admin chose the name just then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgeIdRead {
+    /// An admin enabled the repository, registered its webhook or
+    /// re-synced its connection.
+    ByAdmin,
+    /// The server's start read it with nobody acting: the first 0.14 start
+    /// for a repository enabled before ids were recorded, or a connection
+    /// declared in configuration. The org may have been renamed and its
+    /// old name taken since the repository was enabled.
+    AtStart,
 }
 
 /// Where a repo's webhook posts (flow audit A1). Only Forgejo hooks are
@@ -234,6 +284,21 @@ pub enum RegistryError {
         name: String,
         connection: String,
     },
+    /// The repo is already bound under another spelling (flow audit L29).
+    /// GitHub and Forgejo name a repository ignoring case, and a Project's
+    /// overlays, grants and secrets are matched ignoring case, so a second
+    /// spelling would be a second Project sharing the first one's.
+    #[error(
+        "`{bound}` is already enabled; a repository's name is matched ignoring case, so \
+         `{owner}/{name}` is the same repository. Disable `{bound}` first to enable it under \
+         another spelling"
+    )]
+    SpelledOtherwise {
+        owner: String,
+        name: String,
+        /// The bound spelling, `owner/name`.
+        bound: String,
+    },
 }
 
 /// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
@@ -242,6 +307,26 @@ pub enum RegistryError {
 /// 97223c7). [`ForgeConnectionStore::bind_repo`] refuses one on every path.
 pub fn is_reserved_org(org: &str) -> bool {
     org.starts_with('_')
+}
+
+/// How long the shared `/webhooks/forgejo` endpoint keeps taking
+/// deliveries after the upgrade that gave each Forgejo connection its own
+/// endpoint and secret (migration 0125, flow audit M1): seven days. Anyone
+/// holding the old server-wide secret can sign a delivery for a repository
+/// whose hook has not moved, so that endpoint closes at a fixed time
+/// whether or not every hook has moved.
+pub const SHARED_HOOK_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// When the shared `/webhooks/forgejo` endpoint closes
+/// ([`ForgeConnectionStore::shared_hook_cutoff`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedHookCutoff {
+    /// Unix ms: [`SHARED_HOOK_GRACE_MS`] after migration 0125 ran.
+    pub closes_at: i64,
+    /// The same time as a date for people, in UTC (`2026-12-13 14:05 UTC`).
+    pub closes_on: String,
+    /// Whether it has passed, by the store's clock.
+    pub closed: bool,
 }
 
 /// A webhook delivery as the store holds it
@@ -355,7 +440,12 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// An implementation also records `org` (and a connection's `org`) in its
     /// Org list ([`list_orgs`](Self::list_orgs)). A repo that moves to another
     /// connection loses its [`RepoHook`]: its hook posts to the old
-    /// connection's endpoint.
+    /// connection's endpoint, and its forge id
+    /// ([`record_repo_forge_id`](Self::record_repo_forge_id)). A new binding of a repo the same Org (named
+    /// exactly) already has under another spelling (ASCII case) is refused
+    /// ([`SpelledOtherwise`](RegistryError::SpelledOtherwise)) in the same
+    /// step, on every bind path (flow audit L29); a binding that exists is
+    /// bound again whatever other spelling there is.
     async fn upsert_repo_binding(
         &self,
         connection_id: &str,
@@ -403,6 +493,45 @@ pub trait ForgeConnectionStore: Send + Sync {
         repo: &RepoRef,
         hook: RepoHook,
     ) -> Result<(), RegistryError>;
+
+    /// Forget what every repo bound through `connection_id` recorded from
+    /// its forge: where its webhook is, and the forge's id of it. Used when
+    /// a config-declared connection's `base_url` changes (flow audit L32;
+    /// pre-release verification 0.14.0 N3): its hooks are on the old host
+    /// and its ids are the old host's, so the startup move reads the new
+    /// ids and registers new hooks on the new host.
+    async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError>;
+
+    /// Record `forge_repo_id` as the forge's id of `repo`, bound through
+    /// `connection_id`, when no id is recorded (flow audit B11), and answer
+    /// the id recorded after: the one given, or the one recorded before.
+    /// `None` when the repo is not bound through `connection_id`. Never
+    /// overwrites: a different id later is a repository created again under
+    /// the name, which becomes the Project only when an admin disables and
+    /// enables it. A bind through another connection clears it
+    /// ([`upsert_repo_binding`](Self::upsert_repo_binding)): ids are the
+    /// forge host's. A read [`ByAdmin`](ForgeIdRead::ByAdmin) that answers
+    /// the recorded id marks it read by an admin
+    /// ([`ResolvedRepo::forge_repo_id_by_admin`]); the mark is never taken
+    /// back while the id stays.
+    async fn record_repo_forge_id(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        forge_repo_id: u64,
+        read: ForgeIdRead,
+    ) -> Result<Option<u64>, RegistryError>;
+
+    /// The repos bound through a connection of `kind` whose recorded forge
+    /// id is `forge_repo_id` ([`record_repo_forge_id`](Self::record_repo_forge_id)):
+    /// what a delivery naming a repository nobody enabled is checked
+    /// against, to say it was renamed on the forge. Ids are per forge host,
+    /// so the caller keeps only those its endpoint reaches.
+    async fn repos_with_forge_id(
+        &self,
+        kind: ForgeKind,
+        forge_repo_id: u64,
+    ) -> Result<Vec<RepoRef>, RegistryError>;
 
     /// The repos a connection owns, each with where its webhook posts.
     async fn repo_hooks(
@@ -499,6 +628,15 @@ pub trait ForgeConnectionStore: Send + Sync {
         delivery_id: &str,
     ) -> Result<Option<DeliveryRecord>, RegistryError>;
 
+    /// When the shared `/webhooks/forgejo` endpoint closes (flow audit M1):
+    /// [`SHARED_HOOK_GRACE_MS`] after the migration that gave each Forgejo
+    /// connection its own endpoint ran, by the store's clock. `None` when the
+    /// store keeps no migration history (the in-memory test store): there
+    /// the endpoint does not close.
+    async fn shared_hook_cutoff(&self) -> Result<Option<SharedHookCutoff>, RegistryError> {
+        Ok(None)
+    }
+
     /// Unix-ms of the most recent delivery recorded for `forge`, if any — a
     /// liveness signal for the Settings connection health readout (ADR-0060).
     ///
@@ -550,10 +688,10 @@ pub trait ForgeConnectionStore: Send + Sync {
         Ok(())
     }
 
-    /// Record the forge account on connection `id` from an installation
-    /// delivery: its login always (it may have been renamed), its id when the
-    /// delivery carries one (a known id is never cleared). Leaves the other
-    /// fields alone. No-op for a missing connection.
+    /// Record the forge account on connection `id`, from an installation
+    /// delivery or from the forge: its login always (it may have been
+    /// renamed), its id when known (a known id is never cleared). Leaves the
+    /// other fields alone. No-op for a missing connection.
     async fn set_connection_account(
         &self,
         id: &str,
@@ -637,10 +775,7 @@ pub trait ForgeConnectionStore: Send + Sync {
         if let Some(reason) = decide(&view) {
             return Ok(Err(reason));
         }
-        let assigned = ForgeConnection {
-            org: Some(org.to_string()),
-            ..view.conn
-        };
+        let assigned = reassigned(view.conn, org);
         self.put_connection(&assigned).await?;
         self.record_org(org).await?;
         Ok(Ok(assigned))

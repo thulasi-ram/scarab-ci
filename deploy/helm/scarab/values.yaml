@@ -494,10 +494,11 @@ secrets:
   # /webhooks/forgejo/<connection id>. The server moves the old hooks at
   # startup and logs a warning that lists each repository whose hook has
   # not moved yet. Until then anyone who holds this secret (every Forgejo
-  # host it was given to) can sign a delivery for those repositories. Once
-  # none is listed, set this to "": the chart then leaves the variable out,
-  # and the server treats an empty value as unset either way. A new install
-  # leaves it "".
+  # host it was given to) can sign a delivery for those repositories. The
+  # old endpoint closes seven days after the upgrade to 0.14.0 and then
+  # answers 410. Once none is listed, set this to "": the chart then
+  # leaves the variable out, and the server treats an empty value as unset
+  # either way. A new install leaves it "".
   githubWebhookSecret: ""
   forgejoWebhookSecret: ""
   gateTokenSecret: ""

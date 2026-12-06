@@ -348,7 +348,8 @@ async fn a_delivery_whose_library_could_not_be_read_is_repaired_by_its_redeliver
 }
 
 /// A library that is not in the repository is the author's mistake, not an
-/// outage: 400, and the id is kept.
+/// outage: the Pipeline is refused (200, listed under `refused`), and the id
+/// is kept.
 #[tokio::test]
 async fn a_delivery_whose_library_is_missing_is_refused() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
@@ -361,7 +362,13 @@ async fn a_delivery_whose_library_is_missing_is_refused() {
         .oneshot(push_request("delivery-1"))
         .await
         .unwrap();
-    assert_eq!(first.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        first.status(),
+        StatusCode::OK,
+        "refused, listed in the body"
+    );
+    let body = json_of(first).await;
+    assert_eq!(body["refused"][0]["pipeline"], ".scarab/ci.yaml", "{body}");
     let again = app.oneshot(push_request("delivery-1")).await.unwrap();
     assert_eq!(json_of(again).await["ignored"], "duplicate delivery");
     assert!(db.active_runs().await.unwrap().is_empty());

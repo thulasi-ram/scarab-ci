@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampPage, orgPageHref, orgRunStats, pageCount, pageSpan, paginate } from "./org-page";
+import { clampPage, orgPageHref, orgRunStats, pageCount, pageSpan, paginate, sharedEndpoint, webhookNote } from "./org-page";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_000 * HOUR;
@@ -82,5 +82,61 @@ describe("paging", () => {
     expect(paginate(items, 1, 3)).toEqual([0, 1, 2]);
     expect(paginate(items, 3, 3)).toEqual([6]);
     expect(paginate(items, 4, 3)).toEqual([]);
+  });
+});
+
+describe("webhook note", () => {
+  const row = (webhook: "own" | "shared" | "missing" | null, managed_by_config = false) => ({
+    webhook,
+    managed_by_config,
+  });
+  const fmt = (ms: number) => `day ${ms}`;
+  const open = sharedEndpoint(true, 500, 100, fmt);
+  const closed = sharedEndpoint(false, 50, 100, fmt);
+  const unset = sharedEndpoint(false, 500, 100, fmt);
+
+  it("reads the endpoint's state from the list", () => {
+    expect(open).toEqual({ open: true, closed: false, closesOn: "day 500" });
+    expect(closed.closed).toBe(true);
+    expect(sharedEndpoint(true, null, 100, fmt).closesOn).toBeNull();
+  });
+
+  it("says nothing of a moved webhook, a GitHub repository or one not enabled", () => {
+    expect(webhookNote(row("own"), open)).toBeNull();
+    expect(webhookNote(row(null), open)).toBeNull();
+  });
+
+  it("names a shared webhook a security exposure while the endpoint is open, with its closing date", () => {
+    const n = webhookNote(row("shared"), open)!;
+    expect(n.exposure).toBe(true);
+    expect(n.tag).toBe("security exposure");
+    expect(n.note).toContain("can start runs here");
+    expect(n.note).toContain("closes on day 500");
+    expect(n.note).toContain("Register webhook");
+    expect(n.note).toContain("unsets SCARAB_FORGEJO_WEBHOOK_SECRET");
+  });
+
+  it("says a shared webhook starts nothing once the endpoint closed or the secret is unset", () => {
+    const c = webhookNote(row("shared"), closed)!;
+    expect(c.exposure).toBe(false);
+    expect(c.note).toContain("closed on day 50");
+    expect(c.note).toContain("start no runs");
+    const u = webhookNote(row("shared"), unset)!;
+    expect(u.note).toContain("server-wide secret is unset");
+    expect(u.note).not.toContain("Security exposure");
+  });
+
+  it("marks an enabled repository with no webhook recorded", () => {
+    const n = webhookNote(row("missing"), unset)!;
+    expect(n.tag).toBe("no webhook");
+    expect(n.note).toContain("registers one");
+  });
+
+  it("does not offer Register webhook for a connection managed by configuration", () => {
+    for (const w of ["shared", "missing"] as const) {
+      const n = webhookNote(row(w, true), open)!;
+      expect(n.note).not.toContain("Register webhook");
+      expect(n.note).toContain("managed by configuration");
+    }
   });
 });

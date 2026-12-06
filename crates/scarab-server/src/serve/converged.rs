@@ -60,13 +60,15 @@ pub async fn tick_once(
         public_url,
         supervision,
         health,
+        true,
     )
     .await
 }
 
 /// [`tick_once`], recording in `driver` which part of the cycle runs (so a
 /// cycle cut off at its deadline can say where it stalled) and whether this
-/// replica holds the scheduler lease (git-bug afa9f07).
+/// replica holds the scheduler lease (git-bug afa9f07). `collects_results`
+/// is false on k8s with no results egress ([`Scheduler::with_results_collected`]).
 #[allow(clippy::too_many_arguments)]
 async fn tick_cycle(
     driver: &DriverHealth,
@@ -84,6 +86,7 @@ async fn tick_cycle(
     public_url: &str,
     supervision: &Supervision,
     health: &TickHealth,
+    collects_results: bool,
 ) -> Result<(), SchedulerError> {
     // The Scheduler is per-cycle; the Supervision memory is per-PROCESS
     // (ADR-0056) — that is what lets a resumed control plane recognise the
@@ -97,8 +100,9 @@ async fn tick_cycle(
     // does not log; the driver, which owns tracing, surfaces them without
     // aborting the tick.
     driver.enter("scheduler tick");
-    let mut scheduler =
-        Scheduler::new(&**db, &**clock, &**executor, owner).with_leader_pulse(driver.pulse());
+    let mut scheduler = Scheduler::new(&**db, &**clock, &**executor, owner)
+        .with_leader_pulse(driver.pulse())
+        .with_results_collected(collects_results);
     if let Some(cap) = project_run_cap {
         scheduler = scheduler.with_project_run_cap(cap);
     }
@@ -275,6 +279,7 @@ pub fn spawn_driver(
     step_timeout_ms: i64,
     project_run_cap: Option<u32>,
     public_url: String,
+    collects_results: bool,
     driver: Arc<DriverHealth>,
 ) -> tokio::task::JoinHandle<()> {
     // Claim-to-tail lease (ADR-0051): with 2+ replicas, only the fence's
@@ -307,6 +312,7 @@ pub fn spawn_driver(
         public_url,
         supervision,
         health,
+        collects_results,
     });
     let looping = tokio::spawn(async move {
         let stall_cutoff = driver.stall_cutoff();
@@ -351,6 +357,7 @@ struct CycleInputs {
     public_url: String,
     supervision: Supervision,
     health: TickHealth,
+    collects_results: bool,
 }
 
 impl CycleInputs {
@@ -371,6 +378,7 @@ impl CycleInputs {
             &self.public_url,
             &self.supervision,
             &self.health,
+            self.collects_results,
         )
         .await
     }

@@ -601,7 +601,14 @@ async fn the_gate_releases_like_a_plain_gate_and_a_rerun_asks_again() {
         Some("https://ci.example.com/mcp"),
     )
     .await;
-    let (st, b) = h.bearer("POST", &approve(&run), None, &bearer).await;
+    let (st, b) = h
+        .bearer(
+            "POST",
+            &approve(&run),
+            Some(crate::common::approve_body(h.db.as_ref(), &run, GATE).await),
+            &bearer,
+        )
+        .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "{b}");
     assert_eq!(step_status(&h, &run, GATE).await, StepStatus::Pending);
     assert!(approvals(&h, &run).await.is_empty());
@@ -610,7 +617,14 @@ async fn the_gate_releases_like_a_plain_gate_and_a_rerun_asks_again() {
     let exec = FakeExecutor::new();
     let run = at_fork_gate(&h, &governance, &store, &exec).await;
     let bearer = token(&h, "approver", PrincipalTokenKind::Issued, None).await;
-    let (st, b) = h.bearer("POST", &approve(&run), None, &bearer).await;
+    let (st, b) = h
+        .bearer(
+            "POST",
+            &approve(&run),
+            Some(crate::common::approve_body(h.db.as_ref(), &run, GATE).await),
+            &bearer,
+        )
+        .await;
     assert_step_up(st, &b, "window");
     assert!(approvals(&h, &run).await.is_empty());
     assert_eq!(step_status(&h, &run, GATE).await, StepStatus::Pending);
@@ -627,7 +641,14 @@ async fn the_gate_releases_like_a_plain_gate_and_a_rerun_asks_again() {
     // A browser session releases it at once.
     let exec = FakeExecutor::new();
     let run = at_fork_gate(&h, &governance, &store, &exec).await;
-    let (st, b) = h.cookie("POST", &approve(&run), None, &amy).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve(&run),
+            Some(crate::common::approve_body(h.db.as_ref(), &run, GATE).await),
+            &amy,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(b["released"], true, "{b}");
     assert_eq!(approvals(&h, &run).await, vec![("amy".to_string(), None)]);

@@ -87,6 +87,16 @@ fn http_client() -> reqwest::Client {
         .expect("build the forge HTTP client")
 }
 
+/// The account an App installation is on, as GitHub names it now.
+struct InstallationAccount {
+    login: String,
+    /// A user account, which has no org members.
+    user: bool,
+    /// The installation has approved the Organization permission Members:
+    /// read.
+    members_read: bool,
+}
+
 impl GithubForge {
     /// Construct from a fixed auth token (PAT / pre-minted token) — the dev
     /// path; the HTTP client performs no network I/O until first use.
@@ -381,6 +391,96 @@ impl GithubForge {
         }
     }
 
+    /// The account the pinned installation is on, as GitHub names it now
+    /// (`GET /app/installations/{id}` with the App JWT), or `None` for a
+    /// connection with no installation of its own (token mode, an unpinned
+    /// App connection). It must be the account the connection serves: with
+    /// `account_id`, the same id (a renamed account answers with its new
+    /// login); without it, a login equal to `org`. Any other account is an
+    /// error, so an org's old name, taken by someone else after a rename, is
+    /// never asked about in its place.
+    async fn installation_account(
+        &self,
+        org: &str,
+        account_id: Option<u64>,
+    ) -> Result<Option<InstallationAccount>, ForgeError> {
+        let (Auth::App { app, .. }, Some(installation)) = (&self.auth, self.installation) else {
+            return Ok(None);
+        };
+        let jwt = sign_app_jwt(app, now_unix_secs())?;
+        let url = self.url(&format!("/app/installations/{installation}"));
+        let resp = self.send(|| self.client.get(&url), &jwt).await?;
+        let granted = ok_json(resp).await?;
+        let login = granted
+            .pointer("/account/login")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let id = granted.pointer("/account/id").and_then(Value::as_u64);
+        match account_id {
+            Some(want) if id == Some(want) && !login.is_empty() => {}
+            Some(want) => {
+                return Err(ForgeError::Api(format!(
+                    "installation {installation} belongs to account {} (`{login}`), not the \
+                     connection's account {want}",
+                    id.map_or_else(|| "unknown".to_string(), |i| i.to_string())
+                )))
+            }
+            None if login.eq_ignore_ascii_case(org) => {}
+            None => {
+                return Err(ForgeError::Api(format!(
+                    "installation {installation} belongs to `{login}`, not `{org}`"
+                )))
+            }
+        }
+        Ok(Some(InstallationAccount {
+            user: granted.pointer("/account/type").and_then(Value::as_str) == Some("User"),
+            members_read: matches!(
+                granted
+                    .pointer("/permissions/members")
+                    .and_then(Value::as_str),
+                Some("read" | "write")
+            ),
+            login,
+        }))
+    }
+
+    /// Whether GitHub still knows org `org` by that name (`GET /orgs/{org}`,
+    /// `200` from the URL asked), with id `account_id` when it is known.
+    /// `Ok` when it does; otherwise an error naming why, so a `404` for one
+    /// of its members says nothing.
+    async fn org_answers(
+        &self,
+        org: &str,
+        account_id: Option<u64>,
+        token: &str,
+    ) -> Result<(), ForgeError> {
+        let url = self.url(&format!(
+            "/orgs/{}",
+            scarab_forge::encode_url_component(org)
+        ));
+        let asked = reqwest::Url::parse(&url).map_err(|e| ForgeError::Api(e.to_string()))?;
+        let resp = self.send(|| self.client.get(asked.clone()), token).await?;
+        let answered = resp.url();
+        let moved = answered.origin() != asked.origin() || answered.path() != asked.path();
+        if moved || resp.status() != reqwest::StatusCode::OK {
+            return Err(ForgeError::Api(format!(
+                "GitHub does not answer for the org `{org}` under that name ({}); it may have \
+                 been renamed, so a 404 for its member says nothing",
+                resp.status()
+            )));
+        }
+        let body = ok_json(resp).await?;
+        let id = body.get("id").and_then(Value::as_u64);
+        match account_id {
+            Some(want) if id != Some(want) => Err(ForgeError::Api(format!(
+                "the org GitHub names `{org}` is account {}, not the connection's account {want}",
+                id.map_or_else(|| "unknown".to_string(), |i| i.to_string())
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// An installation access token (~1h) for `installation_id`: the cached
     /// one while it is fresh, else a new one minted with the App JWT and
     /// cached. Minted with the installation's full permissions.
@@ -512,12 +612,17 @@ impl ForgePort for GithubForge {
         r#ref: &str,
         path: &str,
     ) -> Result<Vec<u8>, ForgeError> {
+        // Path segments and the ref are encoded: a `?` or `#` in either
+        // must not name another ref or cut the URL short, and a `..`
+        // segment names no file of the repository.
+        let encoded =
+            scarab_forge::repo_path_url(path).ok_or_else(|| ForgeError::NotFound(path.into()))?;
         let token = self.auth_token_for(repo).await?;
         let url = self.url(&format!(
-            "/repos/{}/{}/contents/{path}?ref={ref}",
+            "/repos/{}/{}/contents/{encoded}?ref={}",
             repo.owner,
             repo.name,
-            r#ref = r#ref
+            scarab_forge::encode_url_component(r#ref)
         ));
         // The raw media type returns file bytes directly (no base64 dance).
         let (status, bytes) = self
@@ -533,6 +638,12 @@ impl ForgePort for GithubForge {
             )));
         }
         Ok(bytes)
+    }
+
+    async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        let token = self.auth_token_for(repo).await?;
+        let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
+        scarab_forge::repository_id_from(repo, &self.get_json_conditional(&url, &token).await?)
     }
 
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
@@ -553,12 +664,15 @@ impl ForgePort for GithubForge {
         r#ref: &str,
         dir: &str,
     ) -> Result<Vec<String>, ForgeError> {
+        let Some(encoded) = scarab_forge::repo_path_url(dir) else {
+            return Ok(vec![]); // no such directory => empty by contract
+        };
         let token = self.auth_token_for(repo).await?;
         let path = format!(
-            "/repos/{}/{}/contents/{dir}?ref={ref}",
+            "/repos/{}/{}/contents/{encoded}?ref={}",
             repo.owner,
             repo.name,
-            r#ref = r#ref
+            scarab_forge::encode_url_component(r#ref)
         );
         let entries = match self.get_paginated(&path, &token).await {
             Ok(entries) => entries,
@@ -936,14 +1050,34 @@ impl ForgePort for GithubForge {
     /// `GET /orgs/{org}/members/{user}` with the connection's own token (in
     /// App mode its installation's token, which needs the Organization
     /// permission Members: read to see private memberships). `204` is a
-    /// member, `404` is not. Anything else is an error: a `403` (the App
+    /// member. Anything else but a `404` is an error: a `403` (the App
     /// lacks Members: read), and a `302`, which GitHub sends when the
     /// requester is not in the org. The client follows redirects, so a
     /// response from another URL than the one asked (another path, or the
     /// same path on another host) counts as that `302`: the public-members
     /// answer it leads to is not the full one, and another host's is not
     /// GitHub's.
-    async fn is_org_member(&self, org: &str, user: &str) -> Result<bool, ForgeError> {
+    ///
+    /// GitHub answers `404` for an org name it no longer knows, as after a
+    /// rename, as well as for someone who is not a member. An App
+    /// connection pinned to an installation asks under the account's login
+    /// now, read from the installation ([`installation_account`]
+    /// (Self::installation_account)); a user account has no members. And a
+    /// `404` is "not a member" only when the org still answers under the
+    /// name asked (`GET /orgs/{org}`), with `account_id` when it is known:
+    /// otherwise it is an error.
+    async fn is_org_member(
+        &self,
+        org: &str,
+        user: &str,
+        account_id: Option<u64>,
+    ) -> Result<bool, ForgeError> {
+        let org = match self.installation_account(org, account_id).await? {
+            Some(account) if account.user => return Ok(false),
+            Some(account) => account.login,
+            None => org.to_string(),
+        };
+        let org = org.as_str();
         let token = self.connection_token().await?;
         let url = self.url(&format!(
             "/orgs/{}/members/{}",
@@ -963,7 +1097,10 @@ impl ForgePort for GithubForge {
         }
         match resp.status() {
             reqwest::StatusCode::NO_CONTENT => Ok(true),
-            reqwest::StatusCode::NOT_FOUND => Ok(false),
+            reqwest::StatusCode::NOT_FOUND => {
+                self.org_answers(org, account_id, &token).await?;
+                Ok(false)
+            }
             status => Err(ForgeError::Api(format!(
                 "{status}: {}",
                 error_text(resp).await
@@ -999,52 +1136,25 @@ impl ForgePort for GithubForge {
         org: &str,
         account_id: Option<u64>,
     ) -> Result<Vec<String>, ForgeError> {
-        let (Auth::App { app, .. }, Some(installation)) = (&self.auth, self.installation) else {
+        let Some(account) = self.installation_account(org, account_id).await? else {
             return Err(ForgeError::Unsupported(
                 "listing org members needs a GitHub App connection pinned to an installation"
                     .into(),
             ));
         };
-        let jwt = sign_app_jwt(app, now_unix_secs())?;
-        let url = self.url(&format!("/app/installations/{installation}"));
-        let resp = self.send(|| self.client.get(&url), &jwt).await?;
-        let granted = ok_json(resp).await?;
-        let members = granted
-            .pointer("/permissions/members")
-            .and_then(Value::as_str);
-        if !matches!(members, Some("read" | "write")) {
-            return Err(ForgeError::Api(format!(
-                "installation {installation} has not approved the Organization permission \
-                 Members: read"
-            )));
-        }
-        let login = granted
-            .pointer("/account/login")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let id = granted.pointer("/account/id").and_then(Value::as_u64);
-        if granted.pointer("/account/type").and_then(Value::as_str) == Some("User") {
+        if account.user {
             return Err(ForgeError::Unsupported(format!(
-                "installation {installation} is on the user account `{login}`, which has no \
-                 org members"
+                "the installation is on the user account `{}`, which has no org members",
+                account.login
             )));
         }
-        let org = match account_id {
-            Some(want) if id == Some(want) && !login.is_empty() => login.to_string(),
-            Some(want) => {
-                return Err(ForgeError::Api(format!(
-                    "installation {installation} belongs to account {} (`{login}`), not the \
-                     connection's account {want}",
-                    id.map_or_else(|| "unknown".to_string(), |i| i.to_string())
-                )))
-            }
-            None if login.eq_ignore_ascii_case(org) => org.to_string(),
-            None => {
-                return Err(ForgeError::Api(format!(
-                    "installation {installation} belongs to `{login}`, not `{org}`"
-                )))
-            }
-        };
+        if !account.members_read {
+            return Err(ForgeError::Api(
+                "the installation has not approved the Organization permission Members: read"
+                    .into(),
+            ));
+        }
+        let org = account.login;
         let org = org.as_str();
         let token = self.connection_token().await?;
         let mut out = Vec::new();

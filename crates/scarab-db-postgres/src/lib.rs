@@ -72,7 +72,7 @@ mod schedules;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
 /// `StepUpStore` and the append-only `OrgSecurityEventLog`.
 mod step_up;
-pub use step_up::{step_up_request_lock_key, BindingRow};
+pub use step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
 /// applies all pending ones (tracked in `_sqlx_migrations`); tests can also walk
@@ -103,6 +103,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY events_gate_failed_idx ON events (at) \
          WHERE payload ? 'GateResolved' AND payload->'GateResolved'->>'passed' = 'false'",
     ),
+    (
+        "runs_tenant_project_key_idx",
+        "CREATE INDEX CONCURRENTLY runs_tenant_project_key_idx \
+         ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), created_at)",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]
@@ -126,6 +131,14 @@ pub struct PostgresDb {
 /// caller's next tick. Only a takeover of an EXPIRED lease waits at all; a
 /// follower that finds the lease live never does (git-bug aaf4e3e).
 const TAKEOVER_WAIT: &str = "1s";
+
+/// The tables migrations 0126, 0127, 0129 and 0130 move rows to.
+const SET_ASIDE_TABLES: [&str; 4] = [
+    "environment_project_case_duplicates",
+    "secret_project_case_duplicates",
+    "rbac_binding_case_duplicates",
+    "library_trust_case_duplicates",
+];
 
 impl PostgresDb {
     /// Construct from an existing connection pool.
@@ -307,8 +320,56 @@ impl PostgresDb {
 
     /// Apply all pending migrations (the production expand-contract path),
     /// then build again any index of [`CONCURRENT_INDEXES`] an earlier
-    /// build left invalid. On one connection, under [`MIGRATE_LOCK`].
+    /// build left invalid. On one connection, under [`MIGRATE_LOCK`]. Then
+    /// warns of the rows [`Self::set_aside_rows`] counts, at every start.
     pub async fn migrate(&self) -> Result<(), DbError> {
+        self.apply_migrations().await?;
+        match self.set_aside_rows().await {
+            Ok(tables) => {
+                for (table, rows) in tables {
+                    tracing::warn!(
+                        table,
+                        rows,
+                        "a migration set rows aside because they named one Project or \
+                         library source in two spellings; they apply to nothing. Read them \
+                         in this table, and delete them once checked; the rollback script \
+                         puts them back"
+                    );
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "counting set-aside rows failed"),
+        }
+        Ok(())
+    }
+
+    /// Rows waiting in each table a migration moved rows to when one
+    /// name matched ignoring case (0126 overlays and privilege grants, 0127
+    /// secrets, 0129 role bindings, 0130 library trust): only
+    /// tables that exist and hold rows, in that order.
+    pub async fn set_aside_rows(&self) -> Result<Vec<(&'static str, i64)>, DbError> {
+        let mut out = Vec::new();
+        for table in SET_ASIDE_TABLES {
+            let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(self.pool())
+                .await
+                .map_err(db_err)?;
+            if !exists {
+                continue;
+            }
+            // `table` is one of `SET_ASIDE_TABLES`, never input.
+            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(self.pool())
+                .await
+                .map_err(db_err)?;
+            if rows > 0 {
+                out.push((table, rows));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn apply_migrations(&self) -> Result<(), DbError> {
         let mut conn = self.pool().acquire().await.map_err(db_err)?;
         sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
             .bind(MIGRATE_LOCK)
@@ -441,9 +502,12 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         column: scarab_project::CoverageColumn<'_>,
         key: &str,
     ) -> Result<(), ProjectError> {
+        // Every spelling of the Project's name, as `silenced` reads them
+        // (pre-release review 0.14.0 A2).
         sqlx::query(
             "DELETE FROM secret_unset_markers
-             WHERE org = $1 AND project = $2 AND environment = $3 AND key = $4",
+             WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
+               AND environment = $3 AND key = $4",
         )
         .bind(org)
         .bind(project)
@@ -455,14 +519,18 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         Ok(())
     }
 
+    /// A marker kept under another spelling of the Project's name counts,
+    /// as a secret value under one does since 0127 (pre-release review
+    /// 0.14.0 A2); a marker kept under two spellings is read once.
     async fn silenced(
         &self,
         org: &str,
         project: &str,
     ) -> Result<Vec<(Option<String>, String)>, ProjectError> {
         let rows = sqlx::query(
-            "SELECT environment, key FROM secret_unset_markers
-             WHERE org = $1 AND project = $2",
+            "SELECT DISTINCT environment, key FROM secret_unset_markers
+             WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
+             ORDER BY environment, key",
         )
         .bind(org)
         .bind(project)
@@ -531,12 +599,14 @@ fn run_status_str(s: RunStatus) -> &'static str {
 /// Whether the Run `r` is in a [`TenantScope`](scarab_engine::TenantScope)
 /// bound as `$1`..`$4` ([`TenantScope::as_arrays`]): every tenant, one of
 /// its whole orgs, or one of its repositories. An untenanted Run is in it
-/// only when it holds every tenant.
+/// only when it holds every tenant. The Run's project is compared with
+/// ASCII case folded, as the scope's names are (pre-release review 0.14.0
+/// A2, B-5).
 ///
 /// [`TenantScope::as_arrays`]: scarab_engine::TenantScope::as_arrays
 const TENANT_SCOPE_CONDITION: &str = "($1::boolean
       OR r.tenant_org = ANY($2::text[])
-      OR (r.tenant_org, r.tenant_project) IN
+      OR (r.tenant_org, lower(r.tenant_project COLLATE \"C\")) IN
          (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed

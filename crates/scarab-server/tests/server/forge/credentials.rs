@@ -4,7 +4,10 @@
 
 use scarab_forge::{ForgeConnection, ForgeKind};
 use scarab_secrets::SecretScope;
-use scarab_server::{connection_credential, FORGE_CREDENTIALS_ORG};
+use scarab_server::forge::connections_config::{
+    resolve_connection_credential, CredentialOverrides,
+};
+use scarab_server::FORGE_CREDENTIALS_ORG;
 use scarab_testkit::FakeSecrets;
 
 fn conn(credential_ref: &str) -> ForgeConnection {
@@ -26,14 +29,18 @@ async fn credential_material_resolves_by_handle_at_use_time() {
         org: FORGE_CREDENTIALS_ORG.to_string(),
     };
     let secrets = FakeSecrets::new().with_secret(&scope, "gh-acme-app-pem", b"PEM BYTES");
+    let store: Option<&dyn scarab_secrets::SecretProvider> = Some(&secrets);
 
-    let bytes = connection_credential(&secrets, &conn("gh-acme-app-pem"))
-        .await
-        .expect("credential resolves");
+    let bytes =
+        resolve_connection_credential(&CredentialOverrides::new(), store, &conn("gh-acme-app-pem"))
+            .await
+            .expect("credential resolves");
     assert_eq!(bytes, b"PEM BYTES");
 
     // A dangling handle fails loudly — never a silent empty credential.
-    assert!(connection_credential(&secrets, &conn("missing"))
-        .await
-        .is_err());
+    assert!(
+        resolve_connection_credential(&CredentialOverrides::new(), store, &conn("missing"))
+            .await
+            .is_err()
+    );
 }

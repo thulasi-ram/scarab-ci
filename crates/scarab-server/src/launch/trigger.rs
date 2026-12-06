@@ -60,14 +60,11 @@ async fn record_followups(
 /// (empty when there is no config, or no pipeline's trigger matches).
 ///
 /// Pipelines are evaluated independently and in a deterministic (path-sorted)
-/// order. Every file is compiled before any Run is created: a file that
-/// fails to compile fails the whole trigger and nothing runs (a broken
-/// pipeline is a submit-time error, ADR-0009), and the check of every
-/// pipeline the event would have started fails on the commit. A pipeline
-/// whose `when:` cannot be decided, or that admission
-/// **refuses** (a disallowed ref, an unknown Environment, an ineligible
-/// Project — ADR-0037, ADR-0071), is skipped on its own and never aborts the
-/// delivery: the other pipelines still run.
+/// order. A file that does not compile, a pipeline whose `when:` cannot be
+/// decided, and one that admission **refuses** (a disallowed ref, an unknown
+/// Environment, an ineligible Project — ADR-0037, ADR-0071) are each refused
+/// on their own and never abort the delivery: the other pipelines still run
+/// (flow audit 0.14.0 M5).
 ///
 /// `ports` are the stores admission reads ([`AdmissionPorts`]).
 ///
@@ -128,9 +125,6 @@ pub struct TriggerOutcome {
     pub not_run: Vec<String>,
     /// A Pipeline whose Run another try is still creating (ADR-0083 §4).
     pub busy: bool,
-    /// On the webhook path, the compile error that stopped the delivery
-    /// (ADR-0009): found by this try or recorded by an earlier one.
-    pub compile_error: Option<String>,
 }
 
 /// A Pipeline an earlier try of the same webhook delivery decided, as the
@@ -513,8 +507,8 @@ async fn confirm_pull_request_origin(
 /// recorded once per delivery: the outcomes earlier tries recorded are read
 /// first and those files are not decided again; a file that could not be
 /// read, or whose decision could not be recorded (a store or admission
-/// error), is left undecided for a redelivery and the others go on; a file
-/// that does not compile is reported in the outcome rather than as an error.
+/// error), is left undecided for a redelivery and the others go on. A file
+/// that does not compile is refused on its own, on every path.
 ///
 /// Without it, a [`TriggerError::Forge`] comes only from reading an
 /// `invoke:` library, before any Run or refusal is recorded.
@@ -550,6 +544,21 @@ pub(crate) async fn trigger_runs_from_files(
     // reads them; a push payload may already have decided them (a new
     // branch, a forced push, ...).
     let mut ctx = event.when_context();
+    // A tag or release names no commit: its `event.sha` is the commit read
+    // for the delivery, as the stored template facts have it
+    // ([`event_facts`](crate::exec::forge_token::event_facts)), so a `when:`
+    // and `${{ event.sha }}` read the same value (pre-release review 0.14.0
+    // A4).
+    if let (
+        scarab_forge::Event::Tag { .. } | scarab_forge::Event::Release { .. },
+        Some(sha),
+        Some(fields),
+    ) = (event, read_sha.as_deref(), ctx["event"].as_object_mut())
+    {
+        fields
+            .entry("sha")
+            .or_insert_with(|| serde_json::Value::String(sha.to_string()));
+    }
     let mut paths = event.changed_paths();
     let kind = event.trigger_kind();
     let mut outcome = TriggerOutcome::default();
@@ -568,17 +577,9 @@ pub(crate) async fn trigger_runs_from_files(
                 .collect(),
             None => Default::default(),
         };
-    let recorded_broken = recorded
-        .values()
-        .find(|o| {
-            o.outcome == scarab_engine::DeliveryOutcomeKind::Refused
-                && o.reason_kind.as_deref() == Some(scarab_engine::REASON_COMPILE)
-        })
-        .map(|o| o.pipeline.clone());
     let now = clock.now().await;
-    // Every Pipeline file is compiled before any Run is created. A file that
-    // does not compile fails the whole delivery and nothing runs (ADR-0009).
-    // Each carries the unfinished Run it replaces, if any (ADR-0083 §4).
+    // Every Pipeline file is compiled before any Run is created. Each
+    // carries the unfinished Run it replaces, if any (ADR-0083 §4).
     let mut compiled: Vec<(&String, &str, scarab_pipeline::PipelineIr, Option<RunId>)> = Vec::new();
     let mut broken: Vec<(&String, &str, String, Option<RunId>)> = Vec::new();
     for (path, yaml) in files {
@@ -646,41 +647,15 @@ pub(crate) async fn trigger_runs_from_files(
         event,
         kind: kind.as_str(),
     };
-    // ADR-0083 §3: a file found broken by this try, or recorded broken by
-    // an earlier one, stops every Pipeline not yet decided.
-    let first_broken = broken
-        .first()
-        .map(|(path, _, text, _)| ((*path).clone(), text.clone()))
-        .or_else(|| {
-            recorded_broken.map(|path| {
-                let text = format!("{path} does not compile");
-                (path, text)
-            })
-        });
-    if let Some((first_broken, first_text)) = first_broken {
-        refuse_uncompiled_delivery(
-            db,
-            clock,
-            &trigger,
-            &compiled,
-            &broken,
-            &first_broken,
-            (&mut ctx, &mut paths),
-            delivery,
-            &mut outcome,
-        )
-        .await;
+    // A file that does not compile refuses its own Pipeline; the others are
+    // decided as if it were not there (flow audit 0.14.0 M5).
+    if !broken.is_empty() {
+        refuse_uncompiled_files(db, clock, &trigger, &broken, delivery, &mut outcome).await;
         log_broken_files(
             (&repo.owner, &repo.name),
             status_sha(event).as_deref(),
             &broken,
-            &first_broken,
         );
-        if delivery.is_none() {
-            return Err(TriggerError::Pipeline(first_text));
-        }
-        outcome.compile_error = Some(first_text);
-        return Ok(outcome);
     }
 
     // The head rule's answer, once asked (ADR-0083 §5).
@@ -761,12 +736,17 @@ pub(crate) async fn trigger_runs_from_files(
             }
         }
 
-        // Step-level `when:` guards against the event context (ADR-0009, 0033):
-        // guarded-off steps are kept in the DAG but marked Skipped, so the engine
-        // transitively skips their descendants. A pipeline whose every step is
-        // excluded starts no run. A guard that cannot be decided refuses this
-        // Pipeline only, as a trigger's `when:` does.
-        let excluded = match scarab_pipeline::excluded_steps(&ir, &ctx) {
+        // The inputs' defaults, the launch parameters of a Run nobody supplied
+        // values for, as a dispatch or a cron Run with none supplied gets
+        // them (flow audit 0.14.0 M4). An input with no default stays unset.
+        let params = scarab_pipeline::params::default_params(&ir.interface);
+        // Step-level `when:` guards against the event context and the inputs
+        // (ADR-0009, 0033): guarded-off steps are kept in the DAG but marked
+        // Skipped, so the engine transitively skips their descendants. A
+        // pipeline whose every step is excluded starts no run. A guard that
+        // cannot be decided refuses this Pipeline only, as a trigger's `when:`
+        // does.
+        let excluded = match scarab_pipeline::excluded_steps_with_params(&ir, &ctx, &params) {
             Ok(excluded) => excluded,
             Err(e) => {
                 let message = format!("a Step's `when:` could not be decided: {e}");
@@ -870,8 +850,8 @@ pub(crate) async fn trigger_runs_from_files(
         // grants, and durably create the run — the shared admission primitive
         // the dispatch path also rides (ADR-0037/0039, ADR-0071). A refusal
         // skips this pipeline only (the dispatch path turns the same refusal
-        // into a fail-closed error). Webhook-triggered runs supply no launch
-        // parameters.
+        // into a fail-closed error). A webhook-triggered Run takes its inputs'
+        // defaults.
         let claim = delivery.map(|d| scarab_engine::DeliveryRunClaim {
             key: d.key(path),
             replaces: replaces.clone(),
@@ -890,7 +870,7 @@ pub(crate) async fn trigger_runs_from_files(
                 sha: read_sha.as_deref(),
             },
             &excluded,
-            None,
+            (!params.is_empty()).then_some(&params),
             claim.as_ref(),
         )
         .await
@@ -917,17 +897,8 @@ pub(crate) async fn trigger_runs_from_files(
         };
         match admission {
             Admission::Created(run) => {
-                record_path_filter_note(
-                    db,
-                    clock,
-                    &run,
-                    &ir,
-                    kind.as_str(),
-                    &ctx,
-                    &std::collections::BTreeMap::new(),
-                    &paths,
-                )
-                .await;
+                record_path_filter_note(db, clock, &run, &ir, kind.as_str(), &ctx, &params, &paths)
+                    .await;
                 if complete {
                     let at = clock.now().await;
                     record_followups(db, &run, &name, files, at).await;
@@ -1112,18 +1083,15 @@ const LOGGED_COMPILE_ERRORS_MAX_BYTES: usize = 2048;
 /// counted in one more line. A pusher chooses how many files there are.
 const LOGGED_BROKEN_FILES_MAX: usize = 10;
 
-/// Log why a delivery runs no Pipeline: each file this try found broken,
-/// with its errors (git-bug 2233e9c), one WARN line each for at most
-/// [`LOGGED_BROKEN_FILES_MAX`] files and one more line counting the rest;
-/// or, when this try found none, that an earlier try found `first_broken`
-/// (its errors were logged then). Each line names the commit the refusal's
+/// Log each file this try found broken, with its errors (git-bug 2233e9c),
+/// one WARN line each for at most [`LOGGED_BROKEN_FILES_MAX`] files and one
+/// more line counting the rest. Each line names the commit the refusal's
 /// status is posted to (`sha`, [`status_sha`]), so a line can be matched to
 /// a push or a pull request; an event with no commit leaves it out.
 fn log_broken_files(
     (org, project): (&str, &str),
     sha: Option<&str>,
     broken: &[(&String, &str, String, Option<RunId>)],
-    first_broken: &str,
 ) {
     let sha = sha.map(tracing::field::display);
     for (path, _, text, _) in broken.iter().take(LOGGED_BROKEN_FILES_MAX) {
@@ -1133,7 +1101,7 @@ fn log_broken_files(
             sha,
             pipeline = %path,
             errors = %compile_error_summary(text),
-            "no pipeline run: a pipeline file does not compile"
+            "pipeline not run: its file does not compile"
         );
     }
     if broken.len() > LOGGED_BROKEN_FILES_MAX {
@@ -1141,19 +1109,8 @@ fn log_broken_files(
             org = %org,
             project = %project,
             sha,
-            "no pipeline run: {} more pipeline files do not compile; the refused Runs \
-             list them",
+            "{} more pipeline files do not compile; the refused Runs list them",
             broken.len() - LOGGED_BROKEN_FILES_MAX
-        );
-    }
-    if broken.is_empty() {
-        tracing::warn!(
-            org = %org,
-            project = %project,
-            sha,
-            pipeline = %first_broken,
-            "no pipeline run: an earlier try of this delivery found a pipeline file that \
-             does not compile"
         );
     }
 }
@@ -1279,36 +1236,21 @@ impl DeliveryTrigger<'_> {
     }
 }
 
-/// A delivery in which a Pipeline file does not compile starts no Run
-/// (ADR-0009), and no required check may wait on the commit for one: each
-/// file that does not compile is recorded as a refused Run and fails its
-/// check with its first diagnostic, and every other Pipeline this delivery
-/// would have started fails its check as not run, naming the file that
-/// broke the delivery (git-bug e5089fd).
+/// Refuse each Pipeline file that does not compile, on its own (flow audit
+/// 0.14.0 M5). A file whose `on:` names the event, or cannot be read
+/// ([`may_trigger_on`]), is a refused Run with its errors: the delivery
+/// names it under `refused`, and its check fails with its first diagnostic
+/// (git-bug e5089fd). A file whose `on:` does not name the event is no
+/// match, so a broken manual-only Pipeline does not fail a check on every
+/// push.
 ///
-/// "Would have started" is its trigger decided as a delivery that starts
-/// Runs decides it ([`DeliveryTrigger::decide`], with the same one pull
-/// request paths request): a match fails the check; a trigger that does not
-/// match posts nothing, so a Pipeline kept to `main` by its `when:` gets no
-/// red check on a feature branch because another file is broken; a `when:`
-/// that cannot be decided fails the check, as the Pipeline may have run. A
-/// file that does not compile cannot be decided: it fails its check when
-/// its `on:` names the event or cannot be read ([`may_trigger_on`]).
-///
-/// On the webhook path (ADR-0083 §3) `compiled` holds only the Pipelines no
-/// earlier try decided, and `first_broken` may be a file an earlier try
-/// recorded as broken: each is decided as the first try would have decided
-/// it with that file broken, `not_run` where its trigger matches and
-/// `no_match` where it does not.
-#[allow(clippy::too_many_arguments)] // the delivery's context beside the refusal's
-async fn refuse_uncompiled_delivery(
+/// On the webhook path (ADR-0083 §3) each decision is recorded once per
+/// delivery; a redelivery reads it back and does not decide the file again.
+async fn refuse_uncompiled_files(
     db: &dyn Db,
     clock: &dyn Clock,
     trigger: &DeliveryTrigger<'_>,
-    compiled: &[(&String, &str, scarab_pipeline::PipelineIr, Option<RunId>)],
     broken: &[(&String, &str, String, Option<RunId>)],
-    first_broken: &str,
-    (ctx, paths): (&mut serde_json::Value, &mut scarab_forge::ChangedPaths),
     delivery: Option<&DeliveryRun>,
     outcome: &mut TriggerOutcome,
 ) {
@@ -1317,14 +1259,21 @@ async fn refuse_uncompiled_delivery(
         return;
     };
     let target_path = repo_page_path(&repo.owner, &repo.name);
+    let now = clock.now().await;
     for (path, yaml, text, replaces) in broken {
-        let status = may_trigger_on(yaml, kind).then(|| {
-            (
-                declared_pipeline_name(yaml, path),
-                first_diagnostic(text),
-                target_path.clone(),
+        if !may_trigger_on(yaml, kind) {
+            let recorded = record_quiet_outcome(
+                db,
+                delivery,
+                path,
+                scarab_engine::DeliveryOutcomeKind::NoMatch,
+                replaces.as_ref(),
+                now,
             )
-        });
+            .await;
+            outcome.settle(path, recorded, None);
+            continue;
+        }
         let message = format!("pipeline: {text}");
         let errors = compile_errors(&message);
         let recorded = record_pipeline_refusal(
@@ -1337,52 +1286,26 @@ async fn refuse_uncompiled_delivery(
                 outcome: scarab_engine::DeliveryOutcomeKind::Refused,
                 reason_kind: scarab_engine::REASON_COMPILE,
                 record: Some((message, errors)),
-                status,
+                status: Some((
+                    declared_pipeline_name(yaml, path),
+                    first_diagnostic(text),
+                    target_path.clone(),
+                )),
                 replaces: replaces.clone(),
             },
         )
         .await;
-        outcome.settle(path, recorded, None);
-    }
-    let not_run = format!("not run: {first_broken} failed to compile");
-    let now = clock.now().await;
-    for (path, _, ir, replaces) in compiled {
-        // A `when:` that cannot be decided fails closed: the Pipeline may
-        // have run. A Run a first try began matched then.
-        let matched =
-            replaces.is_some() || trigger.decide(ir, ctx, paths).await != TriggerDecision::NoMatch;
-        let recorded = if matched {
-            record_pipeline_refusal(
-                db,
-                clock,
-                event,
-                delivery,
-                PipelineRefusal {
-                    path,
-                    outcome: scarab_engine::DeliveryOutcomeKind::NotRun,
-                    reason_kind: scarab_engine::REASON_COMPILE,
-                    record: None,
-                    status: Some((
-                        run_pipeline_name(ir, path),
-                        not_run.clone(),
-                        target_path.clone(),
-                    )),
-                    replaces: replaces.clone(),
-                },
-            )
-            .await
-        } else {
-            record_quiet_outcome(
-                db,
-                delivery,
-                path,
-                scarab_engine::DeliveryOutcomeKind::NoMatch,
-                None,
-                now,
-            )
-            .await
-        };
-        outcome.settle(path, recorded, None);
+        outcome.settle(
+            path,
+            recorded,
+            Some(RefusedPipeline {
+                pipeline: (*path).clone(),
+                environment: None,
+                reason: format!("does not compile: {}", compile_error_summary(text)),
+                decision_id: None,
+                messages: Vec::new(),
+            }),
+        );
     }
 }
 
@@ -1480,7 +1403,7 @@ mod tests {
             .with_ansi(false)
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            log_broken_files(("acme", "app"), sha, &broken, ".scarab/early.yaml")
+            log_broken_files(("acme", "app"), sha, &broken)
         });
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         text.lines().map(str::to_string).collect()
@@ -1498,7 +1421,7 @@ mod tests {
         assert_eq!(lines.len(), LOGGED_BROKEN_FILES_MAX + 1, "{lines:#?}");
         for (i, line) in lines[..LOGGED_BROKEN_FILES_MAX].iter().enumerate() {
             assert!(
-                line.contains("a pipeline file does not compile")
+                line.contains("its file does not compile")
                     && line.contains(&format!("pipeline=.scarab/p{i}.yaml"))
                     && line.contains("errors=unknown field `stepz`"),
                 "{line}"
@@ -1515,15 +1438,10 @@ mod tests {
         assert_eq!(at_cap.len(), LOGGED_BROKEN_FILES_MAX, "{at_cap:#?}");
         assert!(!at_cap.iter().any(|l| l.contains("more pipeline files")));
 
-        // An earlier try's broken file, for an event with no commit.
-        let earlier = logged_broken_files(0, None);
-        assert_eq!(earlier.len(), 1, "{earlier:#?}");
-        assert!(
-            earlier[0].contains("an earlier try") && earlier[0].contains("early.yaml"),
-            "{}",
-            earlier[0]
-        );
-        assert!(!earlier[0].contains("sha="), "{}", earlier[0]);
+        // An event with no commit.
+        let no_commit = logged_broken_files(1, None);
+        assert_eq!(no_commit.len(), 1, "{no_commit:#?}");
+        assert!(!no_commit[0].contains("sha="), "{}", no_commit[0]);
     }
 
     /// The log line carries every diagnostic of a validation failure on one

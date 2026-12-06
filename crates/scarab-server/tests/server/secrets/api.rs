@@ -150,6 +150,26 @@ async fn a_secret_name_no_pipeline_can_reference_is_refused() {
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
 
+/// An empty value is refused, and nothing is stored: it would be delivered
+/// to a step as an empty file, where a missing key fails the step (flow
+/// audit 0.14.0 L51).
+#[tokio::test]
+async fn an_empty_secret_value_is_refused() {
+    let secrets = Arc::new(FakeSecrets::new());
+    let app = router(state(Some(secrets.clone())));
+    let resp = app
+        .clone()
+        .oneshot(put(r#"{"org":"acme","name":"TOKEN","value":""}"#))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(secrets
+        .list_scoped(&SecretScope::Org { org: "acme".into() })
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 /// An empty `environment` names no Environment, with a repo or without: 400,
 /// and nothing is stored.
 #[tokio::test]

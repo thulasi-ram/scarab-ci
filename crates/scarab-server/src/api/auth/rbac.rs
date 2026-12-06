@@ -10,7 +10,9 @@ use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, StrictJson};
-use crate::base::orgs::{note_org, resolve_typed_subject};
+use crate::base::orgs::{
+    note_org, refuse_reserved_org, resolve_typed_subject, stored_project_name,
+};
 use crate::base::people;
 use crate::state::AppState;
 
@@ -187,9 +189,10 @@ pub(crate) async fn get_member(
     }))
 }
 
-/// Natively grant `subject` a role in the org (or one of its projects).
+/// Natively grant `subject` a role in the org (or one of its projects; the
+/// project named ignoring ASCII case, 409 when the org has none of the name).
 /// Native bindings are authoritative — no import ever overwrites them.
-#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted")))]
+#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project")))]
 pub(crate) async fn put_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -198,16 +201,33 @@ pub(crate) async fn put_binding(
 ) -> Result<StatusCode, ApiError> {
     let org_scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    // `_forge` and the other `_` names hold Scarab's own records, not
+    // people (flow audit 0.14.0 L32).
+    refuse_reserved_org(&org, "hold a role binding")?;
     let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
     if req.subject.is_empty() {
         return Err(ApiError::BadRequest("subject is required".into()));
     }
+    // A Project is named ignoring ASCII case and stored as it is spelled
+    // (flow audit 0.14.0 M7); a name that is no Project of the org is
+    // refused, since the binding would be listed and grant nothing.
+    let scope = match req.project.filter(|p| !p.is_empty()) {
+        Some(typed) => {
+            let name = stored_project_name(st.connections.as_deref(), &org, &typed)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::Conflict(format!(
+                        "`{org}` has no project `{typed}`; enable its repository on the \
+                         org's Repositories page first, or check the name"
+                    ))
+                })?;
+            scarab_identity::Scope::Project { org, name }
+        }
+        None => org_scope,
+    };
     let binding = scarab_identity::Binding {
         subject: resolve_typed_subject(st.identities.as_deref(), &req.subject).await?,
-        scope: match req.project.filter(|p| !p.is_empty()) {
-            Some(name) => scarab_identity::Scope::Project { org, name },
-            None => org_scope,
-        },
+        scope,
         role: crate::api::auth::parse_role_name(&req.role)?,
     };
     note_org(st.connections.as_deref(), binding.scope.org()).await?;
@@ -304,8 +324,16 @@ pub(crate) async fn delete_binding(
     let org_scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
     let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    // The Project as stored when the org has it, else as typed, so a
+    // binding left by a Project since removed can still be revoked. The
+    // store matches the name ignoring ASCII case either way.
     let scope = match q.project.filter(|p| !p.is_empty()) {
-        Some(name) => scarab_identity::Scope::Project { org, name },
+        Some(typed) => {
+            let name = stored_project_name(st.connections.as_deref(), &org, &typed)
+                .await?
+                .unwrap_or(typed);
+            scarab_identity::Scope::Project { org, name }
+        }
         None => org_scope,
     };
     // A handle or an id (ADR-0080 §2); the row is keyed by the id.

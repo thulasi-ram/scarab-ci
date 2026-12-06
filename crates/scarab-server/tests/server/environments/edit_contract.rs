@@ -1,8 +1,10 @@
-//! The web UI's secret write and Environment edits against the server
-//! (git-bug a58dadf), and a Save from a stale form (flow audit B15).
+//! The web UI's secret writes and Environment edits against the server
+//! (git-bug a58dadf), and a Save from a stale form (flow audit B15; the
+//! privilege grant and overlay removal, flow audit 0.14.0 M8).
 //!
 //! The requests live in one fixture both sides read: the UI suite checks the
-//! manage page, the overlay dialog and the New secret dialog build and send
+//! manage page, the overlay dialog, the grant form and the New secret
+//! dialog build and send
 //! exactly them (`environment-requests.test.ts`), and this suite reads the
 //! fixture's `stored` Environment back, posts the requests with the content
 //! type and precondition the UI sends, and asserts the outcome and whether a
@@ -21,8 +23,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_identity::{Role, Scope};
 use scarab_project::{
     EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
-    EnvironmentProjectOverlay, EnvironmentProtectionRules, NewEnvironmentProjectEligibility,
-    OrgEnvironment, OrgEnvironmentStore,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
+    ImageGrant, NewEnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentStore,
 };
 use scarab_webauthn::soft::SoftPasskey;
 
@@ -43,6 +45,10 @@ const CASES: &[&str] = &[
     "eligibility-widened",
     "overlay-created",
     "secret",
+    "secret-repo",
+    "grant-created",
+    "grant-narrowed",
+    "overlay-removed",
 ];
 
 fn contract() -> Value {
@@ -136,6 +142,101 @@ async fn stack() -> Option<Stack> {
     Some(Stack { h, pg, tdb })
 }
 
+/// Project `web`'s overlay in `prod`, as the fixture's `seed: overlay`
+/// names it.
+async fn seed_overlay(pg: &PostgresDb, approvers: &[&str]) {
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: EnvironmentProtectionRules {
+                    approvers: approvers.iter().map(|a| a.to_string()).collect(),
+                    ..Default::default()
+                },
+            },
+            expected: None,
+        },
+        "bob",
+        1,
+    )
+    .await
+    .unwrap();
+}
+
+/// Project `web`'s privilege grant in `prod`, as the fixture's `seed:
+/// grant` names it, with `digests` privileged.
+async fn seed_grant(pg: &PostgresDb, digests: &[&str]) {
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &EnvironmentProjectPrivilegeGrant {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                privileged_images: digests
+                    .iter()
+                    .map(|d| ImageGrant {
+                        image_digest: d.to_string(),
+                        privileged: true,
+                        capabilities: vec![],
+                    })
+                    .collect(),
+                permit_k8s_overlay: true,
+            },
+            expected: None,
+        },
+        "bob",
+        1,
+    )
+    .await
+    .unwrap();
+}
+
+/// Project `web`'s grant tag, as the Environment page's project list
+/// carries it.
+async fn grant_tag(h: &Harness, s: &Sess) -> String {
+    let (status, list) = h
+        .cookie("GET", "/v1/orgs/acme/environments/prod/projects", None, s)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["project"] == "web")
+        .unwrap()["privilege_grant_etag"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Project `web`'s overlay tag, as the repository's Environments list
+/// carries it.
+async fn overlay_tag(h: &Harness, s: &Sess) -> String {
+    let (status, list) = h
+        .cookie("GET", "/v1/repos/acme/web/environments", None, s)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "prod")
+        .unwrap()["overlay_etag"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The tag case `c` is sent with: its seeded record's, else the
+/// Environment's.
+async fn case_tag(h: &Harness, s: &Sess, c: &Value) -> String {
+    match c["seed"].as_str() {
+        Some("overlay") => overlay_tag(h, s).await,
+        Some("grant") => grant_tag(h, s).await,
+        _ => environment_tag(h, s).await,
+    }
+}
+
 /// An org admin in a browser with a passkey enrolled and no window open.
 async fn admin(h: &Harness) -> (Sess, SoftPasskey) {
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
@@ -174,7 +275,7 @@ async fn send(
     let mut req = cookie_req(
         request["method"].as_str().unwrap(),
         request["path"].as_str().unwrap(),
-        Some(request["body"].clone()),
+        request.get("body").cloned(),
         s,
     );
     // The content type the fixture names, as the UI sends it.
@@ -264,7 +365,13 @@ async fn each_ui_request_has_the_outcome_and_step_up_the_fixture_names() {
         let h = &stack.h;
         let (s, mut soft) = admin(h).await;
         let c = case(name);
-        let tag = environment_tag(h, &s).await;
+        match c["seed"].as_str() {
+            Some("overlay") => seed_overlay(&stack.pg, &["dave"]).await,
+            Some("grant") => seed_grant(&stack.pg, &["sha256:abc"]).await,
+            None => {}
+            Some(other) => panic!("{name}: unknown seed `{other}`"),
+        }
+        let tag = case_tag(h, &s, &c).await;
         let (status, body, etag) = send(h, &s, &c["request"], &tag).await;
         let expect = &c["expect"];
         assert_eq!(
@@ -293,7 +400,7 @@ async fn each_ui_request_has_the_outcome_and_step_up_the_fixture_names() {
         // open the same request must be admitted, so its shape is checked.
         if is_step_up(status, &body) {
             h.open_window(&s, &mut soft).await;
-            let tag = environment_tag(h, &s).await;
+            let tag = case_tag(h, &s, &c).await;
             let (status, body, _) = send(h, &s, &c["request"], &tag).await;
             assert!(
                 status.is_success(),
@@ -506,5 +613,80 @@ async fn a_save_of_every_part_chains_the_answered_tags() {
         environment_tag(h, &s).await,
         "the last answer is the stored tag"
     );
+    stack.tdb.cleanup().await;
+}
+
+/// Admin A loads `web`'s grant into the form; admin B then withdraws one
+/// of its digests. A, with a step-up window open from something else,
+/// saves the form as loaded: sent with the tag A read, it is refused (412)
+/// and B's change stays. A form for a project it was not loaded for
+/// creates only, so it does not replace the grant either. Before, the
+/// grant PUT took no precondition and A's Save put the digest back.
+#[tokio::test]
+async fn a_grant_saved_from_a_form_read_before_another_admins_change_is_refused() {
+    let Some(stack) = stack().await else { return };
+    let (h, pg) = (&stack.h, &stack.pg);
+    let (s, mut soft) = admin(h).await;
+    seed_grant(pg, &["sha256:abc", "sha256:def"]).await;
+    let read = grant_tag(h, &s).await;
+
+    // B withdraws `sha256:def`: a narrowing.
+    seed_grant(pg, &["sha256:abc"]).await;
+
+    h.open_window(&s, &mut soft).await;
+    let mut request = case("grant-narrowed")["request"].clone();
+    request["body"] = serde_json::json!({
+        "privileged_images": [
+            { "image_digest": "sha256:abc", "privileged": true, "capabilities": [] },
+            { "image_digest": "sha256:def", "privileged": true, "capabilities": [] },
+        ],
+        "permit_k8s_overlay": true,
+    });
+    let (status, body, _) = send(h, &s, &request, &read).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert!(body.to_string().contains("reload"), "{body}");
+    request["precondition"] = Value::String("if_none_match".into());
+    let (status, body, _) = send(h, &s, &request, "").await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+
+    let grant = pg
+        .deploy_governance("acme", "web", "prod")
+        .await
+        .unwrap()
+        .unwrap()
+        .privilege_grant
+        .unwrap();
+    let digests: Vec<&str> = grant
+        .privileged_images
+        .iter()
+        .map(|g| g.image_digest.as_str())
+        .collect();
+    assert_eq!(digests, ["sha256:abc"], "B's withdrawal stays");
+    stack.tdb.cleanup().await;
+}
+
+/// The repository page shows dave's overlay; another admin then adds
+/// carol. Remove rules, sent with the tag the page read, is refused (412)
+/// and the overlay stays.
+#[tokio::test]
+async fn an_overlay_changed_after_the_page_read_it_is_not_removed() {
+    let Some(stack) = stack().await else { return };
+    let (h, pg) = (&stack.h, &stack.pg);
+    let (s, mut soft) = admin(h).await;
+    seed_overlay(pg, &["dave"]).await;
+    let read = overlay_tag(h, &s).await;
+    seed_overlay(pg, &["dave", "carol"]).await;
+
+    h.open_window(&s, &mut soft).await;
+    let (status, body, _) = send(h, &s, &case("overlay-removed")["request"], &read).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    let overlay = pg
+        .deploy_governance("acme", "web", "prod")
+        .await
+        .unwrap()
+        .unwrap()
+        .overlay
+        .expect("the overlay stays");
+    assert_eq!(overlay.rules.approvers, ["dave", "carol"]);
     stack.tdb.cleanup().await;
 }

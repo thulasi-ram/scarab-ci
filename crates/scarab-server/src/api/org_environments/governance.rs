@@ -138,7 +138,7 @@ pub(crate) async fn put_environment_eligibility(
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     // Judged against what the form was read from, before any step-up.
-    unchanged_since_read(&precondition, Some(&current.etag()))?;
+    unchanged_since_read(&precondition, Some(&current.etag()), "this Environment")?;
     let change = EnvironmentGovernanceChange::Eligibility {
         org: &org,
         environment: &env,
@@ -157,10 +157,12 @@ pub(crate) async fn put_environment_eligibility(
 /// change would undo it, and an open step-up window would let a loosening
 /// through unasked (flow audit B15). The write itself is then conditional
 /// on that same read (`expected`), so nothing can change in between. No
-/// header: no requirement, as before.
+/// header: no requirement, as before. `what` names the record in the
+/// refusal.
 fn unchanged_since_read(
     precondition: &WritePrecondition,
     current: Option<&str>,
+    what: &str,
 ) -> Result<(), ApiError> {
     let holds = match (precondition, current) {
         (WritePrecondition::Any, _) => true,
@@ -172,32 +174,53 @@ fn unchanged_since_read(
     };
     if holds {
         Ok(())
+    } else if matches!(precondition, WritePrecondition::Absent) {
+        Err(ApiError::PreconditionFailed(format!(
+            "{what} was created since you opened the form; reload"
+        )))
     } else {
-        Err(ApiError::PreconditionFailed(
-            "this Environment changed since you opened it; reload".into(),
-        ))
+        Err(ApiError::PreconditionFailed(format!(
+            "{what} changed since you opened it; reload"
+        )))
     }
 }
 
-/// A Project overlay's entity tag: FNV-1a over its rules, as
+/// An entity tag: FNV-1a over `value`'s debug text, as
 /// [`OrgEnvironment::etag`] is over the Environment. A change detector for
 /// `If-Match`, not a security boundary.
-pub(super) fn overlay_etag(overlay: &EnvironmentProjectOverlay) -> String {
+fn tag_of(value: &impl std::fmt::Debug) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("{:?}", overlay.rules).bytes() {
+    for b in format!("{value:?}").bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("\"{h:016x}\"")
 }
 
-/// The `ETag` response header for a Project overlay.
-fn overlay_etag_header(overlay: &EnvironmentProjectOverlay) -> HeaderMap {
+/// A Project overlay's entity tag, over its rules.
+pub(super) fn overlay_etag(overlay: &EnvironmentProjectOverlay) -> String {
+    tag_of(&overlay.rules)
+}
+
+/// A Project privilege grant's entity tag, over what it grants (flow audit
+/// 0.14.0 M8): the grant form sends it back, so a Save from a form read
+/// before another admin's change does not undo it.
+fn privilege_grant_etag(grant: &EnvironmentProjectPrivilegeGrant) -> String {
+    tag_of(&(&grant.privileged_images, grant.permit_k8s_overlay))
+}
+
+/// The `ETag` response header carrying `tag`.
+fn etag_header_of(tag: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
-    if let Ok(v) = axum::http::HeaderValue::from_str(&overlay_etag(overlay)) {
+    if let Ok(v) = axum::http::HeaderValue::from_str(tag) {
         h.insert(axum::http::header::ETAG, v);
     }
     h
+}
+
+/// The `ETag` response header for a Project overlay.
+fn overlay_etag_header(overlay: &EnvironmentProjectOverlay) -> HeaderMap {
+    etag_header_of(&overlay_etag(overlay))
 }
 
 // ---------------------------------------------------------------------------
@@ -241,13 +264,7 @@ async fn stored_project_name(
     org: &str,
     typed: &str,
 ) -> Result<Option<String>, ApiError> {
-    let Some(connections) = st.connections.as_deref() else {
-        return Ok(Some(typed.to_string()));
-    };
-    connections
-        .project_named(org, typed)
-        .await
-        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
+    crate::base::orgs::stored_project_name(st.connections.as_deref(), org, typed).await
 }
 
 /// The Project name an overlay or grant read or delete uses, and the one
@@ -411,11 +428,16 @@ pub struct PutEnvironmentProjectPrivilegeGrantRequest {
 /// One Project's standing in one Environment, for the Environment's admin.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct EnvironmentProjectDto {
+    /// The Project as the org's registry spells it; as stored when the org
+    /// no longer has it.
     pub project: String,
     /// Whether the Environment's eligibility admits it now.
     pub eligible: bool,
     pub overlay: Option<EnvironmentProjectOverlayDto>,
     pub privilege_grant: Option<EnvironmentProjectPrivilegeGrantDto>,
+    /// The privilege grant's entity tag, for `If-Match` on its PUT; absent
+    /// when there is no grant.
+    pub privilege_grant_etag: Option<String>,
 }
 
 impl From<&EnvironmentProjectRecord> for EnvironmentProjectDto {
@@ -425,6 +447,7 @@ impl From<&EnvironmentProjectRecord> for EnvironmentProjectDto {
             eligible: r.eligible,
             overlay: r.overlay.as_ref().map(Into::into),
             privilege_grant: r.privilege_grant.as_ref().map(Into::into),
+            privilege_grant_etag: r.privilege_grant.as_ref().map(privilege_grant_etag),
         }
     }
 }
@@ -519,7 +542,7 @@ pub(crate) async fn put_environment_protection(
     // ADR-0073 §3 rule E1: loosening the baseline is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     // Judged against what the form was read from, before any step-up.
-    unchanged_since_read(&precondition, Some(&current.etag()))?;
+    unchanged_since_read(&precondition, Some(&current.etag()), "this Environment")?;
     // Judged over handles, so the person confirming reads "removes approver
     // `github:amy`" and not an id (ADR-0080 §3).
     let people = crate::base::people::People::lookup(
@@ -577,7 +600,14 @@ pub(crate) async fn list_environment_projects(
     let records = governance_store(&st)?
         .environment_projects(&org, &env)
         .await?;
-    let dtos: Vec<EnvironmentProjectDto> = records.iter().map(Into::into).collect();
+    let mut dtos: Vec<EnvironmentProjectDto> = Vec::with_capacity(records.len());
+    for record in &records {
+        let mut dto: EnvironmentProjectDto = record.into();
+        // A row stored under another spelling applies to the Project as the
+        // registry spells it (flow audit 0.14.0 L49), so it is listed so.
+        dto.project = project_or_typed(&st, &org, dto.project).await?;
+        dtos.push(dto);
+    }
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dtos).await,
     ))
@@ -684,6 +714,7 @@ pub(crate) async fn put_environment_project_overlay(
     unchanged_since_read(
         &precondition,
         governance.overlay.as_ref().map(overlay_etag).as_deref(),
+        "this project's overlay",
     )?;
     if !governance.eligible && governance.overlay.is_none() {
         return Err(ApiError::Conflict(format!(
@@ -751,13 +782,16 @@ pub(crate) async fn put_environment_project_overlay(
     params(
         ("org" = String, Path, description = "org"),
         ("env" = String, Path, description = "environment name"),
-        ("project" = String, Path, description = "project (repo) name")
+        ("project" = String, Path, description = "project (repo) name"),
+        ("If-Match" = Option<String>, Header, description = "remove only the overlay whose `ETag` this is")
     ),
     summary = "Remove a project's overlay in an org Environment",
     responses(
         (status = 204, description = "removed"),
+        (status = 400, description = "a malformed precondition"),
         (status = 403, description = "not an admin of the project or org"),
-        (status = 404, description = "no overlay, or not configured")
+        (status = 404, description = "no overlay, or not configured"),
+        (status = 412, description = "`If-Match` did not hold: the overlay changed since it was read; reload")
     )
 )]
 pub(crate) async fn delete_environment_project_overlay(
@@ -768,7 +802,22 @@ pub(crate) async fn delete_environment_project_overlay(
     let project = project_or_typed(&st, &org, project).await?;
     let scope = rbac_scope(&org, Some(&project));
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
-    if governance_store(&st)?
+    let precondition = write_precondition(&headers)?;
+    let store = governance_store(&st)?;
+    // A delete from a page read before another admin's change would remove
+    // rules its reader never saw (flow audit 0.14.0 M8).
+    if !matches!(precondition, WritePrecondition::Any) {
+        let current = store
+            .deploy_governance(&org, &project, &env)
+            .await?
+            .and_then(|g| g.overlay);
+        unchanged_since_read(
+            &precondition,
+            current.as_ref().map(overlay_etag).as_deref(),
+            "this project's overlay",
+        )?;
+    }
+    if store
         .delete_environment_project_overlay(&org, &env, &project)
         .await?
     {
@@ -790,7 +839,9 @@ pub(crate) async fn delete_environment_project_overlay(
     ),
     summary = "A project's privilege grant in an org Environment",
     responses(
-        (status = 200, body = EnvironmentProjectPrivilegeGrantDto),
+        (status = 200, body = EnvironmentProjectPrivilegeGrantDto, headers(
+            ("ETag" = String, description = "the grant's entity tag, for `If-Match` on its PUT")
+        )),
         (status = 403, description = "no Read on the org"),
         (status = 404, description = "no such Environment, no grant, or not configured")
     )
@@ -799,7 +850,7 @@ pub(crate) async fn get_environment_project_privilege_grant(
     State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
-) -> Result<Json<EnvironmentProjectPrivilegeGrantDto>, ApiError> {
+) -> Result<(HeaderMap, Json<EnvironmentProjectPrivilegeGrantDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
@@ -810,7 +861,10 @@ pub(crate) async fn get_environment_project_privilege_grant(
         .privilege_grant
         .as_ref()
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(grant.into()))
+    Ok((
+        etag_header_of(&privilege_grant_etag(grant)),
+        Json(grant.into()),
+    ))
 }
 
 /// Create or replace one Project's privilege grant. `{project}` is matched
@@ -825,16 +879,21 @@ pub(crate) async fn get_environment_project_privilege_grant(
     params(
         ("org" = String, Path, description = "org"),
         ("env" = String, Path, description = "environment name"),
-        ("project" = String, Path, description = "project (repo) name")
+        ("project" = String, Path, description = "project (repo) name"),
+        ("If-Match" = Option<String>, Header, description = "replace only the grant whose `ETag` this is"),
+        ("If-None-Match" = Option<String>, Header, description = "`*`: create only, when the project has no grant")
     ),
     request_body = PutEnvironmentProjectPrivilegeGrantRequest,
     summary = "Grant a project privileges in an org Environment",
     responses(
-        (status = 200, body = EnvironmentProjectPrivilegeGrantDto),
-        (status = 400, description = "a digest that is not `sha256:…`, or one listed twice"),
+        (status = 200, body = EnvironmentProjectPrivilegeGrantDto, headers(
+            ("ETag" = String, description = "the grant's entity tag as stored")
+        )),
+        (status = 400, description = "a digest that is not `sha256:…`, or one listed twice, or a malformed precondition"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such Environment, or not configured"),
-        (status = 409, description = "the org has no such project")
+        (status = 409, description = "the org has no such project"),
+        (status = 412, description = "`If-Match` or `If-None-Match: *` did not hold: the grant changed since it was read; reload")
     )
 )]
 pub(crate) async fn put_environment_project_privilege_grant(
@@ -843,12 +902,13 @@ pub(crate) async fn put_environment_project_privilege_grant(
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
     Json(body): Json<PutEnvironmentProjectPrivilegeGrantRequest>,
-) -> Result<Json<EnvironmentProjectPrivilegeGrantDto>, ApiError> {
+) -> Result<(HeaderMap, Json<EnvironmentProjectPrivilegeGrantDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let project = stored_project_name(&st, &org, &project)
         .await?
         .ok_or_else(|| no_such_project(&org, &project))?;
+    let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let mut privileged_images: Vec<ImageGrant> = Vec::with_capacity(body.privileged_images.len());
     for g in body.privileged_images {
@@ -883,6 +943,13 @@ pub(crate) async fn put_environment_project_privilege_grant(
         .await?
         .ok_or(ApiError::NotFound)?
         .privilege_grant;
+    // Judged against the grant the form was read from, before any step-up
+    // (flow audit 0.14.0 M8); the write is then conditional on `old`.
+    unchanged_since_read(
+        &precondition,
+        old.as_ref().map(privilege_grant_etag).as_deref(),
+        "this project's privilege grant",
+    )?;
     let grant = EnvironmentProjectPrivilegeGrant {
         org,
         environment: env,
@@ -899,7 +966,10 @@ pub(crate) async fn put_environment_project_privilege_grant(
     store
         .change_environment_governance(change, &principal.subject, now)
         .await?;
-    Ok(Json((&grant).into()))
+    Ok((
+        etag_header_of(&privilege_grant_etag(&grant)),
+        Json((&grant).into()),
+    ))
 }
 
 /// Withdraw one Project's privilege grant. Administer on the Org. 404 if it

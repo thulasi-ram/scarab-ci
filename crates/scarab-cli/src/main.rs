@@ -7,7 +7,8 @@
 //! validator to drift. `lint` and `validate` are offline compile/semantic
 //! checks over a pipeline file; `validate --server` also dry-runs the
 //! `run.create` Policies through the policy test API (ADR-0075 §2); `logs` replays + tails a run's logs over SSE;
-//! `rerun` reruns a step and its dependents — all wired, not stubs.
+//! `rerun` reruns a step and its dependents, `retry` tries a failed step
+//! again — all wired, not stubs.
 //! `security setup|status` enroll and inspect passkeys (ADR-0073 §10); `api`
 //! calls any endpoint. Every command reports a `403 step_up_required` as the
 //! one-time browser link its human confirms the operation at.
@@ -39,6 +40,8 @@ enum Command {
     Logs(LogsArgs),
     /// Rerun a step (and its dependents) of a run.
     Rerun(RerunArgs),
+    /// Retry a failed step of a run: a new attempt of the step.
+    Retry(RerunArgs),
     /// Passkeys and step-up confirmation (ADR-0073).
     #[command(subcommand)]
     Security(security::SecurityCommand),
@@ -86,11 +89,13 @@ struct LogsArgs {
     token: Option<String>,
 }
 
+/// `scarab rerun|retry <run> <step>`.
 #[derive(Debug, Args)]
 struct RerunArgs {
     /// The run id.
     run: String,
-    /// The step to rerun (its descendants re-run too, ADR-0027).
+    /// The step: rerun runs its descendants again too (ADR-0027); retry
+    /// tries the failed step again.
     step: String,
     #[arg(
         long,
@@ -103,18 +108,27 @@ struct RerunArgs {
     token: Option<String>,
 }
 
-/// `scarab run <org>/<repo> <pipeline> [--ref] [--param k=v]... [--api] [--describe]`.
+/// `scarab run <org>/<repo> <pipeline> [--ref] [--sha] [--param k=v]... [--reason] [--api] [--describe]`.
 #[derive(Debug, Args)]
 struct RunArgs {
     /// The repository, `org/repo` (e.g. `acme/web`).
     repo: String,
-    /// The pipeline to dispatch — a bare name (`deploy`) or a full
-    /// `.scarab/*.yaml` path. Must declare the matching `on: manual`/`on: api`.
+    /// The pipeline to dispatch: a bare name (`deploy`), a file name
+    /// (`deploy.yml`) or a `.scarab/` path. Must declare the matching
+    /// `on: manual`/`on: api`.
     pipeline: String,
     /// The ref to dispatch at (branch/tag/sha). The server resolves it to a
     /// concrete commit and pins the run to it. Default `HEAD`.
     #[arg(long, default_value = "HEAD")]
     r#ref: String,
+    /// The commit `--ref` must still point at, 40 hex characters: the server
+    /// refuses the dispatch (409) when the ref has moved since.
+    #[arg(long)]
+    sha: Option<String>,
+    /// Why this Run is started, shown as its title. An Environment may
+    /// require one.
+    #[arg(long)]
+    reason: Option<String>,
     /// A launch parameter, `key=value`. Repeatable. Values are sent **as raw
     /// strings** — the server coerces + validates them against the pipeline's
     /// declared interface (no client-side typing, so the validator lives in one
@@ -182,23 +196,32 @@ fn parse_repo(repo: &str) -> Result<(&str, &str), String> {
 
 /// Build the dispatch request body (ADR-0043). Params are carried as raw JSON
 /// **strings**; the server's `coerce`/`validate` turns them into the declared
-/// types — the CLI never types them itself (invariant #5).
-fn build_dispatch_body(
-    pipeline: &str,
-    git_ref: &str,
-    params: &[(String, String)],
-    api: bool,
-) -> serde_json::Value {
-    let params: serde_json::Map<String, serde_json::Value> = params
+/// types — the CLI never types them itself (invariant #5). `sha` and a
+/// non-blank `reason` are sent when given.
+fn build_dispatch_body(args: &RunArgs) -> serde_json::Value {
+    let params: serde_json::Map<String, serde_json::Value> = args
+        .param
         .iter()
         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
         .collect();
-    serde_json::json!({
-        "ref": git_ref,
-        "pipeline": pipeline,
+    let mut body = serde_json::json!({
+        "ref": args.r#ref,
+        "pipeline": args.pipeline,
         "params": params,
-        "kind": if api { "api" } else { "manual" },
-    })
+        "kind": if args.api { "api" } else { "manual" },
+    });
+    if let Some(sha) = &args.sha {
+        body["sha"] = serde_json::json!(sha.trim());
+    }
+    if let Some(reason) = args
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        body["reason"] = serde_json::json!(reason);
+    }
+    body
 }
 
 #[tokio::main]
@@ -209,7 +232,8 @@ async fn main() {
         Command::Lint(args) => lint(&args),
         Command::Validate(args) => validate::run(args).await,
         Command::Logs(args) => logs(args).await,
-        Command::Rerun(args) => rerun(args).await,
+        Command::Rerun(args) => step_action(args, StepAction::Rerun).await,
+        Command::Retry(args) => step_action(args, StepAction::Retry).await,
         Command::Security(cmd) => security::run(cmd).await,
         Command::Api(args) => api(args).await,
     };
@@ -319,8 +343,27 @@ async fn logs(args: LogsArgs) -> i32 {
     }
 }
 
-/// `scarab rerun <run> <step>`: re-arm a step + its dependents (ADR-0027).
-async fn rerun(args: RerunArgs) -> i32 {
+/// What `scarab rerun` and `scarab retry` ask of a step.
+#[derive(Debug, Clone, Copy)]
+enum StepAction {
+    /// Re-arm the step and its dependents (ADR-0027).
+    Rerun,
+    /// A new attempt of the failed step.
+    Retry,
+}
+
+impl StepAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            StepAction::Rerun => "rerun",
+            StepAction::Retry => "retry",
+        }
+    }
+}
+
+/// `scarab rerun|retry <run> <step>`: `POST /v1/runs/{run}/steps/{step}/rerun`
+/// or `…/retry`, with no body, as the Run page sends it.
+async fn step_action(args: RerunArgs, action: StepAction) -> i32 {
     let base = args.server.trim_end_matches('/');
     let client = reqwest::Client::new();
     let run = scarab_pipeline::url_path_segment(&args.run);
@@ -335,7 +378,8 @@ async fn rerun(args: RerunArgs) -> i32 {
         _ => None,
     };
     let step = step_segment(detail.as_ref(), &args.step);
-    let url = format!("{base}/v1/runs/{run}/steps/{step}/rerun");
+    let verb = action.as_str();
+    let url = format!("{base}/v1/runs/{run}/steps/{step}/{verb}");
     let resp = match with_auth(client.post(&url), &args.token).send().await {
         Ok(r) => r,
         Err(e) => {
@@ -344,12 +388,12 @@ async fn rerun(args: RerunArgs) -> i32 {
         }
     };
     if resp.status().is_success() {
-        println!("rerun accepted: {}/{}", args.run, args.step);
+        println!("{verb} accepted: {}/{}", args.run, args.step);
         0
     } else {
         let status = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
-        security::print_failure("rerun", base, status, &text);
+        security::print_failure(verb, base, status, &text);
         1
     }
 }
@@ -390,7 +434,7 @@ async fn run(args: RunArgs) -> i32 {
         return describe(&client, base, org, repo, &args).await;
     }
 
-    let body = build_dispatch_body(&args.pipeline, &args.r#ref, &args.param, args.api);
+    let body = build_dispatch_body(&args);
     let url = format!("{base}/v1/repos/{org}/{repo}/dispatch");
     let req = with_auth(client.post(&url).json(&body), &args.token);
 
@@ -430,9 +474,10 @@ async fn describe(
     repo: &str,
     args: &RunArgs,
 ) -> i32 {
+    // One path segment: a `.scarab/` path's `/` is encoded.
     let url = format!(
         "{base}/v1/repos/{org}/{repo}/pipelines/{}/interface?ref={}",
-        args.pipeline,
+        scarab_pipeline::url_path_segment(&args.pipeline),
         encode_query(&args.r#ref),
     );
     let req = with_auth(client.get(&url), &args.token);
@@ -643,17 +688,31 @@ mod tests {
         assert!(parse_repo("/web").is_err());
     }
 
+    /// The `run` arguments `argv` (after `scarab`) parse to.
+    fn run_args(argv: &[&str]) -> RunArgs {
+        let cli = <Cli as clap::Parser>::try_parse_from(
+            std::iter::once("scarab").chain(argv.iter().copied()),
+        )
+        .expect("the arguments parse");
+        match cli.command {
+            Command::Run(args) => args,
+            other => panic!("not `run`: {other:?}"),
+        }
+    }
+
     #[test]
     fn build_dispatch_body_sends_string_params_and_kind() {
-        let body = build_dispatch_body(
+        let body = build_dispatch_body(&run_args(&[
+            "run",
+            "acme/web",
             "deploy",
+            "--ref",
             "refs/heads/main",
-            &[
-                ("region".into(), "eu-west-1".into()),
-                ("replicas".into(), "5".into()),
-            ],
-            false,
-        );
+            "--param",
+            "region=eu-west-1",
+            "--param",
+            "replicas=5",
+        ]));
         assert_eq!(body["ref"], "refs/heads/main");
         assert_eq!(body["pipeline"], "deploy");
         assert_eq!(body["kind"], "manual");
@@ -664,12 +723,46 @@ mod tests {
             body["params"]["replicas"].is_string(),
             "params stay strings client-side"
         );
+        assert!(
+            body.get("sha").is_none() && body.get("reason").is_none(),
+            "{body}"
+        );
+    }
+
+    /// The bodies the CLI sends are in the dispatch fixture the server suite
+    /// posts (`dispatch_contract.rs`, flow audit 0.14.0 L6, L8): `--api`,
+    /// `--sha` and `--reason` included.
+    #[test]
+    fn the_cli_sends_the_fixtures_dispatch_bodies() {
+        const CONTRACT: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../ui/scarab-web-ui/src/fixtures/dispatch-requests.json"
+        ));
+        let contract: serde_json::Value = serde_json::from_str(CONTRACT).unwrap();
+        let cases = contract["cli"]
+            .as_array()
+            .expect("the fixture has CLI cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let argv: Vec<&str> = case["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            assert_eq!(
+                build_dispatch_body(&run_args(&argv)),
+                case["body"],
+                "{}",
+                case["name"]
+            );
+        }
     }
 
     #[test]
-    fn build_dispatch_body_api_kind() {
-        let body = build_dispatch_body("deploy", "HEAD", &[], true);
-        assert_eq!(body["kind"], "api");
-        assert_eq!(body["params"], serde_json::json!({}));
+    fn retry_is_a_command() {
+        let cli =
+            <Cli as clap::Parser>::try_parse_from(["scarab", "retry", "r1", "build"]).unwrap();
+        assert!(matches!(cli.command, Command::Retry(ref a) if a.run == "r1" && a.step == "build"));
     }
 }

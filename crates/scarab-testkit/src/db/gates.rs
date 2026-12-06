@@ -108,6 +108,26 @@ impl InMemoryState {
         Ok(running)
     }
 
+    fn append_on_open_wait(
+        &mut self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        event: &EventKind,
+    ) -> Result<bool, DbError> {
+        let open = self
+            .steps
+            .get(&(run.clone(), step.clone()))
+            .filter(|r| r.status == Some(StepStatus::Pending))
+            .and_then(|r| r.attempts.iter().find(|a| &a.id == attempt))
+            .is_some_and(|a| a.outcome == AttemptOutcome::Running);
+        if open {
+            self.take_event_append_failure(std::slice::from_ref(event))?;
+            self.events.push(event.clone());
+        }
+        Ok(open)
+    }
+
     fn gate_wait_note(
         &self,
         run: &RunId,
@@ -425,6 +445,17 @@ impl GateStore for InMemoryDb {
         attempt: &AttemptId,
     ) -> Result<Option<(String, Timestamp)>, DbError> {
         self.state().gate_wait_note(run, step, attempt)
+    }
+
+    async fn append_on_open_wait(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        event: &EventKind,
+    ) -> Result<bool, DbError> {
+        self.interleave_point("append_on_open_wait").await;
+        self.state().append_on_open_wait(run, step, attempt, event)
     }
 
     async fn pending_plugin_gates(

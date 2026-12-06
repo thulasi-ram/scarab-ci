@@ -40,10 +40,14 @@ use tokio::sync::RwLock;
 use crate::base::config::OAuthConfig;
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
+/// The forge account a Forgejo connection serves, by its immutable id.
+pub(crate) mod forge_account;
 mod forge_orgs;
+mod left_org;
 mod member_checks;
 mod org_listing;
 use forge_orgs::ForgeOrgMemberships;
+pub use left_org::LeftOrg;
 pub use org_listing::{ListingPass, OrgMemberListing, LISTING_EVERY, ORG_LISTING_LEASE};
 
 /// Percent-encode a query value (RFC 3986: everything but unreserved).
@@ -331,6 +335,9 @@ pub struct OAuthAuthenticator {
     /// Records, at each sign-in, the orgs the person belongs to on the
     /// forge (git-bug 205c39b). `None` = not recorded (no forge, or a test).
     forge_org_memberships: Option<ForgeOrgMemberships>,
+    /// What a sign-in takes away from someone the forge says left an org
+    /// (flow audit 0.14.0 M9). `None` = nothing is taken away.
+    left_org: Option<Arc<LeftOrg>>,
 }
 
 impl OAuthAuthenticator {
@@ -347,6 +354,7 @@ impl OAuthAuthenticator {
             jwks: RwLock::new(HashMap::new()),
             identities: None,
             forge_org_memberships: None,
+            left_org: None,
         }
     }
 
@@ -397,6 +405,13 @@ impl OAuthAuthenticator {
         adapters: Arc<dyn scarab_forge::ForgeAdapters>,
     ) -> Self {
         self.forge_org_memberships = Some(ForgeOrgMemberships::new(connections, adapters));
+        self
+    }
+
+    /// When a sign-in's check finds that the person left an org they had a
+    /// membership row for, take away what they held there ([`LeftOrg`]).
+    pub fn with_left_org(mut self, left_org: Arc<LeftOrg>) -> Self {
+        self.left_org = Some(left_org);
         self
     }
 
@@ -472,6 +487,7 @@ impl OAuthAuthenticator {
             memberships
                 .record(
                     store,
+                    self.left_org.as_deref(),
                     forge_url,
                     identity,
                     principal,

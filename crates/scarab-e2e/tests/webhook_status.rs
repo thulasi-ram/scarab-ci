@@ -2,7 +2,7 @@
 //!
 //! Planned shape (test-strategy Phase 2, scenario 5): stand up a fake forge
 //! (as `happy_path` does), deliver a signed push webhook to
-//! `/webhooks/forgejo`, assert a run is created and executes, and assert the
+//! `/webhooks/forgejo/<connection id>`, assert a run is created and executes, and assert the
 //! fake forge received the commit-status callbacks (pending → success).
 //! The six scenarios are a cap, not a floor — this one is deliberately a
 //! visible TODO rather than a rushed implementation.

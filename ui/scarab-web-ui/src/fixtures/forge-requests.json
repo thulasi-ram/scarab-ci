@@ -1,0 +1,61 @@
+{
+  "about": "The requests the org page, the repository's Settings tab and Organization settings › Connections send to add a Forgejo connection, list connections and repositories, enable a repository, register its webhook, disable it and remove the connection. `{connection}` stands for the connection id and `{forgejo}` for the Forgejo base URL. src/forge-requests.test.ts checks the client sends exactly these, the content type included; crates/scarab-server/tests/server/forge/forgejo_hooks_pg.rs (forge_requests_contract) sends each one in order against Postgres and a stub Forgejo and checks the status. Change both sides together.",
+  "cases": [
+    {
+      "name": "create connection",
+      "method": "POST",
+      "path": "/v1/connections",
+      "body": { "kind": "forgejo", "org": "acme", "base_url": "{forgejo}", "credential": "tok" },
+      "content_type": "application/json",
+      "status": 201
+    },
+    {
+      "name": "list connections",
+      "method": "GET",
+      "path": "/v1/connections?org=acme",
+      "body": null,
+      "content_type": null,
+      "status": 200
+    },
+    {
+      "name": "list repositories",
+      "method": "GET",
+      "path": "/v1/orgs/acme/repos?page=1&per_page=25&q=app&connection={connection}",
+      "body": null,
+      "content_type": null,
+      "status": 200
+    },
+    {
+      "name": "enable",
+      "method": "POST",
+      "path": "/v1/connections/{connection}/repos",
+      "body": { "owner": "acme", "name": "app" },
+      "content_type": "application/json",
+      "status": 200
+    },
+    {
+      "name": "register webhook",
+      "method": "POST",
+      "path": "/v1/connections/{connection}/repos/acme/app/webhook",
+      "body": null,
+      "content_type": null,
+      "status": 200
+    },
+    {
+      "name": "disable",
+      "method": "DELETE",
+      "path": "/v1/connections/{connection}/repos/acme/app",
+      "body": null,
+      "content_type": null,
+      "status": 204
+    },
+    {
+      "name": "remove connection",
+      "method": "DELETE",
+      "path": "/v1/connections/{connection}?unbind_repos=false",
+      "body": null,
+      "content_type": null,
+      "status": 204
+    }
+  ]
+}

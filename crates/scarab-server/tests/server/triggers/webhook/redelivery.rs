@@ -335,13 +335,13 @@ steps:
 }
 
 /// S3 (red team B2): `c.yaml` does not compile and `d.yaml` cannot be read.
-/// The redelivery reads `d`, which matches; the recorded compile refusal
-/// stops it. Every context gets one `failure` in all, and `c` one refused
-/// row. Kills: a recorded path skipped before it enters the broken set (so
-/// `d` runs on a commit whose other Pipelines were stopped); a second refusal
-/// row or status post.
+/// The first try runs `a` and refuses `c` on its own (flow audit 0.14.0 M5);
+/// the redelivery reads `d`, which matches, and runs it, and does not decide
+/// `c` again. Only `c`'s context gets a `failure`, once, and `c` one refused
+/// row. Kills: a recorded compile refusal that stops a file a later try
+/// reads; a second refusal row or status post.
 #[tokio::test(start_paused = true)]
-async fn a_recorded_compile_refusal_stops_the_files_a_later_try_reads() {
+async fn a_recorded_compile_refusal_does_not_stop_the_files_a_later_try_reads() {
     let (a, d) = (on_push("alpha"), on_push("delta"));
     let t = Redelivery::new(&[
         (".scarab/a.yaml", &a),
@@ -354,36 +354,27 @@ async fn a_recorded_compile_refusal_stops_the_files_a_later_try_reads() {
         .set_read_error_for(".scarab/d.yaml", Some("502 bad gateway"));
     let (status, body) = send(&app, push_request("d1")).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(listed(&body, "refused"), [".scarab/c.yaml"], "{body}");
 
     t.forge.set_read_error_for(".scarab/d.yaml", None);
-    let (status, _) = send(&app, push_request("d1")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(t.db.active_runs().await.unwrap().is_empty());
+    let (status, body) = send(&app, push_request("d1")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let mut runs = t.db.active_runs().await.unwrap();
+    runs.sort_by(|x, y| x.0.cmp(&y.0));
+    let mut expected = vec![
+        t.run_of("d1", ".scarab/a.yaml").await,
+        t.run_of("d1", ".scarab/d.yaml").await,
+    ];
+    expected.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(runs, expected, "{body}");
     let failures: Vec<scarab_forge::Status> = t
         .statuses_on("abc123")
         .await
         .into_iter()
         .filter(|s| s.state == scarab_forge::StatusState::Failure)
         .collect();
-    let mut contexts: Vec<&str> = failures.iter().map(|s| s.context.as_str()).collect();
-    contexts.sort();
-    assert_eq!(
-        contexts,
-        ["scarab/alpha", "scarab/checks", "scarab/delta"],
-        "{failures:?}"
-    );
-    let delta = failures
-        .iter()
-        .find(|s| s.context == "scarab/delta")
-        .unwrap();
-    assert!(
-        delta
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .contains(".scarab/c.yaml"),
-        "{delta:?}"
-    );
+    let contexts: Vec<&str> = failures.iter().map(|s| s.context.as_str()).collect();
+    assert_eq!(contexts, ["scarab/checks"], "{failures:?}");
     let refused =
         t.db.refused_runs_for_tenant("acme", "app", 10)
             .await
@@ -683,6 +674,64 @@ steps:
     let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     t.run_of("t1", ".scarab/c.yaml").await;
+}
+
+/// A tag delivery's Run reads `${{ event.sha }}`: the commit the tag pointed
+/// at when the delivery was pinned, the one `.scarab/` was read at (flow
+/// audit 0.14.0, old C13). Before, a tag trigger had no `event.sha`, so an
+/// `on: tag` Pipeline that clones was refused where a dispatch of the same
+/// tag ran.
+#[tokio::test(start_paused = true)]
+async fn a_tag_run_reads_the_tags_commit_as_event_sha() {
+    const TAG: &str = r#"
+name: release
+on:
+  tag: {}
+steps:
+  - { id: build, image: busybox, command: ["echo", "${{ event.sha }}"] }
+"#;
+    let commit = "c13c13c13c13c13c13c13c13c13c13c13c13c13c";
+    let t = Redelivery::new(&[(".scarab/release.yaml", TAG)]).await;
+    t.forge.set_commit("refs/tags/v1", commit);
+    let app = t.replica();
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run = t.run_of("t1", ".scarab/release.yaml").await;
+    let facts = t.db.run_event_facts(&run).await.unwrap();
+    assert_eq!(
+        facts.get("sha"),
+        Some(&serde_json::json!(commit)),
+        "{facts:?}"
+    );
+    assert_eq!(
+        facts.get("tag"),
+        Some(&serde_json::json!("v1")),
+        "{facts:?}"
+    );
+}
+
+/// A tag trigger's `when:` reads `event.sha` too, the same commit the
+/// templates read (pre-release review 0.14.0 A4). Before, the value was in
+/// the templates only, so a `when:` that read it could not be decided and
+/// refused the Pipeline.
+#[tokio::test(start_paused = true)]
+async fn a_tag_trigger_when_reads_the_tags_commit_as_event_sha() {
+    let commit = "c13c13c13c13c13c13c13c13c13c13c13c13c13c";
+    let pipeline = |id: &str, prefix: &str| {
+        format!(
+            "name: {id}\non:\n  tag: {{ when: \"event.sha.startsWith('{prefix}')\" }}\n\
+             steps:\n  - {{ id: build, image: busybox }}\n"
+        )
+    };
+    let (yes, no) = (pipeline("yes", "c13"), pipeline("no", "ab"));
+    let t = Redelivery::new(&[(".scarab/yes.yaml", &yes), (".scarab/no.yaml", &no)]).await;
+    t.forge.set_commit("refs/tags/v1", commit);
+    let app = t.replica();
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert!(listed(&body, "refused").is_empty(), "{body}");
+    t.run_of("t1", ".scarab/yes.yaml").await;
+    assert_eq!(t.db.active_runs().await.unwrap().len(), 1, "{body}");
 }
 
 /// S6 (window 3, and window 2 before any outcome; replaces the 0.7.1 503
@@ -1000,8 +1049,9 @@ async fn a_refusal_that_could_not_be_written_keeps_the_delivery_open() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(listed(&body, "undecided"), [".scarab/c.yaml"], "{body}");
 
-    let (status, _) = send(&app, push_request("d1")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(&app, push_request("d1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(&body, "refused"), [".scarab/c.yaml"], "{body}");
     assert_eq!(
         t.db.refused_runs_for_tenant("acme", "app", 10)
             .await

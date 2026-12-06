@@ -113,27 +113,22 @@ impl CredentialOverrides {
             .map(String::as_str)
             .or(kind_wide)
     }
-
-    /// Does the deployment supply this connection's credential itself? The
-    /// Settings readout needs this to avoid reporting a working env-supplied
-    /// credential as "MISSING" just because it is absent from `SecretProvider`.
-    pub fn covers(&self, conn: &ForgeConnection) -> bool {
-        self.material_for(conn).is_some()
-    }
 }
 
 /// **The** credential-resolution path (ADR-0060 part D): deployment override
 /// first, `SecretProvider` second. Every caller that needs a connection's
-/// credential material goes through here, so there is exactly one order of
-/// precedence in the process.
+/// credential material, or asks whether it has one, goes through here, so
+/// there is exactly one order of precedence in the process. With no secret
+/// store, only an override supplies a credential.
 pub async fn resolve_connection_credential(
     overrides: &CredentialOverrides,
-    secrets: &dyn scarab_secrets::SecretProvider,
+    secrets: Option<&dyn scarab_secrets::SecretProvider>,
     conn: &ForgeConnection,
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {
-    match overrides.material_for(conn) {
-        Some(material) => Ok(material.as_bytes().to_vec()),
-        None => crate::base::connections_config::connection_credential(secrets, conn).await,
+    match (overrides.material_for(conn), secrets) {
+        (Some(material), _) => Ok(material.as_bytes().to_vec()),
+        (None, Some(secrets)) => connection_credential(secrets, conn).await,
+        (None, None) => Err(scarab_secrets::SecretError::NotFound),
     }
 }
 
@@ -177,6 +172,12 @@ pub enum ProvisionError {
 
     #[error("forge connection registry unavailable while provisioning `{id}`: {message}")]
     Store { id: String, message: String },
+
+    #[error(
+        "forge connection `{id}` moved to another host and its old webhook secret could not be \
+         deleted: {message}"
+    )]
+    Secret { id: String, message: String },
 }
 
 /// What a boot's provisioning did — logged, and asserted on by tests.
@@ -186,13 +187,42 @@ pub struct Provisioned {
     pub owned: Vec<String>,
     /// Ids that were config-owned but are no longer declared. Ownership is
     /// **released** back to the database rather than the connection being
-    /// deleted: a Project (and its Environments, secrets and RBAC) hangs off a
-    /// repo binding, so undeclaring a connection must not destroy governance.
+    /// deleted: a Project is a repo binding, so undeclaring a connection must
+    /// not disable its repositories.
     /// The operator can then delete it explicitly in the UI.
     pub released: Vec<String>,
     /// Repo bindings written this boot (`owner/name`), each of which *is* a
     /// Project.
     pub bound: Vec<String>,
+    /// Config-owned connections whose `base_url` changed this boot (flow
+    /// audit L32). Their hooks were on the old host, which holds their
+    /// webhook secret: the hooks are forgotten and the secret deleted
+    /// before the row takes the new URL, so the startup move makes a new
+    /// secret the old host never saw and registers the hooks on the new
+    /// host.
+    pub rehosted: Vec<String>,
+    /// Declared repositories left unbound because another spelling of the
+    /// same repository (ASCII case) is enabled in their Org (flow audit
+    /// L29): `(declared, enabled)`, each `owner/name`. Only a binding that
+    /// does not exist yet is refused; the start goes on and warns.
+    pub refused_spellings: Vec<(String, String)>,
+    /// Repositories bound under two or more spellings in their Org, on any
+    /// connection, rows from before a second spelling was refused
+    /// (pre-release review 0.14.0 C-2): each group holds every spelling.
+    pub twice_bound: Vec<Vec<BoundSpelling>>,
+}
+
+/// One spelling of a repository that is bound under another spelling too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundSpelling {
+    /// `owner/name`, as bound.
+    pub repo: String,
+    /// The connection it is bound through.
+    pub connection: String,
+    /// The connection is declared in `scarab.connections`, so the row cannot
+    /// be disabled in Settings, and taking it out of `repos:` does not
+    /// unbind it.
+    pub managed_by_config: bool,
 }
 
 /// Apply the declarative `connections:` block to the registry (ADR-0060 part D).
@@ -203,6 +233,7 @@ pub struct Provisioned {
 /// connections it declares.
 pub async fn provision(
     store: &dyn ForgeConnectionStore,
+    secrets: &dyn scarab_secrets::SecretProvider,
     specs: &[ConnectionSpec],
 ) -> Result<Provisioned, ProvisionError> {
     let store_err = |id: &str| {
@@ -273,6 +304,30 @@ pub async fn provision(
             None => {}
         }
 
+        // Moved to another host (flow audit L32): the old host holds the
+        // webhook secret, and the hooks are there; the repositories' forge
+        // ids are the old host's (pre-release verification 0.14.0 N3), and
+        // the store drops the connection's account id and login with the
+        // old URL (N2). Hooks, ids and secret are dropped before the row
+        // takes the new URL, so a start that fails or is killed anywhere
+        // after this still finds the old URL and does it again (pre-release
+        // review 0.14.0 C-1); the startup move then makes a new secret,
+        // reads the new ids and registers the hooks on the new host.
+        if existing.as_ref().is_some_and(|c| {
+            c.base_url.trim_end_matches('/') != spec.base_url.trim_end_matches('/')
+        }) {
+            store
+                .forget_repo_forge_state(&spec.id)
+                .await
+                .map_err(store_err(&spec.id))?;
+            crate::base::forge::webhook_secrets::delete_webhook_secret(secrets, &spec.id)
+                .await
+                .map_err(|e| ProvisionError::Secret {
+                    id: spec.id.clone(),
+                    message: e.to_string(),
+                })?;
+            out.rehosted.push(spec.id.clone());
+        }
         store
             .put_connection(&ForgeConnection {
                 id: spec.id.clone(),
@@ -298,13 +353,23 @@ pub async fn provision(
             // Org = owner, Project = name: the same 1:1 mapping the
             // installation webhook and re-sync use, so a config-bound Project is
             // indistinguishable from a webhook-registered one.
-            store
+            let declared = format!("{}/{}", repo.owner, repo.name);
+            match store
                 .bind_repo(&spec.id, repo, &repo.owner, &repo.name)
                 .await
-                .map_err(store_err(&spec.id))?;
-            out.bound.push(format!("{}/{}", repo.owner, repo.name));
+            {
+                Ok(()) => out.bound.push(declared),
+                // A new second spelling of a repository the Org has enabled
+                // is left unbound and warned of: refusing the start would
+                // stop every new server on a block the API cannot repair.
+                Err(scarab_forge::RegistryError::SpelledOtherwise { bound, .. }) => {
+                    out.refused_spellings.push((declared, bound))
+                }
+                Err(e) => return Err(store_err(&spec.id)(e)),
+            }
         }
     }
+    out.twice_bound = twice_bound(store).await?;
 
     // Undeclared: hand ownership back so the connection becomes editable and
     // deletable again. Nothing is deleted, and nothing ends up with two owners —
@@ -320,6 +385,50 @@ pub async fn provision(
         }
     }
     Ok(out)
+}
+
+/// Repositories bound under more than one spelling in their Org
+/// (pre-release review 0.14.0 C-2; verification N5), on any connection.
+/// Every binding's Org is its owner (the one mapping every bind uses), so
+/// the rows are compared by owner exactly and name ignoring ASCII case.
+async fn twice_bound(
+    store: &dyn ForgeConnectionStore,
+) -> Result<Vec<Vec<BoundSpelling>>, ProvisionError> {
+    let read = |id: &str| {
+        let id = id.to_string();
+        move |e: scarab_forge::RegistryError| ProvisionError::Store {
+            id,
+            message: e.to_string(),
+        }
+    };
+    let config_owned = store
+        .config_owned_connection_ids()
+        .await
+        .map_err(read(""))?;
+    let mut groups: BTreeMap<(String, String), Vec<BoundSpelling>> = BTreeMap::new();
+    for conn in store.list_connections().await.map_err(read(""))? {
+        for repo in store.repos_of(&conn.id).await.map_err(read(&conn.id))? {
+            groups
+                .entry((
+                    repo.owner.clone(),
+                    scarab_forge::project_name_key(&repo.name),
+                ))
+                .or_default()
+                .push(BoundSpelling {
+                    repo: format!("{}/{}", repo.owner, repo.name),
+                    connection: conn.id.clone(),
+                    managed_by_config: config_owned.contains(&conn.id),
+                });
+        }
+    }
+    Ok(groups
+        .into_values()
+        .filter(|rows| rows.len() > 1)
+        .map(|mut rows| {
+            rows.sort_by(|a, b| a.repo.cmp(&b.repo));
+            rows
+        })
+        .collect())
 }
 
 /// Guard for any endpoint that would **mutate** a connection (ADR-0060 part D):
@@ -360,7 +469,29 @@ pub(crate) async fn connection_adapter(
     }
 }
 
-pub async fn connection_credential(
+/// Remove a connection's secrets from the `_forge` scope when the
+/// connection goes: its webhook secret (one already gone is not an error),
+/// and its credential when `credential_ref` is given. The caller leaves the
+/// credential out while another connection still names it (the App
+/// credential is shared).
+pub(crate) async fn remove_connection_secrets(
+    secrets: &dyn scarab_secrets::SecretProvider,
+    connection_id: &str,
+    credential_ref: Option<&str>,
+) -> Result<(), scarab_secrets::SecretError> {
+    if let Some(credential_ref) = credential_ref {
+        let scope = scarab_secrets::SecretScope::Org {
+            org: FORGE_CREDENTIALS_ORG.to_string(),
+        };
+        secrets.delete(&scope, credential_ref).await?;
+    }
+    super::webhook_secrets::delete_webhook_secret(secrets, connection_id).await
+}
+
+/// The credential stored under `conn`'s `credential_ref` in the `_forge`
+/// scope, with no deployment override: the second half of
+/// [`resolve_connection_credential`].
+async fn connection_credential(
     secrets: &dyn scarab_secrets::SecretProvider,
     conn: &scarab_forge::ForgeConnection,
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {

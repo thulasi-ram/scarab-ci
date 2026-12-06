@@ -25,8 +25,9 @@ use sqlx::Row;
 
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, pinned_commit, trust_key, LibraryInstallation, LibraryStore, LibraryStoreError,
-    LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
+    pinned_at, pinned_commit, trust_key, trust_match_key, LibraryInstallation, LibraryStore,
+    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant,
+    TrustedSource,
 };
 
 use crate::PostgresDb;
@@ -430,7 +431,8 @@ impl LibraryStore for PostgresDb {
                 sqlx::query(
                     "INSERT INTO library_trusted_sources \
                        (org, source, trusted_by, trusted_at, step_up_ref) \
-                     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (org, source) DO NOTHING",
+                     VALUES ($1, $2, $3, $4, $5) \
+                     ON CONFLICT (org, (scarab_library_trust_key(source))) DO NOTHING",
                 )
                 .bind(&t.org)
                 .bind(&t.source)
@@ -443,7 +445,9 @@ impl LibraryStore for PostgresDb {
                 sqlx::query(
                     "SELECT org, source, 'forge_credentials' AS trust_grant, trusted_by, \
                             trusted_at, step_up_ref \
-                     FROM library_trusted_sources WHERE org = $1 AND source = $2",
+                     FROM library_trusted_sources \
+                     WHERE org = $1 \
+                       AND scarab_library_trust_key(source) = scarab_library_trust_key($2)",
                 )
                 .bind(&t.org)
                 .bind(&t.source)
@@ -456,7 +460,8 @@ impl LibraryStore for PostgresDb {
                     "INSERT INTO library_source_grants \
                        (org, source, trust_grant, trusted_by, trusted_at, step_up_ref) \
                      VALUES ($1, $2, $3, $4, $5, $6) \
-                     ON CONFLICT (org, source, trust_grant) DO NOTHING",
+                     ON CONFLICT (org, (scarab_library_trust_key(source)), trust_grant) \
+                     DO NOTHING",
                 )
                 .bind(&t.org)
                 .bind(&t.source)
@@ -470,7 +475,9 @@ impl LibraryStore for PostgresDb {
                 sqlx::query(
                     "SELECT org, source, trust_grant, trusted_by, trusted_at, step_up_ref \
                      FROM library_source_grants \
-                     WHERE org = $1 AND source = $2 AND trust_grant = $3",
+                     WHERE org = $1 \
+                       AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+                       AND trust_grant = $3",
                 )
                 .bind(&t.org)
                 .bind(&t.source)
@@ -494,7 +501,9 @@ impl LibraryStore for PostgresDb {
         lock_trust(&mut tx, org, source).await?;
         let row = match grant {
             TrustGrant::ForgeCredentials => sqlx::query(
-                "DELETE FROM library_trusted_sources WHERE org = $1 AND source = $2 \
+                "DELETE FROM library_trusted_sources \
+                 WHERE org = $1 \
+                   AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
                  RETURNING org, source, 'forge_credentials' AS trust_grant, trusted_by, \
                            trusted_at, step_up_ref",
             )
@@ -502,7 +511,9 @@ impl LibraryStore for PostgresDb {
             .bind(source),
             grant => sqlx::query(
                 "DELETE FROM library_source_grants \
-                 WHERE org = $1 AND source = $2 AND trust_grant = $3 \
+                 WHERE org = $1 \
+                   AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+                   AND trust_grant = $3 \
                  RETURNING org, source, trust_grant, trusted_by, trusted_at, step_up_ref",
             )
             .bind(org)
@@ -527,7 +538,10 @@ async fn lock_trust(
     source: &str,
 ) -> Result<(), LibraryStoreError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("scarab library trust\n{org}\n{source}"))
+        .bind(format!(
+            "scarab library trust\n{org}\n{}",
+            trust_match_key(source)
+        ))
         .execute(&mut **tx)
         .await
         .map_err(store_err)?;
@@ -558,7 +572,8 @@ where
             SELECT org, source, trust_grant, trusted_by, trusted_at, step_up_ref \
             FROM library_source_grants WHERE org = $1 \
          ) t \
-         WHERE $2::text IS NULL OR source = $2 \
+         WHERE $2::text IS NULL \
+            OR scarab_library_trust_key(source) = scarab_library_trust_key($2) \
          ORDER BY source COLLATE \"C\", trust_grant COLLATE \"C\"",
     )
     .bind(org)

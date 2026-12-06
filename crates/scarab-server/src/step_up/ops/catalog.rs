@@ -3,7 +3,8 @@
 use scarab_identity::Role;
 
 use crate::step_up::ops::describe::{
-    describe_generic, describe_library_install, describe_library_unyank, describe_secret_match,
+    describe_generic, describe_library_install, describe_library_trust, describe_library_unyank,
+    describe_secret_match,
 };
 use crate::step_up::ops::{
     Class, Mode, Op, OrgOf, ProjectOf, StepUpMachineUse, DEFAULT_MAX_REQUEST_BODY,
@@ -1399,14 +1400,15 @@ pub static LIBRARY_UNYANK: Op = op(
 
 pub static LIBRARY_TRUST: Op = op(
     "library.trust",
-    "Trust a library source with forge credentials",
+    "Trust a library source",
     Class::CrownJewel(W),
     "ADR-0076 §9: trusting a source loosens",
     ADMIN,
     OrgOf::Path("org"),
     &[],
     &["path:org", "body:/source"],
-);
+)
+.describe_with(describe_library_trust);
 
 pub static LIBRARY_UNTRUST: Op = op(
     "library.untrust",

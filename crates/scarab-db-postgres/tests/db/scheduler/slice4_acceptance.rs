@@ -124,7 +124,7 @@ async fn prod_group_serializes_with_gate_resume_across_restart() {
     );
 
     // Control-plane restart: a fresh scheduler. Approve run1's gate → it resumes.
-    release_gate(&db, &clock, &r1, &gate).await.unwrap();
+    release_gate(&db, &clock, &r1, &gate, None).await.unwrap();
     {
         let sched = Scheduler::new(&db, &clock, &exec, "sched");
         sched.tick(&r1).await.unwrap(); // deploy runs, run1 settles, slot freed

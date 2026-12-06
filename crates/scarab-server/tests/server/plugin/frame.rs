@@ -1151,6 +1151,7 @@ async fn the_gate_state_follows_the_wait_to_passed_and_expired() {
         w.clock.as_ref(),
         &w.run,
         &StepId("live".into()),
+        None,
     )
     .await
     .unwrap();
@@ -1203,6 +1204,7 @@ async fn the_gate_state_follows_the_wait_to_failed_and_cancelled() {
         &StepId("live".into()),
         "ada",
         "rolled back",
+        None,
         None,
     )
     .await

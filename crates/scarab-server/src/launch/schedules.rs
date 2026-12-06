@@ -361,6 +361,18 @@ struct Checked {
     sha: String,
 }
 
+/// What a check of a project found.
+enum Check {
+    /// The default branch and its head, and the project's rows.
+    Ready(Checked, Vec<ScheduleEntry>),
+    /// The repository is no longer bound: its rows were dropped.
+    Unbound,
+    /// The forge answers another id for the name than the one recorded when
+    /// the repository was enabled (flow audit B11): it was deleted and
+    /// created again, and is not the Project.
+    Recreated { recorded: u64, now: u64 },
+}
+
 #[derive(Default)]
 struct LoopState {
     /// Projects with a task running.
@@ -541,14 +553,21 @@ impl CronScheduler {
             None => {
                 let _permit = sem.acquire().await.expect("never closed");
                 match self.check(&repo, &rows, now).await {
-                    Ok(Some((c, rows))) => {
+                    Ok(Check::Ready(c, rows)) => {
                         let mut s = self.state.lock().unwrap();
                         s.checked.insert(key.clone(), c.clone());
                         s.retry_at.remove(key);
                         (c, rows)
                     }
-                    // Unbound: its rows were dropped.
-                    Ok(None) => return,
+                    Ok(Check::Unbound) => return,
+                    Ok(Check::Recreated {
+                        recorded,
+                        now: current,
+                    }) => {
+                        self.refuse_recreated(key, &rows, now, recorded, current)
+                            .await;
+                        return;
+                    }
                     Err(e) => {
                         self.check_failed(key, &rows, now, e).await;
                         return;
@@ -576,14 +595,16 @@ impl CronScheduler {
 
     /// Read the default branch and its head; when the head moved since the
     /// rows were written, re-read every Pipeline file there and rewrite the
-    /// project's index. `None` when the repo is no longer bound (its rows are
-    /// dropped).
+    /// project's index. [`Check::Unbound`] when the repo is no longer bound
+    /// (its rows are dropped), and [`Check::Recreated`] when the forge
+    /// answers another id for it than the one recorded: then nothing of the
+    /// new repository is read.
     async fn check(
         &self,
         repo: &RepoRef,
         rows: &[ScheduleEntry],
         now: i64,
-    ) -> Result<Option<(Checked, Vec<ScheduleEntry>)>, ForgeError> {
+    ) -> Result<Check, ForgeError> {
         let store = self.st.schedules.clone().expect("checked by tick");
         let forge = self.st.forge.clone().expect("checked by tick");
         let db_err = |e: scarab_engine::DbError| ForgeError::Api(format!("database: {e}"));
@@ -592,12 +613,26 @@ impl CronScheduler {
                 .resolve(repo)
                 .await
                 .map_err(|e| ForgeError::Api(format!("registry: {e}")))?;
-            if bound.is_none() {
+            let Some(bound) = bound else {
                 store
                     .replace_project_schedules(&repo.owner, &repo.name, "", &[])
                     .await
                     .map_err(db_err)?;
-                return Ok(None);
+                return Ok(Check::Unbound);
+            };
+            // A binding with no id recorded fires as before; one whose id
+            // the adapter cannot read is not compared.
+            if let Some(recorded) = bound.forge_repo_id {
+                match forge.repository_id(repo).await {
+                    Ok(current) if current != recorded => {
+                        return Ok(Check::Recreated {
+                            recorded,
+                            now: current,
+                        })
+                    }
+                    Ok(_) | Err(ForgeError::Unsupported(_)) => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         let branch = forge.default_branch(repo).await?;
@@ -620,14 +655,49 @@ impl CronScheduler {
             .project_schedules(&repo.owner, &repo.name)
             .await
             .map_err(db_err)?;
-        Ok(Some((
+        Ok(Check::Ready(
             Checked {
                 at: now,
                 branch,
                 sha: head.sha,
             },
             rows,
-        )))
+        ))
+    }
+
+    /// The repository was deleted and created again on the forge: skip the
+    /// slots due now, each recorded with the reason, and check again after
+    /// [`RETRY_AFTER_ERROR_MS`] (the rows not due yet wait for theirs).
+    async fn refuse_recreated(
+        &self,
+        key: &ProjectKey,
+        rows: &[ScheduleEntry],
+        now: i64,
+        recorded: u64,
+        current: u64,
+    ) {
+        tracing::warn!(
+            org = %key.0,
+            project = %key.1,
+            recorded,
+            now = current,
+            "cron: the repository was deleted and created again on the forge; its slots are \
+             skipped. Disable and enable it to make the new repository this Project"
+        );
+        let checked_at = self.st.clock.now().await.0;
+        self.state
+            .lock()
+            .unwrap()
+            .retry_at
+            .insert(key.clone(), checked_at + RETRY_AFTER_ERROR_MS);
+        let message = format!(
+            "the slot was skipped: {}/{} was deleted and created again on the forge (id \
+             {recorded} when it was enabled, {current} now), so its Pipelines were not read. \
+             Disable and enable it to make the new repository this Project",
+            key.0, key.1
+        );
+        let due: Vec<&ScheduleEntry> = rows.iter().filter(|r| r.next_fire_at.0 <= now).collect();
+        self.record_skipped(&due, now, &message).await;
     }
 
     /// A check failed: try again after [`RETRY_AFTER_ERROR_MS`] (or the
@@ -675,11 +745,20 @@ impl CronScheduler {
     /// Skip each row whose slot is more than [`MISS_AFTER_MS`] past: claim it
     /// as `missed`, record a refused Run saying why, and move the row on.
     async fn miss_overdue(&self, rows: &[ScheduleEntry], now: i64, why: &str) {
-        let store = self.st.schedules.clone().expect("checked by tick");
-        for row in rows
+        let overdue: Vec<&ScheduleEntry> = rows
             .iter()
             .filter(|r| r.next_fire_at.0 + MISS_AFTER_MS < now)
-        {
+            .collect();
+        let message =
+            format!("the slot was skipped: {why}, so the default branch could not be read in time");
+        self.record_skipped(&overdue, now, &message).await;
+    }
+
+    /// Record each of `rows` as a missed slot with `message` (a refused Run
+    /// the project's page lists), and move it to its next slot.
+    async fn record_skipped(&self, rows: &[&ScheduleEntry], now: i64, message: &str) {
+        let store = self.st.schedules.clone().expect("checked by tick");
+        for row in rows.iter().copied() {
             let fire = ScheduleFire {
                 org: row.org.clone(),
                 project: row.project.clone(),
@@ -692,10 +771,7 @@ impl CronScheduler {
             };
             match store.claim_fire(&fire).await {
                 Ok(true) => {
-                    let message = format!(
-                        "the slot was skipped: {why}, so the default branch could not be read \
-                         in time"
-                    );
+                    let message = message.to_string();
                     let refused = scarab_engine::RefusedRun {
                         id: 0,
                         org: row.org.clone(),

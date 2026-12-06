@@ -5,7 +5,9 @@
 //! to the org's and Project's CEL Policies at `gate.resolve`.
 //!
 //! A deny refuses the approval before it is recorded. An unmet requirement
-//! (approvals missing, the wait timer still running) holds the gate.
+//! (approvals missing, the wait timer still running) holds the gate. When
+//! the wait timer runs out, the Policies decide each approval again before
+//! the gate releases.
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::decision::{PolicyDecision, PolicyResult};
@@ -123,6 +125,32 @@ impl GateResolveFacts {
         })
         .await
         .map_err(other)
+    }
+
+    /// The decision at a release no one asked for, when the wait timer of
+    /// a gate whose approvals met the rules runs out (flow audit 0.14.0 L9):
+    /// each of `approvals` decided again as the actor, under the Policies
+    /// as they are now, with no built-in rule (the release re-check has
+    /// checked the Environment's rules). The first deny, or the last
+    /// approval's allow. `None` with no approval or no Policy to evaluate.
+    pub(crate) async fn decide_timer_release(
+        &self,
+        approvals: &[Named],
+        now_ms: i64,
+    ) -> Result<Option<PolicyDecision>, DbError> {
+        if !self.has_policies() {
+            return Ok(None);
+        }
+        let mut decided = None;
+        for actor in approvals {
+            let decision = self.decide(actor, approvals, now_ms, None).await?;
+            let denied = decision.is_denied();
+            decided = Some(decision);
+            if denied {
+                break;
+            }
+        }
+        Ok(decided)
     }
 
     fn input(

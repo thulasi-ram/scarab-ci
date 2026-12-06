@@ -60,3 +60,69 @@ async fn the_ref_is_one_encoded_path_segment() {
         );
     }
 }
+
+/// A file path is read as path segments, each percent-encoded, and the ref
+/// as one query value (pre-release review 0.14.0 A1). Written in raw, a `?`
+/// in a dispatch's `pipeline` named a second `ref=` (another branch's file
+/// read while the Run recorded the requested ref), and a `#` cut the
+/// commit off. A path with an empty, `.` or `..` segment names no file of
+/// the repository, so nothing is asked of the forge for it.
+#[tokio::test]
+async fn a_file_path_is_encoded_segments_and_the_ref_one_query_value() {
+    let (base, seen) = serve().await;
+    let forge = GithubForge::new("ghp_test").with_base_url(&base);
+    let repo = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    for (path, r#ref, sent) in [
+        (".scarab/ci.yaml", SHA, format!(".scarab/ci.yaml?ref={SHA}")),
+        (
+            ".scarab/deploy.yaml?ref=x&y=",
+            SHA,
+            format!(".scarab/deploy.yaml%3Fref%3Dx%26y%3D?ref={SHA}"),
+        ),
+        (
+            ".scarab/a#b.yaml",
+            SHA,
+            format!(".scarab/a%23b.yaml?ref={SHA}"),
+        ),
+        (
+            ".scarab/50%.yaml",
+            SHA,
+            format!(".scarab/50%25.yaml?ref={SHA}"),
+        ),
+        (
+            ".scarab/ci.yaml",
+            "refs/tags/v1&ref=evil",
+            ".scarab/ci.yaml?ref=refs%2Ftags%2Fv1%26ref%3Devil".to_string(),
+        ),
+    ] {
+        seen.lock().unwrap().clear();
+        forge.read_file_at_ref(&repo, r#ref, path).await.unwrap();
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![format!("/repos/acme/app/contents/{sent}")],
+            "{path:?} at {ref:?} was not sent encoded"
+        );
+    }
+    for path in [
+        "../other/contents/.scarab/ci.yaml",
+        ".scarab/../../other/x.yaml",
+        "./.scarab/ci.yaml",
+        "/.scarab/ci.yaml",
+        ".scarab//ci.yaml",
+        "",
+    ] {
+        seen.lock().unwrap().clear();
+        let err = forge.read_file_at_ref(&repo, SHA, path).await.unwrap_err();
+        assert!(
+            matches!(err, scarab_forge::ForgeError::NotFound(_)),
+            "{path:?}: {err:?}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{path:?} reached the forge"
+        );
+    }
+}
