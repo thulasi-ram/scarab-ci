@@ -198,12 +198,12 @@ release.yml uses that version's section as the GitHub Release text. See
 - **An approval on an Environment approval gate counts only while its approver holds write on the
   Project**: a role binding on the Project, under any spelling of its name, or on its org, or an
   owners entry that names them by id or handle. It also stops counting when the org's security log
-  records that the approver left the org after approving and was kept on the approver list. This
-  is checked at every approval and when the wait timer releases the gate; when the approvals that
-  still count no longer meet the rules, the gate does not release, and the reason names each
-  approver and why. An owners entry matched by a verified email cannot be checked after sign-in:
-  while the server has one, an approver with no role binding still counts, so give approvers a role
-  binding.
+  records that the approver left the org after approving and was kept on the approver list. This is
+  checked at every approval and when the wait timer releases the gate; when the approvals that still
+  count no longer meet the rules, the gate does not release, and the reason names each approver and
+  why. An owners entry matched by a verified email cannot be checked after sign-in: while the server
+  has one, approvals are not checked for write at all (the left-the-org rule still applies). Name
+  owners by id or handle to have every approval checked.
 - **A dispatch could read its pipeline from a branch other than the one its Run records.** The
   `pipeline` went into the forge URL as typed, so `.scarab/deploy.yaml?ref=x&y=` read branch `x`'s
   file while the Run was recorded at the requested ref and admitted by its Environment's
@@ -218,9 +218,10 @@ release.yml uses that version's section as the GitHub Release text. See
   them. A repository enabled before 0.14.0 takes deliveries as before until its id is read.
   Migration 0131 adds the id and a trigger that clears it, and the recorded hook, when any server
   version moves the binding to another connection; to roll back, run `rollback/0131_revert.sql`.
-- **A repository deleted on the forge and created again under an enabled name fires no cron slot
-  and takes no manual run.** Each due slot is recorded as a refused run that names both forge ids,
-  and a dispatch answers 409; Scarab reads none of the new repository's files.
+- **A repository deleted on the forge and created again under an enabled name fires no cron slot and
+  takes no manual run.** Each due slot is recorded as a refused run that names both forge ids, and a
+  dispatch answers 409. Neither reads the new repository's pipelines, though the pipeline catalog
+  still lists them.
 - **A Forgejo connection's account id is read by the org's name only when an admin names the
   account** (create, or assign to an Org), **or when the account owns a repository enabled through
   the connection whose recorded forge id the forge confirms.** Before, the first re-sync or sign-in

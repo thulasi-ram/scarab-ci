@@ -219,9 +219,9 @@ and was kept on the approver list (`left_org.approver_kept`): they stay on the l
 not emptied or lowered. If the approvals that still count no longer meet the rules, the gate does
 not release, and the reason names each approver and why: no longer holds Write on the Project,
 or left the org. One gap: an owners entry that matches a verified email is matched at sign-in,
-and Scarab keeps no email to check it against later. While the install has such an entry, an
-approver with no role binding still counts. Give approvers a role binding to have their approvals
-checked.
+and Scarab keeps no email to check it against later. While the install has such an entry,
+approvals are not checked for Write at all; the left-the-org rule still applies. Name owners by id
+or handle to have every approval checked.
 
 The OIDC subject `env=<name>` is authority too: a cloud role that trusts it trusts the Step as the
 Environment. So any Step, whether it uses the authority otherwise or not, gets `env=<name>` only
