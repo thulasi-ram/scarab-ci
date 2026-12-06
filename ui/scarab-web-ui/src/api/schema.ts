@@ -5885,6 +5885,7 @@ export interface components {
              */
             killed_at?: number | null;
             killed_by?: string | null;
+            last_storage?: null | components["schemas"]["PluginStorageDto"];
             manifest: components["schemas"]["PluginManifestDto"];
             manifest_sha256: string;
             /** @description Unique in the org and never reused. */

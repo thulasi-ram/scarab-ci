@@ -75,8 +75,8 @@ use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_erro
 use crate::step_up::GuardCtx;
 
 use crate::api::plugin::admin::dto::{
-    broker_journal_dto, connection_dto, installation_dto, installation_view,
-    BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
+    broker_journal_dto, connection_dto, installation_view, BROKER_JOURNAL_DEFAULT_LIMIT,
+    BROKER_JOURNAL_MAX_LIMIT,
 };
 
 /// Check a manifest's endpoint registrations against this server
@@ -481,7 +481,7 @@ pub(crate) async fn get_plugin_by_id(
         .map_err(plugin_store_api_error)?
         .filter(|i| i.org == org)
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(installation_dto(&installation)))
+    Ok(Json(installation_view(&st, &installation).await))
 }
 
 /// Uninstall. Removes its connections (and their credentials), and retires

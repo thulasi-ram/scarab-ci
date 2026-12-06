@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use scarab_plugin::{
     BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, ItemChange,
     LinkSlot, LinkSlotChange, ManifestDiff, PluginCapability, PluginConnection, PluginInstallation,
-    PluginManifest, PluginStorage, RequestRule, RuntimeStatus, SetDiff,
+    PluginManifest, PluginStorage, PluginStorageState, RequestRule, RuntimeStatus, SetDiff,
     PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
 use serde::{Deserialize, Serialize};
@@ -360,6 +360,11 @@ pub struct PluginInstallationDto {
     pub killed_at: Option<i64>,
     /// The PersistentVolumeClaim its Pod mounts; absent = none.
     pub storage: Option<PluginStorageDto>,
+    /// With no storage set, the storage removed last: setting it again
+    /// needs no passkey, setting other storage asks for one. Absent while
+    /// storage is set, and when none was ever set (or it was removed by a
+    /// server before 0.14.0).
+    pub last_storage: Option<PluginStorageDto>,
 }
 
 /// An installation's storage: a PersistentVolumeClaim an
@@ -379,13 +384,13 @@ pub struct PluginStorageDto {
     pub owner_annotation_value: String,
 }
 
-fn storage_dto(i: &PluginInstallation) -> Option<PluginStorageDto> {
-    i.storage.as_ref().map(|s| PluginStorageDto {
+fn storage_dto(i: &PluginInstallation, s: &PluginStorage) -> PluginStorageDto {
+    PluginStorageDto {
         claim: s.claim.clone(),
         mount_path: s.mount_path.clone(),
         owner_annotation: PLUGIN_STORAGE_OWNER_ANNOTATION.to_string(),
         owner_annotation_value: i.storage_owner(),
-    })
+    }
 }
 
 /// `storage` on an install, and `PUT …/plugins/{name}/storage`.
@@ -409,11 +414,20 @@ impl PluginStorageRequest {
     }
 }
 
-/// [`installation_dto`] with each person shown by handle (ADR-0080 §3).
+/// [`installation_dto`] with each person shown by handle (ADR-0080 §3), and
+/// with no storage set, the storage removed last (flow audit 0.14.0 L37).
+/// A failed read of it shows none: the passkey prompt still names it.
 pub(super) async fn installation_view(
     st: &PluginState,
     i: &PluginInstallation,
 ) -> PluginInstallationDto {
+    let last_storage = match (&i.storage, st.plugins.as_deref()) {
+        (None, Some(store)) => match store.storage_state(&i.org, &i.name).await {
+            Ok(Some(PluginStorageState::Removed { last })) => Some(storage_dto(i, &last)),
+            _ => None,
+        },
+        _ => None,
+    };
     let people = crate::base::people::People::lookup(
         st.identities.as_deref(),
         [i.approved_by.as_str()]
@@ -424,11 +438,12 @@ pub(super) async fn installation_view(
     PluginInstallationDto {
         approved_by: people.handle(&i.approved_by),
         killed_by: people.handle_opt(i.killed_by.as_deref()),
+        last_storage,
         ..installation_dto(i)
     }
 }
 
-pub(super) fn installation_dto(i: &PluginInstallation) -> PluginInstallationDto {
+fn installation_dto(i: &PluginInstallation) -> PluginInstallationDto {
     PluginInstallationDto {
         id: i.id.clone(),
         org: i.org.clone(),
@@ -449,7 +464,8 @@ pub(super) fn installation_dto(i: &PluginInstallation) -> PluginInstallationDto 
         approved_at: i.approved_at,
         killed_by: i.killed_by.clone(),
         killed_at: i.killed_at,
-        storage: storage_dto(i),
+        storage: i.storage.as_ref().map(|s| storage_dto(i, s)),
+        last_storage: None,
     }
 }
 

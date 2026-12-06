@@ -479,9 +479,12 @@ function StorageEditor(props: {
   onChanged: () => void;
 }) {
   const current = () => props.plugin.storage ?? null;
+  // With none set, the storage removed last: setting it again needs no
+  // passkey, so the form starts from it.
+  const last = () => (current() ? null : (props.plugin.last_storage ?? null));
   const [form, setForm] = createSignal<StorageForm>({
-    claim: current()?.claim ?? "",
-    mount_path: current()?.mount_path ?? "",
+    claim: (current() ?? last())?.claim ?? "",
+    mount_path: (current() ?? last())?.mount_path ?? "",
   });
   // The installation is read again after every change on the page, and an
   // upgrade or another admin may have moved its storage: the form follows
@@ -563,6 +566,14 @@ function StorageEditor(props: {
             onValue={(v) => set("mount_path", v)}
           />
         </Field>
+        <Show when={last()}>
+          {(l) => (
+            <p class="f-help">
+              Removed storage: <span class="mono">{l().claim}</span> at{" "}
+              <span class="mono">{l().mount_path}</span>. Setting it again needs no passkey.
+            </p>
+          )}
+        </Show>
         <p class="f-help">
           <Icon icon="shield-check" size={12} /> {STORAGE_NOTE} Moving it to another claim or path
           asks you to confirm with your passkey each time, and so does setting other storage after
