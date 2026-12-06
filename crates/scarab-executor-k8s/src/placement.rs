@@ -258,6 +258,11 @@ fn sets_step_resources(layer: &serde_json::Value) -> bool {
 /// - a Step without `registry_auth` (a run Step, the build library's
 ///   sandboxed build Step) may not name it: `Err`, which fails the Step
 ///   (Run creation refuses the Run first, [`PlacementConfig::profile_refusals`]);
+/// - a library Step whose `registry_auth` Run creation decided `false` from
+///   an input asked for no credential: `Ok(false)`, the profile left out
+///   (Run creation drops it from the stored list when the server holds the
+///   placement config, so this is the launch whose config Run creation did
+///   not see);
 /// - a `registry_auth` Step the launch did not find eligible for a
 ///   credential (a fork pull request, a Run locked out of its Environment, a
 ///   Step from the Pipeline file or an untrusted library) runs without it:
@@ -270,6 +275,7 @@ pub(crate) fn registry_auth_only_applies(
     spec: &StepSpec,
 ) -> Result<bool, String> {
     match &spec.registry_auth {
+        None if spec.registry_auth_decided_off => Ok(false),
         None => Err(registry_auth_only_refusal(step, name)),
         // The launch warns of it, naming the Run (`port.rs`).
         Some(auth) if !auth.credential_eligible => Ok(false),
@@ -422,6 +428,21 @@ mod tests {
         assert!(apply_placement(pod_for(&steal), "steal", &steal, &placement).is_err());
         let steal2 = stored("steal2");
         let pod = apply_placement(pod_for(&steal2), "steal2", &steal2, &placement).unwrap();
+        assert_eq!(service_account(pod), None);
+    }
+
+    /// `push: false` decided at Run creation by a server without the
+    /// placement config (or with one that held no such profile then): the
+    /// stored list still names `ecr-push`. The Step asked for no credential,
+    /// so the profile is left out and the Step runs, where a Step that never
+    /// asked fails its launch.
+    #[test]
+    fn a_step_whose_registry_auth_was_decided_off_runs_without_a_registry_auth_only_profile() {
+        let placement = with_push_profile();
+        let mut spec = busybox();
+        spec.placement_profiles = vec!["ecr-push".into()];
+        spec.registry_auth_decided_off = true;
+        let pod = apply_placement(pod_for(&spec), "image/push", &spec, &placement).unwrap();
         assert_eq!(service_account(pod), None);
     }
 

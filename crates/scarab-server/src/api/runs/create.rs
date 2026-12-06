@@ -343,6 +343,7 @@ pub(crate) async fn create_run(
             k8s_overlay,
             oidc_token: None,
             service_take: None,
+            registry_auth_decided_off: false,
             resolved_secrets: Default::default(),
             services: step.services.clone(),
             uses: step.uses.clone(),

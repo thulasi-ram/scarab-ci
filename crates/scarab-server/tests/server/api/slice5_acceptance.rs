@@ -180,6 +180,7 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

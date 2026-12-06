@@ -1137,6 +1137,17 @@ pub struct StepSpec {
     /// resolved when each Attempt launches and never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_auth: Option<RegistryAuthConfig>,
+    /// A library Step whose `registry_auth: ${{ inputs.<name> }}` Run
+    /// creation decided `false`. It asks for no registry credential
+    /// ([`registry_auth`](Self::registry_auth) is `None`), and the executor
+    /// leaves out of its Pod a placement profile that carries one, where a
+    /// Step that never asked fails its launch. Run creation also drops such
+    /// a profile from the stored list when the server holds the placement
+    /// config; this covers a launch whose config holds one Run creation did
+    /// not see. `false` for every other Step and for a spec stored before
+    /// it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub registry_auth_decided_off: bool,
     /// Set on a spec stored as a `build` Step, a kind the ADR-0018
     /// amendment of 2026-11-12 removed. Kept as raw data only so the launch
     /// can refuse it naming `lib:scarab-ci::image::build`; nothing else reads it.

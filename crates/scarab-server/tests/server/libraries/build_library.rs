@@ -303,7 +303,10 @@ async fn forge_credentials_reach_registry_auth_only_by_their_own_grant_and_never
 /// with `push: false` the Run is created and the Step stores neither the
 /// credential nor the profile, so it never runs with the profile's access;
 /// before, Run creation refused the profile on a Step without
-/// `registry_auth`. With `push: true` it stores both.
+/// `registry_auth`. With `push: true` it stores both. A server without the
+/// placement config cannot tell which profile carries a credential: the
+/// Step keeps the name and is marked decided off, so the executor leaves the
+/// profile out rather than failing every launch.
 #[tokio::test]
 async fn push_false_leaves_out_a_profile_that_carries_a_registry_credential() {
     let placement: scarab_executor_k8s::PlacementConfig =
@@ -314,7 +317,13 @@ async fn push_false_leaves_out_a_profile_that_carries_a_registry_credential() {
             ]
         }))
         .unwrap();
-    for pushing in [false, true] {
+    for (config, pushing) in [
+        (Some(&placement), false),
+        (Some(&placement), true),
+        (None, false),
+        (None, true),
+    ] {
+        let case = format!("config={} push={pushing}", config.is_some());
         let yaml = format!(
             "on: {{ push: {{}} }}\nsteps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    \
              placement_profiles: {{ push: [ecr-push] }}\n    \
@@ -326,24 +335,25 @@ async fn push_false_leaves_out_a_profile_that_carries_a_registry_credential() {
         let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
         let db = InMemoryDb::new();
         let ports = AdmissionPorts {
-            placement: Some(&placement),
+            placement: config,
             ..AdmissionPorts::default()
         }
         .with_libraries(&libs);
         let out = trigger_runs_from_event(&forge, &db, &FakeClock::new(1_000), ports, &push())
             .await
             .unwrap();
-        assert_eq!(out.runs.len(), 1, "push={pushing}: {:?}", out.refused);
+        assert_eq!(out.runs.len(), 1, "{case}: {:?}", out.refused);
         let spec = stored(&db, &out.runs[0], "push").await;
-        assert_eq!(spec.registry_auth.is_some(), pushing, "push={pushing}");
+        assert_eq!(spec.registry_auth.is_some(), pushing, "{case}");
+        assert_eq!(spec.registry_auth_decided_off, !pushing, "{case}");
         assert_eq!(
             spec.placement_profiles,
-            if pushing {
+            if pushing || config.is_none() {
                 vec!["ecr-push".to_string()]
             } else {
                 vec![]
             },
-            "push={pushing}"
+            "{case}"
         );
     }
 }
@@ -403,6 +413,7 @@ fn build_spec() -> StepSpec {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

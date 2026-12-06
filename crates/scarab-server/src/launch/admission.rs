@@ -521,7 +521,7 @@ async fn admit_unrecorded(
         .ok_or_else(|| TriggerError::Pipeline("event carries no repository".into()))?;
     // A library Step's `registry_auth` taken from an input is decided first,
     // so every check below and the stored Run read the decided value.
-    let decided = registry_auth_ir(ir, params, ports.placement);
+    let (decided, registry_auth_off) = registry_auth_ir(ir, params, ports.placement);
     let ir: &scarab_pipeline::PipelineIr = &decided;
 
     let gov = match admission_before_policies(ports.governance, event, ir, repo).await? {
@@ -602,6 +602,7 @@ async fn admit_unrecorded(
         cache_scope: run_cache_scope(forge, event, ir, &gov).await,
         author_overlay: ports.author_overlay.unwrap_or(&shipped_overlay_keys),
         placement: ports.placement,
+        registry_auth_off: &registry_auth_off,
     };
     // Rendered before the Policies are consulted: a key that cannot be
     // rendered refuses the Run before an allow decision naming it is
@@ -666,25 +667,30 @@ async fn admit_unrecorded(
 
 /// `ir` with each library Step's `registry_auth: ${{ inputs.<name> }}`
 /// decided from the Run's launch parameters `params`
-/// ([`scarab_pipeline::decide_registry_auth`]); `ir` itself when no Step
-/// takes it from an input. A Step decided `false` asks for no registry
-/// credential: it gets no notice that it got none, and the placement
-/// profiles it names that carry a registry credential are left out, so
-/// `placement_profiles: { push: [ecr-push] }` beside `push: false` neither
-/// refuses the Run nor gives the Step the profile's access. Run creation
-/// and the policy test both call it.
+/// ([`scarab_pipeline::decide_registry_auth`]), and the ids of the Steps
+/// decided `false`; `ir` itself when no Step takes it from an input. A Step
+/// decided `false` asks for no registry credential and gets no notice that
+/// it got none. A placement profile it names that carries a registry
+/// credential is left out: here, from the stored list, when the server holds
+/// the placement config, so `placement_profiles: { push: [ecr-push] }` beside
+/// `push: false` does not refuse the Run; and by the executor at launch
+/// otherwise (`StepSpec::registry_auth_decided_off`). Run creation and the
+/// policy test both call it.
 pub(crate) fn registry_auth_ir<'a>(
     ir: &'a scarab_pipeline::PipelineIr,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     placement: Option<&scarab_executor_k8s::PlacementConfig>,
-) -> std::borrow::Cow<'a, scarab_pipeline::PipelineIr> {
+) -> (
+    std::borrow::Cow<'a, scarab_pipeline::PipelineIr>,
+    Vec<String>,
+) {
     use std::borrow::Cow;
     if !ir
         .steps
         .iter()
         .any(|s| matches!(s.registry_auth, scarab_pipeline::RegistryAuth::Input(_)))
     {
-        return Cow::Borrowed(ir);
+        return (Cow::Borrowed(ir), Vec::new());
     }
     let mut ir = ir.clone();
     let off = scarab_pipeline::decide_registry_auth(&mut ir, params.unwrap_or(&Default::default()));
@@ -695,7 +701,7 @@ pub(crate) fn registry_auth_ir<'a>(
             }
         }
     }
-    Cow::Owned(ir)
+    (Cow::Owned(ir), off)
 }
 
 /// What the library and credential PolicyInvariants decided for a Run

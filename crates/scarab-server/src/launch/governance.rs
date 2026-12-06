@@ -244,6 +244,9 @@ pub(crate) struct AdmittedFacts<'a> {
     /// The placement config whose profile registry each Step's
     /// `placement_profiles` are checked against ([`AdmissionPorts::placement`]).
     pub(crate) placement: Option<&'a scarab_executor_k8s::PlacementConfig>,
+    /// The library Steps whose `registry_auth` Run creation decided `false`
+    /// from an input ([`registry_auth_ir`](super::admission::registry_auth_ir)).
+    pub(crate) registry_auth_off: &'a [String],
 }
 
 /// The cache scope a new Run gets (git-bug efcec77, 31a2533): its symbolic

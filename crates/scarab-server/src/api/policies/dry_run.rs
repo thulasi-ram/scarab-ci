@@ -442,6 +442,7 @@ async fn pipeline_input(
         Some(&test_params(&event, &ir)),
         st.placement.as_deref(),
     )
+    .0
     .into_owned();
 
     let refused = |why: String| {

@@ -1604,10 +1604,10 @@ request or locked out of its Environment's secrets. It applies whether or not a 
 resolves, so a profile that logs in itself works with no `REGISTRY_AUTH` secret
 ([Pushing images to Amazon ECR](/scarab-ci/usage/pushing-to-ecr/)). Named on a step without
 `registry_auth`, it refuses the Run when it is created (with the k8s executor), and the step fails
-as a configuration error if such a Run reaches launch; on a `registry_auth` step the launch did
-not find eligible it is left out. A marked profile cannot be the
-`default` ([Building an image](#building-an-image) shows the map form that routes one to the push
-step).
+as a configuration error if such a Run reaches launch. It is left out on a `registry_auth` step the
+launch did not find eligible, and on a library step whose `registry_auth` input was `false`. A
+marked profile cannot be the `default` ([Building an image](#building-an-image) shows the map form
+that routes one to the push step).
 
 ## Retries, timeouts & reruns
 
