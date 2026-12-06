@@ -139,6 +139,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A library step's `when:` reads the trigger's `event`.** Run creation decided such a `when:`
+  with no event, so `event.branch == 'main'` failed the Run and `has(event.branch) && ...` skipped
+  the step on every branch. It now reads the same event a pipeline's own `when:` reads.
 - **A boolean input whose default is written `"false"` starts unchecked in the Run dialog.** The
   dialog read the string as true and dispatched `true`. The compiler now stores the default as a
   boolean, and the dialog reads one as the server does. Numbers and empty strings go as typed.
