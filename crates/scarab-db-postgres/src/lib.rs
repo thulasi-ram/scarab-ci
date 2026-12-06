@@ -502,9 +502,12 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         column: scarab_project::CoverageColumn<'_>,
         key: &str,
     ) -> Result<(), ProjectError> {
+        // Every spelling of the Project's name, as `silenced` reads them
+        // (pre-release review 0.14.0 A2).
         sqlx::query(
             "DELETE FROM secret_unset_markers
-             WHERE org = $1 AND project = $2 AND environment = $3 AND key = $4",
+             WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
+               AND environment = $3 AND key = $4",
         )
         .bind(org)
         .bind(project)
@@ -516,14 +519,18 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         Ok(())
     }
 
+    /// A marker kept under another spelling of the Project's name counts,
+    /// as a secret value under one does since 0127 (pre-release review
+    /// 0.14.0 A2); a marker kept under two spellings is read once.
     async fn silenced(
         &self,
         org: &str,
         project: &str,
     ) -> Result<Vec<(Option<String>, String)>, ProjectError> {
         let rows = sqlx::query(
-            "SELECT environment, key FROM secret_unset_markers
-             WHERE org = $1 AND project = $2",
+            "SELECT DISTINCT environment, key FROM secret_unset_markers
+             WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
+             ORDER BY environment, key",
         )
         .bind(org)
         .bind(project)

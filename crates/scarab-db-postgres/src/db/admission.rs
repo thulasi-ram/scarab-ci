@@ -199,11 +199,17 @@ impl AdmissionStore for PostgresDb {
         Ok(row.and_then(|r| r.get::<Option<String>, _>("project")))
     }
 
+    /// `project` is `owner/name`: the owner is compared as written and the
+    /// name ignoring ASCII case, so a Project's Runs recorded under two
+    /// spellings of its name share its cap (pre-release review 0.14.0 A2).
+    /// An owner has no `/`, so the first part of each is the owner.
     async fn count_in_flight_runs(&self, project: Option<&str>) -> Result<u32, DbError> {
         let row = sqlx::query(
             "SELECT count(*) AS n FROM runs
              WHERE status IN ('running', 'suspended')
-               AND ($1::text IS NULL OR project = $1)",
+               AND ($1::text IS NULL
+                    OR (split_part(project, '/', 1) = split_part($1, '/', 1)
+                        AND lower(project COLLATE \"C\") = lower($1 COLLATE \"C\")))",
         )
         .bind(project)
         .fetch_one(self.pool())
@@ -212,13 +218,19 @@ impl AdmissionStore for PostgresDb {
         Ok(row.get::<i64, _>("n") as u32)
     }
 
+    /// `project` is compared as [`count_in_flight_runs`](Self::count_in_flight_runs)
+    /// compares it.
     async fn count_running_runs(&self, project: &str) -> Result<u32, DbError> {
-        let row =
-            sqlx::query("SELECT count(*) AS n FROM runs WHERE status = 'running' AND project = $1")
-                .bind(project)
-                .fetch_one(self.pool())
-                .await
-                .map_err(db_err)?;
+        let row = sqlx::query(
+            "SELECT count(*) AS n FROM runs
+             WHERE status = 'running'
+               AND split_part(project, '/', 1) = split_part($1, '/', 1)
+               AND lower(project COLLATE \"C\") = lower($1 COLLATE \"C\")",
+        )
+        .bind(project)
+        .fetch_one(self.pool())
+        .await
+        .map_err(db_err)?;
         Ok(row.get::<i64, _>("n") as u32)
     }
 }

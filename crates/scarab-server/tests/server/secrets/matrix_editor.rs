@@ -598,3 +598,45 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
 
     tdb.cleanup().await;
 }
+
+/// A marker kept under another spelling of the Project's name silences the
+/// cell and is removed by an unsilence, as a secret value under another
+/// spelling counts since 0127 (pre-release review 0.14.0 A2, owner decision:
+/// Project names compare ignoring case everywhere). The org is compared as
+/// written.
+#[tokio::test]
+async fn a_marker_under_another_spelling_of_the_project_counts() {
+    let Some(tdb) = fresh_db().await else { return };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    let h = harness(pg.clone(), &["prod"]).await;
+    pg.silence(ORG, "WEB", Some("prod"), "TOKEN").await.unwrap();
+    pg.silence("ACME", REPO, Some("prod"), "OTHER")
+        .await
+        .unwrap();
+
+    let m = matrix(&h.app).await;
+    assert_eq!(row(&m, "TOKEN")["prod"], "silenced", "{m}");
+    assert!(
+        m["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["key"] != "OTHER"),
+        "another org's marker: {m}"
+    );
+
+    send(
+        &h.app,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!(
+                "/v1/repos/{ORG}/{REPO}/secrets/matrix/silenced?key=TOKEN&environment=prod"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert!(pg.silenced(ORG, "WEB").await.unwrap().is_empty());
+    tdb.cleanup().await;
+}
