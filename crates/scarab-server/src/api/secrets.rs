@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 
 use crate::api::org_environments::release_claim;
 use crate::auth::authorize_scoped;
-use crate::base::error::{ApiError, StrictJson};
+use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::base::people;
 use crate::state::AppState;
@@ -37,6 +37,35 @@ pub struct PutSecretRequest {
     pub name: String,
     /// Secret value — stored envelope-encrypted, never returned.
     pub value: String,
+}
+
+/// The name and value rules, which the step-up guard also applies before it
+/// asks for a passkey (flow audit 0.14.0 L45).
+impl BodyRules for PutSecretRequest {
+    fn refusal(&self) -> Option<String> {
+        if self.name.is_empty() {
+            return Some("name is required".into());
+        }
+        // A name a step's `secrets:` entry cannot name would be stored and
+        // never delivered (flow audit C22). Refused on write only: a stored
+        // one can still be listed and deleted.
+        if !scarab_pipeline::is_secret_file_name(&self.name) {
+            return Some(format!(
+                "secret name `{}` cannot be referenced by a pipeline: use `A-Z`, `a-z`, `0-9`, \
+                 `.`, `_` and `-`, not starting with `.`, at most 253 characters",
+                self.name.escape_debug()
+            ));
+        }
+        // An empty value would reach a step as an empty file, where an
+        // unset key fails the step and names it (flow audit 0.14.0 L51).
+        if self.value.is_empty() {
+            return Some(format!(
+                "secret `{}` has an empty value; give it a value, or delete it",
+                self.name
+            ));
+        }
+        None
+    }
 }
 
 /// Scope selector for listing/deleting secrets (query params). Another
@@ -251,26 +280,8 @@ pub(crate) async fn put_secret(
         })?);
     }
     let secrets = st.secrets.as_ref().ok_or(ApiError::NotFound)?;
-    if req.name.is_empty() {
-        return Err(ApiError::BadRequest("name is required".into()));
-    }
-    // A name a step's `secrets:` entry cannot name would be stored and never
-    // delivered (flow audit C22). Refused on write only: a stored one can
-    // still be listed and deleted.
-    if !scarab_pipeline::is_secret_file_name(&req.name) {
-        return Err(ApiError::BadRequest(format!(
-            "secret name `{}` cannot be referenced by a pipeline: use `A-Z`, `a-z`, `0-9`, \
-             `.`, `_` and `-`, not starting with `.`, at most 253 characters",
-            req.name.escape_debug()
-        )));
-    }
-    // An empty value would reach a step as an empty file, where an unset
-    // key fails the step and names it (flow audit 0.14.0 L51).
-    if req.value.is_empty() {
-        return Err(ApiError::BadRequest(format!(
-            "secret `{}` has an empty value; give it a value, or delete it",
-            req.name
-        )));
+    if let Some(why) = req.refusal() {
+        return Err(ApiError::BadRequest(why));
     }
     note_org(st.connections.as_deref(), &req.org).await?;
     let scope = secret_scope(req.org, req.repo, req.environment)?;

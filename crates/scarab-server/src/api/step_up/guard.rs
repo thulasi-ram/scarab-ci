@@ -172,6 +172,18 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
             Err(e) => return unreadable_body(&e),
         }
     };
+    // A crown jewel's body its handler would refuse with 400 (an unknown
+    // field, a name or value out of its rules) is refused here, before a
+    // passkey is asked for (flow audit 0.14.0 L45). A conditional handler
+    // reads its body before it asks, so it needs no such check. A body over
+    // the operation's cap is left to `authorise`, which refuses it (413).
+    if let (false, Some(check)) = (conditional, entry.body_check) {
+        if bytes.len() <= op.max_request_body {
+            if let Err(e) = check(&bytes) {
+                return e.into_response();
+            }
+        }
+    }
     let canonical = op_canonical_form(
         op,
         parts.method.as_str(),
