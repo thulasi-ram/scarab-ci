@@ -286,18 +286,19 @@ export async function listRefs(
   return { refs: data.refs, defaultBranch: data.default_branch ?? null };
 }
 
-/** The manually-dispatchable catalog at a ref (`GET …/pipelines?ref=`). */
+/** The manually-dispatchable catalog at a ref (`GET …/pipelines?ref=`).
+ * Throws the server's text on error. */
 export async function listPipelines(
   org: string,
   repo: string,
   ref: string,
 ): Promise<PipelineCatalog> {
-  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/pipelines", {
+  const { data, error, response } = await api.GET("/v1/repos/{org}/{repo}/pipelines", {
     params: { path: { org, repo }, query: { ref } },
   });
-  if (error || !data) {
-    throw new Error("failed to list pipelines");
-  }
+  // The server's text says why, such as a name that is both a branch and a
+  // tag and must be named in full.
+  if (error !== undefined || !data) throw refusal(error, response, "list pipelines");
   return data as PipelineCatalog;
 }
 

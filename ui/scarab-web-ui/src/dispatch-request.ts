@@ -122,6 +122,15 @@ export function matchRefs(typed: string, listed: ForgeRef[]): ForgeRef[] {
   return [...exact, ...hits.filter((r) => !exact.includes(r))];
 }
 
+/** What the launcher's field takes for a suggestion picked from the list:
+ * its name, or its full ref when a branch and a tag share the name, since the
+ * server refuses a bare name that is both. */
+export function pickedRef(picked: ForgeRef, listed: ForgeRef[]): string {
+  const shared = listed.some((r) => r.name === picked.name && r.kind !== picked.kind);
+  if (!shared) return picked.name;
+  return picked.kind === "tag" ? `refs/tags/${picked.name}` : `refs/heads/${picked.name}`;
+}
+
 /** What a run's trigger recorded about where it started. */
 export type RunStart = { branch?: string; ref?: string; sha?: string; tag?: string };
 

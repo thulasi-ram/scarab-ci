@@ -12,7 +12,7 @@ import Doodle from "../components/Doodle";
 import Pill from "../components/Pill";
 import RunPipelineDialog from "../components/RunPipelineDialog";
 import BusyButton from "../components/BusyButton";
-import { formRefTyped, matchRefs } from "../dispatch-request";
+import { formRefTyped, matchRefs, pickedRef } from "../dispatch-request";
 
 export default function RunPipeline() {
   const params = useParams();
@@ -77,9 +77,10 @@ export default function RunPipeline() {
 
   const refMatches = () => matchRefs(ref(), refs()?.refs ?? []);
 
-  // Commit a picked ref and load its catalog in one gesture.
-  const pickRef = (name: string) => {
-    setRef(name);
+  // Commit a picked ref and load its catalog in one gesture. A name that is
+  // both a branch and a tag is filled in as the full ref of the row picked.
+  const pickRef = (picked: ForgeRef) => {
+    setRef(pickedRef(picked, refs()?.refs ?? []));
     setRefOpen(false);
     loadCatalog();
   };
@@ -97,7 +98,7 @@ export default function RunPipeline() {
       e.preventDefault();
       // A highlighted suggestion wins; otherwise commit whatever was typed
       // (a branch name or a pasted full SHA) directly.
-      if (refOpen() && ms.length > 0) pickRef(ms[Math.min(refHi(), ms.length - 1)].name);
+      if (refOpen() && ms.length > 0) pickRef(ms[Math.min(refHi(), ms.length - 1)]);
       else loadCatalog();
     } else if (e.key === "Escape") {
       setRefOpen(false);
@@ -157,7 +158,7 @@ export default function RunPipeline() {
                           class={`rp-combo-opt ${i() === refHi() ? "on" : ""}`}
                           onMouseDown={(e) => {
                             e.preventDefault();
-                            pickRef(r.name);
+                            pickRef(r);
                           }}
                           onMouseEnter={() => setRefHi(i())}
                         >
@@ -207,7 +208,11 @@ export default function RunPipeline() {
           >
             <Show
               when={!catalog.error}
-              fallback={<p class="empty">Could not read pipelines at this ref.</p>}
+              fallback={
+                <p class="error">
+                  Could not read pipelines at this ref: {(catalog.error as Error)?.message ?? "no answer"}
+                </p>
+              }
             >
               <Show
                 when={rows().length > 0}

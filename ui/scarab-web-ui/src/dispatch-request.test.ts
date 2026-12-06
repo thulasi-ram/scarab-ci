@@ -5,6 +5,7 @@ import {
   formRefOfRun,
   formRefTyped,
   matchRefs,
+  pickedRef,
   relaunchAt,
   startsAtCommit,
   type FormRef,
@@ -131,6 +132,25 @@ describe("the launcher's ref suggestions", () => {
   it("keep the server's order otherwise, and list all for an empty field", () => {
     expect(matchRefs("MAIN-", listed).map((r) => r.name)).toEqual(["backport/main-1.x", "Main-docs"]);
     expect(matchRefs(" ", listed)).toEqual(listed);
+  });
+});
+
+// A name that is both a branch and a tag is refused by the server; picked
+// from the list, the row says which one, so the field takes the full ref
+// (flow audit 0.14.0 L7, old C2).
+describe("the ref a picked suggestion fills in", () => {
+  const listed = [
+    { name: "release", kind: "branch", short_sha: "1234567" },
+    { name: "release", kind: "tag", short_sha: "89abcde" },
+    { name: "main", kind: "branch", short_sha: "1234567" },
+  ];
+  it("is the name when only one ref has it", () => {
+    expect(pickedRef(listed[2]!, listed)).toBe("main");
+  });
+  it("is the full ref of the picked kind when a branch and a tag share the name", () => {
+    expect(pickedRef(listed[0]!, listed)).toBe("refs/heads/release");
+    expect(pickedRef(listed[1]!, listed)).toBe("refs/tags/release");
+    expect(formRefTyped(pickedRef(listed[1]!, listed), listed)).toEqual({ kind: "tag", name: "release" });
   });
 });
 
