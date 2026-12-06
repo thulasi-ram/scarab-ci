@@ -88,6 +88,7 @@ import {
   gateWaitHint,
   isApprovable,
   isRejectable,
+  openWait,
   rejectReasonError,
   type GateNote,
 } from "../gates";
@@ -204,6 +205,9 @@ export default function RunDetail() {
   // `confirm()`, which the embedded viewers refuse.
   const [rejectFor, setRejectFor] = createSignal<string | null>(null);
   const [rejectReason, setRejectReason] = createSignal("");
+  // The wait the open reason form rejects, taken when the form opened: a
+  // poll that brings a new wait while the reason is typed does not move it.
+  const [rejectWait, setRejectWait] = createSignal<string | null>(null);
   // Approve and Reject run per gate, keyed by its id: a request on one gate
   // leaves the other gates' buttons alone.
   const gateActs = useBusy();
@@ -901,18 +905,36 @@ export default function RunDetail() {
   const noteGate = (step: string, text: string) =>
     setGateNotes({ ...gateNotes(), [step]: gateNoteOn(gateStep(step) ?? {}, text) });
 
+  // The wait a decision names: the open wait the page shows. With none (a
+  // Rerun armed the gate and its new wait has not opened yet) nothing is
+  // sent.
+  const NO_OPEN_WAIT = "its wait has not opened yet; try again in a moment";
+
   function onApprove(step: string) {
+    const wait = openWait(gateStep(step) ?? {});
+    if (wait === null) {
+      noteGate(step, NO_OPEN_WAIT);
+      return;
+    }
     void gateActs.run(step, async () => {
       try {
-        const res = await approveGate(id(), step);
+        const res = await approveGate(id(), step, wait);
         // `released: false` is normal: the approval counted, and either more
         // approvals are needed or the wait timer still runs.
         noteGate(step, approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()));
-        setLive(true);
-        await refresh();
-        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
       } catch (e) {
         noteGate(step, e instanceof Error ? e.message : "approve failed");
+        return;
+      }
+      // The approval is recorded whether or not this read works: a failed
+      // read leaves the note, and the poll reads again.
+      try {
+        setLive(true);
+        await refresh();
+      } catch {
+        // The poll below reads the run again.
+      } finally {
+        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
       }
     });
   }
@@ -920,6 +942,7 @@ export default function RunDetail() {
   function openReject(step: string) {
     setRejectFor(step);
     setRejectReason("");
+    setRejectWait(openWait(gateStep(step) ?? {}));
   }
 
   function onReject(step: string) {
@@ -929,9 +952,14 @@ export default function RunDetail() {
       noteGate(step, invalid);
       return;
     }
+    const wait = rejectWait() ?? openWait(gateStep(step) ?? {});
+    if (wait === null) {
+      noteGate(step, NO_OPEN_WAIT);
+      return;
+    }
     void gateActs.run(step, async () => {
       try {
-        await rejectGate(id(), step, reason.trim());
+        await rejectGate(id(), step, wait, reason.trim());
       } catch (e) {
         // The server's own words; the reason form stays open to fix and retry.
         noteGate(step, e instanceof Error ? e.message : "reject failed");

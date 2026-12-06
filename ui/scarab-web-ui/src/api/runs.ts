@@ -526,18 +526,21 @@ export async function cancelRun(id: string): Promise<void> {
  * `approvals` is absent when the gate had already released. */
 export type GateApproval = components["schemas"]["GateApprovalDto"];
 
-/** Approve a `manual` gate. Append-only and idempotent: the
- * principal's approval is RECORDED, and the gate releases only once the
- * accumulated approvers satisfy the target environment's protection rules — a
- * plain gate releases on the first approval. So `released: false` is a normal
- * outcome, not an error: it means "counted, quorum not met", or, with
- * `releases_at`, "approvals in, the wait timer still runs".
+/** Approve wait `attempt` of a `manual` gate (its open wait, `openWait`).
+ * Append-only and idempotent: the principal's approval is RECORDED, and the
+ * gate releases only once the accumulated approvers satisfy the target
+ * environment's protection rules — a plain gate releases on the first
+ * approval. So `released: false` is a normal outcome, not an error: it means
+ * "counted, quorum not met", or, with `releases_at`, "approvals in, the wait
+ * timer still runs".
  * 404 when the step is not a gate; 409 once it is no longer awaiting a decision
- * (a released or terminal gate cannot be reopened). `timer`/`external` gates are
- * NOT approvable — they release by other means. */
-export async function approveGate(id: string, step: string): Promise<GateApproval> {
+ * (a released or terminal gate cannot be reopened), or when `attempt` is no
+ * longer its open wait (a Rerun or a retry opened another). `timer`/`external`
+ * gates are NOT approvable — they release by other means. */
+export async function approveGate(id: string, step: string, attempt: string): Promise<GateApproval> {
   const { data, error, response } = await api.POST("/v1/runs/{id}/gates/{step}/approve", {
     params: { path: { id, step: stepSegment(id, step) } },
+    body: { attempt },
   });
   // A refusal can say the approval was recorded and the gate holds ("approval
   // recorded, but the gate does not release: …"): the text is shown as sent.
@@ -545,16 +548,17 @@ export async function approveGate(id: string, step: string): Promise<GateApprova
   return data;
 }
 
-/** Reject a waiting gate — fail it with a reason (`POST …/gates/{step}/reject`).
- * Any gate kind (`manual`/`timer`/`external`) that is
- * pending and reached. The gate's Attempt fails with the reason and who
- * rejected it, its dependents are skipped, and the run ends `failed`. The
- * server's own words come back on failure: 400 for a missing/over-long reason,
- * 409 for a gate that is not rejectable, not pending, or not reached yet. */
-export async function rejectGate(id: string, step: string, reason: string): Promise<void> {
+/** Reject wait `attempt` of a waiting gate — fail it with a reason
+ * (`POST …/gates/{step}/reject`). Any gate kind (`manual`/`timer`/`external`/
+ * `plugin`) that is pending and reached. The gate's Attempt fails with the
+ * reason and who rejected it, its dependents are skipped, and the run ends
+ * `failed`. The server's own words come back on failure: 400 for a
+ * missing/over-long reason, 409 for a gate that is not rejectable, not
+ * pending, not reached yet, or no longer waiting on `attempt`. */
+export async function rejectGate(id: string, step: string, attempt: string, reason: string): Promise<void> {
   const { error, response } = await api.POST("/v1/runs/{id}/gates/{step}/reject", {
     params: { path: { id, step: stepSegment(id, step) } },
-    body: { reason },
+    body: { attempt, reason },
   });
   if (error !== undefined || !response.ok) {
     throw refusal(error, response, `reject ${step}`);

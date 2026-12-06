@@ -474,7 +474,7 @@
           "Forge Connections"
         ],
         "summary": "Delete a forge connection and its unreferenced credential",
-        "description": "Two deliberate safeties:\n\n 1. **Bound repos block the delete** unless `unbind_repos=true`. A Project\n    *is* a repo binding, so deleting a connection deletes\n    governance — the same reasoning that stops `resync` from ever unbinding.\n    A one-word query parameter is cheap; a silently deleted Environment is\n    not recoverable from the UI.\n 2. **A shared credential survives.** Every GitHub App installation points at\n    the one `github-app` handle, so deleting one installation must not pull\n    the material out from under the others. The secret is removed only when\n    no remaining connection references that handle.",
+        "description": "Two deliberate safeties:\n\n 1. **Bound repos block the delete** unless `unbind_repos=true`. A Project\n    *is* a repo binding, so deleting a connection disables its Projects,\n    as unbinding each would: the bindings go, and the overlays, privilege\n    grants, secrets and role bindings keyed by their names stay, and apply\n    again if a repo of that name is bound later (flow audit M6). The\n    forge-side hooks stay too.\n 2. **A shared credential survives.** Every GitHub App installation points at\n    the one `github-app` handle, so deleting one installation must not pull\n    the material out from under the others. The secret is removed only when\n    no remaining connection references that handle.",
         "operationId": "delete_connection",
         "parameters": [
           {
@@ -489,7 +489,7 @@
           {
             "name": "unbind_repos",
             "in": "query",
-            "description": "acknowledge that the connection's Projects go with it",
+            "description": "acknowledge that the connection's Projects are disabled with it; their settings are kept",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -918,7 +918,7 @@
           "Forge Connections"
         ],
         "summary": "Report the repos the forge reaches that are not enabled, and move this org's Projects off connections that do not serve it",
-        "description": "Enabling a repository is opt-in, so re-sync **creates no Project**. A repo\nthe forge reports that is not bound is listed in `available`; an admin\nenables it from the org's repositories page (`POST\n/v1/connections/{id}/repos`). A repo an admin disabled therefore stays\ndisabled.\n\nThe one change it makes is to an existing Project: a repo of this\nconnection's Org that is bound through a connection that does not serve\nits owner (unassigned, or another Org's) moves to this one, with its\nProject (git-bug 19b0a45). That is how an Org takes its repos back from a\nlegacy connection.\n\nIt **never unbinds**. Unbinding on a forge's say-so would let one failed\nAPI page delete governance — Environments, secrets and RBAC hang off a\nProject — so removal stays an explicit human act. `confirmed` reports the\noverlap so a stale binding is still visible.",
+        "description": "Enabling a repository is opt-in, so re-sync **creates no Project**. A repo\nthe forge reports that is not bound is listed in `available`; an admin\nenables it from the org's repositories page (`POST\n/v1/connections/{id}/repos`). A repo an admin disabled therefore stays\ndisabled.\n\nThe one change it makes is to an existing Project: a repo of this\nconnection's Org that is bound through a connection that does not serve\nits owner (unassigned, or another Org's) moves to this one, with its\nProject (git-bug 19b0a45). That is how an Org takes its repos back from a\nlegacy connection.\n\nIt **never unbinds**. Unbinding on a forge's say-so would let one failed\nAPI page disable Projects and stop their Runs, so disabling stays an\nexplicit human act. `confirmed` reports the\noverlap so a stale binding is still visible.",
         "operationId": "resync_connection",
         "parameters": [
           {
@@ -2086,6 +2086,9 @@
               }
             }
           },
+          "409": {
+            "description": "the org has no such project"
+          },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
           }
@@ -2951,11 +2954,26 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "remove only the overlay whose `ETag` this is",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "204": {
             "description": "removed"
+          },
+          "400": {
+            "description": "a malformed precondition"
           },
           "403": {
             "description": "not an admin of the project or org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2969,6 +2987,9 @@
           },
           "404": {
             "description": "no overlay, or not configured"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the overlay changed since it was read; reload"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -3023,6 +3044,14 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "the grant's entity tag, for `If-Match` on its PUT"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3080,6 +3109,30 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "replace only the grant whose `ETag` this is",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "`*`: create only, when the project has no grant",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -3095,6 +3148,14 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "the grant's entity tag as stored"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3104,7 +3165,7 @@
             }
           },
           "400": {
-            "description": "a digest that is not `sha256:…`, or one listed twice"
+            "description": "a digest that is not `sha256:…`, or one listed twice, or a malformed precondition"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -3121,6 +3182,9 @@
           },
           "409": {
             "description": "the org has no such project"
+          },
+          "412": {
+            "description": "`If-Match` or `If-None-Match: *` did not hold: the grant changed since it was read; reload"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -8414,7 +8478,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "pipeline name (bare, e.g. `deploy`)",
+            "description": "the pipeline: a bare name (`deploy`), a file name (`deploy.yml`) or a `.scarab/` path, percent-encoded",
             "required": true,
             "schema": {
               "type": "string"
@@ -9140,7 +9204,7 @@
           "Runs"
         ],
         "summary": "Approve a `manual` gate. The authenticated principal's\napproval is recorded on the event log (append-only, idempotent).",
-        "description": "An **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and the approvals a 202\nlists are the approvers' only. Approvals that complete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
+        "description": "The body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and the approvals a 202\nlists are the approvers' only. Approvals that complete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
         "operationId": "approve_gate",
         "parameters": [
           {
@@ -9162,6 +9226,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveGateRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "description": "approval recorded: the gate released, or it waits for more approvals or for its wait timer",
@@ -9172,6 +9246,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "a body without `attempt`, or with another key"
           },
           "403": {
             "description": "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)",
@@ -9184,10 +9261,10 @@
             }
           },
           "404": {
-            "description": "no such run or gate"
+            "description": "no such run or step"
           },
           "409": {
-            "description": "not an approvable gate (not a manual gate, not pending, or not reached yet), or the run's Environment no longer exists or no longer admits its project"
+            "description": "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -9208,8 +9285,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Reject a waiting gate: fail it with a reason.",
-        "description": "For any gate — `manual`, `timer` or `external` — that is pending and\nreached (every step it needs has succeeded or is an allowed failure; slice\nb, criteria 2 and 3).\nThe gate's Attempt fails with\nthe reason and the rejecting principal, its dependents are skipped, and the\nrun ends `failed`; retrying the gate opens a new wait that asks again.\n\nAuthz'd as a run write, the same as approve. A reject only ever stops a\ndeploy — any writer can already cancel the run — so it does NOT consult the\nEnvironment's approver rules, and it works when the Environment is gone or\nno longer admits the project: the clean way out of a held gate.",
+        "summary": "Reject a waiting gate: fail its open wait with a reason.",
+        "description": "The body names the wait (`attempt`) and the reason; a wait that is no\nlonger open (a Rerun or a retry closed it) is a 409, and the fail is\nfenced on that wait.\n\nFor any gate — `manual`, `timer` or `external` — that is pending and\nreached (every step it needs has succeeded or is an allowed failure; slice\nb, criteria 2 and 3).\nThe gate's Attempt fails with\nthe reason and the rejecting principal, its dependents are skipped, and the\nrun ends `failed`; retrying the gate opens a new wait that asks again.\n\nAuthz'd as a run write, the same as approve. A reject only ever stops a\ndeploy — any writer can already cancel the run — so it does NOT consult the\nEnvironment's approver rules, and it works when the Environment is gone or\nno longer admits the project: the clean way out of a held gate.",
         "operationId": "reject_gate",
         "parameters": [
           {
@@ -9246,13 +9323,13 @@
             "description": "this call rejected the gate: `{\"rejected\": true}`"
           },
           "400": {
-            "description": "missing, empty or over-long reason"
+            "description": "a body without `attempt` or `reason`, with another key, or a missing, empty or over-long reason"
           },
           "404": {
             "description": "no such run or step"
           },
           "409": {
-            "description": "not a rejectable gate, not pending, or not reached yet"
+            "description": "not a rejectable gate, not pending, not reached yet, or `attempt` is not the gate's open wait"
           }
         },
         "security": [
@@ -9270,8 +9347,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token is `HMAC-SHA256(secret, \"{run}:{step}\")`\n(`sha256=<hex>`), verified in constant time; no per-gate storage. The endpoint\nis 404 when no token secret is configured, and only releases gates of kind\n`external` (manual gates stay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
-        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body without `passed`, or with a key other than `passed` and `reason`,\nis 400 and changes nothing.",
+        "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token, in `x-scarab-gate-token`, is\n`sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, \"{run}:{step}\")>`,\nwhere `{step}` is the gate's authored step id even when the path names\nit by its key; verified in constant time, before the step is looked up;\nno per-gate storage. The endpoint is 404 when no token secret is\nconfigured, and only releases gates of kind `external` (manual gates\nstay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
+        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body without `passed`, or with a key other than `passed` and `reason`,\nis 400 and changes nothing, as is an empty body sent as\n`application/json` (a fail verdict a proxy dropped must not release).",
         "operationId": "release_gate_external",
         "parameters": [
           {
@@ -9315,10 +9392,10 @@
             "description": "gate released (or, with a fail body, failed)"
           },
           "400": {
-            "description": "malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason"
+            "description": "malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason"
           },
           "401": {
-            "description": "bad or missing token"
+            "description": "bad or missing token (checked before the step is looked up)"
           },
           "404": {
             "description": "no such external gate, or token release disabled"
@@ -11083,7 +11160,7 @@
         "tags": [
           "Webhooks"
         ],
-        "summary": "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified)",
+        "summary": "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified); closes seven days after the upgrade",
         "operationId": "forgejo_webhook",
         "responses": {
           "202": {
@@ -11097,6 +11174,9 @@
           },
           "409": {
             "description": "another try is processing this delivery; redeliver later"
+          },
+          "410": {
+            "description": "the endpoint closed seven days after the upgrade; register the repository's webhook again"
           },
           "502": {
             "description": "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"
@@ -11371,6 +11451,20 @@
             "minimum": 0
           }
         }
+      },
+      "ApproveGateRequest": {
+        "type": "object",
+        "description": "`POST /v1/runs/{id}/gates/{step}/approve` body: the wait the approval\nis of.",
+        "required": [
+          "attempt"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "string",
+            "description": "The gate's open wait: the id of its latest Attempt while that\nAttempt runs (`attempt_list` on the Run's step). The approval counts\nfor that wait only; any other wait is a 409."
+          }
+        },
+        "additionalProperties": false
       },
       "ArtifactDto": {
         "type": "object",
@@ -11838,7 +11932,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The bare selection name (e.g. `deploy`) — what a describe/dispatch call\npasses as `pipeline`."
+            "description": "What a describe/dispatch call passes as `pipeline`: the bare name\n(e.g. `deploy`), or the file's path (`.scarab/deploy.yml`) when a\n`.yaml` and a `.yml` share the bare name."
           }
         }
       },
@@ -12366,7 +12460,7 @@
           },
           "pipeline": {
             "type": "string",
-            "description": "The pipeline to run — a `.scarab` name (e.g. `deploy`) or a full\n`.scarab/*.yaml` path."
+            "description": "The pipeline to run: a bare name (`deploy`, refused when both\n`deploy.yaml` and `deploy.yml` exist), a file name (`deploy.yml`) or\na `.scarab/` path."
           },
           "reason": {
             "type": [
@@ -12723,8 +12817,16 @@
               }
             ]
           },
+          "privilege_grant_etag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The privilege grant's entity tag, for `If-Match` on its PUT; absent\nwhen there is no grant."
+          },
           "project": {
-            "type": "string"
+            "type": "string",
+            "description": "The Project as the org's registry spells it; as stored when the org\nno longer has it."
           }
         }
       },
@@ -15048,7 +15150,7 @@
           "kind",
           "repo_url",
           "can_change",
-          "webhook_not_moved"
+          "managed_by_config"
         ],
         "properties": {
           "can_change": {
@@ -15066,6 +15168,10 @@
           "kind": {
             "type": "string",
             "description": "That connection's forge kind: `github` | `forgejo`."
+          },
+          "managed_by_config": {
+            "type": "boolean",
+            "description": "Is its connection managed by configuration? Then Enable, Disable and\nRegister webhook are refused here, and the server registers or moves\nthe repository's webhook at each start."
           },
           "name": {
             "type": "string"
@@ -15092,9 +15198,16 @@
             "format": "int64",
             "description": "For an enabled repo: unix-ms since when its connection has not\nreached it (the GitHub App's installation stopped covering it), or\n`null`. Disable is the only way to remove it."
           },
-          "webhook_not_moved": {
-            "type": "boolean",
-            "description": "An enabled Forgejo repository whose webhook still posts to the shared\n`/webhooks/forgejo`, signed with the server-wide secret, because it\nhas not moved to its connection's own endpoint and secret yet.\nRegister webhook moves it."
+          "webhook": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RepoWebhookDto",
+                "description": "Where an enabled Forgejo repository's webhook posts, as the server\nlast recorded it; `null` for a GitHub repository (the App has one\nwebhook for all of them) and for one not enabled."
+              }
+            ]
           }
         }
       },
@@ -15108,7 +15221,8 @@
           "page",
           "per_page",
           "can_administer",
-          "unlisted"
+          "unlisted",
+          "shared_webhook_open"
         ],
         "properties": {
           "can_administer": {
@@ -15136,6 +15250,18 @@
               "$ref": "#/components/schemas/OrgRepoDto"
             },
             "description": "This page, sorted by name."
+          },
+          "shared_webhook_closes_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix ms: when `/webhooks/forgejo` closes, or closed, seven days after\nthe upgrade that gave each Forgejo connection its own endpoint; after\nit, a delivery there is refused with 410. `null` when unknown."
+          },
+          "shared_webhook_open": {
+            "type": "boolean",
+            "description": "Does `/webhooks/forgejo` take deliveries: `SCARAB_FORGEJO_WEBHOOK_SECRET`\nis set and the endpoint has not closed? A repository whose `webhook`\nis `shared` is then a security exposure (flow audit M1): anyone\nholding the secret can sign a push for it and start a Run there."
           },
           "total": {
             "type": "integer",
@@ -17618,16 +17744,22 @@
       },
       "RejectGateRequest": {
         "type": "object",
-        "description": "`POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.",
+        "description": "`POST /v1/runs/{id}/gates/{step}/reject` body: the wait being failed,\nand why.",
         "required": [
+          "attempt",
           "reason"
         ],
         "properties": {
+          "attempt": {
+            "type": "string",
+            "description": "The gate's open wait, as for an approval. Any other wait is a 409."
+          },
           "reason": {
             "type": "string",
             "description": "The human reason, journalled on the gate's verdict and its Attempt.\nRequired: 1 to 1024 bytes once trimmed."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "RenderedSpecDto": {
         "type": "object",
@@ -17726,6 +17858,15 @@
             "description": "The Step and attempt of a `step.admit` decision."
           }
         }
+      },
+      "RepoWebhookDto": {
+        "type": "string",
+        "description": "Where an enabled Forgejo repository's webhook posts.",
+        "enum": [
+          "own",
+          "shared",
+          "missing"
+        ]
       },
       "RequestRuleDto": {
         "type": "object",
@@ -17991,7 +18132,7 @@
               "string",
               "null"
             ],
-            "description": "The pipeline this run executed (the bare `.scarab/<name>` selection).\nAbsent for inline runs and runs created before pipeline-stamping."
+            "description": "The pipeline this run executed: its file's `name:`, else the file name\nwithout `.scarab/` and the extension. Not a selection a dispatch can\nfind the file by when the file has a `name:`; the Run's manifest\nnames the file. Absent for inline runs and runs created before\npipeline-stamping."
           },
           "plugin_frames": {
             "type": "array",
@@ -18144,7 +18285,7 @@
               "string",
               "null"
             ],
-            "description": "The pipeline this run executed (the bare `.scarab/<name>` selection).\nAbsent for inline runs and runs created before pipeline-stamping."
+            "description": "The pipeline this run executed: its file's `name:`, else the file name\nwithout `.scarab/` and the extension. Not a selection a dispatch can\nfind the file by when the file has a `name:`; the Run's manifest\nnames the file. Absent for inline runs and runs created before\npipeline-stamping."
           },
           "pr_number": {
             "type": [

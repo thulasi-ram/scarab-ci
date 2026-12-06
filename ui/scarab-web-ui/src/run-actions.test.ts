@@ -61,15 +61,17 @@ describe("a refused run action shows the server's text", () => {
 
   it("approve, where the approval was recorded but the gate holds", async () => {
     net.answer = text(403, "approval recorded, but the gate does not release: policy `cab` denies");
-    await expect(approveGate("r1", "approve-prod")).rejects.toThrow(
+    await expect(approveGate("r1", "approve-prod", "a1")).rejects.toThrow(
       "approval recorded, but the gate does not release: policy `cab` denies",
     );
-    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/gates/approve-prod/approve", body: "", contentType: null }]);
+    expect(net.seen).toEqual([
+      { method: "POST", url: "/v1/runs/r1/gates/approve-prod/approve", body: '{"attempt":"a1"}', contentType: "application/json" },
+    ]);
   });
 
   it("reject", async () => {
     net.answer = text(409, "the gate is not pending");
-    await expect(rejectGate("r1", "approve-prod", "no")).rejects.toThrow("the gate is not pending");
+    await expect(rejectGate("r1", "approve-prod", "a1", "no")).rejects.toThrow("the gate is not pending");
   });
 
   it("says what failed, with the status, when the server gives no text", async () => {
@@ -77,7 +79,7 @@ describe("a refused run action shows the server's text", () => {
     await expect(rerunStep("r1", "build")).rejects.toThrow("Could not rerun build (502).");
     await expect(retryStep("r1", "build")).rejects.toThrow("Could not retry build (502).");
     await expect(cancelRun("r1")).rejects.toThrow("Could not cancel the run (502).");
-    await expect(approveGate("r1", "g")).rejects.toThrow("Could not approve g (502).");
+    await expect(approveGate("r1", "g", "a1")).rejects.toThrow("Could not approve g (502).");
   });
 });
 
