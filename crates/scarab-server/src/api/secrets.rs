@@ -224,9 +224,9 @@ async fn stored_project(st: &AppState, org: &str, typed: &str) -> Result<Option<
 /// The repository a secret read, list or delete names: the Project as
 /// stored when the org has it, else the name as typed, so a value left by
 /// a repository since removed can still be listed and removed. The caller
-/// is authorized on what this answers: a role on `Web-API` covers every
-/// spelling of its name, and a role bound to another spelling covers none
-/// of its values.
+/// is authorized on what this answers. A role binding names its Project
+/// ignoring ASCII case too, so a role on `web-api` or on `Web-API` covers
+/// the values of `Web-API` under every spelling of its name.
 async fn project_or_typed(st: &AppState, org: &str, typed: String) -> Result<String, ApiError> {
     Ok(stored_project(st, org, &typed).await?.unwrap_or(typed))
 }
