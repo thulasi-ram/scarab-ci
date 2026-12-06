@@ -601,10 +601,8 @@ fn delivery_answer(
             undecided = ?outcome.undecided,
             "webhook delivery left Pipelines undecided; a redelivery decides them"
         );
-        let nothing = outcome.runs.is_empty()
-            && outcome.refused.is_empty()
-            && outcome.earlier.is_empty()
-            && outcome.compile_error.is_none();
+        let nothing =
+            outcome.runs.is_empty() && outcome.refused.is_empty() && outcome.earlier.is_empty();
         if nothing && outcome.undecided.is_empty() {
             return (
                 refuse_unread_delivery(kind, delivery_id, "a Pipeline file could not be read"),
@@ -613,16 +611,8 @@ fn delivery_answer(
         }
         body["undecided"] = serde_json::json!(outcome.undecided);
         body["incomplete"] = serde_json::json!(true);
-        body["error"] = serde_json::json!(match &outcome.compile_error {
-            Some(text) =>
-                format!("pipeline: {text}; another Pipeline file could not be decided; redeliver"),
-            None => "a Pipeline file could not be decided; redeliver".to_string(),
-        });
+        body["error"] = serde_json::json!("a Pipeline file could not be decided; redeliver");
         return (Ok((StatusCode::BAD_GATEWAY, Json(body))), false);
-    }
-    // ADR-0009: a file that does not compile stopped the delivery.
-    if let Some(text) = outcome.compile_error {
-        return (Err(ApiError::BadRequest(format!("pipeline: {text}"))), true);
     }
     // ADR-0071 §2: every deploy pipeline the Environment refused is named
     // in the body as `refused: [{pipeline, environment, reason}]` — beside

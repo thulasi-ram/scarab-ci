@@ -323,19 +323,17 @@ own status since, so the check shows the latest refusal. The same delivery sent 
 
 #### When a Pipeline file does not compile
 
-A push or pull request in which any Pipeline file does not compile starts no Run, from any file:
-Scarab compiles every file before it creates a Run. So that no required check waits for a Run that
-will not come:
+A Pipeline file that does not compile refuses its own Pipeline only. The other Pipelines of the
+push or pull request are decided as if the file were not there, and the ones whose trigger
+matches start their Runs. So that no required check waits for a Run that will not come, a file
+that does not compile, when its `on:` names the event or cannot be read:
 
-- each file that does not compile is listed with the repository's refused runs and posts `failure`
-  with its first compile error, when its `on:` names the event or cannot be read. A broken file
-  that only runs on `manual` posts nothing on a push;
-- each other Pipeline whose trigger matches the event, its `when:` included, posts `failure` with
-  `not run: <file> failed to compile`, naming the first file that did not compile;
-- a Pipeline whose trigger `when:` cannot be decided posts the same `failure`, since it may have
-  run;
-- a Pipeline whose trigger does not match posts nothing. A Pipeline kept to `main` by its `when:`
-  gets no red check on a feature branch because another file is broken.
+- is listed with the repository's refused runs, and under `refused` in the webhook's answer, with
+  its compile errors;
+- posts `failure` with its first compile error.
+
+A broken file whose `on:` does not name the event posts nothing: one that only runs on `manual`
+posts nothing on a push.
 
 The status name of a broken file is its `name:`, read without compiling the file, or its file
 name.
@@ -1208,7 +1206,7 @@ a library. Only fields whose values Scarab can check are readable:
 | Field | Value | In a `command` |
 |---|---|---|
 | `kind` | the trigger kind | yes |
-| `sha` | the commit, 40 or 64 hex characters, where the trigger has one | yes, lower-case hex only |
+| `sha` | the commit, 40 or 64 hex characters, where the trigger has one; for a tag or a release, the commit the tag pointed at when the delivery arrived | yes, lower-case hex only |
 | `number`, `issue` | a pull request or issue number | yes |
 | `fork` | `true` for a pull request from a fork | yes |
 | `run` | the upstream Run's id | no, `env:` only |

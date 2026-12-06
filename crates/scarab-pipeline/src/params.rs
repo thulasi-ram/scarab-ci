@@ -417,6 +417,23 @@ pub fn resolve_params(
     }
 }
 
+/// The launch parameters of a Run started with no values supplied: each
+/// declared input's default, resolved as [`resolve_params`] resolves it. A
+/// webhook Run takes these (flow audit 0.14.0 M4), so `inputs.<name>`
+/// reads the same default on a push as on a dispatch or a cron Run. An
+/// input with no default, or whose default does not resolve, is left out:
+/// a Step that renders it then fails at launch, as before.
+pub fn default_params(iface: &Interface) -> BTreeMap<String, serde_json::Value> {
+    iface
+        .inputs
+        .iter()
+        .filter_map(|p| {
+            let def = p.default.as_ref()?;
+            resolve_one(p, def).ok().map(|v| (p.name.clone(), v))
+        })
+        .collect()
+}
+
 /// The stringified form of a resolved param value, for a `SCARAB_PARAM_<NAME>`
 /// env var (ADR-0008): a string verbatim, everything else its compact JSON.
 pub fn stringify(v: &serde_json::Value) -> String {

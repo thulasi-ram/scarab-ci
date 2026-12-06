@@ -463,9 +463,9 @@ async fn a_compile_failure_has_each_errors_fields_and_is_kept_on_push() {
         .unwrap()
         .contains("Scarab puts no such value into a command"));
 
-    // The same file on a push: the delivery fails as before, and the
-    // refusal is kept with the same fields.
-    let err = trigger_runs_from_event(
+    // The same file on a push: the Pipeline is refused, and the refusal
+    // is kept with the same fields.
+    let out = trigger_runs_from_event(
         h.forge.as_ref(),
         h.db.as_ref(),
         &FakeClock::new(1_000),
@@ -473,8 +473,9 @@ async fn a_compile_failure_has_each_errors_fields_and_is_kept_on_push() {
         &push(),
     )
     .await
-    .unwrap_err();
-    assert!(err.to_string().contains("command[3]"), "{err}");
+    .expect("the Pipeline is refused on its own");
+    assert_eq!(out.refused.len(), 1, "{out:?}");
+    assert!(out.refused[0].reason.contains("command[3]"), "{out:?}");
     let kept =
         h.db.refused_runs_for_tenant("acme", "web", 10)
             .await

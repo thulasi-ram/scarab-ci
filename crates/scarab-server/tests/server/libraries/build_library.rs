@@ -1233,14 +1233,14 @@ async fn trigger_on(
     .unwrap()
 }
 
-/// The error a push Run of `yaml` fails with when its Pipeline does not
+/// The reason a push of `yaml` is refused when its Pipeline does not
 /// compile: no Run is created.
 async fn compile_error(libs: &InMemoryLibraries, yaml: &str) -> String {
     let forge = FakeForge::new()
         .with_file(".scarab/ci.yaml", yaml)
         .with_commit("refs/heads/main", SHA);
     let db = InMemoryDb::new();
-    let err = trigger_runs_from_event(
+    let outcome = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1_000),
@@ -1248,8 +1248,13 @@ async fn compile_error(libs: &InMemoryLibraries, yaml: &str) -> String {
         &push(),
     )
     .await
-    .expect_err("the Pipeline does not compile")
-    .to_string();
+    .expect("a Pipeline that does not compile is refused");
+    assert_eq!(
+        outcome.refused.len(),
+        1,
+        "the Pipeline does not compile: {outcome:?}"
+    );
+    let err = outcome.refused[0].reason.clone();
     assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run: {err}");
     err
 }

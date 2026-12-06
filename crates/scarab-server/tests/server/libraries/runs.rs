@@ -118,6 +118,15 @@ async fn push_with(
     .await
 }
 
+/// The reason a push refused its one Pipeline for not compiling: the
+/// Pipeline is refused on its own, and no Run is created.
+fn compile_refusal(out: Result<scarab_server::TriggerOutcome, TriggerError>) -> String {
+    let out = out.expect("a Pipeline that does not compile is refused, not an error");
+    assert!(out.runs.is_empty(), "{out:?}");
+    assert_eq!(out.refused.len(), 1, "{out:?}");
+    out.refused[0].reason.clone()
+}
+
 fn origin_hashes(ir: &serde_json::Value, step: &str) -> Vec<String> {
     ir["steps"]
         .as_array()
@@ -151,10 +160,9 @@ async fn a_lib_target_not_installed_in_this_org_does_not_compile() {
     let db = InMemoryDb::new();
     // Installed in another org only.
     let libs = installed("globex", DEPLOY).await;
-    let err = push_with(&db, &libs, &forge(CI_YAML)).await.unwrap_err();
+    let err = compile_refusal(push_with(&db, &libs, &forge(CI_YAML)).await);
     assert!(
-        err.to_string()
-            .contains("`lib:acme/deploy` is not installed in this org"),
+        err.contains("`lib:acme/deploy` is not installed in this org"),
         "{err}"
     );
 }
@@ -452,8 +460,8 @@ async fn a_run_that_invokes_a_library_for_another_scarab_version_is_refused_at_c
     );
     let db = InMemoryDb::new();
     let libs = installed("acme", NEWER).await;
-    let err = push_with(&db, &libs, &forge(CI_YAML)).await.unwrap_err();
-    assert!(err.to_string().contains(&want), "{err}");
+    let err = compile_refusal(push_with(&db, &libs, &forge(CI_YAML)).await);
+    assert!(err.contains(&want), "{err}");
 
     let dispatch_yaml = CI_YAML.replace("push: {}", "manual: {}");
     let err = dispatch_run(

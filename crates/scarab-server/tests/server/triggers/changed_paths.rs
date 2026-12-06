@@ -331,45 +331,28 @@ steps:
 "#;
 
 /// A delivery with a file that does not compile decides every other
-/// Pipeline's trigger to fail its check as not run (git-bug e5089fd), with
-/// the same one compare.
+/// Pipeline's trigger with the same one compare, and runs the ones it
+/// matches: the broken file refuses only itself (flow audit 0.14.0 M5).
 #[tokio::test]
 async fn a_broken_file_does_not_cost_a_second_compare() {
-    for (paths, ci_tools_fails) in [
-        (["docker/ci-tools/Dockerfile"], true),
-        (["README.md"], false),
-    ] {
+    for (paths, ci_tools_runs) in [(["docker/ci-tools/Dockerfile"], 2), (["README.md"], 0)] {
         let forge = FakeForge::new()
             .with_file(".scarab/broken.yaml", BROKEN)
             .with_file(".scarab/ci-tools.yaml", CI_TOOLS)
             .with_file(".scarab/ci-tools-2.yaml", CI_TOOLS);
         forge.set_push_paths(BEFORE, AFTER, known(&paths));
         let db = Arc::new(InMemoryDb::new());
-        let refused = trigger_run_from_event(
+        let runs = trigger_run_from_event(
             &forge,
             db.as_ref(),
             &FakeClock::new(1_000),
             scarab_server::AdmissionPorts::governance(None),
             &push("main", BEFORE, AFTER),
         )
-        .await;
-        assert!(refused.is_err(), "a broken file stops the delivery");
+        .await
+        .expect("a broken file does not stop the delivery");
+        assert_eq!(runs.len(), ci_tools_runs, "{paths:?}");
         assert_eq!(forge.push_paths_calls(), 1, "{paths:?}");
-        scarab_server::drain_forge_statuses(&forge, db.as_ref(), "test", 100, 0, "https://s/")
-            .await
-            .expect("drain");
-        let failed: Vec<String> = forge
-            .statuses_on(AFTER)
-            .into_iter()
-            .filter(|s| s.state == scarab_forge::StatusState::Failure)
-            .map(|s| s.context)
-            .filter(|c| c.starts_with("scarab/ci-tools"))
-            .collect();
-        assert_eq!(
-            failed.len(),
-            if ci_tools_fails { 2 } else { 0 },
-            "{paths:?}: {failed:?}"
-        );
     }
 }
 

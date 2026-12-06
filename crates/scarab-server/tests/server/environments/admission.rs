@@ -385,15 +385,15 @@ async fn webhook_deploys_once_the_project_is_eligible() {
 }
 
 /// ADR-0074: a pipeline that still declares `deployment_requests` fails the
-/// Pipeline check, naming the replacement — and, like any file that does not
-/// compile (ADR-0009, below), it fails the whole delivery; nothing runs.
+/// Pipeline check, naming the replacement. Like any file that does not
+/// compile (below), it refuses only its own Pipeline: CI and the deploy
+/// beside it run (flow audit 0.14.0 M5).
 #[tokio::test]
-async fn a_pipeline_using_the_removed_deployment_record_fails_the_delivery_naming_the_replacement()
-{
+async fn a_pipeline_using_the_removed_deployment_record_is_refused_naming_the_replacement() {
     let forge = forge().with_file(".scarab/a-deploy.yaml", RETIRED_DEPLOY);
     let db = InMemoryDb::new();
     let governance = prod_for_everyone();
-    let err = trigger_runs_from_event(
+    let outcome = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1_000),
@@ -401,25 +401,27 @@ async fn a_pipeline_using_the_removed_deployment_record_fails_the_delivery_namin
         &push(),
     )
     .await
-    .expect_err("a retired field fails the Pipeline check");
-    match &err {
-        scarab_server::TriggerError::Pipeline(msg) => {
-            assert!(msg.contains(scarab_pipeline::RETIRED_DEPLOYMENTS), "{msg}")
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(db.list_runs(100).await.unwrap().is_empty());
+    .expect("a retired field refuses its own Pipeline");
+    assert_eq!(outcome.refused.len(), 1, "{outcome:?}");
+    assert_eq!(outcome.refused[0].pipeline, ".scarab/a-deploy.yaml");
+    assert!(
+        outcome.refused[0]
+            .reason
+            .contains(scarab_pipeline::RETIRED_DEPLOYMENTS),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.runs.len(), 2, "CI and the deploy both ran");
 }
 
-/// ADR-0009: a file that fails to compile fails the whole trigger — a repo's
-/// CI is all-or-nothing per delivery, never silently partial. Only the
-/// Environment refusals are per-pipeline.
+/// A file that fails to compile refuses its own Pipeline only: a repo's
+/// other Pipelines still run, and the broken one is listed as refused
+/// (flow audit 0.14.0 M5; before, one broken file stopped the delivery).
 #[tokio::test]
-async fn a_pipeline_that_does_not_compile_still_fails_the_delivery() {
+async fn a_pipeline_that_does_not_compile_is_refused_on_its_own() {
     let forge = forge().with_file(".scarab/broken.yaml", "steps: [ { id: x, image");
     let db = InMemoryDb::new();
     let governance = prod_for_everyone();
-    let err = trigger_runs_from_event(
+    let outcome = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1_000),
@@ -427,11 +429,14 @@ async fn a_pipeline_that_does_not_compile_still_fails_the_delivery() {
         &push(),
     )
     .await
-    .expect_err("a broken pipeline fails the delivery");
-    assert!(
-        matches!(err, scarab_server::TriggerError::Pipeline(_)),
-        "{err:?}"
-    );
+    .expect("a broken pipeline does not stop the delivery");
+    let refused: Vec<&str> = outcome
+        .refused
+        .iter()
+        .map(|r| r.pipeline.as_str())
+        .collect();
+    assert_eq!(refused, [".scarab/broken.yaml"], "{outcome:?}");
+    assert_eq!(outcome.runs.len(), 2, "CI and the deploy both ran");
 }
 
 /// A deploy whose target reads a required input with no default.

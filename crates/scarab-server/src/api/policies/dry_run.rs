@@ -207,39 +207,6 @@ pub(super) fn checkpoint_named(name: &str) -> Result<Checkpoint, ApiError> {
 }
 
 /// The forge event admission would see for the Pipeline form's trigger.
-/// The launch parameters Run creation would render a test Run's images
-/// with: none for a webhook Run (Run creation passes none), the declared
-/// inputs' defaults for a manual, api or cron Run (a dispatch or a schedule
-/// resolves them; the policy test supplies no values). An input with no
-/// default is left out, so an image that needs it renders as Run creation
-/// would render it with no value.
-fn test_params(
-    event: &scarab_forge::Event,
-    ir: &scarab_pipeline::PipelineIr,
-) -> BTreeMap<String, Value> {
-    use scarab_forge::Event;
-    if !matches!(
-        event,
-        Event::Manual { .. } | Event::Api { .. } | Event::Cron { .. }
-    ) {
-        return BTreeMap::new();
-    }
-    ir.interface
-        .inputs
-        .iter()
-        .filter_map(|input| {
-            let one = scarab_pipeline::Interface {
-                inputs: vec![input.clone()],
-                ..Default::default()
-            };
-            scarab_pipeline::params::resolve_params(&one, &BTreeMap::new())
-                .ok()
-                .and_then(|mut resolved| resolved.remove(&input.name))
-                .map(|v| (input.name.clone(), v))
-        })
-        .collect()
-}
-
 fn test_event(
     t: PolicyTestTrigger,
     repo: scarab_forge::RepoRef,
@@ -436,10 +403,11 @@ async fn pipeline_input(
         .map_err(|e| ApiError::BadRequest(format!("the Pipeline does not compile: {e}")))?;
     // As Run creation does first: a library Step's `registry_auth` taken
     // from an input, decided with the launch parameters Run creation would
-    // have (`test_params`).
+    // have: the inputs' defaults, for every trigger (flow audit 0.14.0 M4),
+    // the policy test supplying no values of its own.
     let ir = crate::launch::admission::registry_auth_ir(
         &ir,
-        Some(&test_params(&event, &ir)),
+        Some(&scarab_pipeline::params::default_params(&ir.interface)),
         st.placement.as_deref(),
     )
     .0
@@ -514,12 +482,13 @@ async fn pipeline_input(
     // profiles, through the function Run creation admits them with: a Run
     // it would fail for any of them is a deny here too. Images render
     // against the event values and the launch parameters as Run creation
-    // renders them: a webhook Run has none; a manual, api or cron Run has
-    // its inputs' defaults, the policy test supplying no values of its own
+    // renders them: every Run has its inputs' defaults, the policy test
+    // supplying no values of its own
     // (RT-R2-5).
     let refusal = refusal.or_else(|| {
-        let facts = crate::exec::forge_token::event_facts(&event, None, &ir).unwrap_or_default();
-        let params = test_params(&event, &ir);
+        let facts =
+            crate::exec::forge_token::event_facts(&event, None, None, &ir).unwrap_or_default();
+        let params = scarab_pipeline::params::default_params(&ir.interface);
         let refused = crate::launch::governance::step_privilege_refusals(
             &ir,
             &gov,

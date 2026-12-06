@@ -430,6 +430,85 @@ steps:
     );
 }
 
+/// A push Run takes its inputs' defaults, as a dispatch and a cron Run do
+/// (flow audit 0.14.0 M4): they are stored as the Run's launch parameters,
+/// and a library Step's `when:` and `registry_auth:` reading an input the
+/// caller binds to one are decided with the default. Before the fix this
+/// push started no Run. An input with no default stays unset.
+#[tokio::test]
+async fn a_push_run_takes_its_inputs_defaults() {
+    use scarab_engine::StepStatus;
+    const CI: &str = r#"
+on:
+  push: {}
+  manual: {}
+interface:
+  inputs:
+    - { name: ship, type: boolean, required: false, default: "false" }
+    - { name: replicas, type: number, required: false, default: 2 }
+    - { name: version, type: string }
+steps:
+  - { id: build, image: busybox }
+  - id: release
+    invoke: file:.scarab/lib/ship.yaml
+    needs: [build]
+    with: { push: "${{ inputs.ship }}" }
+"#;
+    const SHIP: &str = r#"
+kind: library
+interface:
+  inputs:
+    - { name: push, type: boolean, required: false, default: true }
+steps:
+  - { id: push, image: busybox, command: ["true"], when: inputs.push }
+  - { id: image, image: busybox, command: ["true"], registry_auth: "${{ inputs.push }}" }
+"#;
+    let forge = FakeForge::new()
+        .with_file(".scarab/ci.yaml", CI)
+        .with_file(".scarab/lib/ship.yaml", SHIP);
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let run = trigger_run_from_event(
+        &forge,
+        db.as_ref(),
+        clock.as_ref(),
+        scarab_server::AdmissionPorts::governance(None),
+        &push("main"),
+    )
+    .await
+    .expect("trigger")
+    .pop()
+    .expect("the push starts a Run");
+    let params = db.run_params(&run).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&params).unwrap(),
+        serde_json::json!({ "ship": false, "replicas": 2 }),
+        "the defaults, typed; `version` has none"
+    );
+    let steps = db.steps_of_run(&run).await.unwrap();
+    let pushed: Vec<_> = steps
+        .iter()
+        .filter(|s| s.step.0.ends_with("/push"))
+        .map(|s| (s.step.0.clone(), s.status))
+        .collect();
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(pushed[0].1, StepStatus::Skipped, "{pushed:?}");
+    // `registry_auth: ${{ inputs.push }}` is decided with the default:
+    // the Step does not ask for the registry credential.
+    let ir: scarab_pipeline::PipelineIr =
+        serde_json::from_value(db.run_ir(&run).await.unwrap().expect("stored IR")).unwrap();
+    let image = ir
+        .steps
+        .iter()
+        .find(|s| s.id.ends_with("/image"))
+        .expect("the library's image Step");
+    assert_eq!(
+        image.registry_auth,
+        scarab_pipeline::RegistryAuth::Fixed(false),
+        "{image:?}"
+    );
+}
+
 /// A `when:`-excluded step's `Pending → Skipped` at run creation and its
 /// journal entry are ONE commit (git-bug 586187a; review fit-F10). They were
 /// a CAS then a separate append: a crash between left a Skipped step no

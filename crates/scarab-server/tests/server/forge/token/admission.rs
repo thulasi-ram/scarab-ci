@@ -950,7 +950,7 @@ async fn a_clone_step_fails_naming_the_library() {
     let db = InMemoryDb::new();
     let yaml = "on: { push: {} }\nsteps: [{ id: checkout, clone: {} }]\n";
     let forge = long_lived(&[(".scarab/ci.yaml", yaml)]);
-    let err = trigger_runs_from_event(
+    let out = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1),
@@ -958,11 +958,13 @@ async fn a_clone_step_fails_naming_the_library() {
         &push(),
     )
     .await
-    .unwrap_err();
+    .expect("the Pipeline is refused on its own");
+    assert_eq!(out.refused.len(), 1, "{out:?}");
     assert!(
-        err.to_string()
+        out.refused[0]
+            .reason
             .contains("invoke: lib:scarab-ci::source::clone"),
-        "{err}"
+        "{out:?}"
     );
 }
 
@@ -974,7 +976,7 @@ async fn a_build_step_fails_naming_the_library() {
     let yaml =
         "on: { push: {} }\nsteps: [{ id: image, build: { image: \"ghcr.io/acme/web:1\" } }]\n";
     let forge = long_lived(&[(".scarab/ci.yaml", yaml)]);
-    let err = trigger_runs_from_event(
+    let out = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1),
@@ -982,10 +984,12 @@ async fn a_build_step_fails_naming_the_library() {
         &push(),
     )
     .await
-    .unwrap_err();
+    .expect("the Pipeline is refused on its own");
+    assert_eq!(out.refused.len(), 1, "{out:?}");
     assert!(
-        err.to_string()
+        out.refused[0]
+            .reason
             .contains("invoke: lib:scarab-ci::image::build"),
-        "{err}"
+        "{out:?}"
     );
 }
