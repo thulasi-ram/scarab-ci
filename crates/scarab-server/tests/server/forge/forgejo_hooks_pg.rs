@@ -134,11 +134,20 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                 }
                 (Method::GET, ["repos", o, n, "hooks"]) => {
                     st.log.push(format!("GET {o}/{n}"));
-                    let hooks = st
-                        .hooks
-                        .get(&format!("{o}/{n}"))
-                        .cloned()
-                        .unwrap_or_default();
+                    // Every hook on the first page, none after it.
+                    let later = uri
+                        .query()
+                        .unwrap_or_default()
+                        .split('&')
+                        .any(|kv| kv.starts_with("page=") && kv != "page=1");
+                    let hooks = match later {
+                        true => Vec::new(),
+                        false => st
+                            .hooks
+                            .get(&format!("{o}/{n}"))
+                            .cloned()
+                            .unwrap_or_default(),
+                    };
                     let listed: Vec<Value> = hooks
                         .iter()
                         .map(|h| json!({ "id": h.id, "url": h.url }))

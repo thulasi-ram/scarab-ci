@@ -301,7 +301,7 @@ fn hook_callback_url(hook: &Value) -> Option<&str> {
 }
 
 /// The ids of the hooks a registration deletes, from the repo's hooks
-/// listed after it made its own (`made`, the id Forgejo answered the create
+/// listed (every page) after it made its own (`made`, the id Forgejo answered the create
 /// with): every hook at a URL it replaces, and every hook at its callback
 /// URL but the one with the highest id. Pure.
 ///
@@ -313,18 +313,14 @@ fn hook_callback_url(hook: &Value) -> Option<&str> {
 /// stays, and the repo keeps one hook. A rule that kept the hook each made
 /// would have each delete the other's and leave none.
 fn superseded_hooks(
-    listed: &Value,
+    listed: &[Value],
     made: Option<u64>,
     hook: &scarab_forge::HookRegistration,
 ) -> Vec<u64> {
     let listed: Vec<(u64, &str)> = listed
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|h| Some((h.get("id")?.as_u64()?, hook_callback_url(h)?)))
-                .collect()
-        })
-        .unwrap_or_default();
+        .iter()
+        .filter_map(|h| Some((h.get("id")?.as_u64()?, hook_callback_url(h)?)))
+        .collect();
     let newest = listed
         .iter()
         .filter(|(_, url)| *url == hook.callback_url)
@@ -1034,14 +1030,14 @@ impl ForgePort for ForgejoForge {
         repo: &RepoRef,
         hook: &scarab_forge::HookRegistration,
     ) -> Result<(), ForgeError> {
-        let hooks_url = self.url(&format!("/repos/{}/{}/hooks", repo.owner, repo.name));
+        let hooks_path = format!("/repos/{}/{}/hooks", repo.owner, repo.name);
+        let hooks_url = self.url(&hooks_path);
         let body = hook_create_body(&hook.callback_url, hook.secret.as_deref());
         let resp = self
             .send(|| self.client.post(&hooks_url).json(&body))
             .await?;
         let made = ok_json(resp).await?.get("id").and_then(Value::as_u64);
-        let resp = self.send(|| self.client.get(&hooks_url)).await?;
-        let hooks = ok_json(resp).await?;
+        let hooks = self.get_all_pages(&hooks_path).await?;
         for id in superseded_hooks(&hooks, made, hook) {
             let hook_url = format!("{hooks_url}/{id}");
             let resp = self.send(|| self.client.delete(&hook_url)).await?;
