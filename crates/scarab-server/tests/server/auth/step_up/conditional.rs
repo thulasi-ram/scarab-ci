@@ -1713,20 +1713,34 @@ impl Upgrades {
     }
 }
 
-/// A narrower manifest on the installed image digest is the one upgrade
-/// that needs no step-up.
+/// A narrower manifest on the installed image digest asks for nothing it
+/// narrows, only for the source it records (flow audit B14): the
+/// installation has none recorded, so the step-up names that alone.
+/// Confirmed, it goes through and the replaced version records the
+/// confirmation.
 #[tokio::test]
-async fn a_narrower_manifest_on_the_same_image_digest_needs_no_step_up() {
+async fn a_narrower_manifest_on_the_same_image_digest_asks_only_for_its_source() {
     use scarab_plugin::PluginStore;
-    let Some(u) = upgrades().await else { return };
+    let Some(mut u) = upgrades().await else {
+        return;
+    };
+    let body = u.body('c', &u.narrower, digest('a'));
     let (st, b) =
-        u.h.cookie(
-            "POST",
-            Upgrades::URI,
-            Some(u.body('c', &u.narrower, digest('a'))),
-            &u.s,
-        )
-        .await;
+        u.h.cookie("POST", Upgrades::URI, Some(body.clone()), &u.s)
+            .await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(
+        b["summary"]["changes"],
+        json!([
+            format!("manifest_source = {}", argocd_at('c')),
+            "was manifest_source = (none recorded)",
+        ]),
+        "{b}"
+    );
+    assert_eq!(u.stored().await.manifest_sha256, u.installed.manifest_sha256);
+    let (st, conf) = u.h.answer(&u.s, &mut u.soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    let (st, b) = u.h.cookie("POST", Upgrades::URI, Some(body), &u.s).await;
     assert_ok(st, &b);
     let now = u.stored().await;
     assert_eq!(
@@ -1736,7 +1750,7 @@ async fn a_narrower_manifest_on_the_same_image_digest_needs_no_step_up() {
     assert_eq!(now.image, digest('a'));
     let history = u.pg.installation_versions(&u.installed.id).await.unwrap();
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0].step_up_ref, None);
+    assert!(history[0].step_up_ref.is_some(), "{history:?}");
     u.tdb.cleanup().await;
 }
 
@@ -1861,7 +1875,7 @@ async fn moving_a_plugin_to_another_image_repository_needs_a_step_up() {
         )
         .with_library_fetcher(f)
     });
-    let (s, _soft) = signed_in_admin(&h).await;
+    let (s, mut soft) = signed_in_admin(&h).await;
     let sha = scarab_server::plugin::admin::manifest_sha256(&installed.manifest);
     // The fixture's stored hash is a placeholder: compare against it.
     let body = |image: String| {
@@ -1912,8 +1926,28 @@ async fn moving_a_plugin_to_another_image_repository_needs_a_step_up() {
             .image,
         installed.image
     );
-    // The installed image with the same manifest needs none: it records the
-    // source an installation from before sources were recorded lacks.
+    // The installed image with the same manifest asks only for the source
+    // it records, which an installation from before sources were recorded
+    // lacks (flow audit B14).
+    let (st, b) = h
+        .cookie(
+            "POST",
+            "/v1/orgs/acme/plugins/argocd/upgrade",
+            Some(body(installed.image.clone())),
+            &s,
+        )
+        .await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(
+        b["summary"]["changes"],
+        json!([
+            format!("manifest_source = {source}"),
+            "was manifest_source = (none recorded)",
+        ]),
+        "{b}"
+    );
+    let (st, conf) = h.answer(&s, &mut soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
     let (st, b) = h
         .cookie(
             "POST",

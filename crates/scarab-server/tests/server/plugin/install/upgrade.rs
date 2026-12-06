@@ -209,7 +209,8 @@ async fn an_upgrade_fetch_compares_the_new_manifest_with_the_installed_one() {
         json!(["adds read rule `argocd: GET /api/v1/account`"])
     );
 
-    // Narrower, on the installed image: no step-up.
+    // Narrower, on the installed image: only the source it would record
+    // (another commit) asks.
     let (status, narrower) = upgrade_fetch(
         &apps.public,
         "argocd",
@@ -222,8 +223,17 @@ async fn an_upgrade_fetch_compares_the_new_manifest_with_the_installed_one() {
         json!(["argocd: GET /api/version"])
     );
     assert_eq!(narrower["diff"]["read_rules"]["added"], json!([]));
-    assert_eq!(narrower["needs_step_up"], json!(false));
-    assert_eq!(narrower["step_up_reasons"], json!([]));
+    assert_eq!(narrower["needs_step_up"], json!(true));
+    assert_eq!(
+        narrower["step_up_reasons"],
+        json!([
+            format!("manifest_source = {}", argocd_at('c')),
+            format!(
+                "was manifest_source = {}",
+                scarab_server::test_support::ARGOCD_MANIFEST_SOURCE
+            ),
+        ])
+    );
 
     // The same narrower manifest with a new digest: new code, a step-up.
     let new_digest = format!("{REPO}@sha256:{}", "e".repeat(64));
@@ -326,7 +336,15 @@ async fn an_upgrade_keeps_the_installation_and_records_the_version_it_replaced()
         fetched["diff"]["config_keys"]["added"],
         json!(["SLACK_EMOJI"])
     );
-    assert_eq!(fetched["needs_step_up"], json!(false));
+    // A config key asks for nothing; the other commit it records does.
+    assert_eq!(fetched["needs_step_up"], json!(true));
+    assert!(
+        fetched["step_up_reasons"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("manifest_source = "),
+        "{fetched}"
+    );
     let new_image = format!("ghcr.io/someone-else/slack@sha256:{}", "9".repeat(64));
     let (status, after) = upgrade(
         &apps.public,

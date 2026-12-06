@@ -1,8 +1,8 @@
-//! An upgrade that needs no passkey (a same-or-narrower manifest on the
-//! installed image) against a server that enforces step-up (flow audit
-//! B14): it is written only over the image and manifest it was judged
-//! against, and one to the version installed changes nothing but its
-//! recorded source, which asks for a passkey.
+//! Upgrades on the installed image against a server that enforces step-up
+//! (flow audit B14): one is written only over the image and manifest it
+//! was judged against, one to the version installed changes nothing but
+//! its recorded source, and recording another source asks for a passkey,
+//! a narrower manifest's included.
 
 use std::sync::Arc;
 
@@ -148,17 +148,22 @@ impl World {
     }
 }
 
-/// An upgrade that needs no passkey, judged on image `a`, waits for the
-/// installation's lock while another upgrade moves it to image `b` with the
-/// same manifest. Written over the manifest hash alone it put image `a`
-/// back with no passkey; written over the image too it is 409, and image
-/// `b` stays. The test holds the lock and moves the image behind the API's
-/// back, as that upgrade would.
+/// A narrower upgrade judged on image `a` (it asks only for the source it
+/// records, and is confirmed) waits for the installation's lock while
+/// another upgrade moves it to image `b` with the same manifest. Written
+/// over the manifest hash alone it put image `a` back, judged as no new
+/// code; written over the image too it is 409, and image `b` stays. The
+/// test holds the lock and moves the image behind the API's back, as that
+/// upgrade would.
 #[tokio::test]
-async fn an_upgrade_with_no_passkey_that_loses_a_race_is_409_and_keeps_the_newer_image() {
-    let Some(w) = World::new().await else {
+async fn an_upgrade_judged_on_the_old_image_that_loses_a_race_is_409_and_keeps_the_newer_image() {
+    let Some(mut w) = World::new().await else {
         return;
     };
+    let (st, b) = w.upgrade(w.body('c', &w.narrower, digest('a'))).await;
+    assert_step_up(st, &b, "action");
+    let (st, conf) = w.h.answer(&w.s, &mut w.soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
     let mut holder = w.tdb.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM plugin_installations WHERE id = '0000000001' FOR UPDATE")
         .execute(&mut *holder)
@@ -301,5 +306,55 @@ async fn an_upgrade_to_the_installed_version_from_another_source_needs_a_passkey
         .await
         .unwrap()
         .is_empty());
+    w.tdb.cleanup().await;
+}
+
+/// A narrower manifest on the installed image, read from another commit,
+/// replaces the manifest and records that commit as the source. Recording
+/// another source asks for a passkey on every upgrade path (flow audit
+/// B14), this one included: the review says so, and the upgrade asks,
+/// naming the source and the one it replaces, and writes nothing until it
+/// is confirmed. Confirmed, the narrower manifest and its source are
+/// recorded, with the confirmation on the replaced version.
+/// Kills: the narrower-manifest exemption writing `source` unasked.
+#[tokio::test]
+async fn a_narrower_manifest_from_another_source_needs_a_passkey() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    let before = w.stored().await;
+    let source_lines = json!([
+        format!("manifest_source = {}", argocd_at('c')),
+        format!("was manifest_source = {}", argocd_at('e')),
+    ]);
+    let (st, review) =
+        w.h.cookie(
+            "POST",
+            "/v1/orgs/acme/plugins/argocd/upgrade-fetch",
+            Some(json!({ "commit": "c".repeat(40) })),
+            &w.s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{review}");
+    assert_eq!(review["needs_step_up"], json!(true), "{review}");
+    assert_eq!(review["step_up_reasons"], source_lines, "{review}");
+
+    let body = w.body('c', &w.narrower, digest('a'));
+    let (st, b) = w.upgrade(body.clone()).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(b["summary"]["changes"], source_lines, "{b}");
+    assert_eq!(w.stored().await, before);
+
+    let (st, conf) = w.h.answer(&w.s, &mut w.soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    let (st, b) = w.upgrade(body).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let now = w.stored().await;
+    assert_eq!(now.source, Some(argocd_at('c')));
+    assert_eq!(now.manifest_sha256, manifest_sha256(&w.narrower));
+    assert_eq!(now.image, digest('a'));
+    let history = w.pg.installation_versions(&w.installed.id).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].step_up_ref.is_some(), "{history:?}");
     w.tdb.cleanup().await;
 }

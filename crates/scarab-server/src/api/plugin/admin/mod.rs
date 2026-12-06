@@ -739,7 +739,6 @@ pub(crate) async fn fetch_plugin_upgrade(
     let (diff, reasons) = upgrade_step_up(
         &current,
         &manifest,
-        &sha,
         image.map(|image| image.as_str()),
         &src.to_string(),
         connection.as_deref(),
@@ -778,16 +777,19 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
 /// deleted). The version replaced is recorded. Administer on the Org.
 ///
 /// A new image digest is new code and is confirmed like an install, whatever
-/// the manifest; so is a manifest that asks for more.
-/// Only a same-or-narrower manifest on the installed image needs no step-up.
+/// the manifest; so is a manifest that asks for more, and so is recording
+/// another source or connection than the installed one has, on every path.
+/// Only a same-or-narrower manifest on the installed image, read from the
+/// recorded source and connection, needs no step-up. A source names a
+/// commit, so in practice that is the version installed: an upgrade to
+/// another commit asks.
 /// The server decides from the installed installation and the manifest it
 /// reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
 /// 409 when the installed manifest is no longer `expected_current_sha256`,
 /// when the source no longer reads as `manifest_sha256`, and when another
 /// upgrade landed between the server's check and its write. An upgrade to
 /// the image and manifest installed replaces nothing and keeps who approved
-/// the installation and its running plugin; it needs a step-up only when
-/// it records another source or connection than the installed one has.
+/// the installation and its running plugin.
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/plugins/{name}/upgrade",
@@ -800,7 +802,7 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
     responses(
         (status = 200, body = PluginInstallationDto),
         (status = 400, description = "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"),
-        (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or the installed version read from another source or connection), a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another source or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "no such installation, or plugins not configured"),
         (status = 409, description = "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest")
     )
@@ -861,7 +863,6 @@ pub(crate) async fn upgrade_plugin(
     let (_, reasons) = upgrade_step_up(
         &current,
         &manifest,
-        &sha,
         Some(&body.image),
         &source,
         connection,
@@ -869,9 +870,9 @@ pub(crate) async fn upgrade_plugin(
     if !reasons.is_empty() {
         guard.require(reasons).await?;
     } else if body.image == current.image && sha == current.manifest_sha256 {
-        guard.exempt("the version installed: nothing is replaced");
+        guard.exempt("the version installed, from its recorded source: nothing is replaced");
     } else {
-        guard.exempt("a same-or-narrower manifest on the installed image");
+        guard.exempt("a same-or-narrower manifest on the installed image, from its recorded source");
     }
     let now = st.clock.now().await.0;
     // Written only over the manifest and image judged here: an upgrade that
@@ -923,25 +924,25 @@ pub(crate) async fn upgrade_plugin(
     Ok(Json(installation_view(&st, &upgraded.installation).await))
 }
 
-/// What upgrading `current` to `manifest` (hash `sha`) on `image` (the
-/// installed one when `None`), read from `source` through `connection`,
-/// changes, and why it needs a step-up: what the manifest or image asks for
-/// that the installed version did not, or, for the version installed, a
-/// source or connection other than the recorded one. Its page says where
-/// the manifest was read and the next review starts there, so changing it
-/// asks (flow audit B14). The review and the upgrade judge with this.
+/// What upgrading `current` to `manifest` on `image` (the installed one
+/// when `None`), read from `source` through `connection`, changes, and why
+/// it needs a step-up: what the manifest or image asks for that the
+/// installed version did not, or else a source or connection other than
+/// the recorded one. Its page says where the manifest was read and the
+/// next review starts there, so recording another one asks on every
+/// upgrade path (flow audit B14): the version installed, and a
+/// same-or-narrower manifest on the installed image. When the manifest or
+/// image already asks, the human confirms that, and the source is recorded
+/// with it. The review and the upgrade judge with this.
 fn upgrade_step_up(
     current: &PluginInstallation,
     manifest: &PluginManifest,
-    sha: &str,
     image: Option<&str>,
     source: &str,
     connection: Option<&str>,
 ) -> (ManifestDiff, Vec<String>) {
     let (diff, reasons) = ManifestDiff::upgrade(current, manifest, image);
-    let installed_version =
-        image.is_none_or(|i| i == current.image) && sha == current.manifest_sha256;
-    if reasons.is_empty() && installed_version {
+    if reasons.is_empty() {
         return (diff, source_change_lines(current, source, connection));
     }
     (diff, reasons)

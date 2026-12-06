@@ -274,7 +274,12 @@ async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
             "new_prefill_from_connection": null
         }])
     );
-    assert_eq!(fetched["needs_step_up"], json!(false), "{fetched}");
+    // Dropping a slot asks for nothing; the other commit it records does.
+    assert_eq!(
+        fetched["step_up_reasons"][0],
+        json!(format!("manifest_source = {LINKS_NARROWER_SOURCE}")),
+        "{fetched}"
+    );
     let a = admin_call(
         &w,
         ada,
@@ -407,9 +412,11 @@ impl Enforced {
 }
 
 /// With step-up enforced, on the installed image. An upgrade that drops
-/// link slot `docs` and rewords `dashboard` needs no passkey. The upgrade
-/// that adds `docs` back does, as an install does. Refused, it writes
-/// nothing; confirmed, it goes through.
+/// link slot `docs` and rewords `dashboard` asks only for the source it
+/// records (the installation has none recorded): dropping a slot is not
+/// something to confirm. The upgrade that adds `docs` back asks for that,
+/// as an install does. Refused, it writes nothing; confirmed, it goes
+/// through.
 #[tokio::test]
 async fn an_upgrade_that_adds_a_link_slot_needs_a_passkey() {
     use scarab_plugin::PluginStore;
@@ -443,6 +450,18 @@ async fn an_upgrade_that_adds_a_link_slot_needs_a_passkey() {
         &narrower,
         &manifest_sha256(&ui_manifest()),
     );
+    let (st, b) = e.h.cookie("POST", URI, Some(body.clone()), &e.amy).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    assert_eq!(
+        b["summary"]["changes"],
+        json!([
+            format!("manifest_source = {LINKS_NARROWER_SOURCE}"),
+            "was manifest_source = (none recorded)",
+        ]),
+        "{b}"
+    );
+    let (st, conf) = e.h.answer(&e.amy, &mut e.soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
     let (st, b) = e.h.cookie("POST", URI, Some(body), &e.amy).await;
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(stored(&e).await, manifest_sha256(&narrower));
