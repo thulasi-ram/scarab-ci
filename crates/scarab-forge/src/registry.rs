@@ -625,3 +625,20 @@ pub trait ForgeConnectionStore: Send + Sync {
         Ok(Vec::new())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RepoHook;
+
+    /// The token Postgres stores reads back as the same hook, and no other
+    /// text reads as one: an unknown token is not taken for either endpoint.
+    #[test]
+    fn a_repo_hook_reads_back_from_its_stored_token_and_from_nothing_else() {
+        for hook in [RepoHook::Shared, RepoHook::Own] {
+            assert_eq!(RepoHook::from_str_token(hook.as_str()), Some(hook));
+        }
+        for other in ["Own", "SHARED", "", "own "] {
+            assert_eq!(RepoHook::from_str_token(other), None, "{other:?}");
+        }
+    }
+}

@@ -177,3 +177,19 @@ async fn one_failed_page_fails_the_whole_listing() {
         "a partial list would let a re-sync revoke whoever was on page 2"
     );
 }
+
+/// Forgejo cannot list an org's members for the background listing, and
+/// says so without a call: a sign-in checks a Forgejo org's members itself
+/// only because `lists_org_members` is false, and the listing must never
+/// get a shorter list in place of an error.
+#[tokio::test]
+async fn forgejo_does_not_list_org_members_and_says_so_without_a_call() {
+    // Nothing listens here: a call would fail as a transport error.
+    let forge = ForgejoForge::new("http://127.0.0.1:9", "tok");
+    assert!(!forge.lists_org_members());
+    let err = forge.list_org_members("acme", None).await.unwrap_err();
+    assert!(
+        matches!(err, scarab_forge::ForgeError::Unsupported(_)),
+        "{err:?}"
+    );
+}

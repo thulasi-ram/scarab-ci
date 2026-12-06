@@ -5,4 +5,5 @@ mod environment_expecting;
 mod libraries;
 mod oauth;
 mod policies;
+mod project_named;
 mod schedules;
