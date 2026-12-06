@@ -18,7 +18,7 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
-## [0.14.0] - 2026-12-06
+## [0.14.0] - 2026-12-07
 
 ### Breaking changes
 
@@ -114,10 +114,11 @@ release.yml uses that version's section as the GitHub Release text. See
   every enabled Forgejo repository gets a hook on its connection's endpoint, also one enabled
   without a webhook. A connection declared in the config gets its hook registered again at a start
   when the forge no longer has it. Migrations 0125 and 0128 record which hooks moved and when; to
-  roll back, run `rollback/0128_revert.sql` and the scripts it names in turn down to
-  `rollback/0125_revert.sql`, then register each Forgejo repository's webhook again by hand, because
-  the older server answers the moved hooks with 404. For a connection declared in the config, also
-  recreate the shared hook by hand, as `rollback/0125_revert.sql` says.
+  roll back, run `rollback/0132_revert.sql` and the scripts it names in turn down to
+  `rollback/0124_revert.sql` (0.14.0 adds migrations 0124 to 0132), then register each Forgejo
+  repository's webhook again by hand, because the older server answers the moved hooks with 404. For
+  a connection declared in the config, also recreate the shared hook by hand, as
+  `rollback/0125_revert.sql` says.
 - **Project names are matched ignoring case, so stored grants, overlays, Policies and role bindings
   typed in another case start to apply.** A privilege grant for `web-api` now applies to Runs of
   `Web-API`, so a grant that never worked can let a Project run a privileged image after the
