@@ -704,6 +704,7 @@ pub(crate) fn service_status_dto(s: &scarab_engine::RunService) -> ServiceStatus
 
 /// Query for [`list_runs`]: an optional page size and org.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListRunsQuery {
     /// Max runs to return (default [`DEFAULT_RUNS_LIMIT`], capped at [`MAX_RUNS_LIMIT`]).
     pub limit: Option<u32>,
@@ -714,6 +715,7 @@ pub struct ListRunsQuery {
 
 /// Query for [`list_repo_runs`]: a page size plus an optional Environment.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListRepoRunsQuery {
     /// Max runs to return (default [`DEFAULT_RUNS_LIMIT`], capped at [`MAX_RUNS_LIMIT`]).
     pub limit: Option<u32>,

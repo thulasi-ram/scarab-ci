@@ -702,6 +702,8 @@ async fn a_query_with_an_unknown_key_is_400_naming_it() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     let app = router(app_state(db, Arc::new(FakeClock::new(1_000))));
     for (uri, key) in [
+        ("/v1/runs?limt=5", "limt"),
+        ("/v1/repos/acme/web/runs?envirnoment=prod", "envirnoment"),
         ("/v1/repos/acme/web/pipelines?reff=release", "reff"),
         (
             "/v1/repos/acme/web/pipelines/deploy/interface?reff=release",
