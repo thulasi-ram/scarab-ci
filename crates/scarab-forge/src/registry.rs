@@ -401,8 +401,9 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// (flow audit B16): matched by [`project_name_key`](crate::project_name_key),
     /// so `web-api` finds `Web-API`. `None` when `org` has no such Project.
     /// Should the registry hold two bindings whose names differ only in
-    /// case (bound before binds refused that), the one spelled exactly as
-    /// `name` wins, then the first in byte order.
+    /// case (bound before the bind API refused a second spelling, or by
+    /// two binds at once, or declared so in configuration), the one spelled
+    /// exactly as `name` wins, then the first in byte order.
     ///
     /// The default walks every binding; Postgres asks in SQL.
     async fn project_named(&self, org: &str, name: &str) -> Result<Option<String>, RegistryError> {

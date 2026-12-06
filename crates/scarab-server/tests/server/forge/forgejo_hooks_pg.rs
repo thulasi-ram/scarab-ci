@@ -610,3 +610,80 @@ async fn registering_again_and_a_resync_put_the_hook_on_the_connections_endpoint
     );
     s.tdb.cleanup().await;
 }
+
+/// A Project is one repository whatever the case of its name (flow audit
+/// B16), so a bind of a second spelling of a bound repository is a 409
+/// naming the bound one (review RT-L5). It made a second Project that shared
+/// the first one's overlays and Policies. The same spelling again is a
+/// re-bind and still answers 200.
+#[tokio::test]
+async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "Web-API").await;
+
+    let (st, b) = s
+        .call(
+            "POST",
+            &format!("/v1/connections/{id}/repos"),
+            Some(json!({ "owner": "acme", "name": "web-api" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert!(b.contains("Web-API"), "{b}");
+    let bound = s.pg.repos_of(&id).await.unwrap();
+    assert_eq!(bound.len(), 1, "{bound:?}");
+    assert_eq!(bound[0].name, "Web-API");
+
+    s.bind(&id, "acme", "Web-API").await;
+    s.tdb.cleanup().await;
+}
+
+/// The move makes the new hook before it deletes the old one, so a push in
+/// between is sent to both, with two delivery ids (review A1). While the
+/// repository is still marked `shared`, the second copy is answered as a
+/// duplicate and starts no Run. Once it is marked moved, a delivery is told
+/// apart by its own id again, so a later push is not taken for a copy.
+#[tokio::test]
+async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    // Mid-move: the hook on the connection's endpoint is made, the old one
+    // is not deleted yet, and the repository is still marked shared.
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "acme",
+            "app",
+            "old-hook-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let (st, body) = s
+        .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-1"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "duplicate delivery", "{body}");
+    assert_eq!(s.runs().await, 1);
+
+    s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
+    let (st, body) = s
+        .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-2"))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    s.tdb.cleanup().await;
+}

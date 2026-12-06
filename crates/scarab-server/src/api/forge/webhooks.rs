@@ -948,11 +948,17 @@ async fn forgejo_delivery(
     let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
         let kind = endpoint.kind();
-        let try_ = match start_delivery_try(&st, kind, &delivery.id).await? {
+        let normalized = scarab_forge_forgejo::normalize(&delivery);
+        let try_id = match &normalized {
+            Ok(event) => moving_hook_try_id(&st, &endpoint, event).await?,
+            Err(_) => None,
+        };
+        let try_id = try_id.as_deref().unwrap_or(&delivery.id);
+        let try_ = match start_delivery_try(&st, kind, try_id).await? {
             TryStart::Duplicate => return Ok(duplicate_delivery()),
             TryStart::Run(t) => t,
         };
-        let (answer, finished) = match scarab_forge_forgejo::normalize(&delivery) {
+        let (answer, finished) = match normalized {
             Ok(event) => ingest_event(&st, event, &endpoint, try_.as_ref()).await,
             Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => (
                 Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
@@ -968,6 +974,46 @@ async fn forgejo_delivery(
         answer
     })
     .await
+}
+
+/// The id a Forgejo delivery's try is recorded under while its
+/// repository's hook moves off the shared endpoint, or `None` for the
+/// forge's delivery id (review A1).
+///
+/// The move registers the hook on the connection's endpoint before it
+/// deletes the one on `/webhooks/forgejo`, so a push in between is sent to
+/// both, with two delivery ids. While the repository is still marked
+/// [`Shared`](scarab_forge::RepoHook::Shared), a delivery that either
+/// endpoint takes is recorded under an id made from the connection and the
+/// normalized event (repository, ref, `before`, `after`, actor, ...), which
+/// both copies share: the second is a duplicate of the first, or 409 while
+/// the first runs. Once the repository is marked moved, the delivery id is
+/// used again, so an identical event later is not taken for a copy. A copy
+/// the connection's endpoint receives during the move and processes only
+/// after the mark can still start a second Run.
+async fn moving_hook_try_id(
+    st: &AppState,
+    endpoint: &Endpoint,
+    event: &scarab_forge::Event,
+) -> Result<Option<String>, ApiError> {
+    let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) else {
+        return Ok(None);
+    };
+    let bound = connections
+        .resolve(repo)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
+    let Some(bound) = bound.filter(|r| {
+        r.connection.kind == scarab_forge::ForgeKind::Forgejo
+            && r.hook == Some(scarab_forge::RepoHook::Shared)
+            && endpoint.reaches(r)
+    }) else {
+        return Ok(None);
+    };
+    let encoded = serde_json::to_vec(event).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&encoded);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Some(format!("hook-move:{}:{hex}", bound.connection.id)))
 }
 
 fn header_str(headers: &HeaderMap, name: &str) -> String {

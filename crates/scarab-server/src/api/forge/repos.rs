@@ -510,7 +510,7 @@ pub(crate) async fn org_repos(
         (status = 400, description = "missing owner/name, or a repo not owned by the connection's org"),
         (status = 403, description = "requires Administer on the org"),
         (status = 404, description = "no such connection, or no registry wired"),
-        (status = 409, description = "the repo is already bound to a different connection")
+        (status = 409, description = "the repo is already bound to a different connection, or the org already has the Project under another case-spelling")
     )
 )]
 pub(crate) async fn bind_repo(
@@ -562,6 +562,25 @@ pub(crate) async fn bind_repo(
             return Err(ApiError::Conflict(format!(
                 "{}/{} is already bound to connection `{}`; unbind it there first",
                 repo.owner, repo.name, existing.connection.id
+            )));
+        }
+    }
+
+    // A Project is one repository whatever the case of its name (flow audit
+    // B16): a second spelling of a bound one would be a second Project
+    // sharing the first one's overlays and Policies. Checked here, not in the
+    // write, so two binds of two spellings at once can still both land.
+    if let Some(bound) = connections
+        .project_named(&repo.owner, &repo.name)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    {
+        if bound != repo.name {
+            return Err(ApiError::Conflict(format!(
+                "{}/{bound} is already enabled; a repository's name is matched ignoring case, \
+                 so {}/{} is the same Project. Disable {}/{bound} first to enable it under \
+                 another spelling",
+                repo.owner, repo.owner, repo.name, repo.owner
             )));
         }
     }
