@@ -587,12 +587,14 @@ fn run_status_str(s: RunStatus) -> &'static str {
 /// Whether the Run `r` is in a [`TenantScope`](scarab_engine::TenantScope)
 /// bound as `$1`..`$4` ([`TenantScope::as_arrays`]): every tenant, one of
 /// its whole orgs, or one of its repositories. An untenanted Run is in it
-/// only when it holds every tenant.
+/// only when it holds every tenant. The Run's project is compared with
+/// ASCII case folded, as the scope's names are (pre-release review 0.14.0
+/// A2, B-5).
 ///
 /// [`TenantScope::as_arrays`]: scarab_engine::TenantScope::as_arrays
 const TENANT_SCOPE_CONDITION: &str = "($1::boolean
       OR r.tenant_org = ANY($2::text[])
-      OR (r.tenant_org, r.tenant_project) IN
+      OR (r.tenant_org, lower(r.tenant_project COLLATE \"C\")) IN
          (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed

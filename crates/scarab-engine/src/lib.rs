@@ -759,6 +759,11 @@ impl GateWaitCursor {
 /// and single repositories (Projects). A caller's is the orgs and
 /// repositories they may act in; a store filters by it in its query, so a
 /// Run outside it never counts toward the query's limit.
+///
+/// A repository is kept by its name with ASCII case folded, and a Run's
+/// project is folded the same way to compare, as a role on a Project
+/// covers every spelling of its name (`Scope::is`); the org is compared as
+/// written, as roles compare it (pre-release review 0.14.0 A2, B-5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantScope {
     every: bool,
@@ -805,20 +810,22 @@ impl TenantScope {
         self.orgs.insert(org.to_string());
     }
 
-    /// Take in the repository `org/project`.
+    /// Take in the repository `org/project`, under any spelling of its name.
     pub fn add_project(&mut self, org: &str, project: &str) {
         if !self.every && !self.orgs.contains(org) {
-            self.projects.insert((org.to_string(), project.to_string()));
+            self.projects
+                .insert((org.to_string(), project.to_ascii_lowercase()));
         }
     }
 
-    /// Does it hold the Runs of `org/project`?
+    /// Does it hold the Runs of `org/project`? The project's name is
+    /// compared with ASCII case folded.
     pub fn holds(&self, org: &str, project: &str) -> bool {
         self.every
             || self.orgs.contains(org)
             || self
                 .projects
-                .contains(&(org.to_string(), project.to_string()))
+                .contains(&(org.to_string(), project.to_ascii_lowercase()))
     }
 
     /// Does it hold every tenant, the untenanted Runs (inline dev
@@ -856,7 +863,8 @@ impl TenantScope {
 
     /// The query parameters a SQL store binds it as: whether it holds
     /// every tenant, its whole orgs, and its repositories as two arrays of
-    /// the same length (orgs, names).
+    /// the same length (orgs, names). The names are ASCII lowercase: a store
+    /// compares them to a Run's project folded the same way.
     pub fn as_arrays(&self) -> (bool, Vec<String>, Vec<String>, Vec<String>) {
         let orgs = self.orgs.iter().cloned().collect();
         let (p_orgs, p_names) = self.projects.iter().cloned().unzip();

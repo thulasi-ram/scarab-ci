@@ -176,6 +176,32 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
         runs(db.open_gate_waits(&both, None, 10).await.unwrap()),
         vec!["r-web", "r-globex"]
     );
+    // A Project is one Project under any spelling of its name, as a role
+    // on it is (pre-release review 0.14.0 A2, B-5): a binding or token kept
+    // as `WEB` lists `web`'s waits, also cut to a token's scope. The org is
+    // compared as written.
+    let spelled = TenantScope::project("acme", "WEB");
+    let token_cut = TenantScope::project("acme", "web").intersect(&spelled);
+    for scope in [&spelled, &token_cut] {
+        assert_eq!(
+            runs(db.open_gate_waits(scope, None, 10).await.unwrap()),
+            vec!["r-web"],
+            "{scope:?}"
+        );
+        assert_eq!(
+            db.gate_failures_since(scope, Timestamp(0), 10)
+                .await
+                .unwrap()
+                .len(),
+            0,
+            "no verdict is recorded yet"
+        );
+    }
+    assert!(db
+        .open_gate_waits(&TenantScope::project("ACME", "web"), None, 10)
+        .await
+        .unwrap()
+        .is_empty());
     let elsewhere = TenantScope::project("acme", "api");
     assert!(db
         .open_gate_waits(&elsewhere, None, 10)
@@ -280,6 +306,14 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
         .await
         .unwrap()
         .is_empty());
+    let got: Vec<i64> = db
+        .gate_failures_since(&spelled, Timestamp(0), 10)
+        .await
+        .unwrap()
+        .iter()
+        .map(|f| f.at.0)
+        .collect();
+    assert_eq!(got, vec![100, 5]);
     assert_eq!(
         db.gate_failures_since(&every, Timestamp(0), 1)
             .await
