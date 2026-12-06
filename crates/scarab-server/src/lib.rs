@@ -60,7 +60,6 @@ pub use api::runs::results::results_token_message;
 pub use auth::login::FRESH_LOGIN_URL;
 pub use base::clock::SystemClock;
 pub use base::error::ApiError;
-pub use base::forge::connections_config::connection_credential;
 pub use base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use base::run_facts::trigger_is_fork_code;
 pub use base::{config, forge, library_fetch, metrics, oauth, oidc};

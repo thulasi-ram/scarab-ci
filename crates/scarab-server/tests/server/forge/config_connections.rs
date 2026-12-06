@@ -576,15 +576,16 @@ async fn the_deployment_override_wins_over_the_secret_store() {
         .await
         .unwrap();
 
+    let store: Option<&dyn scarab_secrets::SecretProvider> = Some(&secrets);
     let overrides = CredentialOverrides::from_specs(&specs_from_block(BLOCK));
-    let material = resolve_connection_credential(&overrides, &secrets, &conn)
+    let material = resolve_connection_credential(&overrides, store, &conn)
         .await
         .unwrap();
     assert_eq!(material, b"tok-from-env");
 
     // With no override the same call falls through to the store — the second and
     // last step of the path.
-    let material = resolve_connection_credential(&CredentialOverrides::new(), &secrets, &conn)
+    let material = resolve_connection_credential(&CredentialOverrides::new(), store, &conn)
         .await
         .unwrap();
     assert_eq!(material, b"stale-stored-token");

@@ -74,7 +74,7 @@ impl RegistryForge {
     ) -> Result<Arc<dyn ForgePort>, ForgeError> {
         let credential = || async {
             let credential =
-                resolve_connection_credential(&self.overrides, self.secrets.as_ref(), conn)
+                resolve_connection_credential(&self.overrides, Some(self.secrets.as_ref()), conn)
                     .await
                     .map_err(|e| {
                         ForgeError::Api(format!(

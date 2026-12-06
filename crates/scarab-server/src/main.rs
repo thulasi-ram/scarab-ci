@@ -848,11 +848,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match pg.list_connections().await {
             Ok(conns) => {
                 for conn in conns {
-                    if credential_overrides.covers(&conn) {
-                        continue;
-                    }
                     if let Err(e) =
-                        scarab_server::connection_credential(secrets.as_ref(), &conn).await
+                        scarab_server::forge::connections_config::resolve_connection_credential(
+                            &credential_overrides,
+                            Some(secrets.as_ref()),
+                            &conn,
+                        )
+                        .await
                     {
                         tracing::warn!(
                             connection = %conn.id,

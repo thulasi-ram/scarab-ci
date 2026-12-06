@@ -113,27 +113,22 @@ impl CredentialOverrides {
             .map(String::as_str)
             .or(kind_wide)
     }
-
-    /// Does the deployment supply this connection's credential itself? The
-    /// Settings readout needs this to avoid reporting a working env-supplied
-    /// credential as "MISSING" just because it is absent from `SecretProvider`.
-    pub fn covers(&self, conn: &ForgeConnection) -> bool {
-        self.material_for(conn).is_some()
-    }
 }
 
 /// **The** credential-resolution path (ADR-0060 part D): deployment override
 /// first, `SecretProvider` second. Every caller that needs a connection's
-/// credential material goes through here, so there is exactly one order of
-/// precedence in the process.
+/// credential material, or asks whether it has one, goes through here, so
+/// there is exactly one order of precedence in the process. With no secret
+/// store, only an override supplies a credential.
 pub async fn resolve_connection_credential(
     overrides: &CredentialOverrides,
-    secrets: &dyn scarab_secrets::SecretProvider,
+    secrets: Option<&dyn scarab_secrets::SecretProvider>,
     conn: &ForgeConnection,
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {
-    match overrides.material_for(conn) {
-        Some(material) => Ok(material.as_bytes().to_vec()),
-        None => crate::base::forge::connections_config::connection_credential(secrets, conn).await,
+    match (overrides.material_for(conn), secrets) {
+        (Some(material), _) => Ok(material.as_bytes().to_vec()),
+        (None, Some(secrets)) => connection_credential(secrets, conn).await,
+        (None, None) => Err(scarab_secrets::SecretError::NotFound),
     }
 }
 
@@ -475,7 +470,29 @@ pub(crate) async fn connection_adapter(
     }
 }
 
-pub async fn connection_credential(
+/// Remove a connection's secrets from the `_forge` scope when the
+/// connection goes: its webhook secret (one already gone is not an error),
+/// and its credential when `credential_ref` is given. The caller leaves the
+/// credential out while another connection still names it (the App
+/// credential is shared).
+pub(crate) async fn remove_connection_secrets(
+    secrets: &dyn scarab_secrets::SecretProvider,
+    connection_id: &str,
+    credential_ref: Option<&str>,
+) -> Result<(), scarab_secrets::SecretError> {
+    if let Some(credential_ref) = credential_ref {
+        let scope = scarab_secrets::SecretScope::Org {
+            org: FORGE_CREDENTIALS_ORG.to_string(),
+        };
+        secrets.delete(&scope, credential_ref).await?;
+    }
+    super::webhook_secrets::delete_webhook_secret(secrets, connection_id).await
+}
+
+/// The credential stored under `conn`'s `credential_ref` in the `_forge`
+/// scope, with no deployment override: the second half of
+/// [`resolve_connection_credential`].
+async fn connection_credential(
     secrets: &dyn scarab_secrets::SecretProvider,
     conn: &scarab_forge::ForgeConnection,
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {

@@ -46,7 +46,7 @@ pub(super) struct Harness {
 
 impl Harness {
     /// The credential material actually stored under a `_forge` handle — the
-    /// same read `connection_credential()` performs, so a test asserts the write
+    /// same read `resolve_connection_credential()` performs, so a test asserts the write
     /// -through landed where the adapter will look for it.
     async fn stored_credential(&self, credential_ref: &str) -> Option<Vec<u8>> {
         self.secrets

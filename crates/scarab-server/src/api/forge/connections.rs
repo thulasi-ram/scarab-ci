@@ -19,7 +19,9 @@ use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::auth::{authenticate, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config;
-use crate::base::forge::connections_config::{connection_adapter, connection_credential};
+use crate::base::forge::connections_config::{
+    connection_adapter, remove_connection_secrets, resolve_connection_credential,
+};
 use crate::base::forge::webhook_secrets;
 use crate::base::oauth::forge_account::record_forgejo_account;
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
@@ -470,13 +472,10 @@ pub(crate) async fn list_connections(
 /// though `SecretProvider` has never heard of it, and reporting it as MISSING
 /// would be a lie that sends operators hunting a healthy connection.
 async fn credential_present(st: &AppState, conn: &scarab_forge::ForgeConnection) -> bool {
-    if st.credential_overrides.covers(conn) {
-        return true;
-    }
-    match st.secrets.as_ref() {
-        Some(secrets) => connection_credential(secrets.as_ref(), conn).await.is_ok(),
-        None => false,
-    }
+    let secrets = st.secrets.as_deref();
+    resolve_connection_credential(&st.credential_overrides, secrets, conn)
+        .await
+        .is_ok()
 }
 
 /// One capability Scarab needs of a forge app, as the preflight reports it
@@ -1199,16 +1198,7 @@ pub(crate) async fn create_connection(
     };
     if let Some(refusal) = refusal {
         connections.delete_connection(&id).await.map_err(registry)?;
-        secrets
-            .delete(
-                &scarab_secrets::SecretScope::Org {
-                    org: FORGE_CREDENTIALS_ORG.to_string(),
-                },
-                &credential_ref,
-            )
-            .await
-            .map_err(secret_err)?;
-        webhook_secrets::delete_webhook_secret(secrets.as_ref(), &id)
+        remove_connection_secrets(secrets.as_ref(), &id, Some(&credential_ref))
             .await
             .map_err(secret_err)?;
         return Err(refusal);
@@ -1407,19 +1397,8 @@ pub(crate) async fn delete_connection(
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
             .iter()
             .any(|c| c.credential_ref == conn.credential_ref);
-        if !still_referenced {
-            secrets
-                .delete(
-                    &scarab_secrets::SecretScope::Org {
-                        org: FORGE_CREDENTIALS_ORG.to_string(),
-                    },
-                    &conn.credential_ref,
-                )
-                .await
-                .map_err(secret_err)?;
-        }
-        // The connection's webhook secret is its alone (flow audit A1).
-        webhook_secrets::delete_webhook_secret(secrets.as_ref(), &id)
+        let credential_ref = (!still_referenced).then_some(conn.credential_ref.as_str());
+        remove_connection_secrets(secrets.as_ref(), &id, credential_ref)
             .await
             .map_err(secret_err)?;
     }
@@ -1427,10 +1406,6 @@ pub(crate) async fn delete_connection(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Resolve a [`scarab_forge::ForgeConnection`]'s credential material at
-/// use-time (ADR-0046): the bytes an adapter authenticates with, fetched from
-/// `SecretProvider` under the reserved [`FORGE_CREDENTIALS_ORG`] scope by the
-/// connection's `credential_ref` handle.
 /// Refuse a write to a connection that **configuration owns** (ADR-0060 part D).
 ///
 /// A config-declared connection is authoritative and read-only in-product: its
