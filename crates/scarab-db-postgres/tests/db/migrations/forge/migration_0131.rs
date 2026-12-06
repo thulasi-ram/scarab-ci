@@ -6,7 +6,9 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoHook, RepoRef};
+use scarab_forge::{
+    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoHook, RepoRef,
+};
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0131_revert.sql");
@@ -59,39 +61,55 @@ async fn the_forge_id_is_recorded_once_and_only_through_its_connection() {
     db.bind_repo("forgejo-a", &app, "acme", "app")
         .await
         .unwrap();
-    let recorded = || async { db.resolve(&app).await.unwrap().unwrap().forge_repo_id };
-    assert_eq!(recorded().await, None);
+    let recorded = || async {
+        let r = db.resolve(&app).await.unwrap().unwrap();
+        (r.forge_repo_id, r.forge_repo_id_by_admin)
+    };
+    assert_eq!(recorded().await, (None, false));
 
     assert_eq!(
-        db.record_repo_forge_id("forgejo-b", &app, 41)
+        db.record_repo_forge_id("forgejo-b", &app, 41, ForgeIdRead::ByAdmin)
             .await
             .unwrap(),
         None,
         "not bound through forgejo-b"
     );
-    assert_eq!(recorded().await, None);
+    assert_eq!(recorded().await, (None, false));
     assert_eq!(
-        db.record_repo_forge_id("forgejo-a", &app, 42)
+        db.record_repo_forge_id("forgejo-a", &app, 42, ForgeIdRead::AtStart)
             .await
             .unwrap(),
         Some(42)
     );
+    assert_eq!(recorded().await, (Some(42), false), "read at a start");
     assert_eq!(
-        db.record_repo_forge_id("forgejo-a", &app, 99)
+        db.record_repo_forge_id("forgejo-a", &app, 99, ForgeIdRead::ByAdmin)
             .await
             .unwrap(),
         Some(42),
         "the first id stays"
     );
-    assert_eq!(recorded().await, Some(42));
+    assert_eq!(
+        recorded().await,
+        (Some(42), false),
+        "an admin's read of another id marks nothing"
+    );
+    db.record_repo_forge_id("forgejo-a", &app, 42, ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
+    assert_eq!(recorded().await, (Some(42), true));
+    db.record_repo_forge_id("forgejo-a", &app, 42, ForgeIdRead::AtStart)
+        .await
+        .unwrap();
+    assert_eq!(recorded().await, (Some(42), true), "the mark stays");
     tdb.cleanup().await;
 }
 
 /// A repository that moves to another connection loses its id and its
 /// hook, whichever server writes the move: the trigger clears them on a
 /// write that does not name them, as a server built before 0.14.0 makes
-/// (pre-release review 0.14.0 C-9). A write that keeps the connection
-/// keeps them.
+/// (pre-release review 0.14.0 C-9), and the mark that an admin's act read
+/// the id. A write that keeps the connection keeps them.
 #[tokio::test]
 async fn a_move_by_any_writer_clears_the_id_and_the_hook() {
     let Some(tdb) = fresh_db().await else {
@@ -116,12 +134,13 @@ async fn a_move_by_any_writer_clears_the_id_and_the_hook() {
     db.set_repo_hook("forgejo-a", &app, RepoHook::Own)
         .await
         .unwrap();
-    db.record_repo_forge_id("forgejo-a", &app, 42)
+    db.record_repo_forge_id("forgejo-a", &app, 42, ForgeIdRead::ByAdmin)
         .await
         .unwrap();
     let row = || async {
-        sqlx::query_as::<_, (String, Option<String>, Option<i64>, Option<i64>)>(
-            "SELECT connection_id, hook, hook_moved_at, forge_repo_id FROM forge_repos
+        sqlx::query_as::<_, (String, Option<String>, Option<i64>, Option<i64>, bool)>(
+            "SELECT connection_id, hook, hook_moved_at, forge_repo_id, forge_repo_id_by_admin
+             FROM forge_repos
              WHERE owner = 'acme' AND name = 'app'",
         )
         .fetch_one(&tdb.pool)
@@ -144,13 +163,20 @@ async fn a_move_by_any_writer_clears_the_id_and_the_hook() {
         .execute(&tdb.pool)
     };
     old_server_bind("forgejo-a").await.unwrap();
-    let (_, hook, moved_at, id) = row().await;
+    let (_, hook, moved_at, id, by_admin) = row().await;
     assert_eq!(hook.as_deref(), Some("own"));
     assert!(moved_at.is_some());
-    assert_eq!(id, Some(42), "the same connection keeps them");
+    assert_eq!(
+        (id, by_admin),
+        (Some(42), true),
+        "the same connection keeps them"
+    );
 
     old_server_bind("forgejo-b").await.unwrap();
-    assert_eq!(row().await, ("forgejo-b".to_string(), None, None, None));
+    assert_eq!(
+        row().await,
+        ("forgejo-b".to_string(), None, None, None, false)
+    );
     tdb.cleanup().await;
 }
 

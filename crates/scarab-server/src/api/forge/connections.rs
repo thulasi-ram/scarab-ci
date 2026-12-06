@@ -901,8 +901,11 @@ pub(crate) async fn resync_connection(
     // Which repository on the forge each Project is (flow audit B11): read
     // for every binding of this connection the forge reaches that has no
     // id recorded yet (bound before ids were, or the forge could not be
-    // read then). A recorded id is never replaced: another answer is a
-    // repository created again, which pin_repo_identity logs.
+    // read then), or one the server's start read with nobody acting, which
+    // this re-sync marks read by an admin when the forge answers the same
+    // id (pre-release verification 0.14.0 F2). A recorded id is never
+    // replaced: another answer is a repository created again, which
+    // pin_repo_identity logs.
     for repo in connections
         .repos_of(&id)
         .await
@@ -912,13 +915,20 @@ pub(crate) async fn resync_connection(
         if !(reached.contains(&repo) || moved.contains(&label)) {
             continue;
         }
-        let recorded = connections
+        let read_by_admin = connections
             .resolve(&repo)
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
-            .and_then(|r| r.forge_repo_id);
-        if recorded.is_none() {
-            pin_repo_identity(connections.as_ref(), forge.as_ref(), &conn, &repo).await;
+            .is_some_and(|r| r.forge_repo_id_by_admin);
+        if !read_by_admin {
+            pin_repo_identity(
+                connections.as_ref(),
+                forge.as_ref(),
+                &conn,
+                &repo,
+                scarab_forge::ForgeIdRead::ByAdmin,
+            )
+            .await;
         }
     }
     // A hook still on the shared endpoint (its move at the server's start

@@ -473,7 +473,7 @@ async fn a_repository_created_again_under_the_name_fires_no_cron_slot() {
     db.bind_repo("forgejo-a", &repo(), "acme", "app")
         .await
         .unwrap();
-    db.record_repo_forge_id("forgejo-a", &repo(), 7)
+    db.record_repo_forge_id("forgejo-a", &repo(), 7, scarab_forge::ForgeIdRead::ByAdmin)
         .await
         .unwrap();
     let store = Arc::new(InMemorySchedules::new());

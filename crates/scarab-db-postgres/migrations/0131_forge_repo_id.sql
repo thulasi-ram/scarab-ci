@@ -13,19 +13,27 @@
 -- later is a repository created again, and an admin disables and enables
 -- it to make it the Project.
 --
+-- `forge_repo_id_by_admin` says the id was read while an admin acted
+-- (enabled the repository, registered its webhook, re-synced the
+-- connection), not at a start with nobody acting (pre-release verification
+-- 0.14.0 F2). A Forgejo connection's account is recorded from a sign-in or
+-- a re-sync only when it owns a repository whose id an admin's act read.
+--
 -- Ids are the forge host's: a repository that moves to another connection
 -- loses its id, and its hook (`hook`, `hook_moved_at`), which post to the
 -- connection it left. The trigger does that for every writer, so a server
 -- built before this migration (a rolling upgrade) that moves a repository
 -- does not leave it marked `own` on the connection it moved to.
 --
--- Expand step (ADR-0003): a nullable column, an index and a trigger. A
+-- Expand step (ADR-0003): a nullable column, a column with a default, an
+-- index and a trigger. A
 -- server built before this migration does not read the column; the
 -- trigger only clears columns it does not know when it moves a repository.
 
 SET LOCAL lock_timeout = '5s';
 
-ALTER TABLE forge_repos ADD COLUMN forge_repo_id BIGINT;
+ALTER TABLE forge_repos ADD COLUMN forge_repo_id BIGINT,
+    ADD COLUMN forge_repo_id_by_admin BOOLEAN NOT NULL DEFAULT false;
 
 CREATE INDEX forge_repos_forge_repo_id_idx ON forge_repos (forge_repo_id)
     WHERE forge_repo_id IS NOT NULL;
@@ -36,6 +44,7 @@ BEGIN
         NEW.hook := NULL;
         NEW.hook_moved_at := NULL;
         NEW.forge_repo_id := NULL;
+        NEW.forge_repo_id_by_admin := false;
     END IF;
     RETURN NEW;
 END $$;

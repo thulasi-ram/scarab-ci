@@ -740,8 +740,14 @@ impl SignInWorld {
     /// before this release is: no account id. With `readable`, its
     /// credential is in the secret store, so the server can ask the forge
     /// about acme with it; without, the forge cannot be read for the
-    /// connection.
+    /// connection. `web`'s forge id was read while an admin acted.
     async fn new(readable: bool) -> Option<Self> {
+        Self::with_web_id_read(readable, scarab_forge::ForgeIdRead::ByAdmin).await
+    }
+
+    /// As [`new`](Self::new), with `web`'s forge id recorded as read for
+    /// `read`.
+    async fn with_web_id_read(readable: bool, read: scarab_forge::ForgeIdRead) -> Option<Self> {
         let (tdb, pg) = fresh_pg().await?;
         let f = forge().await;
         pg.put_connection(&scarab_forge::ForgeConnection {
@@ -767,7 +773,7 @@ impl SignInWorld {
         pg.bind_repo("forgejo-acme", &web_repo, "acme", "web")
             .await
             .unwrap();
-        pg.record_repo_forge_id("forgejo-acme", &web_repo, 77)
+        pg.record_repo_forge_id("forgejo-acme", &web_repo, 77, read)
             .await
             .unwrap();
         f.forgejo_repo("acme/web", 77, 500);
@@ -919,12 +925,6 @@ async fn someone_who_left_a_forgejo_org_is_offboarded_though_its_name_is_listed(
     assert_eq!(w.ada_holds().await, (false, false, false, false));
 }
 
-/// Forgejo puts fewer orgs on a page than Scarab asks for (its
-/// `MAX_RESPONSE_ITEMS` set to 1), and Ada's second org is acme. A short
-/// page is not the end of the list: she keeps everything. Then she is in
-/// eleven orgs and acme is not on the first ten pages Scarab reads: a list
-/// cut off there is no answer, and nothing is taken away either.
-/// Kills: a short page, or the page ceiling, taken as the whole list.
 /// Before the connection recorded acme's id, acme (org 500) was renamed
 /// `acme-inc` and someone made a new org `acme` (900). A read of acme by
 /// name now finds org 900, which owns no repository enabled through the
@@ -953,6 +953,42 @@ async fn an_org_name_taken_by_another_org_is_not_recorded_as_the_connections_acc
     assert_eq!(conn.account_id, None);
 }
 
+/// The same takeover, where org 900 also made a repository `acme/web`
+/// (id 77) before the server read `web`'s id, and the first 0.14 start read
+/// it with nobody acting (the hook move of a repository enabled before
+/// ids were recorded). Org 900 owns a bound repository whose recorded id
+/// the forge confirms, but that id was not read where an admin acted, so
+/// it proves nothing: org 900 is not recorded as the connection's account
+/// and Ada keeps what she holds. Before, the sign-in recorded org 900
+/// (pre-release verification 0.14.0 F2).
+/// Kills: a proof that trusts an id the server's start read by name.
+#[tokio::test]
+async fn a_repository_id_read_at_the_start_does_not_prove_the_account() {
+    let Some(w) = SignInWorld::with_web_id_read(true, scarab_forge::ForgeIdRead::AtStart).await
+    else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.forge.forgejo_org("acme", 900, "acme");
+    w.forge.forgejo_repo("acme/web", 77, 900);
+    w.forge.forgejo_org("acme-inc", 500, "acme-inc");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme-inc" }]))
+        .await;
+    let conn = w.pg.get_connection("forgejo-acme").await.unwrap().unwrap();
+    assert_eq!(conn.account_id, None);
+    assert_eq!(
+        w.ada_holds().await,
+        (true, true, true, false),
+        "binding, token, approver place kept; no membership row"
+    );
+}
+
+/// Forgejo puts fewer orgs on a page than Scarab asks for (its
+/// `MAX_RESPONSE_ITEMS` set to 1), and Ada's second org is acme. A short
+/// page is not the end of the list: she keeps everything. Then she is in
+/// eleven orgs and acme is not on the first ten pages Scarab reads: a list
+/// cut off there is no answer, and nothing is taken away either.
+/// Kills: a short page, or the page ceiling, taken as the whole list.
 #[tokio::test]
 async fn a_forgejo_org_list_cut_short_takes_nothing_away() {
     let Some(w) = SignInWorld::new(true).await else {

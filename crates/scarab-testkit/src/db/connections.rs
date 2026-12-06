@@ -160,13 +160,21 @@ impl InMemoryState {
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
         forge_repo_id: u64,
+        read: scarab_forge::ForgeIdRead,
     ) -> Option<u64> {
         let key = (repo.owner.clone(), repo.name.clone());
         let bound = self
             .forge_repos
             .get(&key)
             .is_some_and(|(c, _, _)| c == connection_id);
-        bound.then(|| *self.forge_repo_ids.entry(key).or_insert(forge_repo_id))
+        bound.then(|| {
+            let (id, by_admin) = self
+                .forge_repo_ids
+                .entry(key)
+                .or_insert((forge_repo_id, false));
+            *by_admin |= read == scarab_forge::ForgeIdRead::ByAdmin && *id == forge_repo_id;
+            *id
+        })
     }
 
     fn repos_with_forge_id(
@@ -177,8 +185,8 @@ impl InMemoryState {
         let mut out: Vec<_> = self
             .forge_repo_ids
             .iter()
-            .filter(|(key, id)| {
-                **id == forge_repo_id
+            .filter(|(key, (id, _))| {
+                *id == forge_repo_id
                     && self
                         .forge_repos
                         .get(*key)
@@ -338,7 +346,11 @@ impl InMemoryState {
                         forge_repo_id: self
                             .forge_repo_ids
                             .get(&(repo.owner.clone(), repo.name.clone()))
-                            .copied(),
+                            .map(|(id, _)| *id),
+                        forge_repo_id_by_admin: self
+                            .forge_repo_ids
+                            .get(&(repo.owner.clone(), repo.name.clone()))
+                            .is_some_and(|(_, by_admin)| *by_admin),
                     })
             }))
     }
@@ -577,10 +589,11 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
         forge_repo_id: u64,
+        read: scarab_forge::ForgeIdRead,
     ) -> Result<Option<u64>, scarab_forge::RegistryError> {
         Ok(self
             .state()
-            .record_repo_forge_id(connection_id, repo, forge_repo_id))
+            .record_repo_forge_id(connection_id, repo, forge_repo_id, read))
     }
 
     async fn repos_with_forge_id(

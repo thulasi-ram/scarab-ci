@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scarab_forge::{
-    ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind, RepoHook, RepoRef,
-    SharedHookCutoff,
+    ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoHook,
+    RepoRef, SharedHookCutoff,
 };
 use scarab_secrets::SecretProvider;
 
@@ -370,7 +370,14 @@ impl HookMove {
                 tracing::warn!("forgejo hook move: the lease was lost; another replica goes on");
                 return false;
             }
-            pin_repo_identity(self.connections.as_ref(), forge.as_ref(), conn, &repo).await;
+            pin_repo_identity(
+                self.connections.as_ref(),
+                forge.as_ref(),
+                conn,
+                &repo,
+                ForgeIdRead::AtStart,
+            )
+            .await;
         }
         true
     }
@@ -436,7 +443,14 @@ impl HookMove {
                 .await
                 .is_ok_and(|r| r.is_some_and(|r| r.forge_repo_id.is_none()));
             if unpinned {
-                pin_repo_identity(self.connections.as_ref(), forge.as_ref(), conn, &repo).await;
+                pin_repo_identity(
+                    self.connections.as_ref(),
+                    forge.as_ref(),
+                    conn,
+                    &repo,
+                    ForgeIdRead::AtStart,
+                )
+                .await;
             }
             match forge.webhook_urls(&repo).await {
                 Ok(urls) if !urls.contains(&callback) => due.push(repo),
@@ -463,6 +477,7 @@ impl HookMove {
             secrets: self.secrets.as_ref(),
             forge: forge.as_ref(),
             public_url: &self.public_url,
+            read: ForgeIdRead::AtStart,
         };
         for repo in due {
             if !self.lead().await {

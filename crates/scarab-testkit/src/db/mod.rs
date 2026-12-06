@@ -314,8 +314,9 @@ struct InMemoryState {
     forge_repo_hooks: HashMap<(String, String), (scarab_forge::RepoHook, Option<i64>)>,
     /// Each bound repo's forge id (flow audit B11; the Postgres
     /// `forge_repos.forge_repo_id`). A bind through another connection, an
-    /// unbind and a connection's delete drop the entry.
-    forge_repo_ids: HashMap<(String, String), u64>,
+    /// unbind and a connection's delete drop the entry. The flag is
+    /// `forge_repos.forge_repo_id_by_admin`.
+    forge_repo_ids: HashMap<(String, String), (u64, bool)>,
     /// Connections owned by the declarative `connections:` config, not the DB
     /// (ADR-0060 part D single-owner marker; the `owned_by_config` column).
     forge_config_owned: std::collections::HashSet<String>,

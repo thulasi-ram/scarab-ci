@@ -136,8 +136,8 @@ impl Forge {
         }
     }
 
-    /// Forgejo answers `GET /api/v1/orgs/{name}` with org `id`, now named
-    /// `current` (a redirect when that is not `name`).
+    /// Forgejo answers `GET /api/v1/repos/{full_name}` with repository `id`,
+    /// owned by account `owner_id`.
     pub(super) fn forgejo_repo(&self, full_name: &str, id: u64, owner_id: u64) {
         self.forgejo_repos
             .lock()
@@ -145,6 +145,8 @@ impl Forge {
             .insert(full_name.into(), (id, owner_id));
     }
 
+    /// Forgejo answers `GET /api/v1/orgs/{name}` with org `id`, now named
+    /// `current` (a redirect when that is not `name`).
     pub(super) fn forgejo_org(&self, name: &str, id: u64, current: &str) {
         self.forgejo_orgs
             .lock()

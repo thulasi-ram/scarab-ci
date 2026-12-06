@@ -14,7 +14,8 @@
 //! re-sync) goes through [`try_register_webhook`].
 
 use scarab_forge::{
-    ForgeConnection, ForgeConnectionStore, ForgePort, HookRegistration, RepoHook, RepoRef,
+    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgePort, HookRegistration, RepoHook,
+    RepoRef,
 };
 use scarab_secrets::SecretProvider;
 
@@ -73,6 +74,9 @@ pub(crate) struct HookPorts<'a> {
     /// The adapter of the connection the hook is for.
     pub forge: &'a dyn ForgePort,
     pub public_url: &'a str,
+    /// Whether an admin registers the hook now, or the server's start does
+    /// ([`ForgeIdRead`]): what the repository's id is recorded as read for.
+    pub read: ForgeIdRead,
 }
 
 /// Put `repo`'s hook on `conn`'s own endpoint, signed with its secret, and
@@ -91,7 +95,7 @@ pub(crate) async fn register_hook(
     // Project (flow audit B11): its events are refused, so no hook is made
     // for it. Its id is recorded here when none is.
     if let RepoIdentity::Recreated { recorded, now } =
-        pin_repo_identity(ports.connections, ports.forge, conn, repo).await
+        pin_repo_identity(ports.connections, ports.forge, conn, repo, ports.read).await
     {
         return Err(recreated_refusal(repo, recorded, now));
     }
@@ -175,6 +179,7 @@ pub(crate) async fn try_register_webhook(
             secrets,
             forge: forge.as_ref(),
             public_url: &st.public_url,
+            read: ForgeIdRead::ByAdmin,
         },
         conn,
         repo,

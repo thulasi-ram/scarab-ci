@@ -679,7 +679,14 @@ pub(crate) async fn bind_repo(
         if let Ok(forge) =
             connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await
         {
-            pin_repo_identity(connections.as_ref(), forge.as_ref(), &conn, &repo).await;
+            pin_repo_identity(
+                connections.as_ref(),
+                forge.as_ref(),
+                &conn,
+                &repo,
+                scarab_forge::ForgeIdRead::ByAdmin,
+            )
+            .await;
         }
     }
     let (webhook_registered, webhook_error) = if req.register_webhook {

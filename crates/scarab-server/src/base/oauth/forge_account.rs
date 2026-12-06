@@ -22,8 +22,15 @@
 //! a re-sync or a sign-in, the org may have been renamed and its old name
 //! taken by another account since the connection was set up, so the
 //! account read must own a repository bound through the connection whose
-//! forge id, recorded when it was enabled, the forge confirms. With no id
-//! recorded, a sign-in takes nothing away (see [`super::forge_orgs`]).
+//! forge id, read while an admin acted (enabled it, registered its webhook
+//! or re-synced the connection), the forge confirms. An id the server's
+//! start read with nobody acting was read by name as well, after the same
+//! possible takeover, so it proves nothing
+//! ([`ForgeIdRead`](scarab_forge::ForgeIdRead), pre-release verification
+//! 0.14.0 F2); a re-sync reads it again as an admin's act. A connection
+//! declared in configuration is never re-synced, so it records no account
+//! id. With no id recorded, a sign-in takes nothing away (see
+//! [`super::forge_orgs`]).
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
 
@@ -34,8 +41,8 @@ pub(crate) enum AccountProof {
     /// created, or assigned to an Org.
     NamedNow,
     /// Nobody named it now (a re-sync, a sign-in): the account must own a
-    /// repository bound through the connection whose recorded forge id the
-    /// forge confirms.
+    /// repository bound through the connection whose forge id, recorded
+    /// while an admin acted, the forge confirms.
     OwnsABoundRepository,
 }
 
@@ -87,7 +94,8 @@ pub(crate) async fn record_forgejo_account(
     {
         return unread(format!(
             "`{name}` on Forgejo (account {}) owns no repository enabled through the connection \
-             whose recorded id the forge confirms, so it is not known to be the account the \
+             whose id, read when an admin enabled it, registered its webhook or re-synced the \
+             connection, the forge confirms, so it is not known to be the account the \
              connection serves; its id is not recorded",
             account.id
         ));
@@ -109,9 +117,10 @@ pub(crate) async fn record_forgejo_account(
 }
 
 /// Whether account `account_id` owns a repository bound through `conn`
-/// whose forge id, recorded when it was enabled, is the one the forge
-/// answers now: read with the connection's own credential, at most
-/// [`OWNERSHIP_READS`] repositories.
+/// whose forge id, recorded while an admin acted
+/// ([`ForgeIdRead::ByAdmin`](scarab_forge::ForgeIdRead::ByAdmin)), is
+/// the one the forge answers now: read with the connection's own
+/// credential, at most [`OWNERSHIP_READS`] repositories.
 async fn owns_a_bound_repository(
     connections: &dyn ForgeConnectionStore,
     adapter: &dyn ForgePort,
@@ -127,7 +136,7 @@ async fn owns_a_bound_repository(
             break;
         }
         if let Ok(Some(bound)) = connections.resolve(&repo).await {
-            if let Some(id) = bound.forge_repo_id {
+            if let (Some(id), true) = (bound.forge_repo_id, bound.forge_repo_id_by_admin) {
                 recorded.push((repo, id));
             }
         }

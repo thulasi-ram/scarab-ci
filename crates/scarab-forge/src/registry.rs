@@ -159,6 +159,26 @@ pub struct ResolvedRepo {
     /// deleted and created again under the name, and is refused.
     #[serde(default)]
     pub forge_repo_id: Option<u64>,
+    /// Whether [`forge_repo_id`](Self::forge_repo_id) was read while an
+    /// admin acted on the repository ([`ForgeIdRead::ByAdmin`]): only such
+    /// an id ties the connection's account to the repository's owner.
+    #[serde(default)]
+    pub forge_repo_id_by_admin: bool,
+}
+
+/// What a repository's forge id was read for (pre-release verification
+/// 0.14.0 F2). The id is read by name either way; it says which account
+/// the connection serves only when an admin chose the name just then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgeIdRead {
+    /// An admin enabled the repository, registered its webhook or
+    /// re-synced its connection.
+    ByAdmin,
+    /// The server's start read it with nobody acting: the first 0.14 start
+    /// for a repository enabled before ids were recorded, or a connection
+    /// declared in configuration. The org may have been renamed and its
+    /// old name taken since the repository was enabled.
+    AtStart,
 }
 
 /// Where a repo's webhook posts (flow audit A1). Only Forgejo hooks are
@@ -490,12 +510,16 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// the name, which becomes the Project only when an admin disables and
     /// enables it. A bind through another connection clears it
     /// ([`upsert_repo_binding`](Self::upsert_repo_binding)): ids are the
-    /// forge host's.
+    /// forge host's. A read [`ByAdmin`](ForgeIdRead::ByAdmin) that answers
+    /// the recorded id marks it read by an admin
+    /// ([`ResolvedRepo::forge_repo_id_by_admin`]); the mark is never taken
+    /// back while the id stays.
     async fn record_repo_forge_id(
         &self,
         connection_id: &str,
         repo: &RepoRef,
         forge_repo_id: u64,
+        read: ForgeIdRead,
     ) -> Result<Option<u64>, RegistryError>;
 
     /// The repos bound through a connection of `kind` whose recorded forge

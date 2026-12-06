@@ -1726,7 +1726,9 @@ async fn a_dispatch_to_a_repository_created_again_under_the_name_is_refused() {
     db.bind_repo("forgejo-a", &web, "acme", "web")
         .await
         .unwrap();
-    db.record_repo_forge_id("forgejo-a", &web, 7).await.unwrap();
+    db.record_repo_forge_id("forgejo-a", &web, 7, scarab_forge::ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
     let clock = Arc::new(FakeClock::new(1_000));
     let logs = Arc::new(LogService::new(
         Arc::new(InMemoryObjectStore::new()),

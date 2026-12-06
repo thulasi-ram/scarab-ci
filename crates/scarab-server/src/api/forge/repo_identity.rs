@@ -13,7 +13,9 @@
 //! log; it does not follow the rename. An admin who wants the new
 //! repository to be the Project disables and enables it.
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeError, ForgePort, RepoRef};
+use scarab_forge::{
+    ForgeConnection, ForgeConnectionStore, ForgeError, ForgeIdRead, ForgePort, RepoRef,
+};
 
 /// What the forge and the binding say of a repository's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +31,9 @@ pub(crate) enum RepoIdentity {
 }
 
 /// Read `repo`'s id from the forge with `conn`'s adapter (`forge`), record
-/// it on the binding when none is recorded, and say what holds. A failure
+/// it on the binding when none is recorded, and say what holds. `read`
+/// says whether an admin is acting on the repository now
+/// ([`ForgeIdRead`]). A failure
 /// is logged and changes nothing: the id is read again at the next enable,
 /// re-sync or hook registration, or the server's next start for a
 /// connection declared in configuration.
@@ -38,6 +42,7 @@ pub(crate) async fn pin_repo_identity(
     forge: &dyn ForgePort,
     conn: &ForgeConnection,
     repo: &RepoRef,
+    read: ForgeIdRead,
 ) -> RepoIdentity {
     let label = format!("{}/{}", repo.owner, repo.name);
     let now = match forge.repository_id(repo).await {
@@ -55,7 +60,10 @@ pub(crate) async fn pin_repo_identity(
             return RepoIdentity::Unknown;
         }
     };
-    match connections.record_repo_forge_id(&conn.id, repo, now).await {
+    match connections
+        .record_repo_forge_id(&conn.id, repo, now, read)
+        .await
+    {
         Ok(Some(recorded)) if recorded == now => RepoIdentity::Same(now),
         Ok(Some(recorded)) => {
             tracing::warn!(

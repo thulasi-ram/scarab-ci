@@ -49,7 +49,7 @@ pub use refs::{
 };
 pub use registry::{
     derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryPins, DeliveryRecord,
-    DeliveryTry, ForgeAdapters, ForgeConnection, ForgeConnectionStore, OrgAssignView,
+    DeliveryTry, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeIdRead, OrgAssignView,
     RegistryError, RepoHook, ResolvedRepo, SharedHookCutoff, SHARED_HOOK_GRACE_MS,
 };
 pub use status::{Status, StatusState};
