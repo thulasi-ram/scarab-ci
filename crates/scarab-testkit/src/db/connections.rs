@@ -282,6 +282,19 @@ impl InMemoryState {
         })
     }
 
+    fn delivery_arrived_within(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+        window_ms: i64,
+        now: i64,
+    ) -> bool {
+        let key = (forge.as_str().to_string(), delivery_id.to_string());
+        self.webhook_deliveries
+            .get(&key)
+            .is_some_and(|row| row.at >= now.saturating_sub(window_ms))
+    }
+
     fn pin_delivery(
         &mut self,
         forge: scarab_forge::ForgeKind,
@@ -467,6 +480,18 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         let now = self.store_now();
         self.state()
             .begin_delivery_try(forge, delivery_id, lease_ms, now)
+    }
+
+    async fn delivery_arrived_within(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+        window_ms: i64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        let now = self.store_now();
+        Ok(self
+            .state()
+            .delivery_arrived_within(forge, delivery_id, window_ms, now))
     }
 
     async fn pin_delivery(

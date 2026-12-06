@@ -461,6 +461,24 @@ pub(crate) async fn begin_delivery_try(
     })
 }
 
+pub(crate) async fn delivery_arrived_within(
+    pool: &PgPool,
+    forge: ForgeKind,
+    delivery_id: &str,
+    window_ms: i64,
+) -> Result<bool, RegistryError> {
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM webhook_deliveries
+                        WHERE forge = $1 AND id = $2 AND at >= {NOW_MS} - $3)"
+    ))
+    .bind(forge.as_str())
+    .bind(delivery_id)
+    .bind(window_ms)
+    .fetch_one(pool)
+    .await
+    .map_err(reg_err)
+}
+
 pub(crate) async fn pin_delivery(
     pool: &PgPool,
     forge: ForgeKind,

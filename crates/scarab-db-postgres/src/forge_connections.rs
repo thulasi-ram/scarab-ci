@@ -346,6 +346,15 @@ impl ForgeConnectionStore for PostgresDb {
         delivery::begin_delivery_try(self.pool(), forge, delivery_id, lease_ms).await
     }
 
+    async fn delivery_arrived_within(
+        &self,
+        forge: ForgeKind,
+        delivery_id: &str,
+        window_ms: i64,
+    ) -> Result<bool, RegistryError> {
+        delivery::delivery_arrived_within(self.pool(), forge, delivery_id, window_ms).await
+    }
+
     async fn pin_delivery(
         &self,
         forge: ForgeKind,

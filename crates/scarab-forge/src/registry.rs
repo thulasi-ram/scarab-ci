@@ -468,6 +468,17 @@ pub trait ForgeConnectionStore: Send + Sync {
         finished: bool,
     ) -> Result<(), RegistryError>;
 
+    /// Whether delivery `delivery_id` of `forge` is recorded and arrived at
+    /// most `window_ms` ago, by the store's clock, finished or not. Tells a
+    /// copy of a Forgejo event that the connection's endpoint takes after
+    /// the hook move from a later event with the same payload.
+    async fn delivery_arrived_within(
+        &self,
+        forge: ForgeKind,
+        delivery_id: &str,
+        window_ms: i64,
+    ) -> Result<bool, RegistryError>;
+
     /// Unix-ms of the most recent delivery recorded for `forge`, if any — a
     /// liveness signal for the Settings connection health readout (ADR-0060).
     ///

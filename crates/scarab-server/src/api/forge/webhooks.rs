@@ -1010,9 +1010,13 @@ async fn forgejo_delivery(
 /// and forward again (the same `before` and `after`), and a replay from
 /// Forgejo of a delivery already finished.
 ///
-/// Once the repository is marked moved, the delivery id is used again. A
-/// copy the connection's endpoint receives during the move and processes
-/// only after the mark can still start a second Run.
+/// Once the repository is marked moved, the connection's endpoint uses the
+/// delivery id again, except for a late copy: one Forgejo sent during the
+/// move that arrives, or is processed, only after the mark. Its id is the
+/// move's when a delivery under that id arrived at most
+/// [`HOOK_MOVE_COPY_WINDOW_MS`] ago, so it is a duplicate of the first copy
+/// (or a later try of it, when that one did not finish). Past the window
+/// the same payload is an event of its own.
 async fn moving_hook_try_id(
     st: &AppState,
     endpoint: &Endpoint,
@@ -1026,19 +1030,44 @@ async fn moving_hook_try_id(
         .resolve(repo)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    let Some(bound) = bound.filter(|r| {
-        r.connection.kind == scarab_forge::ForgeKind::Forgejo
-            && r.hook == Some(scarab_forge::RepoHook::Shared)
-            && endpoint.reaches(r)
-    }) else {
+    let Some(bound) = bound
+        .filter(|r| r.connection.kind == scarab_forge::ForgeKind::Forgejo && endpoint.reaches(r))
+    else {
         return Ok(None);
     };
     let identity = serde_json::to_vec(&(&delivery.event, &delivery.payload))
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(Some(format!("hook-move:{}:{hex}", bound.connection.id)))
+    let id = format!("hook-move:{}:{hex}", bound.connection.id);
+    match bound.hook {
+        Some(scarab_forge::RepoHook::Shared) => Ok(Some(id)),
+        // Only the connection's endpoint can take a late copy: the shared
+        // one refuses the repository once it is marked moved.
+        Some(scarab_forge::RepoHook::Own) => {
+            let copy = connections
+                .delivery_arrived_within(
+                    scarab_forge::ForgeKind::Forgejo,
+                    &id,
+                    HOOK_MOVE_COPY_WINDOW_MS,
+                )
+                .await
+                .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
+            Ok(copy.then_some(id))
+        }
+        None => Ok(None),
+    }
 }
+
+/// How long after the first copy of an event arrived during a hook move a
+/// copy the connection's endpoint takes is still matched to it
+/// ([`moving_hook_try_id`]): an hour. Forgejo queues both copies when the
+/// event happens and sends each once, so a late copy is late by its
+/// delivery queue, seconds to minutes. A replay from Forgejo after the
+/// hour, or an event with the same payload (a tag pushed again at the same
+/// commit), runs. Measured from the first copy's arrival, as the store
+/// keeps it; the time a repository was marked moved is not kept.
+const HOOK_MOVE_COPY_WINDOW_MS: i64 = 60 * 60 * 1000;
 
 /// A Forgejo delivery's signature header (`X-Forgejo-Signature`, or
 /// Gitea's).

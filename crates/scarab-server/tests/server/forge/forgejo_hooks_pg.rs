@@ -646,14 +646,15 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
         ))
         .await;
     assert_ne!(ignored(&body), "repository not enabled", "{st} {body}");
-    // The connection's endpoint takes the moved one.
+    // The connection's endpoint takes the moved one: a later push (the
+    // same payload within the hour would be a late copy of `old-1`).
     let (st, body) = s
-        .send(push(
+        .send(forgejo_event(
             "/webhooks/forgejo/forgejo-old",
             secret.as_bytes(),
-            "acme",
-            "app",
+            "push",
             "new-1",
+            &payload(json!({ "ref": "refs/heads/main", "after": "c0ffee2" })),
         ))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
@@ -895,8 +896,13 @@ async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
 /// The move makes the new hook before it deletes the old one, so a push in
 /// between is sent to both, with two delivery ids (review A1). While the
 /// repository is still marked `shared`, the second copy is answered as a
-/// duplicate and starts no Run. Once it is marked moved, a delivery is told
-/// apart by its own id again, so a later push is not taken for a copy.
+/// duplicate and starts no Run. A copy the connection's endpoint takes only
+/// after the repository is marked moved is a duplicate too, for an hour
+/// after the first copy arrived; after that a push with the same payload
+/// is a push of its own and runs.
+/// Kills: using the delivery id once the repository is marked moved (the
+/// late copy starts a second Run), and a match with no bound (the later
+/// push is swallowed).
 #[tokio::test]
 async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     let Some(s) = stack().await else { return };
@@ -932,11 +938,35 @@ async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     assert_eq!(ignored(&body), "duplicate delivery", "{body}");
     assert_eq!(s.runs().await, 1);
 
+    // The move finishes; the connection's endpoint takes a copy of the
+    // push only now.
     s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
+    let (st, body) = s
+        .send(push(
+            &own,
+            secret.as_bytes(),
+            "acme",
+            "app",
+            "new-hook-late",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "duplicate delivery", "{body}");
+    assert_eq!(s.runs().await, 1);
+
+    // Two hours on, the same payload is another push.
+    sqlx::query(
+        "UPDATE webhook_deliveries SET at = at - 2 * 60 * 60 * 1000
+         WHERE starts_with(id, 'hook-move:')",
+    )
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
     let (st, body) = s
         .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-2"))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(s.runs().await, 2);
     s.tdb.cleanup().await;
 }
 
