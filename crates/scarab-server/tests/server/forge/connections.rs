@@ -258,6 +258,34 @@ fn authed_json(method: &str, uri: &str, session: &str, body: serde_json::Value) 
         .unwrap()
 }
 
+/// A misspelt query key is 400, not a list with the filter dropped (flow
+/// audit L31): `?orgg=` listed every connection the caller administers,
+/// and `?conection=` every connection's repositories.
+#[tokio::test]
+async fn a_misspelt_list_query_key_is_refused() {
+    let h = harness(
+        &[("acme", "web")],
+        Arc::new(FakeForge::new().with_accessible_repos(&[("acme", "web")])),
+        true,
+    )
+    .await;
+    let root = login(&h.app, "root-code").await;
+    for (uri, want) in [
+        ("/v1/connections?org=acme", StatusCode::OK),
+        ("/v1/connections?orgg=acme", StatusCode::BAD_REQUEST),
+        ("/v1/orgs/acme/repos?connection=gh", StatusCode::OK),
+        ("/v1/orgs/acme/repos?conection=gh", StatusCode::BAD_REQUEST),
+    ] {
+        let resp = h
+            .app
+            .clone()
+            .oneshot(authed("GET", uri, &root))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), want, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn the_list_reports_bound_projects_and_health_without_the_credential() {
     let h = harness(

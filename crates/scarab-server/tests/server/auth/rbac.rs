@@ -680,3 +680,36 @@ async fn a_misnamed_scope_key_grants_revokes_and_imports_nothing() {
     assert!(msg.contains("`subject`"), "{msg}");
     assert!(h.identities.by_handle("carol").await.unwrap().is_empty());
 }
+
+/// A `_`-prefixed org holds Scarab's own records (`_forge` keeps the forge
+/// credentials), not people: a role binding there is refused, as every
+/// other write that names an org is (flow audit 0.14.0 L32). Before the fix
+/// a global admin's PUT answered 204 and stored the binding.
+#[tokio::test]
+async fn a_role_binding_in_a_reserved_org_is_refused() {
+    let h = harness();
+    let root = login(&h.app, "root-code").await;
+    let resp = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/orgs/_forge/bindings")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {root}"))
+                .body(Body::from(
+                    serde_json::json!({ "subject": "amy", "role": "admin" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let msg = String::from_utf8_lossy(&bytes);
+    assert!(msg.contains("reserved org name"), "{msg}");
+    assert!(h.rbac.bindings_of("amy").await.unwrap().is_empty());
+}

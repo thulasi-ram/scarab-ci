@@ -10,7 +10,9 @@ use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, StrictJson};
-use crate::base::orgs::{note_org, resolve_typed_subject, stored_project_name};
+use crate::base::orgs::{
+    note_org, refuse_reserved_org, resolve_typed_subject, stored_project_name,
+};
 use crate::base::people;
 use crate::state::AppState;
 
@@ -190,7 +192,7 @@ pub(crate) async fn get_member(
 /// Natively grant `subject` a role in the org (or one of its projects; the
 /// project named ignoring ASCII case, 409 when the org has none of the name).
 /// Native bindings are authoritative — no import ever overwrites them.
-#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted"), (status = 409, description = "the org has no such project")))]
+#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project")))]
 pub(crate) async fn put_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -199,6 +201,9 @@ pub(crate) async fn put_binding(
 ) -> Result<StatusCode, ApiError> {
     let org_scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    // `_forge` and the other `_` names hold Scarab's own records, not
+    // people (flow audit 0.14.0 L32).
+    refuse_reserved_org(&org, "hold a role binding")?;
     let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
     if req.subject.is_empty() {
         return Err(ApiError::BadRequest("subject is required".into()));

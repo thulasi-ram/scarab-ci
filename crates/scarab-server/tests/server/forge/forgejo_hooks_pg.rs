@@ -1458,6 +1458,113 @@ async fn the_shared_endpoint_closes_seven_days_after_the_upgrade() {
     s.tdb.cleanup().await;
 }
 
+/// The forge requests the UI sends, from the fixture its suite checks the
+/// client against (`ui/scarab-web-ui/src/fixtures/forge-requests.json`,
+/// flow audit L31): each is sent in order, with the content type it names,
+/// and answers the status it names. A case this test does not know fails it.
+#[tokio::test]
+async fn forge_requests_contract() {
+    const CONTRACT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../ui/scarab-web-ui/src/fixtures/forge-requests.json"
+    ));
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[("acme", "app")]).await;
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let mut connection = String::new();
+    for case in contract["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let fill = |v: &str| {
+            v.replace("{connection}", &connection)
+                .replace("{forgejo}", &base)
+        };
+        let path = fill(case["path"].as_str().unwrap());
+        let mut req = Request::builder()
+            .method(case["method"].as_str().unwrap())
+            .uri(&path);
+        if let Some(t) = case["content_type"].as_str() {
+            req = req.header("content-type", t);
+        }
+        let req = match &case["body"] {
+            Value::Null => req.body(Body::empty()).unwrap(),
+            body => req.body(Body::from(fill(&body.to_string()))).unwrap(),
+        };
+        let (st, body) = s.send(req).await;
+        assert_eq!(
+            st.as_u16() as u64,
+            case["status"].as_u64().unwrap(),
+            "{name}: {path}: {body}"
+        );
+        match name {
+            "create connection" => {
+                let v: Value = serde_json::from_str(&body).unwrap();
+                connection = v["id"].as_str().unwrap().to_string();
+            }
+            "list connections" | "list repositories" | "disable" | "remove connection" => {}
+            "enable" | "register webhook" => {
+                let v: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(v["webhook_registered"], true, "{name}: {body}");
+            }
+            other => panic!("no expectation for the fixture's case `{other}`"),
+        }
+    }
+    s.tdb.cleanup().await;
+}
+
+/// A delivery on a connection's endpoint is recorded under an id scoped to
+/// that connection (flow audit L28): a sender holding connection A's secret
+/// who records, ahead of it, the id of a delivery B's Forgejo will send does
+/// not have B's delivery answered as a duplicate.
+#[tokio::test]
+async fn a_delivery_id_recorded_on_one_connection_does_not_stop_anothers() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let a = s.create("acme", &base).await;
+    let b = s.create("globex", &base).await;
+    s.bind(&a, "acme", "app").await;
+    s.bind(&b, "globex", "site").await;
+    let secret_a = s.stored_secret(&a).await.unwrap();
+    let secret_b = s.stored_secret(&b).await.unwrap();
+
+    // A's secret, B's repository, the id B's next delivery will carry.
+    let (st, body) = s
+        .send(push(
+            &format!("/webhooks/forgejo/{a}"),
+            secret_a.as_bytes(),
+            "globex",
+            "site",
+            "next-uuid",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "repository not enabled", "{body}");
+
+    let (st, body) = s
+        .send(push(
+            &format!("/webhooks/forgejo/{b}"),
+            secret_b.as_bytes(),
+            "globex",
+            "site",
+            "next-uuid",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(s.runs().await, 1);
+    // A redelivery on B's endpoint is still a duplicate.
+    let (st, body) = s
+        .send(push(
+            &format!("/webhooks/forgejo/{b}"),
+            secret_b.as_bytes(),
+            "globex",
+            "site",
+            "next-uuid",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "duplicate delivery", "{body}");
+    s.tdb.cleanup().await;
+}
+
 /// Both Forgejo endpoints answer a delivery with no delivery id 400, and
 /// one with no signature 401, before the signature is checked (flow audit
 /// L24): the shared endpoint verified first and answered 401.

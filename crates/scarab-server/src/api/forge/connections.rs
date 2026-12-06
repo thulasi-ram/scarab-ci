@@ -245,8 +245,10 @@ pub struct CreatedConnectionDto {
     pub credential_ref: String,
 }
 
-/// `GET /v1/connections` query.
+/// `GET /v1/connections` query. A key it does not name is 400 (flow audit
+/// L31): a misspelt `org` listed every connection the caller administers.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListConnectionsQuery {
     /// Only the connections serving this Org.
     #[serde(default)]
@@ -1077,7 +1079,15 @@ pub(crate) async fn create_connection(
         )));
     }
 
-    let (id, credential_ref) = mint_connection_ids(kind);
+    // The id carries 32 random bits and the row is written by id, so one
+    // that names a connection already there is minted again rather than
+    // written over it (flow audit 0.14.0 L32).
+    let (id, credential_ref) = loop {
+        let minted = mint_connection_ids(kind);
+        if !existing.iter().any(|c| c.id == minted.0) {
+            break minted;
+        }
+    };
     let connection = scarab_forge::ForgeConnection {
         id: id.clone(),
         kind,
@@ -1118,10 +1128,62 @@ pub(crate) async fn create_connection(
     forgejo_hooks::ensure_webhook_secret(secrets.as_ref(), &id)
         .await
         .map_err(secret_err)?;
+    // The checks above read the list without a lock, so two creates for
+    // one Org could both pass them (flow audit 0.14.0 L32). The row is
+    // written unassigned and then assigned under the Org's lock, which
+    // decides the same two rules again against the connections assigned to
+    // the Org then; a refusal removes what this request wrote.
+    let registry = |e: scarab_forge::RegistryError| ApiError::BadRequest(e.to_string());
     connections
-        .put_connection(&connection)
+        .put_connection(&scarab_forge::ForgeConnection {
+            org: None,
+            ..connection
+        })
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(registry)?;
+    let assigned = connections
+        .assign_connection_org(&id, &org, &|view| {
+            let assigned = || {
+                view.servers
+                    .iter()
+                    .filter(|c| c.org.as_deref() == Some(org.as_str()))
+            };
+            if let Some(dupe) = assigned().find(|c| same_forge(c, &view.conn)) {
+                return Some(format!(
+                    "connection `{}` already serves {} for org `{org}`",
+                    dupe.id, dupe.base_url
+                ));
+            }
+            assigned().next().map(|other| {
+                format!(
+                    "org `{org}` has connection `{}` to {}, another forge or host than {}; an \
+                     account of the same name there is not known to be the same account",
+                    other.id, other.base_url, view.conn.base_url
+                )
+            })
+        })
+        .await;
+    let refusal = match assigned {
+        Ok(Ok(_)) => None,
+        Ok(Err(reason)) => Some(ApiError::Conflict(reason)),
+        Err(e) => Some(registry(e)),
+    };
+    if let Some(refusal) = refusal {
+        connections.delete_connection(&id).await.map_err(registry)?;
+        secrets
+            .delete(
+                &scarab_secrets::SecretScope::Org {
+                    org: FORGE_CREDENTIALS_ORG.to_string(),
+                },
+                &credential_ref,
+            )
+            .await
+            .map_err(secret_err)?;
+        forgejo_hooks::delete_webhook_secret(secrets.as_ref(), &id)
+            .await
+            .map_err(secret_err)?;
+        return Err(refusal);
+    }
     Ok((
         StatusCode::CREATED,
         Json(CreatedConnectionDto { id, credential_ref }),

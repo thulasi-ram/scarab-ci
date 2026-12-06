@@ -229,8 +229,11 @@ pub(crate) async fn available_repos(
     Ok(Json(out))
 }
 
-/// `GET /v1/orgs/{org}/repos` query: a page of the org's repositories.
+/// `GET /v1/orgs/{org}/repos` query: a page of the org's repositories. A
+/// key it does not name is 400 (flow audit L31): a misspelt `connection`
+/// listed every connection's repositories.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrgReposQuery {
     /// 1-based page number (default 1).
     pub page: Option<u32>,
