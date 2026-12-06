@@ -912,8 +912,10 @@ Open the installation's page and choose **Upgrade**, or use the API, in two step
 A new image digest is new code, so an upgrade to one asks you to confirm with your passkey, as an
 install does, even when the manifest is the same or narrower. So does a manifest that adds a
 capability, a connection slot, an auth scheme, a read rule or a gate, or that stops naming its
-image or names another. The one upgrade that needs no passkey keeps the installed image and
-removes from the manifest or keeps it as it is. Scarab decides this from the installation and the
+image or names another, and so does a manifest read from another repository or file, or through
+another connection, than the one recorded. The one upgrade that needs no passkey keeps the
+installed image, removes from the manifest or keeps it as it is, and reads it from the recorded
+file and connection, at any commit. Scarab decides this from the installation and the
 manifest it reads; the request cannot say it. Give the image to the fetch too, and its answer
 (`needs_step_up`, with `step_up_reasons`) says which applies.
 

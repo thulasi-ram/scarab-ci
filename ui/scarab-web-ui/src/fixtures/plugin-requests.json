@@ -184,7 +184,7 @@
         "manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
         "expected_current_sha256": "29888ec015f85bc0e20032bbff7deea3c11efe8bf69d4478bd16bde11bc21c07"
       },
-      "step_up": true,
+      "step_up": false,
       "status": 200
     },
     {

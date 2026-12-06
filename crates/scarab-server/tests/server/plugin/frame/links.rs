@@ -274,12 +274,9 @@ async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
             "new_prefill_from_connection": null
         }])
     );
-    // Dropping a slot asks for nothing; the other commit it records does.
-    assert_eq!(
-        fetched["step_up_reasons"][0],
-        json!(format!("manifest_source = {LINKS_NARROWER_SOURCE}")),
-        "{fetched}"
-    );
+    // Dropping a slot asks for nothing, nor does another commit of the
+    // recorded file.
+    assert_eq!(fetched["needs_step_up"], json!(false), "{fetched}");
     let a = admin_call(
         &w,
         ada,

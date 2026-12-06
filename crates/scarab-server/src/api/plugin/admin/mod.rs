@@ -778,11 +778,11 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
 ///
 /// A new image digest is new code and is confirmed like an install, whatever
 /// the manifest; so is a manifest that asks for more, and so is recording
-/// another source or connection than the installed one has, on every path.
-/// Only a same-or-narrower manifest on the installed image, read from the
-/// recorded source and connection, needs no step-up. A source names a
-/// commit, so in practice that is the version installed: an upgrade to
-/// another commit asks.
+/// another source or connection than the installed one has, on every path:
+/// another repository or file path, or another connection. The commit is
+/// not compared, so a same-or-narrower manifest on the installed image,
+/// read from the recorded file at another commit through the recorded
+/// connection, needs no step-up.
 /// The server decides from the installed installation and the manifest it
 /// reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
 /// 409 when the installed manifest is no longer `expected_current_sha256`,
@@ -802,7 +802,7 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
     responses(
         (status = 200, body = PluginInstallationDto),
         (status = 400, description = "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"),
-        (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another source or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "no such installation, or plugins not configured"),
         (status = 409, description = "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest")
     )
@@ -870,9 +870,9 @@ pub(crate) async fn upgrade_plugin(
     if !reasons.is_empty() {
         guard.require(reasons).await?;
     } else if body.image == current.image && sha == current.manifest_sha256 {
-        guard.exempt("the version installed, from its recorded source: nothing is replaced");
+        guard.exempt("the version installed, from its recorded file: nothing is replaced");
     } else {
-        guard.exempt("a same-or-narrower manifest on the installed image, from its recorded source");
+        guard.exempt("a same-or-narrower manifest on the installed image, from its recorded file");
     }
     let now = st.clock.now().await.0;
     // Written only over the manifest and image judged here: an upgrade that
@@ -927,10 +927,10 @@ pub(crate) async fn upgrade_plugin(
 /// What upgrading `current` to `manifest` on `image` (the installed one
 /// when `None`), read from `source` through `connection`, changes, and why
 /// it needs a step-up: what the manifest or image asks for that the
-/// installed version did not, or else a source or connection other than
-/// the recorded one. Its page says where the manifest was read and the
-/// next review starts there, so recording another one asks on every
-/// upgrade path (flow audit B14): the version installed, and a
+/// installed version did not, or else a source other than the recorded
+/// one ([`source_change_lines`]). Its page says where the manifest was read
+/// and the next review starts there, so recording another one asks on
+/// every upgrade path (flow audit B14): the version installed, and a
 /// same-or-narrower manifest on the installed image. When the manifest or
 /// image already asks, the human confirms that, and the source is recorded
 /// with it. The review and the upgrade judge with this.
@@ -950,8 +950,12 @@ fn upgrade_step_up(
 
 /// What recording `source`, read through `connection`, changes on
 /// `current`: lines for the source and for the connection, each with what
-/// it replaces, escaped as a summary's lines are. None when both are as
-/// recorded.
+/// it replaces, escaped as a summary's lines are. None when the manifest
+/// comes from where the recorded one came from: the same repository (host,
+/// owner and name), file path and connection. The commit it pins is not
+/// where it comes from: a newer commit of the recorded file is the
+/// upgrade an admin reviews, and asks for nothing by itself. No source
+/// recorded, or one that does not read as a source, asks.
 fn source_change_lines(
     current: &PluginInstallation,
     source: &str,
@@ -959,8 +963,17 @@ fn source_change_lines(
 ) -> Vec<String> {
     let recorded =
         |v: Option<&str>| crate::step_up::ops::escape_invisible(v.unwrap_or("(none recorded)"));
+    let origin = |s: &str| {
+        LibrarySource::parse_manifest(s)
+            .ok()
+            .map(|src| (src.host, src.owner, src.repo, src.path))
+    };
+    let same_origin = match (current.source.as_deref().and_then(origin), origin(source)) {
+        (Some(was), Some(now)) => was == now,
+        _ => false,
+    };
     let mut lines = Vec::new();
-    if current.source.as_deref() != Some(source) {
+    if !same_origin {
         lines.push(format!("manifest_source = {}", recorded(Some(source))));
         lines.push(format!(
             "was manifest_source = {}",
