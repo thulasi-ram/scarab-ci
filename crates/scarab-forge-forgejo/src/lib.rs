@@ -733,7 +733,9 @@ async fn read_body(resp: reqwest::Response) -> Result<Vec<u8>, ForgeError> {
     let status = resp.status();
     read_capped(resp, scarab_forge::FORGE_BODY_MAX_BYTES)
         .await?
-        .ok_or_else(|| scarab_forge::body_too_large(status, scarab_forge::FORGE_BODY_MAX_BYTES))
+        .ok_or_else(|| {
+            scarab_forge::body_too_large(status.as_u16(), scarab_forge::FORGE_BODY_MAX_BYTES)
+        })
 }
 
 /// How many bytes of a failed answer's body the DEBUG log keeps.
