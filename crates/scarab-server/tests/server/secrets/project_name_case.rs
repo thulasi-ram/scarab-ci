@@ -479,6 +479,61 @@ async fn the_environment_refusals_name_the_repository_as_it_is_spelled() {
     assert!(body.contains("(projects: Web-API)"), "{body}");
 }
 
+/// A Duplicate of an Environment copies a Project's values stored under
+/// another spelling of its name to the new Environment under the
+/// repository's spelling, and the copies open and are delivered.
+/// Kills: copying under the store's spelling first in byte order
+/// (`WEB-API`), which the org's pages would show as another repository.
+#[tokio::test]
+async fn a_duplicate_writes_the_copies_under_the_repositorys_spelling() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    for (project, key) in [("web-api", "TOKEN"), ("WEB-API", "OTHER")] {
+        s.secrets
+            .put(
+                &SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: project.into(),
+                    environment: "prod".into(),
+                },
+                Secret {
+                    key: key.into(),
+                    value: format!("{project}-value").into_bytes(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (status, body) = send(
+        &s.app,
+        "POST",
+        "/v1/orgs/acme/environments/prod/duplicate",
+        Some(serde_json::json!({ "name": "prod2" })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let copies: Vec<String> = stored_scopes(&s.pg)
+        .await
+        .into_iter()
+        .filter(|scope| scope.ends_with("/prod2"))
+        .collect();
+    assert_eq!(copies, ["env:acme/Web-API/prod2"; 2]);
+    let token = s
+        .secrets
+        .get(
+            &SecretScope::EnvironmentProject {
+                org: "acme".into(),
+                project: "Web-API".into(),
+                environment: "prod2".into(),
+            },
+            "TOKEN",
+        )
+        .await
+        .unwrap();
+    assert_eq!(token.value, b"web-api-value");
+}
+
 /// A request as `s` that confirms with `key` when the step-up guard asks.
 async fn stepped(
     h: &crate::step_up_harness::Harness,
