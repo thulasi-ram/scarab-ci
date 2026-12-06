@@ -35,7 +35,7 @@ release.yml uses that version's section as the GitHub Release text. See
   step ran without the credential and said nothing. A `registry_auth` step from a library the org
   does not trust with the registry credential, or no longer trusts, still runs without it, and now
   the server logs a WARN and the Run page says why. A build with `push: false` needs only the
-  build-sandbox trust; its push step still runs, does nothing, and shows the notice.
+  build-sandbox trust and shows no notice (see Features).
 - **A secret stored for a repository name in another case now reaches that repository's Runs.**
   Secrets match a repository's name ignoring case, so a value stored for `web-api` is delivered to
   Runs of `Web-API`. Before you upgrade, review secrets stored under a name that differs from the
@@ -111,6 +111,17 @@ release.yml uses that version's section as the GitHub Release text. See
   storage; to roll back, run `rollback/0124_revert.sql` before `0123_revert.sql`. During a rolling
   upgrade an older replica still sets storage on an installation without storage with no passkey:
   finish the rollout before you rely on it, and check the storage changed during it.
+
+### Features
+
+- **A library step may take `registry_auth` from one of its boolean inputs:**
+  `registry_auth: ${{ inputs.push }}`. Scarab decides it when the Run is created, and a value not
+  known then counts as `true`. The compiler refuses any other expression, an input that is not
+  boolean, and this form in a step written in the pipeline file. The build library's push step
+  uses it, so a build with `push: false` asks for no registry credential, shows no "no registry
+  credential" notice, and a `registry_auth_only` placement profile routed to its push step is left
+  out instead of refusing the Run
+  ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
 
 ### Enhancement
 
