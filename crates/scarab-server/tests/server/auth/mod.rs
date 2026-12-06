@@ -1,4 +1,5 @@
 mod api_tokens;
+mod binding_project_case;
 mod identity_links;
 mod login;
 mod oauth_flow;

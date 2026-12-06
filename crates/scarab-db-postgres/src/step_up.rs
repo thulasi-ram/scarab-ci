@@ -126,11 +126,13 @@ impl PostgresDb {
             .execute(&mut *tx)
             .await
             .map_err(identity_err)?;
+        // One row per (subject, org, Project name ignoring ASCII case):
+        // migration 0129's key.
         let conflict = if only_if_absent {
-            "ON CONFLICT (subject, org, project) DO NOTHING"
+            "ON CONFLICT (subject, org, (lower(project COLLATE \"C\"))) DO NOTHING"
         } else {
-            "ON CONFLICT (subject, org, project)
-             DO UPDATE SET role = EXCLUDED.role, origin = 'native'"
+            "ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+             DO UPDATE SET role = EXCLUDED.role, origin = 'native', project = EXCLUDED.project"
         };
         let written = sqlx::query(&format!(
             "INSERT INTO rbac_bindings (subject, org, project, role, origin)

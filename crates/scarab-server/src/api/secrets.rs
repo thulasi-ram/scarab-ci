@@ -188,13 +188,7 @@ fn scope_environment(scope: &scarab_secrets::SecretScope) -> Option<(&str, &str)
 /// tests) has no Project list to check against, and answers `typed` as
 /// given.
 async fn stored_project(st: &AppState, org: &str, typed: &str) -> Result<Option<String>, ApiError> {
-    let Some(connections) = st.connections.as_deref() else {
-        return Ok(Some(typed.to_string()));
-    };
-    connections
-        .project_named(org, typed)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))
+    crate::base::orgs::stored_project_name(st.connections.as_deref(), org, typed).await
 }
 
 /// The repository a secret read, list or delete names: the Project as

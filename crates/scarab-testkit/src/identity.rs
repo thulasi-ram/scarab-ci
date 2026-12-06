@@ -757,8 +757,9 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
 /// and `role_of` applies Org→Project inheritance.
 #[derive(Default)]
 pub struct InMemoryRbac {
-    /// (subject, org, project) → (role, origin); project "" = org scope;
-    /// role None = native tombstone.
+    /// (subject, org, project folded to ASCII lower case) → (role, origin);
+    /// project "" = org scope; role None = native tombstone. One row per
+    /// Project name ignoring case, as Postgres keys it (migration 0129).
     rows: Mutex<
         HashMap<
             (String, String, String),
@@ -771,6 +772,9 @@ pub struct InMemoryRbac {
     /// (subject, org, project) → the provider an import row was seeded via
     /// (ADR-0069 `imported_via`); absent = native, or pre-provenance.
     via: Mutex<HashMap<(String, String, String), String>>,
+    /// The Project's name as the row's last write spelled it, by the same
+    /// key: what a listing shows.
+    names: Mutex<HashMap<(String, String, String), String>>,
 }
 
 impl InMemoryRbac {
@@ -783,8 +787,27 @@ fn rbac_key(subject: &str, scope: &scarab_identity::Scope) -> (String, String, S
     match scope {
         scarab_identity::Scope::Org(org) => (subject.to_string(), org.clone(), String::new()),
         scarab_identity::Scope::Project { org, name } => {
-            (subject.to_string(), org.clone(), name.clone())
+            (subject.to_string(), org.clone(), name.to_ascii_lowercase())
         }
+    }
+}
+
+impl InMemoryRbac {
+    /// Record `scope`'s Project spelling for the row `key`.
+    fn spell(&self, key: &(String, String, String), scope: &scarab_identity::Scope) {
+        if let scarab_identity::Scope::Project { name, .. } = scope {
+            self.names.lock().unwrap().insert(key.clone(), name.clone());
+        }
+    }
+
+    /// The Project name the row `key` shows.
+    fn spelled(&self, key: &(String, String, String)) -> String {
+        self.names
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.2.clone())
     }
 }
 
@@ -797,19 +820,16 @@ impl scarab_identity::RbacStore for InMemoryRbac {
     ) -> Result<(), IdentityError> {
         let key = rbac_key(&binding.subject, &binding.scope);
         let mut rows = self.rows.lock().unwrap();
-        match origin {
-            scarab_identity::BindingOrigin::Native => {
-                rows.insert(key, (Some(binding.role), origin));
-            }
-            scarab_identity::BindingOrigin::Import => {
-                let native_owned = matches!(
-                    rows.get(&key),
-                    Some((_, scarab_identity::BindingOrigin::Native))
-                );
-                if !native_owned {
-                    rows.insert(key, (Some(binding.role), origin));
-                }
-            }
+        let written = match origin {
+            scarab_identity::BindingOrigin::Native => true,
+            scarab_identity::BindingOrigin::Import => !matches!(
+                rows.get(&key),
+                Some((_, scarab_identity::BindingOrigin::Native))
+            ),
+        };
+        if written {
+            rows.insert(key.clone(), (Some(binding.role), origin));
+            self.spell(&key, &binding.scope);
         }
         Ok(())
     }
@@ -819,10 +839,12 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<(), IdentityError> {
-        self.rows.lock().unwrap().insert(
-            rbac_key(subject, scope),
-            (None, scarab_identity::BindingOrigin::Native),
-        );
+        let key = rbac_key(subject, scope);
+        self.rows
+            .lock()
+            .unwrap()
+            .insert(key.clone(), (None, scarab_identity::BindingOrigin::Native));
+        self.spell(&key, scope);
         Ok(())
     }
 
@@ -865,7 +887,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         let mut out: Vec<(scarab_identity::Binding, scarab_identity::BindingOrigin)> = rows
             .iter()
             .filter(|((_, o, _), (role, _))| o == org && role.is_some())
-            .map(|((subject, o, p), (role, origin))| {
+            .map(|(key @ (subject, o, p), (role, origin))| {
                 (
                     scarab_identity::Binding {
                         subject: subject.clone(),
@@ -874,7 +896,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
                         } else {
                             scarab_identity::Scope::Project {
                                 org: o.clone(),
-                                name: p.clone(),
+                                name: self.spelled(key),
                             }
                         },
                         role: role.unwrap(),
@@ -906,7 +928,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         let rows = self.rows.lock().unwrap();
         Ok(rows
             .iter()
-            .filter_map(|((s, org, project), (role, _))| {
+            .filter_map(|(key @ (s, org, project), (role, _))| {
                 let role = (*role)?;
                 if s != subject {
                     return None;
@@ -918,7 +940,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
                     } else {
                         scarab_identity::Scope::Project {
                             org: org.clone(),
-                            name: project.clone(),
+                            name: self.spelled(key),
                         }
                     },
                     role,
@@ -946,6 +968,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
                     key.clone(),
                     (Some(*role), scarab_identity::BindingOrigin::Import),
                 );
+                self.spell(&key, scope);
                 vias.insert(key, via.to_string());
             }
         }
