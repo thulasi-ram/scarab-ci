@@ -158,7 +158,9 @@ runs in the last 24 hours, and runs waiting on a gate. An org admin sees:
   type `<org>/<repository>` to confirm. Pushes stop starting runs. Only the binding is deleted: the
   repository's Environment overlays, privilege grants, secrets and role bindings stay, and apply
   again if it, or a new repository of the same name, is enabled later. Remove them first if they
-  should not. Disabling sticks: no later installation event or re-sync enables the repository
+  should not. These records match the repository's name ignoring ASCII case, so one stored as
+  `web-api` applies to `Web-API`; a new one for a name that is no enabled repository of the org
+  is refused (409). Disabling sticks: no later installation event or re-sync enables the repository
   again.
 
 Anyone who can read the org sees the same list without the buttons. The list comes from
@@ -405,6 +407,16 @@ rows from the list, so someone who left drops off without signing in again. Some
 yet for any of that host's orgs is still checked at sign-in, so a new member is listed at once. An
 org whose list fails on any page, or that GitHub rate-limits, keeps its rows until the next
 listing.
+
+When the forge says someone with a row has left the org (the listing no longer lists them, or a
+sign-in's check answers that they are not a member), Scarab takes away what came from the forge:
+it deletes the roles a forge import gave them in the org, removes them from the approver lists of
+the org's Environments, and revokes their API tokens scoped to the org. Roles an admin granted
+stay. An Environment's only approver stays on its list, because an Environment with no approvers
+lets anyone with write approve. Each removal, and each approver kept, is a `left_org.` event in the
+org's security log. A failed or empty listing, and an org whose App installation is not recorded,
+take nothing away. With 5 or fewer GitHub org connections on a host, and on Forgejo, this happens
+only when the person signs in again: until then their tokens keep working.
 
 **Grant role**, at the right of the list's header,
 grants an org role to anyone in a dialog. **Manage** on a row opens the person's page
@@ -934,8 +946,11 @@ Open the installation's page and choose **Upgrade**, or use the API, in two step
 
 A new image digest is new code, so an upgrade to one asks you to confirm with your passkey, as an
 install does, even when the manifest is the same or narrower. So does a manifest that adds a
-capability, a connection slot, an auth scheme, a read rule or a gate, or that stops naming its
-image or names another, and so does a manifest read from another repository or file, or through
+capability, a connection slot, an auth scheme, a read rule, a gate, an endpoint operation, a UI
+contribution or a link slot, or that stops naming its image or names another. A gate, endpoint
+operation or UI contribution whose definition changed counts as added; the review lists a changed
+gate by name and what changed in it. A link slot the upgrade adds asks for a passkey again when
+its first base URL is set. So does a manifest read from another repository or file, or through
 another connection, than the one recorded. The one upgrade that needs no passkey keeps the
 installed image, removes from the manifest or keeps it as it is, and reads it from the recorded
 file and connection, at any commit. Scarab decides this from the installation and the
