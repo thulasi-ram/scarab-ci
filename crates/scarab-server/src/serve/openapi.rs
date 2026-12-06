@@ -22,7 +22,7 @@ use crate::api::forge::connections::{
 };
 use crate::api::forge::repos::{
     AvailableRepoDto, BindRepoRequest, BindRepoResultDto, OrgRepoDto, OrgReposPageDto,
-    UnlistedConnectionDto,
+    RepoWebhookDto, UnlistedConnectionDto,
 };
 use crate::api::org_environments;
 use crate::api::runs::browse::{
@@ -673,6 +673,7 @@ impl utoipa::Modify for StepUpResponses {
         AvailableRepoDto,
         OrgRepoDto,
         OrgReposPageDto,
+        RepoWebhookDto,
         UnlistedConnectionDto,
         BindRepoRequest,
         BindRepoResultDto,
