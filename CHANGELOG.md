@@ -60,9 +60,9 @@ release.yml uses that version's section as the GitHub Release text. See
   release or a comment) starts one Run when its second copy arrives within an hour of the first.
   Within that hour a delivery with the same payload counts as a copy and starts nothing, including
   a replay from Forgejo and a tag pushed again at the same commit. A delivery id that starts with
-  `hook-move:` is refused with 400. Each start warns of Forgejo repositories whose hook has not moved, and the org page marks them; unset the old
-  secret once none is listed. A connection declared in the config needs a token that may manage the
-  repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved.
+  `hook-move:` is refused with 400. Each start warns of Forgejo repositories whose hook has not
+  moved, and the org page marks them; unset the old secret once none is listed. A connection
+  declared in the config needs a token that may manage the repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved.
   Migration 0125 records which hooks moved; to roll back, run `rollback/0125_revert.sql`, then
   register each Forgejo repository's webhook again by hand, because the older server answers the
   moved hooks with 404.
@@ -197,8 +197,10 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Two registrations of one Forgejo repository's webhook at once leave one hook.** The startup
   move, **Register webhook**, a re-sync and enabling a repository could each make a hook at the
   same time, and the repository kept both, so every event was delivered twice and started two
-  Runs. Registration now lists the hooks after it makes its own and keeps only the newest at the
-  connection's endpoint.
+  Runs. Registration now lists the hooks after it makes its own, reads every page of the list, and
+  keeps only the newest at the connection's endpoint. Registrations that each make the connection's
+  webhook secret at once sign with the first one stored, so the hook kept no longer answers every
+  delivery with 401.
 - **The list of secrets left under a deleted Environment, and the refusals that name a repository's
   secrets, use the repository's spelling.** Where a repository's values were stored under names
   that differ only in case, the list, an Environment delete refused while secrets remain, and a new
