@@ -1062,7 +1062,7 @@ function EnvRow(props: {
           confirmLabel="Remove rules"
           busyLabel="Removing rules…"
           onConfirm={async () => {
-            await deleteEnvironmentOverlay(props.org, props.env.name, props.repo);
+            await deleteEnvironmentOverlay(props.org, props.env.name, props.repo, props.env.overlay_etag);
             props.onChanged();
           }}
           onClose={() => setRemoving(false)}
