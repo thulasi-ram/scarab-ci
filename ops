@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796539277,"nonce":"B8Ww1EJtksFPVI8aXhLohpqkA5s=","message":"Fixed in PR #281, merged to main as d7e895b49543dbb1c88be0e88ab9a755d04a9f5c (2026-12-06). Commits cite this ticket id; CHANGELOG [Unreleased] has the user-facing lines.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796539277,"nonce":"9pbrp8bvm+3Q3iXk5MRjOwU5Ctg=","status":2}]}
