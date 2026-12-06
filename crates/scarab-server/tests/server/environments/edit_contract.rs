@@ -180,8 +180,10 @@ async fn send(
     // The content type the fixture names, as the UI sends it.
     req.headers_mut().remove("content-type");
     if let Some(t) = request["content_type"].as_str() {
-        req.headers_mut()
-            .insert("content-type", axum::http::HeaderValue::from_str(t).unwrap());
+        req.headers_mut().insert(
+            "content-type",
+            axum::http::HeaderValue::from_str(t).unwrap(),
+        );
     }
     let header = match request["precondition"].as_str() {
         Some("if_match") => Some(("if-match", tag.to_string())),
@@ -214,7 +216,11 @@ fn assert_has(answer: &Value, want: &Value, at: &str) {
     match want {
         Value::Object(fields) => {
             for (k, v) in fields {
-                assert_has(answer.get(k).unwrap_or(&Value::Null), v, &format!("{at}.{k}"));
+                assert_has(
+                    answer.get(k).unwrap_or(&Value::Null),
+                    v,
+                    &format!("{at}.{k}"),
+                );
             }
         }
         _ => assert_eq!(answer, want, "{at}"),
@@ -467,7 +473,10 @@ async fn an_overlay_listed_without_its_tag_is_replaced_with_no_precondition() {
         .unwrap()
         .overlay
         .unwrap();
-    assert_eq!(overlay.rules.approvers, vec!["dave".to_string(), "carol".to_string()]);
+    assert_eq!(
+        overlay.rules.approvers,
+        vec!["dave".to_string(), "carol".to_string()]
+    );
     assert!(overlay.rules.require_reason);
     stack.tdb.cleanup().await;
 }

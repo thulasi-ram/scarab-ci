@@ -1161,8 +1161,7 @@ async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
         assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
         assert_eq!(b["code"], "not_an_approver", "{b}");
         assert_eq!(
-            b["message"],
-            "`amy` is not an approver of `prod`, so their approval would not count",
+            b["message"], "`amy` is not an approver of `prod`, so their approval would not count",
             "{b}"
         );
     };
@@ -1739,7 +1738,10 @@ async fn a_narrower_manifest_on_the_same_image_digest_asks_only_for_its_source()
         ]),
         "{b}"
     );
-    assert_eq!(u.stored().await.manifest_sha256, u.installed.manifest_sha256);
+    assert_eq!(
+        u.stored().await.manifest_sha256,
+        u.installed.manifest_sha256
+    );
     let (st, conf) = u.h.answer(&u.s, &mut u.soft, &b["challenge"]).await;
     assert_eq!(st, StatusCode::OK, "{conf}");
     let (st, b) = u.h.cookie("POST", Upgrades::URI, Some(body), &u.s).await;

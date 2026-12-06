@@ -276,7 +276,8 @@ async fn apply_0057(pool: &PgPool) {
 /// test that proves the second run a no-op re-creates it from the migration's
 /// own text — never from a copy that could drift.
 fn backfill_function_sql() -> &'static str {
-    const MIGRATION: &str = include_str!("../../../../migrations/0057_org_environment_governance.sql");
+    const MIGRATION: &str =
+        include_str!("../../../../migrations/0057_org_environment_governance.sql");
     let start = MIGRATION
         .find("CREATE FUNCTION adr0071_backfill()")
         .expect("0057 defines the backfill");

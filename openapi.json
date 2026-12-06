@@ -760,7 +760,7 @@
             "description": "no such connection, or no registry wired"
           },
           "409": {
-            "description": "the repo is already bound to a different connection"
+            "description": "the repo is already bound to a different connection, or the org already has the Project under another case-spelling"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -5523,7 +5523,7 @@
           "Plugins"
         ],
         "summary": "Upgrade a plugin installation to a reviewed manifest and image",
-        "description": "A new image digest is new code and is confirmed like an install, whatever\nthe manifest; so is a manifest that asks for more.\nOnly a same-or-narrower manifest on the installed image needs no step-up.\nThe server decides from the installed installation and the manifest it\nreads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.\n409 when the installed manifest is no longer `expected_current_sha256`,\nwhen the source no longer reads as `manifest_sha256`, and when another\nupgrade landed between the server's check and its write. An upgrade to\nthe image and manifest installed replaces nothing and keeps who approved\nthe installation and its running plugin; it needs a step-up only when\nit records another source or connection than the installed one has.",
+        "description": "A new image digest is new code and is confirmed like an install, whatever\nthe manifest; so is a manifest that asks for more, and so is recording\nanother source or connection than the installed one has, on every path:\nanother repository or file path, or another connection. The commit is\nnot compared, so a same-or-narrower manifest on the installed image,\nread from the recorded file at another commit through the recorded\nconnection, needs no step-up.\nThe server decides from the installed installation and the manifest it\nreads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.\n409 when the installed manifest is no longer `expected_current_sha256`,\nwhen the source no longer reads as `manifest_sha256`, and when another\nupgrade landed between the server's check and its write. An upgrade to\nthe image and manifest installed replaces nothing and keeps who approved\nthe installation and its running plugin.",
         "operationId": "upgrade_plugin",
         "parameters": [
           {
@@ -5570,7 +5570,7 @@
             "description": "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"
           },
           "403": {
-            "description": "not an org admin, a step-up is required (a new image, a manifest that asks for more, or the installed version read from another source or connection), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "description": "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6619,7 +6619,7 @@
             "description": "policies not configured"
           },
           "409": {
-            "description": "a live Policy here has that name, or the scope holds its 256 Policies"
+            "description": "the org has no such project, a live Policy of the Project (under any spelling of its name) has that name, or the scope holds its 256 Policies"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -10370,7 +10370,7 @@
           "Runs"
         ],
         "summary": "Ingest a step's named results: the trusted per-Pod egress\nsidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped\ntoken, and the control plane persists them to `step_runs.results`. The\nuntrusted step never calls this — only the sidecar holds the token.",
-        "description": "404 when no token secret is configured; 401 on a bad/missing token; 404 for\nan unknown step; 413 for an over-large body; 409 when the attempt is no\nlonger the step's running frontier. The write is idempotent on the fence\n(a re-drive overwrites deterministically).",
+        "description": "404 when no token secret is configured; 401 on a bad/missing token; 400\nfor an over-large body (the reason recorded on the step) or one that is\nnot a JSON object; 404 for an unknown step; 409 when the attempt is no\nlonger the step's running frontier. The write is idempotent on the fence\n(a re-drive overwrites deterministically).",
         "operationId": "ingest_step_results",
         "parameters": [
           {
@@ -10395,6 +10395,9 @@
         "responses": {
           "202": {
             "description": "results recorded"
+          },
+          "400": {
+            "description": "results too large, or not a JSON object"
           },
           "401": {
             "description": "bad or missing token"
@@ -10669,6 +10672,7 @@
           "Secrets"
         ],
         "summary": "Define (or overwrite) a secret at a scope. The value is stored\nenvelope-encrypted and is **never** returned by any endpoint. Administering\nsecrets requires the Administer capability.",
+        "description": "`repo` is matched ignoring ASCII case: a value for `web-api` is\n`Web-API`'s, a new one is stored as the Project is spelled, and one the\nProject already holds under another spelling is overwritten in place. A\n`repo` that is no Project of the org is refused (409), since no Run\nwould read its value.",
         "operationId": "put_secret",
         "requestBody": {
           "content": {
@@ -10698,7 +10702,7 @@
             "description": "secrets not configured"
           },
           "409": {
-            "description": "an Environment-scoped secret whose Environment does not exist"
+            "description": "a repository that is no Project of the org, or an Environment-scoped secret whose Environment does not exist"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -11408,7 +11412,7 @@
       },
       "AssignConnectionOrgRequest": {
         "type": "object",
-        "description": "`PUT /v1/connections/{id}/org` body.",
+        "description": "`PUT /v1/connections/{id}/org` body. A key it does not name is 400.",
         "required": [
           "org"
         ],
@@ -11417,7 +11421,8 @@
             "type": "string",
             "description": "The Org the connection is to serve: the forge owner whose\nrepositories it binds."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AttemptDto": {
         "type": "object",
@@ -11524,7 +11529,7 @@
       },
       "BindRepoRequest": {
         "type": "object",
-        "description": "`POST /v1/connections/{id}/repos` body: the repo to bring under governance.",
+        "description": "`POST /v1/connections/{id}/repos` body: the repo to bring under governance.\nA key it does not name is 400.",
         "required": [
           "owner",
           "name"
@@ -11540,7 +11545,8 @@
             "type": "boolean",
             "description": "Also create the forge-side webhook, so a push actually reaches Scarab.\nDefaults to **true**: a bound repo with no hook is a Project that silently\nnever builds, which is not a state anyone asks for on purpose."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BindRepoResultDto": {
         "type": "object",
@@ -12177,7 +12183,7 @@
       },
       "CreateConnectionRequest": {
         "type": "object",
-        "description": "`POST /v1/connections` body (the manual path): the forge to\nconnect and the credential to reach it with.\n\n`credential` is **write-only** — it is written through to `SecretProvider`\nunder a server-generated handle and never appears in any response. There is\ndeliberately no \"update the credential\" field on the read DTO: a secret you\ncan read back is a secret you have leaked.",
+        "description": "`POST /v1/connections` body (the manual path): the forge to\nconnect and the credential to reach it with.\n\n`credential` is **write-only** — it is written through to `SecretProvider`\nunder a server-generated handle and never appears in any response. There is\ndeliberately no \"update the credential\" field on the read DTO: a secret you\ncan read back is a secret you have leaked. A key it does not name is 400.",
         "required": [
           "org",
           "kind",
@@ -12201,7 +12207,8 @@
             "type": "string",
             "description": "The Org the connection serves (git-bug 19b0a45): the forge owner whose\nrepositories it binds. The caller must administer it; the first\nconnection of an Org that does not exist yet needs a global admin."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CreatePolicyRequest": {
         "type": "object",
@@ -13129,7 +13136,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why `…/upgrade` asks for a step-up, each as a sentence: what the new\nmanifest asks for that the installed one did not, and a new image\n(any digest other than the installed one is new code); for the\nversion installed, a source or connection other than the recorded\none. Judged with the request's `image`, or the installed image when\nit has none. Empty = a narrowing on the same image, or the version\ninstalled from its recorded source, which need none."
+            "description": "Why `…/upgrade` asks for a step-up, each as a sentence: what the new\nmanifest asks for that the installed one did not, and a new image\n(any digest other than the installed one is new code); else a source\nin another repository or file, or another connection, than the\nrecorded one (another commit of the recorded file is not). Judged\nwith the request's `image`, or the installed image when it has none.\nEmpty = the same or a narrower manifest on the same image, read from\nthe recorded file and connection, which needs none."
           }
         }
       },
@@ -14683,7 +14690,7 @@
       },
       "MintOwnTokenRequest": {
         "type": "object",
-        "description": "`POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the\npersonal route cannot take from its path.",
+        "description": "`POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the\npersonal route cannot take from its path. Unknown keys are 400, as there.",
         "required": [
           "org",
           "name",
@@ -14726,7 +14733,8 @@
             "type": "string",
             "description": "The **ceiling**: `viewer` | `member` | `admin` | `owner`, never more\nthan the caller holds in this scope."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MintPluginFrameRequest": {
         "type": "object",
@@ -14790,7 +14798,7 @@
       },
       "MintTokenRequest": {
         "type": "object",
-        "description": "`POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a\ncredential with no verb and no expiry is the shape this repo already learned\nnot to mint twice.",
+        "description": "`POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a\ncredential with no verb and no expiry is the shape this repo already learned\nnot to mint twice. A key it does not name is 400: a misspelt `project` or\n`operations` must not mint a wider token.",
         "required": [
           "name",
           "role",
@@ -14828,7 +14836,8 @@
             "type": "string",
             "description": "The **ceiling**: `viewer` | `member` | `admin` | `owner`. Never more than\nthe minter holds in this scope, and capped again at each request by what\nthe owner holds *then*."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MintedTokenDto": {
         "type": "object",
@@ -15038,7 +15047,8 @@
           "connection_id",
           "kind",
           "repo_url",
-          "can_change"
+          "can_change",
+          "webhook_not_moved"
         ],
         "properties": {
           "can_change": {
@@ -15081,6 +15091,10 @@
             ],
             "format": "int64",
             "description": "For an enabled repo: unix-ms since when its connection has not\nreached it (the GitHub App's installation stopped covering it), or\n`null`. Disable is the only way to remove it."
+          },
+          "webhook_not_moved": {
+            "type": "boolean",
+            "description": "An enabled Forgejo repository whose webhook still posts to the shared\n`/webhooks/forgejo`, signed with the server-wide secret, because it\nhas not moved to its connection's own endpoint and secret yet.\nRegister webhook moves it."
           }
         }
       },
@@ -19506,6 +19520,7 @@
       },
       "TrustSourceRequest": {
         "type": "object",
+        "description": "A key it does not read is a 400: a misspelt `grant` must not fall back\nto `forge_credentials`, a trust other than the one asked for.",
         "required": [
           "source"
         ],
@@ -19518,7 +19533,8 @@
             "type": "string",
             "description": "`<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped, since\ntrust is for every version from the source."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "TrustedSourceDto": {
         "type": "object",
@@ -19727,11 +19743,11 @@
         "properties": {
           "cause": {
             "type": "string",
-            "description": "Why, as a token: `fork_code` | `before_approval` | `not_set` |\n`capped` | `unavailable` | `no_ref`. Other values may follow."
+            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large`. (`no_environment` is said only of a Run\ncreated before Run creation refused such Steps.) Other values may\nfollow."
           },
           "kind": {
             "type": "string",
-            "description": "What: `secrets` | `oidc_token` | `forge_token` |\n`registry_credential`. Other values may follow; show one as it is."
+            "description": "What: `secrets` | `oidc_token` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`. Other\nvalues may follow; show one as it is."
           },
           "reason": {
             "type": "string",

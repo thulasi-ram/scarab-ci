@@ -144,12 +144,7 @@ async fn a_role_on_another_spelling_does_not_reach_the_projects_policies() {
         w.post(TYPED, setting("narrow", "enforce"), &w.xavier).await,
         refused
     );
-    assert!(w
-        .pg
-        .list_in_org("acme")
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(w.pg.list_in_org("acme").await.unwrap().is_empty());
 
     let (st, created) = w.post(REAL, setting("narrow", "enforce"), &w.pat).await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
@@ -165,8 +160,13 @@ async fn a_role_on_another_spelling_does_not_reach_the_projects_policies() {
         "input": { "project": { "name": "payments" }, "trigger": { "kind": "push" } }
     });
     let (st, _) =
-        w.h.cookie("POST", "/v1/orgs/acme/policy-test", Some(input.clone()), &w.xavier)
-            .await;
+        w.h.cookie(
+            "POST",
+            "/v1/orgs/acme/policy-test",
+            Some(input.clone()),
+            &w.xavier,
+        )
+        .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     // Its own admin passes that check, under either spelling.
     let (st, b) =
@@ -225,7 +225,9 @@ async fn a_policy_stored_under_another_spelling_is_the_projects_and_holds_its_na
     assert_eq!(list[0]["id"], "old");
     assert_eq!(list[0]["project"], "Payments", "{list}");
 
-    let (st, b) = w.h.cookie("GET", &format!("{REAL}/old"), None, &w.pat).await;
+    let (st, b) =
+        w.h.cookie("GET", &format!("{REAL}/old"), None, &w.pat)
+            .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     let (st, b) =
         w.h.cookie("GET", &format!("{REAL}/old/versions"), None, &w.pat)
@@ -238,9 +240,8 @@ async fn a_policy_stored_under_another_spelling_is_the_projects_and_holds_its_na
         assert!(b.to_string().contains("narrow"), "{b}");
     }
 
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "PUT",
             &format!("{REAL}/old"),
             Some(json!({
@@ -256,9 +257,8 @@ async fn a_policy_stored_under_another_spelling_is_the_projects_and_holds_its_na
     assert_eq!(b["project"], "Payments", "{b}");
 
     // Under the typed spelling, xavier's role still does not reach it.
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "PUT",
             &format!("{TYPED}/old"),
             Some(json!({
@@ -282,9 +282,8 @@ async fn the_projects_admin_deletes_a_policy_stored_under_another_spelling() {
     };
     w.stored_under("old", "payments", setting("narrow", "audit"))
         .await;
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "DELETE",
             &format!("{REAL}/old?expected_version=1"),
             None,

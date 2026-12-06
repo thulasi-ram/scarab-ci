@@ -88,7 +88,11 @@ fn assert_has(answer: &Value, want: &Value, at: &str) {
     match want {
         Value::Object(fields) => {
             for (k, v) in fields {
-                assert_has(answer.get(k).unwrap_or(&Value::Null), v, &format!("{at}.{k}"));
+                assert_has(
+                    answer.get(k).unwrap_or(&Value::Null),
+                    v,
+                    &format!("{at}.{k}"),
+                );
             }
         }
         _ => assert_eq!(answer, want, "{at}"),

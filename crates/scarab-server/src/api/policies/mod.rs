@@ -1091,7 +1091,14 @@ pub(crate) async fn create_project_policy(
     Path((org, project)): Path<(String, String)>,
     Json(body): Json<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
-    create_at(&st, &guard, &headers, At::project(&st, &org, &project).await?, body).await
+    create_at(
+        &st,
+        &guard,
+        &headers,
+        At::project(&st, &org, &project).await?,
+        body,
+    )
+    .await
 }
 
 /// One Project typed setting, deleted or not.
@@ -1182,7 +1189,15 @@ pub(crate) async fn delete_project_policy(
     Path((org, project, id)): Path<(String, String, String)>,
     Query(q): Query<DeletePolicyQuery>,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    delete_at(&st, &guard, &headers, At::project(&st, &org, &project).await?, &id, q).await
+    delete_at(
+        &st,
+        &guard,
+        &headers,
+        At::project(&st, &org, &project).await?,
+        &id,
+        q,
+    )
+    .await
 }
 
 /// Every version of a Project typed setting, oldest first.

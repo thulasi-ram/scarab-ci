@@ -173,9 +173,7 @@ impl PolicyStore for InMemoryPolicies {
         let mut out: Vec<StoredPolicy> = st
             .policies
             .values()
-            .filter(|p| {
-                !p.deleted && p.scope.same_project_as(scope)
-            })
+            .filter(|p| !p.deleted && p.scope.same_project_as(scope))
             .cloned()
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));

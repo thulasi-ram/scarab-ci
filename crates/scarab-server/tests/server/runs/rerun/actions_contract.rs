@@ -191,9 +191,7 @@ async fn the_run_pages_action_requests() {
     h.exec.script_outcome(ExecState::Succeeded);
     h.exec.script_outcome(ExecState::Succeeded);
     assert_eq!(h.settle(&run2).await, RunStatus::Succeeded);
-    let (status, text) = h
-        .send("POST", &retry.replace(&id, &run2), None, None)
-        .await;
+    let (status, text) = h.send("POST", &retry.replace(&id, &run2), None, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(!text.trim().is_empty(), "a refused retry says why");
 }

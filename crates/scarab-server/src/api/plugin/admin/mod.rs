@@ -860,13 +860,7 @@ pub(crate) async fn upgrade_plugin(
     )?;
     let manifest = manifest.into_manifest();
     let source = src.to_string();
-    let (_, reasons) = upgrade_step_up(
-        &current,
-        &manifest,
-        Some(&body.image),
-        &source,
-        connection,
-    );
+    let (_, reasons) = upgrade_step_up(&current, &manifest, Some(&body.image), &source, connection);
     if !reasons.is_empty() {
         guard.require(reasons).await?;
     } else if body.image == current.image && sha == current.manifest_sha256 {

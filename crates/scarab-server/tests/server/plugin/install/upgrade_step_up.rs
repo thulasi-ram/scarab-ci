@@ -297,9 +297,9 @@ async fn an_upgrade_to_the_installed_version_from_another_source_needs_a_passkey
 
     let (st, conf) = w.h.answer(&w.s, &mut w.soft, &b["challenge"]).await;
     assert_eq!(st, StatusCode::OK, "{conf}");
-    let (st, b) =
-        w.upgrade(w.body_at(&elsewhere('d'), ARGOCD_MANIFEST, digest('a')))
-            .await;
+    let (st, b) = w
+        .upgrade(w.body_at(&elsewhere('d'), ARGOCD_MANIFEST, digest('a')))
+        .await;
     assert_step_up(st, &b, "action");
     assert_eq!(w.stored().await, before);
 

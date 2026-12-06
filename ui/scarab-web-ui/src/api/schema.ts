@@ -1618,16 +1618,19 @@ export interface paths {
         /**
          * Upgrade a plugin installation to a reviewed manifest and image
          * @description A new image digest is new code and is confirmed like an install, whatever
-         *     the manifest; so is a manifest that asks for more.
-         *     Only a same-or-narrower manifest on the installed image needs no step-up.
+         *     the manifest; so is a manifest that asks for more, and so is recording
+         *     another source or connection than the installed one has, on every path:
+         *     another repository or file path, or another connection. The commit is
+         *     not compared, so a same-or-narrower manifest on the installed image,
+         *     read from the recorded file at another commit through the recorded
+         *     connection, needs no step-up.
          *     The server decides from the installed installation and the manifest it
          *     reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
          *     409 when the installed manifest is no longer `expected_current_sha256`,
          *     when the source no longer reads as `manifest_sha256`, and when another
          *     upgrade landed between the server's check and its write. An upgrade to
          *     the image and manifest installed replaces nothing and keeps who approved
-         *     the installation and its running plugin; it needs a step-up only when
-         *     it records another source or connection than the installed one has.
+         *     the installation and its running plugin.
          */
         post: operations["upgrade_plugin"];
         delete?: never;
@@ -2996,8 +2999,9 @@ export interface paths {
          *     sidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped
          *     token, and the control plane persists them to `step_runs.results`. The
          *     untrusted step never calls this — only the sidecar holds the token.
-         * @description 404 when no token secret is configured; 401 on a bad/missing token; 404 for
-         *     an unknown step; 413 for an over-large body; 409 when the attempt is no
+         * @description 404 when no token secret is configured; 401 on a bad/missing token; 400
+         *     for an over-large body (the reason recorded on the step) or one that is
+         *     not a JSON object; 404 for an unknown step; 409 when the attempt is no
          *     longer the step's running frontier. The write is idempotent on the fence
          *     (a re-drive overwrites deterministically).
          */
@@ -3085,6 +3089,11 @@ export interface paths {
          * Define (or overwrite) a secret at a scope. The value is stored
          *     envelope-encrypted and is **never** returned by any endpoint. Administering
          *     secrets requires the Administer capability.
+         * @description `repo` is matched ignoring ASCII case: a value for `web-api` is
+         *     `Web-API`'s, a new one is stored as the Project is spelled, and one the
+         *     Project already holds under another spelling is overwritten in place. A
+         *     `repo` that is no Project of the org is refused (409), since no Run
+         *     would read its value.
          */
         post: operations["put_secret"];
         /** Delete a secret at a scope. Idempotent. */
@@ -3349,7 +3358,7 @@ export interface components {
             step: string;
             succeeded: boolean;
         };
-        /** @description `PUT /v1/connections/{id}/org` body. */
+        /** @description `PUT /v1/connections/{id}/org` body. A key it does not name is 400. */
         AssignConnectionOrgRequest: {
             /**
              * @description The Org the connection is to serve: the forge owner whose
@@ -3438,7 +3447,10 @@ export interface components {
             name: string;
             owner: string;
         };
-        /** @description `POST /v1/connections/{id}/repos` body: the repo to bring under governance. */
+        /**
+         * @description `POST /v1/connections/{id}/repos` body: the repo to bring under governance.
+         *     A key it does not name is 400.
+         */
         BindRepoRequest: {
             name: string;
             owner: string;
@@ -3832,7 +3844,7 @@ export interface components {
          *     `credential` is **write-only** — it is written through to `SecretProvider`
          *     under a server-generated handle and never appears in any response. There is
          *     deliberately no "update the credential" field on the read DTO: a secret you
-         *     can read back is a secret you have leaked.
+         *     can read back is a secret you have leaked. A key it does not name is 400.
          */
         CreateConnectionRequest: {
             /**
@@ -4362,11 +4374,12 @@ export interface components {
             /**
              * @description Why `…/upgrade` asks for a step-up, each as a sentence: what the new
              *     manifest asks for that the installed one did not, and a new image
-             *     (any digest other than the installed one is new code); for the
-             *     version installed, a source or connection other than the recorded
-             *     one. Judged with the request's `image`, or the installed image when
-             *     it has none. Empty = a narrowing on the same image, or the version
-             *     installed from its recorded source, which need none.
+             *     (any digest other than the installed one is new code); else a source
+             *     in another repository or file, or another connection, than the
+             *     recorded one (another commit of the recorded file is not). Judged
+             *     with the request's `image`, or the installed image when it has none.
+             *     Empty = the same or a narrower manifest on the same image, read from
+             *     the recorded file and connection, which needs none.
              */
             step_up_reasons: string[];
         };
@@ -5164,7 +5177,7 @@ export interface components {
         MemberVia: "binding" | "forge_membership";
         /**
          * @description `POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the
-         *     personal route cannot take from its path.
+         *     personal route cannot take from its path. Unknown keys are 400, as there.
          */
         MintOwnTokenRequest: {
             /**
@@ -5229,7 +5242,8 @@ export interface components {
         /**
          * @description `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
          *     credential with no verb and no expiry is the shape this repo already learned
-         *     not to mint twice.
+         *     not to mint twice. A key it does not name is 400: a misspelt `project` or
+         *     `operations` must not mint a wider token.
          */
         MintTokenRequest: {
             /**
@@ -5392,6 +5406,13 @@ export interface components {
              *     `null`. Disable is the only way to remove it.
              */
             unreachable_since?: number | null;
+            /**
+             * @description An enabled Forgejo repository whose webhook still posts to the shared
+             *     `/webhooks/forgejo`, signed with the server-wide secret, because it
+             *     has not moved to its connection's own endpoint and secret yet.
+             *     Register webhook moves it.
+             */
+            webhook_not_moved: boolean;
         };
         /** @description `GET /v1/orgs/{org}/repos` response: one page of the org's repositories. */
         OrgReposPageDto: {
@@ -7750,6 +7771,10 @@ export interface components {
          * @enum {string}
          */
         TrustGrantDto: "forge_credentials" | "build_sandbox" | "registry_credential";
+        /**
+         * @description A key it does not read is a 400: a misspelt `grant` must not fall back
+         *     to `forge_credentials`, a trust other than the one asked for.
+         */
         TrustSourceRequest: {
             /** @description What the trust grants; `forge_credentials` when omitted. */
             grant?: components["schemas"]["TrustGrantDto"];
@@ -7862,13 +7887,18 @@ export interface components {
         /** @description One thing a Step was given less of than its Pipeline declares. */
         WithheldDto: {
             /**
-             * @description Why, as a token: `fork_code` | `before_approval` | `not_set` |
-             *     `capped` | `unavailable` | `no_ref`. Other values may follow.
+             * @description Why, as a token: `fork_code` | `no_environment` | `before_approval` |
+             *     `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
+             *     `skipped` | `no_match` | `unreadable` | `not_collected` |
+             *     `overridden` | `too_large`. (`no_environment` is said only of a Run
+             *     created before Run creation refused such Steps.) Other values may
+             *     follow.
              */
             cause: string;
             /**
              * @description What: `secrets` | `oidc_token` | `forge_token` |
-             *     `registry_credential`. Other values may follow; show one as it is.
+             *     `registry_credential` | `results` | `artifacts` | `resources`. Other
+             *     values may follow; show one as it is.
              */
             kind: string;
             /**
@@ -8678,7 +8708,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the repo is already bound to a different connection */
+            /** @description the repo is already bound to a different connection, or the org already has the Project under another case-spelling */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12372,7 +12402,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin, a step-up is required (a new image, a manifest that asks for more, or the installed version read from another source or connection), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            /** @description not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13154,7 +13184,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description a live Policy here has that name, or the scope holds its 256 Policies */
+            /** @description the org has no such project, a live Policy of the Project (under any spelling of its name) has that name, or the scope holds its 256 Policies */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -15716,6 +15746,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description results too large, or not a JSON object */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description bad or missing token */
             401: {
                 headers: {
@@ -15918,7 +15955,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description an Environment-scoped secret whose Environment does not exist */
+            /** @description a repository that is no Project of the org, or an Environment-scoped secret whose Environment does not exist */
             409: {
                 headers: {
                     [name: string]: unknown;
