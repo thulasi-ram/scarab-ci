@@ -204,6 +204,11 @@ such gate is enough: a QA approval gate released two days ago does not refuse a 
 approval gate released a minute ago. An `external`, `timer` or `plugin` gate is never an approval gate, so a Step
 behind only those is refused at launch.
 
+A gate held by the wait timer is checked the same way when the timer runs out: if the Run's ref
+was taken out of the allowed refs, or the approver set changed, while it waited, the gate fails
+with the reason a launch behind it would give, instead of releasing. Rerun the gate to ask the
+approvers again.
+
 The OIDC subject `env=<name>` is authority too: a cloud role that trusts it trusts the Step as the
 Environment. So any Step, whether it uses the authority otherwise or not, gets `env=<name>` only
 when an approval gate upstream passes the same checks; otherwise it gets `env=none`. Such a Step

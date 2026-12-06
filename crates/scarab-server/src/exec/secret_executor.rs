@@ -701,6 +701,63 @@ impl SecretInjectingExecutor {
         }
     }
 
+    /// Refuse the release of an Environment approval gate whose current
+    /// wait recorded its approvals meeting the rules, when the Environment's
+    /// rules changed since in a way a launch behind the gate would refuse
+    /// ([`release_recheck`](scarab_policy::environment_rules::release_recheck)),
+    /// with that launch's reason. A gate with no such record, or a Run no
+    /// Environment governs, passes as before.
+    async fn ensure_approval_still_holds(&self, gate: &StepRun) -> Result<(), ExecError> {
+        let Some(governance) = &self.governance else {
+            return Ok(());
+        };
+        let other = |e: &dyn std::fmt::Display| ExecError::Other(e.to_string());
+        let Some(ctx) = self
+            .db
+            .run_deploy_context(&gate.run)
+            .await
+            .map_err(|e| other(&e))?
+        else {
+            return Ok(());
+        };
+        let events = self.db.events(&gate.run).await.map_err(|e| other(&e))?;
+        let Some(met) = scarab_engine::environment_approval_met(&events, &gate.step) else {
+            return Ok(());
+        };
+        // Gone or no longer admitting the Project: refused by
+        // `ensure_still_admitted` before this.
+        let Some(g) = governance
+            .deploy_governance(&ctx.org, &ctx.project, &ctx.environment)
+            .await
+            .map_err(|e| ExecError::Other(format!("environment governance store: {e}")))?
+        else {
+            return Ok(());
+        };
+        // Approver lists compare as ids, whichever form each was stored in
+        // (ADR-0080 §3), as at a launch.
+        let identities = self.identities.as_deref();
+        let protection =
+            crate::base::people::canonical_protection(identities, &g.effective_protection()).await;
+        let met = (
+            crate::base::people::canonical_approver_set(identities, &met.approvers).await,
+            met.required,
+        );
+        let refusal = scarab_policy::environment_rules::release_recheck(
+            scarab_policy::environment_rules::ReleaseFacts {
+                environment: &ctx.environment,
+                git_ref: &ctx.git_ref,
+                protection: &protection,
+                gate: &gate.step.0,
+                met: &met,
+                now_ms: self.clock.now().await.0,
+            },
+        );
+        match refusal {
+            Some(r) => Err(ExecError::Refused(r)),
+            None => Ok(()),
+        }
+    }
+
     /// Enable per-attempt OIDC token minting (ADR-0015): a launched step gets
     /// a short-lived token whose subject the cloud's trust policy matches. In
     /// a deploy-context run a fork-PR run's subject environment is downgraded
@@ -1187,12 +1244,15 @@ impl Executor for SecretInjectingExecutor {
         // pass, as a step from one does not launch. ADR-0071 §2: a gate in a
         // deploy Run does not pass once its Environment is gone or no longer
         // admits the Project — the check the API's release and approve routes
-        // make (git-bug 492a603). Then whatever the wrapped executor says.
+        // make (git-bug 492a603). An Environment approval gate whose
+        // approvals met the rules passes only while they still hold: the
+        // ref and the approver set (flow audit 0.14.0 L9). Then whatever the
+        // wrapped executor says.
         let refused = match self.ensure_not_yanked(gate).await {
-            Ok(()) => self
-                .ensure_still_admitted(gate, None, false)
-                .await
-                .map(|_| ()),
+            Ok(()) => match self.ensure_still_admitted(gate, None, false).await {
+                Ok(_) => self.ensure_approval_still_holds(gate).await,
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         };
         match refused {

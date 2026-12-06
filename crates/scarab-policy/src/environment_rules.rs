@@ -328,6 +328,51 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
     }
 }
 
+/// What the release-time re-check of an Environment approval gate reads.
+#[derive(Clone, Copy, Debug)]
+pub struct ReleaseFacts<'a> {
+    pub environment: &'a str,
+    /// The Run's symbolic ref.
+    pub git_ref: &'a str,
+    /// The Environment's effective rules for the Run's Project, now.
+    pub protection: &'a EffectiveProtection,
+    pub gate: &'a str,
+    /// The approver set and required count the gate's approvals met, as
+    /// its current wait recorded them.
+    pub met: &'a (Vec<String>, Option<u32>),
+    pub now_ms: i64,
+}
+
+/// The launch-time re-check, made when an Environment approval gate whose
+/// approvals met the rules releases on its own (the wait timer ran out)
+/// (flow audit 0.14.0 L9): the Run's ref is still allowed and the
+/// Environment's approver set is still the one the approvals met. A change
+/// to the Environment's rules while the gate waits is refused at the
+/// release, with the reason a launch behind the gate would give, instead
+/// of at that launch. The approval's age counts from the release, so the
+/// maximum approval age never refuses here. An Environment that has no
+/// approvers now checks the ref only, as a launch does.
+pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
+    let gates = [UpstreamGateFacts {
+        gate: f.gate.to_string(),
+        released_at: Some(f.now_ms),
+        met: Some(f.met.clone()),
+    }];
+    let launch = LaunchFacts {
+        environment: f.environment,
+        git_ref: f.git_ref,
+        protection: f.protection,
+        step: f.gate,
+        uses_authority: Some(true),
+        approval_gates: &gates,
+        now_ms: f.now_ms,
+    };
+    if f.protection.approvers.is_empty() {
+        return (!f.protection.ref_allowed(f.git_ref)).then(|| ref_no_longer_allowed(launch));
+    }
+    refusal(launch)
+}
+
 fn ref_no_longer_allowed(f: LaunchFacts<'_>) -> String {
     format!(
         "ref `{}` is no longer allowed to deploy to environment `{}`",
@@ -372,8 +417,9 @@ fn refusal(f: LaunchFacts<'_>) -> Option<String> {
                     )
                 } else if gate.met.as_ref().is_some_and(|m| *m != p.approver_set()) {
                     format!(
-                        "environment `{env}`'s approvers changed since Environment approval gate \
-                         `{}` released; rerun the gate to ask the approvers again",
+                        "environment `{env}`'s approvers changed since the approvals of \
+                         Environment approval gate `{}` met them; rerun the gate to ask the \
+                         approvers again",
                         gate.gate
                     )
                 } else {

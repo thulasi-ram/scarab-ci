@@ -538,6 +538,47 @@ async fn the_wait_timer_holds_the_gate_and_an_early_approval_counts() {
     assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
 }
 
+/// Flow audit 0.14.0 L9: the approvals are in and the wait timer holds the
+/// gate, and an admin removes an approver from the Environment meanwhile.
+/// When the timer runs out the gate does not release: it fails with the
+/// launch re-check's reason, and the deploy behind it never runs.
+/// Kills: a timer release on the approval as it was met, which leaves the
+/// change to the next Step's launch.
+#[tokio::test]
+async fn an_approver_removed_while_the_timer_holds_the_gate_refuses_the_release() {
+    let mut protection = rules(&[ME, "carol"]);
+    protection.wait_timer_s = 60;
+    protection.approval_gate.required_approvals = Some(1);
+    let s = Stack::new(protection.clone()).await;
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "the timer holds it: {body}");
+
+    protection.approvers = vec![ME.to_string()];
+    s.set_protection(protection).await;
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
+    assert_eq!(releases(&s, &run, "approve").await, 0);
+    let events = s.db.events(&run).await.unwrap();
+    let reason = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            scarab_engine::EventPayload::GateResolved {
+                step,
+                passed: false,
+                reason,
+                ..
+            } if step.0 == "approve" => reason.clone(),
+            _ => None,
+        })
+        .expect("the gate failed with a reason");
+    assert!(reason.contains("approvers changed"), "{reason}");
+    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
 /// 220917f: an external gate is never an approval gate. A Run created before
 /// its Environment had approvers has none upstream of its deploy, so once
 /// the Environment has approvers the deploy is refused at launch however
