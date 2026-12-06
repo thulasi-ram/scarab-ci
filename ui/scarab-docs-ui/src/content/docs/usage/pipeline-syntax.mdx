@@ -1299,6 +1299,32 @@ with `{"passed": false, "reason": "..."}`. An external gate's release with no bo
 the steps that depend on it, and each gate has its own clock, measured from when its `needs`
 finished.
 
+An approve or a reject (`POST /v1/runs/<run>/gates/<step>/approve`, `…/reject`) names the wait it
+decides, `{"attempt": "<id>"}`, with `"reason"` beside it for a reject. The wait is the gate's
+latest attempt while it runs. A decision for a wait that has closed (a rerun or a retry opened
+another) is refused with 409, and the open wait is unchanged.
+
+### Releasing an external gate
+
+An outside system (a deploy webhook, a change tool) releases an external gate with
+`POST /v1/runs/<run>/gates/<step>/release`. The route exists only when the server has
+`SCARAB_GATE_TOKEN_SECRET` set; without it the answer is 404. Scarab mints no token: the caller
+computes it from that secret. The `x-scarab-gate-token` header carries
+`sha256=<hex>`, the hex of HMAC-SHA256 keyed with the secret over the text `<run>:<step>`, where
+`<step>` is the gate's `id` as the pipeline writes it, also when the URL names the step by its key.
+A wrong or missing token is refused with 401 before anything about the step is said.
+
+```sh
+token=$(printf '%s' "$RUN:approve" \
+  | openssl dgst -sha256 -hmac "$SCARAB_GATE_TOKEN_SECRET" | sed 's/^.* //')
+curl -X POST "$SCARAB_URL/v1/runs/$RUN/gates/approve/release" \
+  -H "x-scarab-gate-token: sha256=$token" \
+  -H 'content-type: application/json' -d '{"passed": true}'
+```
+
+A request with `content-type: application/json` and an empty body is refused with 400, so a fail
+verdict a proxy dropped does not release the gate.
+
 ### Plugin gates
 
 A plugin installed in your org with the `resolve_gates` capability declares gates in its manifest.

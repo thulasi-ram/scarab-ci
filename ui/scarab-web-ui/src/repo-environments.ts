@@ -65,7 +65,7 @@ export function waitCell(effective: RepoEnvLike["effective"]): { text: string; t
   }
   return {
     text: waitShort(wait),
-    title: "A minimum wait on the approval gate, after the approvals are in",
+    title: "A minimum wait on the approval gate, counted from when its wait opens. Approvals given early count when it runs out.",
   };
 }
 
