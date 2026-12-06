@@ -17,6 +17,14 @@
 //! skipped too: a user account has no members but its owner, whom a
 //! sign-in records by account id without a call.
 //!
+//! An org whose members nothing can check (every connection of it a GitHub
+//! App connection with no installation recorded, [`members_unchecked`])
+//! fails closed, on every host with a login provider, busy or not: each
+//! pass removes its rows (keeping only the connection's own account, by
+//! id), in the same transaction a listing replaces rows with, and warns
+//! once naming the org. A sign-in counts such an org as "not a member"
+//! (see [`super::forge_orgs`]), so the table stays the one record.
+//!
 //! An org whose listing fails, on any page and on any of its connections
 //! (an error, a redirect, a rate limit, no answer within
 //! [`ORG_LISTING_TIMEOUT`], an installation that has not approved Members:
@@ -32,7 +40,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scarab_engine::stores::LeaseStore;
-use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind};
+use scarab_forge::{
+    installation_id_of, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind,
+};
 use scarab_identity::IdentityStore;
 
 use super::forge_orgs::SIGN_IN_CHECKS_UP_TO;
@@ -66,6 +76,9 @@ pub struct ListingPass {
     /// Orgs the listing cannot serve (see [`listing_serves`]); a sign-in
     /// checks them.
     pub skipped: usize,
+    /// Orgs whose members nothing can check (see [`members_unchecked`]),
+    /// on any host; their rows were removed.
+    pub unchecked: usize,
 }
 
 /// Whether the background listing can list an org served by `connections`:
@@ -87,7 +100,26 @@ pub(crate) async fn listing_serves(
     !connections.is_empty()
 }
 
-/// Lists the members of the GitHub orgs on busy forge hosts, on the replica
+/// Whether nothing can check who is in the org connection `c` serves: it is
+/// a GitHub App connection with no installation recorded. Without an
+/// installation there is no token to ask GitHub with, at sign-in or in a
+/// listing, so such an org counts nobody as a member but the connection's
+/// own account (by id). Decided from the stored connection and whether the
+/// server runs in App mode, without a call. In token mode every connection
+/// can be checked with its own token.
+pub(crate) async fn members_unchecked(adapters: &dyn ForgeAdapters, c: &ForgeConnection) -> bool {
+    c.kind == ForgeKind::GitHub
+        && c.installation_id
+            .or_else(|| installation_id_of(&c.id))
+            .is_none()
+        && matches!(adapters.github_app().await, Ok(Some(_)))
+}
+
+/// Why [`members_unchecked`] is true, as the WARN says it.
+const UNCHECKED: &str = "members cannot be checked: the GitHub App is not installed";
+
+/// Lists the members of the GitHub orgs on busy forge hosts, and fails
+/// closed the orgs nobody can check on any host, on the replica
 /// that holds [`ORG_LISTING_LEASE`].
 pub struct OrgMemberListing {
     connections: Arc<dyn ForgeConnectionStore>,
@@ -143,7 +175,9 @@ impl OrgMemberListing {
 
     /// One pass, when this replica holds the lease: list every org on each
     /// host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org connections
-    /// and a login provider. Each org's rows are seen at `now_ms()` read
+    /// and a login provider, and, on every host with a login provider,
+    /// remove the rows of each org whose members nothing can check
+    /// ([`members_unchecked`]). Each org's rows are seen at `now_ms()` read
     /// when its listing finished, not when the pass began: a pass can run
     /// for hours.
     pub async fn pass(&self, now_ms: impl Fn() -> i64) -> ListingPass {
@@ -159,7 +193,7 @@ impl OrgMemberListing {
                 return out;
             }
         };
-        for (host, orgs) in busy_hosts(all) {
+        for (host, (busy, orgs)) in github_hosts(all) {
             let providers: Vec<&str> = self
                 .providers
                 .iter()
@@ -173,6 +207,20 @@ impl OrgMemberListing {
                 // Renewed before each org: a pass never outlives the lease.
                 if self.lead().await.is_none() {
                     return out;
+                }
+                if self.unchecked(&connections).await {
+                    if self
+                        .fail_closed(&org, &connections, &providers, now_ms())
+                        .await
+                    {
+                        out.unchecked += 1;
+                    } else {
+                        out.failed += 1;
+                    }
+                    continue;
+                }
+                if !busy {
+                    continue;
                 }
                 if !listing_serves(self.adapters.as_ref(), &connections).await {
                     out.skipped += 1;
@@ -226,6 +274,47 @@ impl OrgMemberListing {
         out
     }
 
+    /// Whether every one of an org's `connections` is
+    /// [`members_unchecked`].
+    async fn unchecked(&self, connections: &[ForgeConnection]) -> bool {
+        for c in connections {
+            if !members_unchecked(self.adapters.as_ref(), c).await {
+                return false;
+            }
+        }
+        !connections.is_empty()
+    }
+
+    /// Remove the rows of `org`, whose members nothing can check, for each
+    /// of `providers`: only the connections' own accounts (by id) keep
+    /// theirs, as at sign-in. Warns once, naming the org. `false` when a
+    /// store write failed.
+    async fn fail_closed(
+        &self,
+        org: &str,
+        connections: &[ForgeConnection],
+        providers: &[&str],
+        seen: i64,
+    ) -> bool {
+        tracing::warn!(org = %org, reason = UNCHECKED, "org listing: nobody is counted as a member of the org until its GitHub App installation is recorded; its rows removed");
+        let own: Vec<String> = connections
+            .iter()
+            .filter_map(|c| c.account_id.map(|id| id.to_string()))
+            .collect();
+        let mut stored = true;
+        for provider in providers {
+            if let Err(e) = self
+                .identities
+                .replace_org_forge_members(org, provider, &own, seen)
+                .await
+            {
+                tracing::warn!(org = %org, provider = %provider, error = %e, "org listing: could not remove the rows of an org whose members cannot be checked");
+                stored = false;
+            }
+        }
+        stored
+    }
+
     /// Every member of `org` (account ids) across all its `connections`, or
     /// the first failure.
     async fn list(
@@ -271,11 +360,12 @@ impl OrgMemberListing {
     }
 }
 
-/// The hosts with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org
-/// connections, each with its orgs and the connections that serve each.
-fn busy_hosts(
+/// Every host with a GitHub org connection: whether it has more than
+/// [`SIGN_IN_CHECKS_UP_TO`] of them (busy: its orgs are listed), and its
+/// orgs with the connections that serve each.
+fn github_hosts(
     all: Vec<ForgeConnection>,
-) -> BTreeMap<String, BTreeMap<String, Vec<ForgeConnection>>> {
+) -> BTreeMap<String, (bool, BTreeMap<String, Vec<ForgeConnection>>)> {
     let mut hosts: BTreeMap<String, (usize, BTreeMap<String, Vec<ForgeConnection>>)> =
         BTreeMap::new();
     for c in all {
@@ -293,7 +383,6 @@ fn busy_hosts(
     }
     hosts
         .into_iter()
-        .filter(|(_, (n, _))| *n > SIGN_IN_CHECKS_UP_TO)
-        .map(|(host, (_, orgs))| (host, orgs))
+        .map(|(host, (n, orgs))| (host, (n > SIGN_IN_CHECKS_UP_TO, orgs)))
         .collect()
 }

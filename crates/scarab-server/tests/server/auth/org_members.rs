@@ -1053,3 +1053,85 @@ async fn orgs_the_listing_cannot_serve_are_asked_at_every_sign_in() {
     assert_eq!(f.checks.load(Ordering::SeqCst) - before, 6);
     assert!(member_ids(&app, &boss, "acme").await.is_empty());
 }
+
+/// `org`'s connection replaced by a GitHub App connection with no
+/// installation recorded (a legacy row assigned to the org): neither the
+/// listing nor a sign-in can ask GitHub about its members.
+async fn unpin(db: &InMemoryDb, f: &Forge, org: &str, (account_id, installation): (u64, u64)) {
+    db.delete_connection(&format!("github-install-{installation}"))
+        .await
+        .unwrap();
+    db.put_connection(&ForgeConnection {
+        id: format!("github-legacy-{org}"),
+        installation_id: None,
+        ..github_connection(f, org, (account_id, installation))
+    })
+    .await
+    .unwrap();
+}
+
+/// acme's App connection has no installation recorded (git-bug 14e1dd0):
+/// its members cannot be checked, so the org fails closed. Ada's earlier
+/// acme row goes at her next sign-in; globex, which has an installation,
+/// is checked as before and keeps her.
+#[tokio::test]
+async fn a_sign_in_drops_the_row_of_an_org_whose_app_is_not_installed() {
+    let f = forge().await;
+    let (app, _, db) = served(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        vec![
+            github_connection(&f, "acme", ACME),
+            github_connection(&f, "globex", GLOBEX),
+        ],
+    )
+    .await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.says("globex", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let (_, id) = sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id.clone()]);
+
+    unpin(&db, &f, "acme", ACME).await;
+    f.signs_in(ada);
+    sign_in(&app).await;
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+    assert_eq!(member_ids(&app, &boss, "globex").await, vec![id]);
+}
+
+/// The same org, and Ada, who left acme, never signs in again: the next
+/// listing pass removes acme's rows, on a host with up to five orgs (where
+/// nothing else is listed) and on a busier one. globex, which has an
+/// installation, keeps her: listed on the busy host, untouched on the
+/// small one.
+#[tokio::test]
+async fn a_listing_pass_drops_the_rows_of_an_org_whose_app_is_not_installed() {
+    for (n, listed) in [(2, 0), (6, 5)] {
+        let f = forge().await;
+        let (app, listing, db) =
+            served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, n)).await;
+        let boss = boss(&f, &app).await;
+        f.says("acme", "ada", StatusCode::NO_CONTENT);
+        f.says("globex", "ada", StatusCode::NO_CONTENT);
+        f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+        let (_, ada) = sign_in(&app).await;
+        assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada.clone()]);
+
+        unpin(&db, &f, "acme", ACME).await;
+        f.lists("globex", vec![Ok(vec![11])]);
+        let pass = listing("replica-a").pass(|| wall_ms() + 60_000).await;
+        assert_eq!(
+            (pass.listed, pass.failed, pass.unchecked),
+            (listed, 0, 1),
+            "{n} orgs: {pass:?}"
+        );
+        assert!(member_ids(&app, &boss, "acme").await.is_empty(), "{n} orgs");
+        assert_eq!(
+            member_ids(&app, &boss, "globex").await,
+            vec![ada],
+            "{n} orgs"
+        );
+    }
+}

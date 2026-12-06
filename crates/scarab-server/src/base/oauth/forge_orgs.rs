@@ -46,6 +46,13 @@
 //! listed at once. An org there that the listing cannot serve (a token-mode
 //! connection, or one with no installation recorded) is asked about at
 //! every sign-in, so someone who left it does not keep its row.
+//!
+//! An org whose members nothing can check (a GitHub App connection with no
+//! installation recorded, [`members_unchecked`]) fails closed on any host:
+//! a sign-in counts the person as not a member, so their row goes, unless
+//! the connection serves their own account. The listing pass removes the
+//! rows of such an org for people who do not sign in, and warns once
+//! naming it; a sign-in does not warn.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -55,7 +62,7 @@ use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
 
-use super::org_listing::listing_serves;
+use super::org_listing::{listing_serves, members_unchecked};
 
 /// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
 /// one person belongs to.
@@ -237,6 +244,7 @@ impl ForgeOrgMemberships {
 
     /// Check `account` against every GitHub connection in `served`, each
     /// with its own installation token, a few at once, all by `deadline`.
+    /// A connection whose members nothing can check answers "not a member".
     async fn github(
         &self,
         served: &[ForgeConnection],
@@ -252,6 +260,9 @@ impl ForgeOrgMemberships {
             checks.push(Box::pin(async move {
                 let answer = if serves_own_account(c, account) {
                     Ok(true)
+                } else if members_unchecked(self.adapters.as_ref(), c).await {
+                    // Fails closed: no installation, no answer ever.
+                    Ok(false)
                 } else if let Some(login) = login {
                     match tokio::time::timeout_at(deadline, self.github_member(c, &org, login))
                         .await
