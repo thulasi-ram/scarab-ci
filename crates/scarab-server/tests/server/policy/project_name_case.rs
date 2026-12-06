@@ -44,7 +44,9 @@ fn project_role(subject: &str, project: &str) -> (String, Scope) {
 }
 
 /// `acme/Payments` bound; oscar an org Owner; pat Admin of `Payments`;
-/// xavier Admin of `payments`, a name no Project has.
+/// xavier Admin of `Pay`, a name no Project has. (A role on `payments`
+/// is a role on `Payments` since role bindings match ignoring case: flow
+/// audit 0.14.0 M7.)
 struct World {
     tdb: crate::common::TestDb,
     pg: Arc<PostgresDb>,
@@ -83,7 +85,7 @@ impl World {
             .await;
         for (subject, scope) in [
             project_role("pat", "Payments"),
-            project_role("xavier", "payments"),
+            project_role("xavier", "Pay"),
         ] {
             h.grant(&subject, scope, Role::Admin).await;
         }
@@ -127,12 +129,12 @@ impl World {
     }
 }
 
-/// A role on `payments` is no role on `Payments`: its holder cannot add,
-/// list or read the Policies of `Payments` by typing its name in another
-/// case, nor evaluate them through the policy test API.
+/// A role on `Pay` is no role on `Payments`: its holder cannot add, list or
+/// read the Policies of `Payments` by typing its name in another case, nor
+/// evaluate them through the policy test API.
 /// Kills: authorizing on the name as typed.
 #[tokio::test]
-async fn a_role_on_another_spelling_does_not_reach_the_projects_policies() {
+async fn a_role_on_another_name_does_not_reach_the_projects_policies() {
     let Some(w) = World::new().await else {
         return;
     };
