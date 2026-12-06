@@ -234,6 +234,21 @@ pub enum RegistryError {
         name: String,
         connection: String,
     },
+    /// The repo is already bound under another spelling (flow audit L29).
+    /// GitHub and Forgejo name a repository ignoring case, and a Project's
+    /// overlays, grants and secrets are matched ignoring case, so a second
+    /// spelling would be a second Project sharing the first one's.
+    #[error(
+        "`{bound}` is already enabled; a repository's name is matched ignoring case, so \
+         `{owner}/{name}` is the same repository. Disable `{bound}` first to enable it under \
+         another spelling"
+    )]
+    SpelledOtherwise {
+        owner: String,
+        name: String,
+        /// The bound spelling, `owner/name`.
+        bound: String,
+    },
 }
 
 /// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
@@ -375,7 +390,9 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// An implementation also records `org` (and a connection's `org`) in its
     /// Org list ([`list_orgs`](Self::list_orgs)). A repo that moves to another
     /// connection loses its [`RepoHook`]: its hook posts to the old
-    /// connection's endpoint.
+    /// connection's endpoint. A repo bound under another spelling (ASCII
+    /// case) is refused ([`SpelledOtherwise`](RegistryError::SpelledOtherwise))
+    /// in the same step, on every bind path (flow audit L29).
     async fn upsert_repo_binding(
         &self,
         connection_id: &str,
@@ -423,6 +440,12 @@ pub trait ForgeConnectionStore: Send + Sync {
         repo: &RepoRef,
         hook: RepoHook,
     ) -> Result<(), RegistryError>;
+
+    /// Forget where every repo bound through `connection_id` has its webhook:
+    /// each is marked as having none recorded. Used when a config-declared
+    /// connection's `base_url` changes (flow audit L32): its hooks are on the
+    /// old host, so the startup move registers new ones on the new host.
+    async fn forget_repo_hooks(&self, connection_id: &str) -> Result<(), RegistryError>;
 
     /// The repos a connection owns, each with where its webhook posts.
     async fn repo_hooks(

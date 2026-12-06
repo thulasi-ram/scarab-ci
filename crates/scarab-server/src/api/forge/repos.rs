@@ -628,8 +628,9 @@ pub(crate) async fn bind_repo(
 
     // A Project is one repository whatever the case of its name (flow audit
     // B16): a second spelling of a bound one would be a second Project
-    // sharing the first one's overlays and Policies. Checked here, not in the
-    // write, so two binds of two spellings at once can still both land.
+    // sharing the first one's overlays and Policies. Checked here for the
+    // message, and again in the write under the Org's lock, which every bind
+    // path goes through (flow audit L29).
     if let Some(bound) = connections
         .project_named(&repo.owner, &repo.name)
         .await
@@ -652,7 +653,10 @@ pub(crate) async fn bind_repo(
         .bind_repo(&id, &repo, &repo.owner, &repo.name)
         .await
         .map_err(|e| match e {
-            scarab_forge::RegistryError::BoundElsewhere { .. } => ApiError::Conflict(e.to_string()),
+            scarab_forge::RegistryError::BoundElsewhere { .. }
+            | scarab_forge::RegistryError::SpelledOtherwise { .. } => {
+                ApiError::Conflict(e.to_string())
+            }
             e => ApiError::BadRequest(e.to_string()),
         })?;
     let (webhook_registered, webhook_error) = if req.register_webhook {

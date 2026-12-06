@@ -397,8 +397,20 @@ async fn re_provisioning_is_idempotent_and_config_stays_authoritative() {
     let specs = specs_from_block(BLOCK);
     provision(db.as_ref(), &specs).await.unwrap();
     // Second boot: same block, no collision with the row the first boot wrote.
-    provision(db.as_ref(), &specs).await.unwrap();
+    let again = provision(db.as_ref(), &specs).await.unwrap();
     assert_eq!(db.list_connections().await.unwrap().len(), 1);
+    assert!(again.rehosted.is_empty(), "{again:?}");
+    // The startup move registered its hook on the first host.
+    let widgets = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "widgets".into(),
+    };
+    db.set_repo_hook("forgejo-main", &widgets, scarab_forge::RepoHook::Shared)
+        .await
+        .unwrap();
+    db.set_repo_hook("forgejo-main", &widgets, scarab_forge::RepoHook::Own)
+        .await
+        .unwrap();
 
     // Third boot with the URL changed in config.
     let moved = specs_from_block(
@@ -412,9 +424,17 @@ connections:
       env: FORGEJO_CI_TOKEN
 "#,
     );
-    provision(db.as_ref(), &moved).await.unwrap();
+    let rehosted = provision(db.as_ref(), &moved).await.unwrap();
     let conn = db.get_connection("forgejo-main").await.unwrap().unwrap();
     assert_eq!(conn.base_url, "https://git2.example.com");
+    // Its hook is on the old host, which holds its webhook secret (flow
+    // audit L32): the hook is forgotten, so the startup move registers one
+    // on the new host, and the caller replaces the secret.
+    assert_eq!(rehosted.rehosted, vec!["forgejo-main".to_string()]);
+    assert_eq!(
+        db.repo_hooks("forgejo-main").await.unwrap(),
+        vec![(widgets, None)]
+    );
     assert_eq!(
         db.config_owned_connection_ids().await.unwrap(),
         vec!["forgejo-main".to_string()]

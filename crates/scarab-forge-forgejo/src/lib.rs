@@ -503,7 +503,7 @@ impl ForgejoForge {
                 .header("user-agent", "scarab")
                 .send()
                 .await
-                .map_err(|e| ForgeError::Api(e.to_string()))?;
+                .map_err(unreachable)?;
             if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
                 return Ok(resp);
             }
@@ -568,7 +568,7 @@ impl ForgejoForge {
         if !status.is_success() {
             return Err(refused(status, &body));
         }
-        serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
+        serde_json::from_slice(&body).map_err(not_json)
     }
 }
 
@@ -718,11 +718,7 @@ async fn read_capped(
     cap: usize,
 ) -> Result<Option<Vec<u8>>, ForgeError> {
     let mut body = scarab_forge::CappedBody::new(cap);
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| ForgeError::Api(e.to_string()))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(unreachable)? {
         if !body.push(&chunk) {
             return Ok(None);
         }
@@ -743,11 +739,13 @@ async fn read_body(resp: reqwest::Response) -> Result<Vec<u8>, ForgeError> {
 /// How many bytes of a failed answer's body the DEBUG log keeps.
 const LOGGED_BODY_BYTES: usize = 512;
 
-/// The error for a non-2xx answer: its status and a fixed reason, never its
-/// body (flow audit B12). An org admin chooses a connection's base URL and the
-/// error text reaches the org page, so a quoted body would let them read what
-/// any address the server can reach answers. The start of the body goes to the
-/// DEBUG log only.
+/// The error for a non-2xx answer: a fixed reason, never its body (flow
+/// audit B12), and the exact status only where it tells an admin what to fix
+/// in the token (401, 403, 404); any other status is named by its class
+/// (flow audit L30). An org admin chooses a connection's base URL and the
+/// error text reaches the org page, so a quoted body or status would let
+/// them read what any address the server can reach answers. The status and
+/// the start of the body go to the DEBUG log.
 fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
     let shown = &body[..body.len().min(LOGGED_BODY_BYTES)];
     tracing::debug!(
@@ -755,13 +753,31 @@ fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
         body = %String::from_utf8_lossy(shown),
         "Forgejo refused a request"
     );
-    let hint = match status.as_u16() {
-        401 => ": the token was refused",
-        403 => ": the token lacks a permission this needs",
-        404 => ": not found, or the token cannot see it",
-        _ => "",
-    };
-    ForgeError::Api(format!("Forgejo answered {status}{hint}"))
+    ForgeError::Api(
+        match status.as_u16() {
+            401 => "Forgejo answered 401: the token was refused",
+            403 => "Forgejo answered 403: the token lacks a permission this needs",
+            404 => "Forgejo answered 404: not found, or the token cannot see it",
+            400..=499 => "Forgejo refused the request",
+            _ => "Forgejo answered with an error",
+        }
+        .into(),
+    )
+}
+
+/// The error for a request that got no answer (flow audit L30): the
+/// address, the operating system's reason and any TLS detail go to the WARN
+/// log, not into the text that reaches the org page.
+fn unreachable(e: reqwest::Error) -> ForgeError {
+    tracing::warn!(error = %e, "Forgejo could not be reached");
+    ForgeError::Api("Forgejo could not be reached; the server log says why".into())
+}
+
+/// The error for an answer that is not JSON (flow audit L30): the parser's
+/// detail goes to the DEBUG log.
+fn not_json(e: serde_json::Error) -> ForgeError {
+    tracing::debug!(error = %e, "Forgejo's answer is not JSON");
+    ForgeError::Api("Forgejo's answer is not the JSON its API sends".into())
 }
 
 /// [`refused`] for an answer whose body is not read yet: read under the cap,
@@ -784,7 +800,7 @@ async fn ok_json(resp: reqwest::Response) -> Result<Value, ForgeError> {
     if !status.is_success() {
         return Err(refused(status, &body));
     }
-    serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
+    serde_json::from_slice(&body).map_err(not_json)
 }
 
 /// A Forgejo user object → `(numeric id, login)`. Older instances spell the

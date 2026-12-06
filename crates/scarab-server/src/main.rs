@@ -774,6 +774,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Ownership released, not deleted: a Project (and its Environments,
         // secrets, RBAC) hangs off a repo binding, so undeclaring a connection
         // hands it back to the UI instead of destroying governance.
+        // A config-declared connection moved to another host (flow audit
+        // L32): the old host holds its webhook secret, so it gets a new one;
+        // the startup move makes it and registers the hooks on the new host.
+        for id in &provisioned.rehosted {
+            scarab_server::forgejo_hook_move::forget_webhook_secret(secrets.as_ref(), id)
+                .await
+                .map_err(|e| format!("refusing to start: connection `{id}` moved to another host and its old webhook secret could not be deleted: {e}"))?;
+            tracing::warn!(
+                connection = %id,
+                "startup: the connection's base_url changed: its webhook secret is replaced \
+                 and its hooks are registered on the new host"
+            );
+        }
         for id in &provisioned.released {
             tracing::warn!(
                 connection = %id,

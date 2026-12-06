@@ -1,7 +1,9 @@
-//! A failed Forgejo answer is reported by its status, never by its body
-//! (flow audit B12). An org admin chooses a connection's base URL, and the
-//! error text reaches the org page, so a body quoted in the error would let
-//! them read whatever the address answers.
+//! A failed Forgejo answer is reported by a fixed reason, never by its body
+//! (flow audit B12), nor by a status other than 401, 403 and 404, nor by
+//! the address and reason of a request that got no answer (flow audit L30).
+//! An org admin chooses a connection's base URL, and the error text reaches
+//! the org page, so any of those would let them read what an address the
+//! server can reach answers.
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -27,11 +29,24 @@ async fn failing_forge() -> String {
 
 fn assert_status_only(err: ForgeError, case: &str) {
     let msg = err.to_string();
-    assert!(msg.contains("500"), "{case}: no status in {msg}");
+    assert_eq!(
+        msg, "forge api error: Forgejo answered with an error",
+        "{case}"
+    );
     assert!(
         !msg.contains(MARKER),
         "{case}: the error quotes the body: {msg}"
     );
+}
+
+#[tokio::test]
+async fn a_request_with_no_answer_does_not_name_the_address_or_why() {
+    // Nothing listens on port 9 here.
+    let forge = ForgejoForge::new("http://127.0.0.1:9", "token");
+    let msg = forge.list_accessible_repos().await.unwrap_err().to_string();
+    assert!(msg.contains("could not be reached"), "{msg}");
+    assert!(!msg.contains("127.0.0.1") && !msg.contains(":9"), "{msg}");
+    assert!(!msg.to_lowercase().contains("refused"), "{msg}");
 }
 
 #[tokio::test]

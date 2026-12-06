@@ -989,6 +989,13 @@ async fn a_malformed_create_is_refused_before_anything_is_stored() {
     let cases = [
         // Not a URL: the adapter would build nonsense request URLs per call.
         serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "git.acme.test", "credential": FORGEJO_TOKEN }),
+        // A scheme and nothing a request can be sent to, or parts a base URL
+        // never has: credentials, a query, a fragment (flow audit L30).
+        serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "https://", "credential": FORGEJO_TOKEN }),
+        serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "http:// git.acme.test", "credential": FORGEJO_TOKEN }),
+        serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "https://user:pw@git.acme.test", "credential": FORGEJO_TOKEN }),
+        serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "https://git.acme.test/?x=1", "credential": FORGEJO_TOKEN }),
+        serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "https://git.acme.test/#top", "credential": FORGEJO_TOKEN }),
         // A blank credential is the "I'll fill it in later" trap: the row looks
         // healthy and every call 401s.
         serde_json::json!({ "org": "acme", "kind": "forgejo", "base_url": "https://git.acme.test", "credential": "   " }),

@@ -117,6 +117,30 @@ impl ForgeConnectionStore for PostgresDb {
                 });
             }
         }
+        // One spelling per repository (flow audit L29), checked under the
+        // Org's lock: every bind path (the API, configuration, a re-sync)
+        // comes here. An assigned connection's owner is its Org exactly, so
+        // two spellings of one repository take the same lock.
+        let other: Option<(String, String)> = sqlx::query_as(
+            "SELECT owner, name FROM forge_repos
+             WHERE lower(owner COLLATE \"C\") = lower($1 COLLATE \"C\")
+               AND lower(name COLLATE \"C\") = lower($2 COLLATE \"C\")
+               AND NOT (owner = $1 AND name = $2)
+             ORDER BY owner COLLATE \"C\", name COLLATE \"C\"
+             LIMIT 1",
+        )
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(reg_err)?;
+        if let Some((owner, name)) = other {
+            return Err(RegistryError::SpelledOtherwise {
+                owner: repo.owner.clone(),
+                name: repo.name.clone(),
+                bound: format!("{owner}/{name}"),
+            });
+        }
         sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
             .bind(org)
             .execute(&mut *tx)
@@ -262,6 +286,17 @@ impl ForgeConnectionStore for PostgresDb {
         .bind(&repo.owner)
         .bind(&repo.name)
         .bind(hook.as_str())
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(())
+    }
+
+    async fn forget_repo_hooks(&self, connection_id: &str) -> Result<(), RegistryError> {
+        sqlx::query(
+            "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL WHERE connection_id = $1",
+        )
+        .bind(connection_id)
         .execute(self.pool())
         .await
         .map_err(reg_err)?;

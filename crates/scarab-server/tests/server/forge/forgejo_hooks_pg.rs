@@ -1061,6 +1061,26 @@ async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
     assert_eq!(bound[0].name, "Web-API");
 
     s.bind(&id, "acme", "Web-API").await;
+
+    // The store refuses it too, so the paths that skip the handler's check
+    // (configuration at boot, a re-sync) cannot bind it (flow audit L29).
+    let err =
+        s.pg.bind_repo(
+            &id,
+            &RepoRef {
+                owner: "acme".into(),
+                name: "WEB-api".into(),
+            },
+            "acme",
+            "WEB-api",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, scarab_forge::RegistryError::SpelledOtherwise { .. }),
+        "{err}"
+    );
+    assert_eq!(s.pg.repos_of(&id).await.unwrap().len(), 1);
     s.tdb.cleanup().await;
 }
 

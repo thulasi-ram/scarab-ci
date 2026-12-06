@@ -193,6 +193,12 @@ pub struct Provisioned {
     /// Repo bindings written this boot (`owner/name`), each of which *is* a
     /// Project.
     pub bound: Vec<String>,
+    /// Config-owned connections whose `base_url` changed this boot (flow
+    /// audit L32). Their hooks were on the old host, which holds their
+    /// webhook secret: the hooks are forgotten here, so the startup move
+    /// registers them on the new host, and the caller deletes the secret so
+    /// the move makes a new one the old host never saw.
+    pub rehosted: Vec<String>,
 }
 
 /// Apply the declarative `connections:` block to the registry (ADR-0060 part D).
@@ -273,6 +279,15 @@ pub async fn provision(
             None => {}
         }
 
+        if existing.as_ref().is_some_and(|c| {
+            c.base_url.trim_end_matches('/') != spec.base_url.trim_end_matches('/')
+        }) {
+            store
+                .forget_repo_hooks(&spec.id)
+                .await
+                .map_err(store_err(&spec.id))?;
+            out.rehosted.push(spec.id.clone());
+        }
         store
             .put_connection(&ForgeConnection {
                 id: spec.id.clone(),

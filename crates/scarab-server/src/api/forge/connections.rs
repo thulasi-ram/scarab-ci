@@ -951,6 +951,35 @@ fn mint_connection_ids(kind: scarab_forge::ForgeKind) -> (String, String) {
     (id, credential_ref)
 }
 
+/// A connection's base URL as typed, checked (flow audit L30): an `http` or
+/// `https` URL with a host, and no credentials, query or fragment, which a
+/// base URL never has and which would ride along on every request the
+/// adapter builds from it. A path is kept (a Forgejo served under one).
+/// Returned trimmed, without a trailing `/`. Which hosts it may name is not
+/// limited: an in-cluster Forgejo over `http` is a common setup.
+fn forge_base_url(raw: &str) -> Result<String, ApiError> {
+    let base_url = raw.trim().trim_end_matches('/').to_string();
+    let bad = |why: &str| {
+        ApiError::BadRequest(format!(
+            "base_url must be an http(s) URL of the forge, e.g. https://codeberg.org: {why}"
+        ))
+    };
+    let url = reqwest::Url::parse(&base_url).map_err(|e| bad(&e.to_string()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(bad("the scheme is not http or https"));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(bad("it names no host"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(bad("it carries credentials; put the token in `credential`"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(bad("it has a query or a fragment"));
+    }
+    Ok(base_url)
+}
+
 /// Create a forge connection with a **credential write-through** (ADR-0060 part
 /// D): the token in the request body is stored in `SecretProvider` under a
 /// server-generated handle in the reserved [`FORGE_CREDENTIALS_ORG`] scope, and
@@ -1026,12 +1055,7 @@ pub(crate) async fn create_connection(
                 .into(),
         ));
     }
-    let base_url = req.base_url.trim().trim_end_matches('/').to_string();
-    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-        return Err(ApiError::BadRequest(
-            "base_url must be an http(s) URL, e.g. https://codeberg.org".into(),
-        ));
-    }
+    let base_url = forge_base_url(&req.base_url)?;
     if req.credential.trim().is_empty() {
         return Err(ApiError::BadRequest("credential is required".into()));
     }

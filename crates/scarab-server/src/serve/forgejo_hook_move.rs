@@ -10,7 +10,9 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::api::forge::hooks::{ensure_webhook_secret, register_hook, HookPorts};
+use crate::api::forge::hooks::{
+    delete_webhook_secret, ensure_webhook_secret, register_hook, HookPorts,
+};
 
 /// The lease the startup hook move runs under, so one replica moves hooks.
 pub const HOOK_MOVE_LEASE: &str = "forgejo-hook-move";
@@ -28,6 +30,18 @@ const HOOK_MOVE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How many times a pass that could not read the connections is tried
 /// before the replica stops and says it could not check.
 const HOOK_MOVE_UNREAD_TRIES: u32 = 3;
+
+/// Delete connection `id`'s webhook secret, so the next move makes a new
+/// one: its `base_url` changed, and the old host holds the old secret (flow
+/// audit L32). Its repositories' hooks must be forgotten too
+/// ([`ForgeConnectionStore::forget_repo_hooks`]), so the move registers them
+/// on the new host.
+pub async fn forget_webhook_secret(
+    secrets: &dyn SecretProvider,
+    id: &str,
+) -> Result<(), scarab_secrets::SecretError> {
+    delete_webhook_secret(secrets, id).await
+}
 
 /// What a startup hook move did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

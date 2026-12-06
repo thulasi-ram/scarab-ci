@@ -77,6 +77,18 @@ impl InMemoryState {
                 });
             }
         }
+        // Mirrors Postgres: one spelling per repository (flow audit L29).
+        if let Some((owner, name)) = self.forge_repos.keys().find(|(o, n)| {
+            o.eq_ignore_ascii_case(&repo.owner)
+                && n.eq_ignore_ascii_case(&repo.name)
+                && (o != &repo.owner || n != &repo.name)
+        }) {
+            return Err(scarab_forge::RegistryError::SpelledOtherwise {
+                owner: repo.owner.clone(),
+                name: repo.name.clone(),
+                bound: format!("{owner}/{name}"),
+            });
+        }
         // Mirrors the Postgres guard (git-bug 19b0a45): a re-bind moves the
         // repo only off a connection that does not serve its owner (an
         // unassigned one, or another Org's), never off its own Org's.
@@ -469,6 +481,23 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
     ) -> Result<(), scarab_forge::RegistryError> {
         let now = self.store_now();
         self.state().set_repo_hook(connection_id, repo, hook, now)
+    }
+
+    async fn forget_repo_hooks(
+        &self,
+        connection_id: &str,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        let mut state = self.state();
+        let keys: Vec<(String, String)> = state
+            .forge_repos
+            .iter()
+            .filter(|(_, (c, _, _))| c == connection_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            state.forge_repo_hooks.remove(&key);
+        }
+        Ok(())
     }
 
     async fn repo_hooks(
