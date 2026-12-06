@@ -1,5 +1,7 @@
 //! The startup move of Forgejo hooks off the shared `/webhooks/forgejo`
-//! onto each connection's own endpoint and secret (flow audit A1).
+//! onto each connection's own endpoint and secret (flow audit A1). The same
+//! pass reads the forge ids of config-declared connections' repositories
+//! (flow audit B11).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -86,7 +88,9 @@ pub struct HookMove {
 /// A config-owned connection's hooks are registered here too, when none is
 /// recorded or the one recorded is no longer on the repository: its
 /// repositories cannot be enabled or re-registered through the API, and
-/// nobody can read its secret to make a hook by hand.
+/// nobody can read its secret to make a hook by hand. The forge ids of a
+/// config-owned connection's repositories, Forgejo or GitHub, are read here
+/// when none is recorded, for the same reason.
 ///
 /// At the end it warns once per connection whose repositories still have a
 /// hook on the shared endpoint, naming them (review RT-L2). While the
@@ -176,6 +180,14 @@ impl HookMove {
                 .move_connection(conn, config_owned.contains(&conn.id))
                 .await
             {
+                return Pass::LeaseLost;
+            }
+        }
+        for conn in connections
+            .iter()
+            .filter(|c| c.kind == ForgeKind::GitHub && config_owned.contains(&c.id))
+        {
+            if !self.read_github_ids(conn).await {
                 return Pass::LeaseLost;
             }
         }
@@ -313,6 +325,56 @@ impl HookMove {
     }
 
     /// Move `conn`'s hooks; `false` when the lease was lost.
+    /// Read the forge id of each repository of config-declared GitHub
+    /// connection `conn` that has none recorded (flow audit B11): nothing
+    /// else reads them, as no enable, re-sync or hook registration reaches
+    /// such a repository. An id that cannot be read (no adapter, or in App
+    /// mode no installation token for the repository) stays empty and is
+    /// read again at the next start; until then the repository takes
+    /// deliveries as before. `false` when the lease was lost.
+    async fn read_github_ids(&self, conn: &ForgeConnection) -> bool {
+        let repos = match self.connections.repos_of(&conn.id).await {
+            Ok(repos) => repos,
+            Err(e) => {
+                tracing::warn!(connection = %conn.id, error = %e, "start: the connection's repositories could not be read, so their forge ids are not read");
+                return true;
+            }
+        };
+        let mut unpinned = Vec::new();
+        for repo in repos {
+            if let Ok(Some(bound)) = self.connections.resolve(&repo).await {
+                if bound.forge_repo_id.is_none() {
+                    unpinned.push(repo);
+                }
+            }
+        }
+        if unpinned.is_empty() {
+            return true;
+        }
+        let forge = match self.adapters.adapter_for_connection(conn).await {
+            Ok(forge) => forge,
+            Err(e) => {
+                tracing::warn!(
+                    connection = %conn.id,
+                    error = %e,
+                    repos = %names(&unpinned),
+                    "start: no adapter for the connection, so these repositories' forge ids \
+                     stay unread until the next start; a repository created again under one \
+                     of these names is not told apart until then"
+                );
+                return true;
+            }
+        };
+        for repo in unpinned {
+            if !self.lead().await {
+                tracing::warn!("forgejo hook move: the lease was lost; another replica goes on");
+                return false;
+            }
+            pin_repo_identity(self.connections.as_ref(), forge.as_ref(), conn, &repo).await;
+        }
+        true
+    }
+
     async fn move_connection(&self, conn: &ForgeConnection, config_owned: bool) -> bool {
         if let Err(e) = ensure_webhook_secret(self.secrets.as_ref(), &conn.id).await {
             tracing::warn!(

@@ -157,3 +157,65 @@ async fn a_binding_with_no_id_takes_pushes_until_a_resync_reads_it() {
     );
     s.tdb.cleanup().await;
 }
+
+/// A config-declared GitHub connection's repositories are never enabled or
+/// re-synced through the API, and GitHub hooks are the App's, so no hook
+/// registration reads their ids either: the server's start reads them, with
+/// the connection's credential. One the forge does not answer for keeps no
+/// id (and takes deliveries as before) and does not stop the others. Before,
+/// such a binding never had an id, so a repository created again under its
+/// name ran as the Project.
+#[tokio::test]
+async fn a_start_reads_the_ids_of_a_config_github_connections_repositories() {
+    let Some(s) = stack().await else { return };
+    // The stub answers `GET /repos/{owner}/{name}` under `/api/v1` as
+    // GitHub's API does at its base URL (GitHub Enterprise's is `/api/v3`).
+    let (base, stub) = stub_forgejo(&[]).await;
+    let base = format!("{base}/api/v1");
+    stub.lock().unwrap().repo_ids.insert("acme/app".into(), 21);
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: "github-cfg".into(),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let block = format!(
+        "connections:\n  - id: github-cfg\n    kind: github\n    org: acme\n    base_url: {base}\n    \
+         credential:\n      env: GH_TOKEN\n    repos:\n      - acme/app\n      - acme/gone\n"
+    );
+    let specs = scarab_server::config::connections_from_env(&move |k: &str| match k {
+        "SCARAB_CONNECTIONS" => Some(block.clone()),
+        "GH_TOKEN" => Some("tok".to_string()),
+        _ => None,
+    })
+    .expect("the block is valid");
+    scarab_server::forge::connections_config::provision(s.pg.as_ref(), s.secrets.as_ref(), &specs)
+        .await
+        .unwrap();
+    let repo = |name: &str| RepoRef {
+        owner: "acme".into(),
+        name: name.into(),
+    };
+    let id_of = |name: &'static str| {
+        let pg = s.pg.clone();
+        async move {
+            pg.resolve(&repo(name))
+                .await
+                .unwrap()
+                .unwrap()
+                .forge_repo_id
+        }
+    };
+    assert_eq!(id_of("app").await, None);
+
+    s.move_hooks_report().await;
+    assert_eq!(id_of("app").await, Some(21));
+    assert_eq!(id_of("gone").await, None);
+    s.tdb.cleanup().await;
+}

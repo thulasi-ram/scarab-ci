@@ -5,7 +5,8 @@
 //! and took the Project's secrets, grants, overlays and role bindings with
 //! its first push. Each binding records the forge's own id of the
 //! repository, read from the forge with the connection's credential when
-//! it is enabled, re-synced or its hook registered (never from a
+//! it is enabled, re-synced or its hook registered, and for a connection
+//! declared in configuration at the server's start (never from a
 //! delivery), and a delivery naming the repository with another id is
 //! refused. A repository renamed on the forge keeps its id: its deliveries
 //! name the new name, which no Project has, and the server says so in its
@@ -30,7 +31,8 @@ pub(crate) enum RepoIdentity {
 /// Read `repo`'s id from the forge with `conn`'s adapter (`forge`), record
 /// it on the binding when none is recorded, and say what holds. A failure
 /// is logged and changes nothing: the id is read again at the next enable,
-/// re-sync or hook registration.
+/// re-sync or hook registration, or the server's next start for a
+/// connection declared in configuration.
 pub(crate) async fn pin_repo_identity(
     connections: &dyn ForgeConnectionStore,
     forge: &dyn ForgePort,
@@ -47,7 +49,8 @@ pub(crate) async fn pin_repo_identity(
                 repo = %label,
                 error = %e,
                 "the repository's id could not be read from the forge; it is read again at the \
-                 next enable, re-sync or webhook registration"
+                 next enable, re-sync or webhook registration (for a connection declared in \
+                 configuration, at the next start)"
             );
             return RepoIdentity::Unknown;
         }

@@ -185,7 +185,7 @@ does not retry them.
 
 Scarab records the forge's own id of each enabled repository, read from the forge with the
 connection's credential when the repository is enabled, re-synced, or its webhook registered
-(for a Forgejo connection declared in `scarab.connections`, at the next start); it never takes
+(for a connection declared in `scarab.connections`, at the next start); it never takes
 the id from a delivery. A repository deleted on the forge and created again under the same name
 has another id. Its events are answered `200 {"ignored": "repository created again on the
 forge"}`, logged as a warning, and start nothing, and **Register webhook** refuses it. To make
@@ -193,10 +193,11 @@ the new repository the project, disable it and enable it again; its overlays, gr
 and role bindings stay, as above. A repository renamed on the forge keeps its id, but Scarab
 does not follow the rename: its events name the new name, which is not enabled, and a warning
 names both. Disable the old name and enable the new one. A repository enabled before 0.14.0 has
-no id recorded until the next of those steps, and takes every delivery until then; a GitHub
-connection declared in `scarab.connections` has no such step, so its repositories take every
-delivery. A **Re-sync** (`POST /v1/connections/{id}/resync`) lists the repositories the
-forge reaches that are not enabled in `available` and binds none of them.
+no id recorded until the next of those steps, and takes every delivery until then. A
+repository of a connection declared in `scarab.connections` whose id the start cannot read (in
+GitHub App mode, one the App has no installation token for) keeps none, takes every delivery,
+and is read again at the next start. A **Re-sync** (`POST /v1/connections/{id}/resync`) lists
+the repositories the forge reaches that are not enabled in `available` and binds none of them.
 
 Repositories that an earlier release bound when the App was installed stay enabled after an
 upgrade; nothing is unbound.
