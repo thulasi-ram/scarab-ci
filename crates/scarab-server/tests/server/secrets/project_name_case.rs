@@ -382,6 +382,53 @@ async fn the_org_list_names_the_repository_as_it_is_spelled() {
     );
 }
 
+/// The secrets left under an Environment that no longer exists name a
+/// repository as the registry spells it, whatever spellings its values are
+/// stored under; a repository that is no Project keeps the stored spelling
+/// first in byte order, and the list is sorted by the names it shows.
+/// Kills: listing the stored spelling first in byte order (`WEB-API`, a
+/// repository the org's Repositories page does not show), or keeping the
+/// store's order after naming them (`Web-API` before `WEC`).
+#[tokio::test]
+async fn the_orphaned_list_names_the_repository_as_it_is_spelled() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    for (project, key) in [
+        ("web-api", "TOKEN"),
+        ("WEB-API", "OTHER"),
+        ("WEC", "X"),
+        ("zeta", "B"),
+        ("Zeta", "A"),
+    ] {
+        s.secrets
+            .put(
+                &SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: project.into(),
+                    environment: "staging".into(),
+                },
+                Secret {
+                    key: key.into(),
+                    value: b"left".to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (status, body) = send(&s.app, "GET", "/v1/orgs/acme/secrets/orphaned", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!([
+            { "environment": "staging", "project": "WEC", "keys": ["X"] },
+            { "environment": "staging", "project": "Web-API", "keys": ["OTHER", "TOKEN"] },
+            { "environment": "staging", "project": "Zeta", "keys": ["A", "B"] },
+        ])
+    );
+}
+
 /// A request as `s` that confirms with `key` when the step-up guard asks.
 async fn stepped(
     h: &crate::step_up_harness::Harness,

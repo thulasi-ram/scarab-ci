@@ -19,6 +19,7 @@ use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
 use crate::api::org_environments::duplicate::environment_secret_keys;
+use crate::api::org_environments::governance::project_or_typed;
 use crate::api::org_environments::release_claim;
 
 /// `DELETE /v1/orgs/{org}/environments/{env}?cascade=true`.
@@ -308,8 +309,9 @@ async fn delete_org_environment_holding(
 #[derive(Debug, Serialize, ToSchema)]
 pub struct OrphanedSecretsDto {
     pub environment: String,
-    /// The Project holding them; `null` for the org's own values for the
-    /// Environment.
+    /// The Project holding them, spelled as the org's repository is; for a
+    /// repository that is no Project of the org, the stored spelling first
+    /// in byte order. `null` for the org's own values for the Environment.
     pub project: Option<String>,
     pub keys: Vec<String>,
 }
@@ -317,8 +319,9 @@ pub struct OrphanedSecretsDto {
 /// List the secrets left under Environment names that no longer exist
 /// (git-bug 52964b4): written before an Environment had to exist, or left
 /// when one was deleted before deleting refused. The org's own values for
-/// such a name come first (`project` null), then each Project's. Names only. Delete each
-/// with `DELETE /v1/secrets`. Administer on the Org.
+/// such a name come first (`project` null), then each Project's, by the
+/// name shown and the Environment. Names only. Delete each with
+/// `DELETE /v1/secrets`. Administer on the Org.
 #[utoipa::path(
     get,
     path = "/v1/orgs/{org}/secrets/orphaned",
@@ -345,8 +348,9 @@ pub(crate) async fn list_orphaned_secrets(
         .into_iter()
         .map(|e| e.name)
         .collect();
-    // The org's own values first, by Environment; then each Project's, by
-    // Project and Environment: the order the store lists its scopes in.
+    // A Project's values may be stored under several spellings of its
+    // name; the store lists them once, under the spelling first in byte
+    // order, which the registry's spelling replaces.
     let mut out = Vec::new();
     for (scope, keys) in secrets
         .secret_scopes(&org)
@@ -364,13 +368,21 @@ pub(crate) async fn list_orphaned_secrets(
                 continue
             }
         };
-        if !live.contains(&environment) {
-            out.push(OrphanedSecretsDto {
-                environment,
-                project,
-                keys,
-            });
+        if live.contains(&environment) {
+            continue;
         }
+        let project = match project {
+            Some(stored) => Some(project_or_typed(&st, &org, stored).await?),
+            None => None,
+        };
+        out.push(OrphanedSecretsDto {
+            environment,
+            project,
+            keys,
+        });
     }
+    // The org's own values first, by Environment; then each Project's, by
+    // the name shown and the Environment.
+    out.sort_by(|a, b| (&a.project, &a.environment).cmp(&(&b.project, &b.environment)));
     Ok(Json(out))
 }

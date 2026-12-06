@@ -5523,8 +5523,9 @@ export interface components {
             environment: string;
             keys: string[];
             /**
-             * @description The Project holding them; `null` for the org's own values for the
-             *     Environment.
+             * @description The Project holding them, spelled as the org's repository is; for a
+             *     repository that is no Project of the org, the stored spelling first
+             *     in byte order. `null` for the org's own values for the Environment.
              */
             project?: string | null;
         };

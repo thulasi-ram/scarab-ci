@@ -250,10 +250,15 @@ async fn stored_project_name(
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
 }
 
-/// The Project name an overlay or grant read or delete uses: the stored
-/// spelling when the org has the Project, else the name as typed, so a row
-/// left behind by a Project since removed can still be read and removed.
-async fn project_or_typed(st: &GovernState, org: &str, typed: String) -> Result<String, ApiError> {
+/// The Project name an overlay or grant read or delete uses, and the one
+/// the orphaned secrets list shows: the stored spelling when the org has
+/// the Project, else the name as typed, so a row left behind by a Project
+/// since removed can still be read and removed.
+pub(super) async fn project_or_typed(
+    st: &GovernState,
+    org: &str,
+    typed: String,
+) -> Result<String, ApiError> {
     Ok(stored_project_name(st, org, &typed).await?.unwrap_or(typed))
 }
 
