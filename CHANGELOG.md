@@ -58,19 +58,21 @@ release.yml uses that version's section as the GitHub Release text. See
   they received, and press **Register webhook** on a repository an older server enabled during the
   rollout. An event sent to both hooks during the move (a push, a tag, a pull request, a release or
   a comment) starts one Run when its second copy arrives within an hour of the first, in either
-  order. Within that hour a delivery with the same payload counts as a copy and starts nothing,
+  order; a copy an older server takes during a rolling upgrade is not matched and starts its own
+  Run. Within that hour a delivery with the same payload counts as a copy and starts nothing,
   including a replay from Forgejo and a tag pushed again at the same commit; for an hour after a
-  repository's hook moves, every delivery to it is checked this way. A replay of a copy that was
-  answered 502 starts only the Pipelines that copy left undecided, however late it comes. A
-  repository whose move keeps failing keeps both hooks, and there an event with the same payload as
-  one more than an hour old can start two Runs. A delivery id that starts with `hook-move:` is
-  refused with 400. Each start warns of Forgejo repositories whose hook has not moved, and the org
-  page marks them; unset the old secret once none is listed. A connection declared in the config
-  needs a token that may manage the repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed
-  only until every hook has moved. Migrations 0125 and 0128 record which hooks moved and when; to
-  roll back, run `rollback/0128_revert.sql` and then `rollback/0125_revert.sql`, then register each
-  Forgejo repository's webhook again by hand, because the older server answers the moved hooks with
-  404.
+  repository's hook moves, every delivery to it is checked this way. After the hour, a replay of
+  such a delivery starts its Runs again, except a replay of one answered 502: until its record is
+  pruned (`SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS`, 30 days by default), that replay starts only the
+  Pipelines the first try left undecided. A repository whose move keeps failing may keep both hooks,
+  and there an event with the same payload as one more than an hour old can start two Runs. A
+  delivery id that starts with `hook-move:` is refused with 400. Each start warns of Forgejo
+  repositories whose hook has not moved, and the org page marks them; unset the old secret once none
+  is listed. A connection declared in the config needs a token that may manage the repository's
+  hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved. Migrations 0125
+  and 0128 record which hooks moved and when; to roll back, run `rollback/0128_revert.sql` and the
+  scripts it names in turn down to `rollback/0125_revert.sql`, then register each Forgejo
+  repository's webhook again by hand, because the older server answers the moved hooks with 404.
 - **Project names are matched ignoring case, so stored grants, overlays and Policies typed in
   another case start to apply.** A privilege grant for `web-api` now applies to Runs of `Web-API`,
   so a grant that never worked can let a Project run a privileged image after the upgrade. Before
