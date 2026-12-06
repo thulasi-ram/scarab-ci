@@ -27,7 +27,9 @@ impl ForgeConnectionStore for PostgresDb {
         // the forge account, recorded from an installation delivery (GitHub)
         // or read from the forge with the connection's credential (Forgejo).
         // A Forgejo connection's account is the one its org names, so when
-        // its org changes the old account's id and login go with it.
+        // its org changes the old account's id and login go with it. Moved
+        // to another host (pre-release verification 0.14.0 N2), they are the
+        // old host's, so they go with the old URL whatever the kind.
         sqlx::query(
             "INSERT INTO forge_connections
                  (id, kind, base_url, credential_ref, org, installation_id, account_id,
@@ -40,14 +42,16 @@ impl ForgeConnectionStore for PostgresDb {
                  org = EXCLUDED.org,
                  installation_id = EXCLUDED.installation_id,
                  account_id = CASE
-                     WHEN EXCLUDED.kind <> 'github'
-                          AND forge_connections.org IS DISTINCT FROM EXCLUDED.org
+                     WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
+                          OR (EXCLUDED.kind <> 'github'
+                              AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
                      THEN EXCLUDED.account_id
                      ELSE COALESCE(EXCLUDED.account_id, forge_connections.account_id)
                  END,
                  account_login = CASE
-                     WHEN EXCLUDED.kind <> 'github'
-                          AND forge_connections.org IS DISTINCT FROM EXCLUDED.org
+                     WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
+                          OR (EXCLUDED.kind <> 'github'
+                              AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
                      THEN EXCLUDED.account_login
                      ELSE COALESCE(EXCLUDED.account_login, forge_connections.account_login)
                  END",
@@ -314,9 +318,10 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(())
     }
 
-    async fn forget_repo_hooks(&self, connection_id: &str) -> Result<(), RegistryError> {
+    async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError> {
         sqlx::query(
-            "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL WHERE connection_id = $1",
+            "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL, forge_repo_id = NULL
+             WHERE connection_id = $1",
         )
         .bind(connection_id)
         .execute(self.pool())

@@ -474,11 +474,13 @@ pub trait ForgeConnectionStore: Send + Sync {
         hook: RepoHook,
     ) -> Result<(), RegistryError>;
 
-    /// Forget where every repo bound through `connection_id` has its webhook:
-    /// each is marked as having none recorded. Used when a config-declared
-    /// connection's `base_url` changes (flow audit L32): its hooks are on the
-    /// old host, so the startup move registers new ones on the new host.
-    async fn forget_repo_hooks(&self, connection_id: &str) -> Result<(), RegistryError>;
+    /// Forget what every repo bound through `connection_id` recorded from
+    /// its forge: where its webhook is, and the forge's id of it. Used when
+    /// a config-declared connection's `base_url` changes (flow audit L32;
+    /// pre-release verification 0.14.0 N3): its hooks are on the old host
+    /// and its ids are the old host's, so the startup move reads the new
+    /// ids and registers new hooks on the new host.
+    async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError>;
 
     /// Record `forge_repo_id` as the forge's id of `repo`, bound through
     /// `connection_id`, when no id is recorded (flow audit B11), and answer

@@ -10,14 +10,14 @@ impl InMemoryState {
         conn: &scarab_forge::ForgeConnection,
     ) -> Result<(), scarab_forge::RegistryError> {
         // Mirrors Postgres: a known account id and login survive a writer
-        // that does not know them, unless a Forgejo connection's org changed
-        // (its account is the one the org names).
+        // that does not know them, unless the connection moved to another
+        // host or a Forgejo connection's org changed (its account is the one
+        // the org names).
         let mut conn = conn.clone();
-        if let Some(prev) = self
-            .forge_connections
-            .get(&conn.id)
-            .filter(|prev| conn.kind == scarab_forge::ForgeKind::GitHub || prev.org == conn.org)
-        {
+        if let Some(prev) = self.forge_connections.get(&conn.id).filter(|prev| {
+            prev.base_url == conn.base_url
+                && (conn.kind == scarab_forge::ForgeKind::GitHub || prev.org == conn.org)
+        }) {
             if conn.account_id.is_none() {
                 conn.account_id = prev.account_id;
             }
@@ -221,17 +221,19 @@ impl InMemoryState {
     }
 
     /// Mirrors Postgres: every repo bound through `connection_id` has no
-    /// hook recorded, and no move time.
-    fn forget_repo_hooks(
+    /// hook recorded, no move time and no forge id.
+    fn forget_repo_forge_state(
         &mut self,
         connection_id: &str,
     ) -> Result<(), scarab_forge::RegistryError> {
         let bound = &self.forge_repos;
-        self.forge_repo_hooks.retain(|key, _| {
+        let elsewhere = |key: &_| {
             bound
                 .get(key)
                 .is_none_or(|(conn, _, _)| conn != connection_id)
-        });
+        };
+        self.forge_repo_hooks.retain(|key, _| elsewhere(key));
+        self.forge_repo_ids.retain(|key, _| elsewhere(key));
         Ok(())
     }
 
@@ -553,11 +555,11 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         self.state().set_repo_hook(connection_id, repo, hook, now)
     }
 
-    async fn forget_repo_hooks(
+    async fn forget_repo_forge_state(
         &self,
         connection_id: &str,
     ) -> Result<(), scarab_forge::RegistryError> {
-        self.state().forget_repo_hooks(connection_id)
+        self.state().forget_repo_forge_state(connection_id)
     }
 
     async fn repo_hooks(

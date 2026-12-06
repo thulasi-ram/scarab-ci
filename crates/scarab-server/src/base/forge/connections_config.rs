@@ -292,16 +292,19 @@ pub async fn provision(
         }
 
         // Moved to another host (flow audit L32): the old host holds the
-        // webhook secret, and the hooks are there. Both are dropped before
-        // the row takes the new URL, so a start that fails or is killed
-        // anywhere after this still finds the old URL and does it again
-        // (pre-release review 0.14.0 C-1); the startup move then makes a
-        // new secret and registers the hooks on the new host.
+        // webhook secret, and the hooks are there; the repositories' forge
+        // ids are the old host's (pre-release verification 0.14.0 N3), and
+        // the store drops the connection's account id and login with the
+        // old URL (N2). Hooks, ids and secret are dropped before the row
+        // takes the new URL, so a start that fails or is killed anywhere
+        // after this still finds the old URL and does it again (pre-release
+        // review 0.14.0 C-1); the startup move then makes a new secret,
+        // reads the new ids and registers the hooks on the new host.
         if existing.as_ref().is_some_and(|c| {
             c.base_url.trim_end_matches('/') != spec.base_url.trim_end_matches('/')
         }) {
             store
-                .forget_repo_hooks(&spec.id)
+                .forget_repo_forge_state(&spec.id)
                 .await
                 .map_err(store_err(&spec.id))?;
             crate::base::forge::webhook_secrets::delete_webhook_secret(secrets, &spec.id)

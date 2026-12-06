@@ -133,10 +133,12 @@ impl RegistryForge {
     ) -> Result<Arc<dyn ForgePort>, ForgeError> {
         // Keyed by the Org and the installation too: a connection a global
         // admin assigns to an Org gets an adapter held to it, not the
-        // unpinned one cached before.
+        // unpinned one cached before. And by the base URL: a connection
+        // moved to another host is never served by the old host's adapter.
         let key = format!(
-            "{}#{}#{}",
+            "{}#{}#{}#{}",
             conn.id,
+            conn.base_url,
             conn.org.as_deref().unwrap_or(""),
             pinned_installation(conn)
                 .map(|i| i.to_string())

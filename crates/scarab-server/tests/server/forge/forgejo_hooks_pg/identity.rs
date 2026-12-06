@@ -219,3 +219,89 @@ async fn a_start_reads_the_ids_of_a_config_github_connections_repositories() {
     assert_eq!(id_of("gone").await, None);
     s.tdb.cleanup().await;
 }
+
+/// A config-declared connection moved to another Forgejo instance (its
+/// repositories migrated there, so they have new ids) forgets what it
+/// recorded from the old one: each repository's forge id and hook, and the
+/// connection's account id and login. The next start reads the new ids and
+/// registers the hooks on the new host. Before, the old ids stayed, so the
+/// start took each repository for one created again: no hook was made,
+/// every delivery was ignored, and disable and enable (the remedy the log
+/// names) is refused for a config-owned connection.
+#[tokio::test]
+async fn a_config_connection_moved_to_another_instance_forgets_the_old_ids() {
+    let Some(s) = stack().await else { return };
+    let (old, old_stub) = stub_forgejo(&[]).await;
+    old_stub
+        .lock()
+        .unwrap()
+        .repo_ids
+        .insert("acme/app".into(), 5);
+    let (new, new_stub) = stub_forgejo(&[]).await;
+    new_stub
+        .lock()
+        .unwrap()
+        .repo_ids
+        .insert("acme/app".into(), 6);
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: "forgejo-cfg".into(),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let provision = |base: String| {
+        let s = &s;
+        async move {
+            scarab_server::forge::connections_config::provision(
+                s.pg.as_ref(),
+                s.secrets.as_ref(),
+                &config_specs(&base, &["acme/app"]),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    provision(old.clone()).await;
+    s.move_hooks_report().await;
+    assert_eq!(
+        s.pg.resolve(&app).await.unwrap().unwrap().forge_repo_id,
+        Some(5)
+    );
+    // The account the connection's org names on the old host.
+    let mut conn = s.pg.get_connection("forgejo-cfg").await.unwrap().unwrap();
+    conn.account_id = Some(41);
+    conn.account_login = Some("acme".into());
+    s.pg.put_connection(&conn).await.unwrap();
+
+    provision(new.clone()).await;
+    let conn = s.pg.get_connection("forgejo-cfg").await.unwrap().unwrap();
+    assert_eq!((conn.account_id, conn.account_login), (None, None));
+    assert_eq!(
+        s.pg.resolve(&app).await.unwrap().unwrap().forge_repo_id,
+        None
+    );
+
+    s.move_hooks_report().await;
+    assert_eq!(
+        s.pg.resolve(&app).await.unwrap().unwrap().forge_repo_id,
+        Some(6)
+    );
+    assert_eq!(
+        hooks_of(&new_stub, "acme/app")
+            .into_iter()
+            .map(|h| h.url)
+            .collect::<Vec<_>>(),
+        vec![format!("{PUBLIC_URL}/webhooks/forgejo/forgejo-cfg")]
+    );
+    s.tdb.cleanup().await;
+}
