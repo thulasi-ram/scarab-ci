@@ -62,10 +62,10 @@ release.yml uses that version's section as the GitHub Release text. See
   a replay from Forgejo and a tag pushed again at the same commit. A delivery id that starts with
   `hook-move:` is refused with 400. Each start warns of Forgejo repositories whose hook has not
   moved, and the org page marks them; unset the old secret once none is listed. A connection
-  declared in the config needs a token that may manage the repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved.
-  Migration 0125 records which hooks moved; to roll back, run `rollback/0125_revert.sql`, then
-  register each Forgejo repository's webhook again by hand, because the older server answers the
-  moved hooks with 404.
+  declared in the config needs a token that may manage the repository's hooks.
+  `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved. Migration 0125 records
+  which hooks moved; to roll back, run `rollback/0125_revert.sql`, then register each Forgejo
+  repository's webhook again by hand, because the older server answers the moved hooks with 404.
 - **Project names are matched ignoring case, so stored grants, overlays and Policies typed in
   another case start to apply.** A privilege grant for `web-api` now applies to Runs of `Web-API`,
   so a grant that never worked can let a Project run a privileged image after the upgrade. Before
