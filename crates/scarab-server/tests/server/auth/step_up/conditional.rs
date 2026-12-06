@@ -1144,6 +1144,9 @@ async fn approving_a_gate_of_an_environment_with_approvers_needs_a_step_up() {
 /// Flow audit B4 (062187a): on an Environment approval gate, someone who is
 /// not one of the Environment's approvers is refused with the reason,
 /// before any passkey is asked of them, and nothing is recorded. The
+/// refusal does not name the approvers: approving takes Write on the
+/// repository, and reading the Environment's approvers takes Read on the
+/// org, which a Project role or a repository's API token does not give. The
 /// approvals the 202 lists are only the ones that count: an approval a
 /// non-approver left on the wait (recorded by an older server) is not one.
 #[tokio::test]
@@ -1159,8 +1162,7 @@ async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
         assert_eq!(b["code"], "not_an_approver", "{b}");
         assert_eq!(
             b["message"],
-            "`amy` is not an approver of `prod`, so their approval would not count; its \
-             approvers are `carol`, `dan`",
+            "`amy` is not an approver of `prod`, so their approval would not count",
             "{b}"
         );
     };

@@ -157,9 +157,9 @@ pub(crate) async fn approve_gate(
     let rule = ApprovalRule::of(approval_gate, &governance);
     // An approval from someone whose approval cannot count is refused with
     // the reason, before a passkey is asked of them, and is not recorded.
-    if let (ApprovalRule::Approvers(p), Some(c)) = (&rule, &ctx) {
+    if let (ApprovalRule::Approvers(_), Some(c)) = (&rule, &ctx) {
         if !rule.counts_approval_of(&principal.subject) {
-            return Err(not_an_approver(&st, principal.handle(), &c.environment, p).await);
+            return Err(not_an_approver(principal.handle(), &c.environment));
         }
     }
     match (&rule, &ctx) {
@@ -775,26 +775,16 @@ async fn counted_handles(
 }
 
 /// The refusal of an approval from `who`, who is not one of
-/// `environment`'s approvers (`rules`, ids): 403 `not_an_approver`, naming
-/// the approvers.
-async fn not_an_approver(
-    st: &AppState,
-    who: &str,
-    environment: &str,
-    rules: &scarab_project::EffectiveProtection,
-) -> ApiError {
-    let approvers = approval_handles(st, &rules.approvers)
-        .await
-        .iter()
-        .map(|a| format!("`{a}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
+/// `environment`'s approvers: 403 `not_an_approver`. It does not name the
+/// approvers: this route takes Write on the repository, and the
+/// Environment's approvers are read with Read on the org, which a Project
+/// role or a repository's API token does not give.
+fn not_an_approver(who: &str, environment: &str) -> ApiError {
     ApiError::Coded {
         status: StatusCode::FORBIDDEN,
         code: "not_an_approver",
         message: format!(
-            "`{who}` is not an approver of `{environment}`, so their approval would not count; \
-             its approvers are {approvers}"
+            "`{who}` is not an approver of `{environment}`, so their approval would not count"
         ),
     }
 }
