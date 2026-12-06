@@ -19,7 +19,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use super::org_members::{app_pem, forge, github_orgs, Forge};
+use super::org_members::{app_pem, forge, github_orgs, oauth_config, sign_in, Forge};
 use crate::common::{approve_body, fresh_pg, seed_principal};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
@@ -34,7 +34,7 @@ use scarab_identity::{
 };
 use scarab_project::{EnvironmentGovernanceChange, EnvironmentGovernanceStore};
 use scarab_server::forge_router::RegistryForge;
-use scarab_server::oauth::{LeftOrg, ListingPass, OrgMemberListing};
+use scarab_server::oauth::{LeftOrg, ListingPass, OAuthAuthenticator, OrgMemberListing};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeExecutor, FakeSecrets, InMemoryObjectStore, InMemorySessions,
@@ -460,5 +460,144 @@ async fn the_only_approver_who_left_stays_on_the_list() {
     assert_eq!(
         w.events_about("ada").await,
         vec![("left_org.approver_kept".to_string(), "prod".to_string())]
+    );
+}
+
+/// On a host with one GitHub org, each sign-in asks GitHub about it. Ada
+/// signs in as a member of acme, holding an imported Member binding on
+/// `web`, one an admin granted on `docs`, and a token. At her next sign-in
+/// GitHub says 404: the imported binding and the token go, the granted
+/// binding stays, and acme's log says a sign-in found it.
+/// Kills: a sign-in that drops the membership row and leaves the roles.
+#[tokio::test]
+async fn a_404_at_the_next_sign_in_takes_away_what_the_import_gave() {
+    let Some((_tdb, pg)) = fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let f = forge().await;
+    for c in github_orgs(&f, 1) {
+        pg.put_connection(&c).await.unwrap();
+    }
+    seed_principal(&pg, "default", &ADA.to_string(), "ada").await;
+    let adapters = Arc::new(RegistryForge::new(
+        pg.clone(),
+        Arc::new(FakeSecrets::new()),
+        Some("4323648".into()),
+        Some(app_pem()),
+    ));
+    let left = Arc::new(LeftOrg::new(
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+    ));
+    let login = Arc::new(
+        OAuthAuthenticator::new(oauth_config(&f))
+            .with_identities(pg.clone())
+            .with_forge_org_memberships(pg.clone(), adapters)
+            .with_left_org(left),
+    );
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let db: Arc<dyn Db> = pg.clone();
+    let app = router(
+        AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
+            .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
+            .with_oauth_login(login)
+            .with_rbac(pg.clone())
+            .with_identities(pg.clone())
+            .with_forge_connections(pg.clone()),
+    );
+    let web = Scope::Project {
+        org: "acme".into(),
+        name: "web".into(),
+    };
+    let docs = Binding {
+        subject: "ada".into(),
+        scope: Scope::Project {
+            org: "acme".into(),
+            name: "docs".into(),
+        },
+        role: Role::Member,
+    };
+    pg.import_seeds(&web, "default", &[("ada".into(), Role::Member)], false)
+        .await
+        .unwrap();
+    pg.grant(&docs, BindingOrigin::Native).await.unwrap();
+    token(&pg, "t-ada", "ada").await;
+    let ada = serde_json::json!({ "id": ADA, "login": "ada" });
+
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    assert_eq!(sign_in(&app).await.1, "ada");
+    let held = |pg: Arc<PostgresDb>| async move {
+        let mut b: Vec<_> = pg
+            .bindings("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(b, _)| b.subject == "ada")
+            .collect();
+        b.sort_by_key(|(b, _)| format!("{:?}", b.scope));
+        b
+    };
+    assert_eq!(held(pg.clone()).await.len(), 2, "a member keeps both");
+    assert!(pg
+        .by_id("t-ada")
+        .await
+        .unwrap()
+        .unwrap()
+        .revoked_at
+        .is_none());
+
+    f.says("acme", "ada", StatusCode::NOT_FOUND);
+    f.signs_in(ada);
+    sign_in(&app).await;
+
+    assert_eq!(
+        held(pg.clone()).await,
+        vec![(docs, BindingOrigin::Native)],
+        "the imported binding goes, the granted one stays"
+    );
+    assert!(pg
+        .by_id("t-ada")
+        .await
+        .unwrap()
+        .unwrap()
+        .revoked_at
+        .is_some());
+    let mut events: Vec<_> = OrgSecurityEventLog::list(
+        pg.as_ref(),
+        &SecurityEventFilter {
+            org: Some("acme".into()),
+            subject: Some("ada".into()),
+            limit: 100,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .filter(|e| e.kind.starts_with("left_org."))
+    .map(|e| {
+        assert_eq!(e.detail["found_by"], "sign_in", "{e:?}");
+        (e.kind, e.target.unwrap_or_default())
+    })
+    .collect();
+    events.sort();
+    assert_eq!(
+        events,
+        vec![
+            (
+                "left_org.binding_removed".to_string(),
+                "acme/web".to_string()
+            ),
+            ("left_org.token_revoked".to_string(), "t-ada".to_string()),
+        ]
     );
 }

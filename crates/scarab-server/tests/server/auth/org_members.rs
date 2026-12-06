@@ -79,7 +79,7 @@ async fn elsewhere() -> String {
 }
 
 impl Forge {
-    fn signs_in(&self, user: serde_json::Value) {
+    pub(super) fn signs_in(&self, user: serde_json::Value) {
         *self.user.lock().unwrap() = user;
     }
 
@@ -88,7 +88,7 @@ impl Forge {
         self.listings.lock().unwrap().insert(org.into(), pages);
     }
 
-    fn says(&self, org: &str, login: &str, status: StatusCode) {
+    pub(super) fn says(&self, org: &str, login: &str, status: StatusCode) {
         self.members
             .lock()
             .unwrap()
@@ -345,6 +345,25 @@ fn forgejo_connection(f: &Forge, org: &str) -> ForgeConnection {
     }
 }
 
+/// Sign-in through the stub forge as provider `default`, with `boss` a
+/// configured owner.
+pub(super) fn oauth_config(f: &Forge) -> OAuthConfig {
+    OAuthConfig {
+        client_id: "cid".into(),
+        client_secret: "sekret".into(),
+        authorize_url: format!("{}/authorize", f.base),
+        token_url: format!("{}/token", f.base),
+        userinfo_url: format!("{}/user", f.base),
+        oidc_issuer: None,
+        scopes: "read:user".into(),
+        owners: vec!["boss".into()],
+        provider_id: "default".into(),
+        unqualified_ids: true,
+        name: "Forge".into(),
+        forge_url: Some(f.base.clone()),
+    }
+}
+
 /// The router with orgs `acme` and `globex` served by `connections` on the
 /// stub forge, and `boss` a configured owner who can read both lists.
 async fn app_with(
@@ -398,22 +417,9 @@ async fn served_as(
     });
     let identities = Arc::new(InMemoryIdentities::new());
     let login = Arc::new(
-        OAuthAuthenticator::new(OAuthConfig {
-            client_id: "cid".into(),
-            client_secret: "sekret".into(),
-            authorize_url: format!("{}/authorize", f.base),
-            token_url: format!("{}/token", f.base),
-            userinfo_url: format!("{}/user", f.base),
-            oidc_issuer: None,
-            scopes: "read:user".into(),
-            owners: vec!["boss".into()],
-            provider_id: "default".into(),
-            unqualified_ids: true,
-            name: "Forge".into(),
-            forge_url: Some(f.base.clone()),
-        })
-        .with_identities(identities.clone())
-        .with_forge_org_memberships(db.clone(), adapters.clone()),
+        OAuthAuthenticator::new(oauth_config(f))
+            .with_identities(identities.clone())
+            .with_forge_org_memberships(db.clone(), adapters.clone()),
     );
     let listing = {
         let (db, identities, base) = (db.clone(), identities.clone(), f.base.clone());
@@ -471,14 +477,14 @@ fn cookie(resp: &axum::response::Response, name: &str) -> Option<String> {
 
 /// A browser session: its cookie and the CSRF token an Administer request
 /// sends back.
-struct Session {
+pub(super) struct Session {
     cookie: String,
     csrf: String,
 }
 
 /// A browser sign-in as whoever the stub says; returns the session and the
 /// signed-in Principal's id.
-async fn sign_in(app: &axum::Router) -> (Session, String) {
+pub(super) async fn sign_in(app: &axum::Router) -> (Session, String) {
     let resp = app
         .clone()
         .oneshot(Request::get("/v1/auth/login").body(Body::empty()).unwrap())
