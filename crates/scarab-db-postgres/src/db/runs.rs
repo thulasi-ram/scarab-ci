@@ -201,6 +201,23 @@ impl RunStore for PostgresDb {
         // The scope is in the WHERE, before the LIMIT, so another tenant's
         // newer Runs cannot push the scope's own off the page.
         let (every, orgs, p_orgs, p_names) = tenants.as_arrays();
+        // One whole org (`GET /v1/runs?org=`): the plain predicate, which
+        // the planner serves from `runs_tenant_idx`; the general one's OR
+        // over a subquery is a filter on a scan of every Run. Same rows.
+        if let ([org], false, true) = (orgs.as_slice(), every, p_orgs.is_empty()) {
+            let rows = sqlx::query(&run_summaries_sql(
+                "SELECT * FROM runs
+                 WHERE tenant_org = $1
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT $2",
+            ))
+            .bind(org)
+            .bind(limit as i64)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+            return rows.into_iter().map(run_summary_from_row).collect();
+        }
         let rows = sqlx::query(&run_summaries_sql(&format!(
             "SELECT * FROM runs r
              WHERE {TENANT_SCOPE_CONDITION}
