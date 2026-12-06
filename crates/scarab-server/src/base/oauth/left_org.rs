@@ -17,8 +17,10 @@
 //! - removes them from the approver lists of the org's Environments: each
 //!   baseline, and each Project's overlay. It does not empty a baseline,
 //!   nor an overlay over an empty baseline: an Environment with no
-//!   approvers lets anyone with write approve. Those entries stay, and the
-//!   log says so;
+//!   approvers lets anyone with write approve. Nor does it leave a baseline
+//!   with fewer approvers than its `required_approvals`: 2 of `[alice,
+//!   bob]` would become alice alone. Those entries stay, and the log says
+//!   which and why;
 //! - revokes their live API tokens scoped to the org or one of its
 //!   Projects.
 //!
@@ -183,7 +185,8 @@ impl LeftOrg {
     }
 
     /// Remove the person from `environment`'s baseline approvers, unless
-    /// they are its only one.
+    /// they are its only one or the list would be shorter than its
+    /// `required_approvals`.
     async fn baseline(&self, who: &Leaver<'_>, environment: &str) -> bool {
         for _ in 0..ATTEMPTS {
             let env = match self.governance.org_environment(who.org, environment).await {
@@ -200,12 +203,30 @@ impl LeftOrg {
             if kept.len() == env.protection.approvers.len() {
                 return true;
             }
-            if kept.is_empty() {
+            // An empty list lets anyone with write approve, and a list
+            // shorter than `required_approvals` is released by fewer
+            // approvals than the admin asked for (gate counting caps the
+            // count at the list's length) and is a baseline the API
+            // refuses. Either way the person stays.
+            let required = env.protection.approval_gate.required_approvals;
+            let reason = if kept.is_empty() {
+                Some("no_approver_left")
+            } else if required.is_some_and(|n| kept.len() < n as usize) {
+                Some("below_required_approvals")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
                 self.log(
                     who,
                     kind::LEFT_ORG_APPROVER_KEPT,
                     environment.to_string(),
-                    serde_json::json!({ "list": "baseline" }),
+                    serde_json::json!({
+                        "list": "baseline",
+                        "reason": reason,
+                        "required_approvals": required,
+                        "approvers": env.protection.approvers.len(),
+                    }),
                 )
                 .await;
                 return true;
@@ -294,7 +315,13 @@ impl LeftOrg {
                 return true;
             }
             let detail = serde_json::json!({ "list": "overlay", "project": overlay.project });
+            // An overlay's approvers are each required and never counted
+            // toward the baseline's `required_approvals`, so removing one
+            // lowers no count. Only an empty overlay over a baseline with
+            // no approvers loosens the gate.
             if kept.is_empty() && !self.baseline_has_approvers(who, environment).await {
+                let mut detail = detail;
+                detail["reason"] = "no_approver_left".into();
                 self.log(
                     who,
                     kind::LEFT_ORG_APPROVER_KEPT,

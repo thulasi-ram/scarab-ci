@@ -423,7 +423,9 @@ sign-in's check answers that they are not a member), Scarab takes away what came
 it deletes the roles a forge import gave them in the org, removes them from the approver lists of
 the org's Environments, and revokes their API tokens scoped to the org. Roles an admin granted
 stay. An Environment's only approver stays on its list, because an Environment with no approvers
-lets anyone with write approve. Each removal, and each approver kept, is a `left_org.` event in the
+lets anyone with write approve. So does an approver whose removal would leave fewer approvers than
+the Environment's required count: with 2 required of alice and bob, removing bob would let alice
+alone approve. Each removal, and each approver kept, is a `left_org.` event in the
 org's security log. A failed or empty listing, and an org whose App installation is not recorded,
 take nothing away, and so does a Forgejo org whose id the connection has not read. With 5 or
 fewer GitHub org connections on a host, and on Forgejo, this happens only when the person signs in

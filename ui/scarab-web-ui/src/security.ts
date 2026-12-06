@@ -82,7 +82,7 @@ const KIND_LABELS: Record<string, string> = {
   "binding.operator_grant": "Role granted by an operator",
   "left_org.binding_removed": "Left the org: imported role removed",
   "left_org.approver_removed": "Left the org: removed as approver",
-  "left_org.approver_kept": "Left the org: kept as only approver",
+  "left_org.approver_kept": "Left the org: kept as approver",
   "left_org.token_revoked": "Left the org: API token revoked",
 };
 
