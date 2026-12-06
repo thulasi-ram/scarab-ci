@@ -17,8 +17,17 @@
 //!   verified (GitHub has no form of this call that takes an account id).
 //!   The App needs the Organization permission Members: read. The person's
 //!   own token is not used, so the login provider needs no extra scope.
+//!   The org is asked about under the login its installation names now
+//!   (`GET /app/installations/{id}`), so a renamed org is asked about under
+//!   its new name before any delivery says so. GitHub answers `404` for an
+//!   org name it no longer knows as well as for a non-member, so a `404`
+//!   counts as "not a member" only when the org still answers under that
+//!   name with the connection's account id (`GET /orgs/{org}`); otherwise
+//!   the org is unknown for this sign-in.
 //! - **Forgejo** `GET /api/v1/user/orgs` with the person's own token: an
 //!   OAuth2 token carries the person's full rights, so no scope is needed.
+//!   The list is read to an empty page; one that does not end within
+//!   [`MAX_PAGES`] is no answer.
 //!   An org it lists is matched to a connection by the account's immutable
 //!   id, which the connection records from the forge with its own
 //!   credential ([`crate::base::forge_account`]); a connection that has not
@@ -74,11 +83,13 @@ use super::left_org::{FoundBy, LeftOrg};
 use super::member_checks::{busy_host, listing_serves, members_unchecked};
 use crate::base::forge_account::record_forgejo_account;
 
-/// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
-/// one person belongs to.
+/// Pages asked for at most. A list not ended by an empty page within them
+/// is no answer: an org past them would read as left.
 const MAX_PAGES: u32 = 10;
 
-/// Forgejo's page size for `GET /api/v1/user/orgs`.
+/// The page size asked of `GET /api/v1/user/orgs`. Forgejo may put fewer
+/// on a page (its `[api] MAX_RESPONSE_ITEMS`), so only an empty page ends
+/// the list.
 const FORGEJO_PAGE: usize = 50;
 
 /// The longest a sign-in waits for the forge's answers.
@@ -443,16 +454,21 @@ impl ForgeOrgMemberships {
             .adapter_for_connection(c)
             .await
             .map_err(|e| e.to_string())?;
-        // The account's current login, kept up to date by installation
-        // deliveries; the org's name is the login it had when assigned.
+        // The account's login as the last installation delivery recorded
+        // it, else the org's name; the adapter asks under the login the
+        // installation has now, and confirms a 404 is about the member.
         let account = c.account_login.as_deref().unwrap_or(org);
         adapter
-            .is_org_member(account, login)
+            .is_org_member(account, login, c.account_id)
             .await
             .map_err(|e| e.to_string())
     }
 
-    /// Every Forgejo org the token's owner is a member of, page by page.
+    /// Every Forgejo org the token's owner is a member of, page by page to
+    /// an empty page. A short page is not the end: Forgejo caps a page at
+    /// its `MAX_RESPONSE_ITEMS`, which may be under [`FORGEJO_PAGE`]. A list
+    /// with no empty page within [`MAX_PAGES`] is an `Err`, since an org cut
+    /// off would read as one the person left.
     async fn forgejo_user_orgs(
         &self,
         forge_url: &str,
@@ -482,13 +498,14 @@ impl ForgeOrgMemberships {
             let body = body
                 .as_array()
                 .ok_or_else(|| "body: not a list".to_string())?;
-            let n = body.len();
-            out.extend(body.iter().filter_map(forge_org));
-            if n < FORGEJO_PAGE {
+            if body.is_empty() {
                 return Ok(out);
             }
+            out.extend(body.iter().filter_map(forge_org));
         }
-        Ok(out)
+        Err(format!(
+            "the person's orgs did not end within {MAX_PAGES} pages"
+        ))
     }
 }
 

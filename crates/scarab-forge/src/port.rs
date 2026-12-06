@@ -152,10 +152,19 @@ pub trait ForgePort: Send + Sync {
 
     /// Whether the forge account `user` (a login) is a member of the org
     /// account `org`, asked with this connection's own credential (git-bug
-    /// 205c39b). `Ok(true)` is a member, `Ok(false)` is not. An `Err` means
-    /// the forge did not say (the credential may not read the org's members,
-    /// or the call failed), and a caller keeps what it knew before.
-    async fn is_org_member(&self, _org: &str, _user: &str) -> Result<bool, ForgeError> {
+    /// 205c39b). `account_id` is the forge's immutable id of the org the
+    /// connection serves, when known: `Ok(false)` only for that org, under
+    /// its name now, so a renamed org is not taken for one its member left.
+    /// `Ok(true)` is a member, `Ok(false)` is not. An `Err` means the forge
+    /// did not say (the credential may not read the org's members, the org
+    /// does not answer under that name, or the call failed), and a caller
+    /// keeps what it knew before.
+    async fn is_org_member(
+        &self,
+        _org: &str,
+        _user: &str,
+        _account_id: Option<u64>,
+    ) -> Result<bool, ForgeError> {
         Err(ForgeError::Unsupported("checking org membership".into()))
     }
 

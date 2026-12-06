@@ -393,8 +393,13 @@ each sign-in through a login provider with a `forge_url`. On GitHub, each org's 
 checks the person's login (`GET /orgs/{org}/members/{login}`), which needs the App's
 Organization permission **Members: read**; the login provider needs no extra scope. Until an
 installation approves that permission, GitHub answers `403`, sign-in still works, and whatever an
-earlier sign-in recorded for that org stays. On Forgejo, Scarab lists the person's orgs with their
-own token (`GET /api/v1/user/orgs`) and matches them to the connection by the Forgejo org's id.
+earlier sign-in recorded for that org stays. Scarab asks under the org's login as its App
+installation names it at the time, so a renamed org is checked under its new name. GitHub answers
+`404` both for someone who is not a member and for an org name it no longer knows, so a `404`
+counts as "not a member" only when the org still answers under that name with the same account
+id (`GET /orgs/{org}`). On Forgejo, Scarab lists the person's orgs with their
+own token (`GET /api/v1/user/orgs`, read to its last page; a list of more than 10 pages counts
+as no answer) and matches them to the connection by the Forgejo org's id.
 The connection reads that id from Forgejo with its own credential (`GET /api/v1/orgs/{org}`, or
 `/api/v1/users/{name}` for a user account) when it is created or assigned to an org, at each
 re-sync, and at the first sign-in that needs it. Renaming the org on Forgejo changes nothing in

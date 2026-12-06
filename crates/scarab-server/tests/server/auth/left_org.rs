@@ -471,6 +471,91 @@ async fn the_only_approver_who_left_stays_on_the_list() {
     );
 }
 
+/// `prod`'s baseline asks for `n` approvals.
+async fn require_approvals(pg: &PostgresDb, n: u32) {
+    let env = pg.org_environment("acme", "prod").await.unwrap().unwrap();
+    let mut rules = env.protection.clone();
+    rules.approval_gate.required_approvals = Some(n);
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &rules,
+            expected: None,
+        },
+        "test",
+        0,
+    )
+    .await
+    .unwrap();
+}
+
+/// `prod` asks for 2 approvals of Ada and Bob, and Ada leaves: she stays
+/// on the list, since without her one approval would release `prod`, and
+/// acme's log says she was kept and why. With a third approver she is
+/// removed, and two approvals are still asked of the two left.
+/// Kills: offboarding that lowers an n-of-m rule below n (2-of-[ada, bob]
+/// becoming bob alone), storing a baseline the API refuses.
+#[tokio::test]
+async fn an_approver_who_left_stays_while_removing_them_lowers_the_required_count() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    require_approvals(&w.pg, 2).await;
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    w.acme_lists(vec![BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+
+    assert_eq!(
+        w.baseline_approvers().await,
+        vec!["ada".to_string(), "bob".to_string()]
+    );
+    let kept: Vec<_> = OrgSecurityEventLog::list(
+        w.pg.as_ref(),
+        &SecurityEventFilter {
+            org: Some("acme".into()),
+            subject: Some("ada".into()),
+            limit: 100,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .filter(|e| e.kind.starts_with("left_org.approver"))
+    .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].kind, "left_org.approver_kept");
+    assert_eq!(kept[0].detail["list"], "baseline", "{kept:?}");
+    assert_eq!(
+        kept[0].detail["reason"], "below_required_approvals",
+        "{kept:?}"
+    );
+    assert_eq!(kept[0].detail["required_approvals"], 2, "{kept:?}");
+
+    // A third approver: removing Ada leaves two, as many as are required.
+    let Some(w) = world(&["ada", "bob", "cy"], &[]).await else {
+        return;
+    };
+    require_approvals(&w.pg, 2).await;
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    w.acme_lists(vec![BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    let env = w.pg.org_environment("acme", "prod").await.unwrap().unwrap();
+    assert_eq!(
+        env.protection.approvers,
+        vec!["bob".to_string(), "cy".to_string()]
+    );
+    assert_eq!(env.protection.approval_gate.required_approvals, Some(2));
+    assert_eq!(
+        w.events_about("ada").await,
+        vec![("left_org.approver_removed".to_string(), "prod".to_string())]
+    );
+}
+
 /// On a host with one GitHub org, each sign-in asks GitHub about it. Ada
 /// signs in as a member of acme, holding an imported Member binding on
 /// `web`, one an admin granted on `docs`, and a token. At her next sign-in
@@ -610,21 +695,73 @@ async fn a_404_at_the_next_sign_in_takes_away_what_the_import_gave() {
     );
 }
 
-/// One Forgejo org on the stub forge, acme, served by a connection stored
-/// as one created before this release is: no account id. With
-/// `readable`, its credential is in the secret store, so the server can ask
-/// the forge about acme with it; without, the forge cannot be read for the
-/// connection. Ada, pinned to her Forgejo account, holds an imported
-/// Member binding on `web` and a token scoped to acme, and is a baseline
-/// approver of `prod` with Bob. Sign-in through the stub, with offboarding.
-struct ForgejoWorld {
+/// The router over `pg` with sign-in through the stub forge `f`, its
+/// membership check and offboarding wired, the forge connections'
+/// credentials in `secrets`, in GitHub App mode or not (`app_mode`).
+fn signin_router(
+    pg: &Arc<PostgresDb>,
+    f: &Forge,
+    secrets: FakeSecrets,
+    app_mode: bool,
+) -> axum::Router {
+    let adapters = Arc::new(if app_mode {
+        RegistryForge::new(
+            pg.clone(),
+            Arc::new(secrets),
+            Some("4323648".into()),
+            Some(app_pem()),
+        )
+    } else {
+        RegistryForge::new(pg.clone(), Arc::new(secrets), None, None)
+    });
+    let left = Arc::new(LeftOrg::new(
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+    ));
+    let login = Arc::new(
+        OAuthAuthenticator::new(oauth_config(f))
+            .with_identities(pg.clone())
+            .with_forge_org_memberships(pg.clone(), adapters)
+            .with_left_org(left),
+    );
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let db: Arc<dyn Db> = pg.clone();
+    router(
+        AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
+            .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
+            .with_oauth_login(login)
+            .with_rbac(pg.clone())
+            .with_identities(pg.clone())
+            .with_org_environments(pg.clone())
+            .with_environment_governance(pg.clone())
+            .with_forge_connections(pg.clone()),
+    )
+}
+
+/// Org acme on the stub forge, with sign-in through the stub and
+/// offboarding. Ada, pinned to her forge account, holds an imported Member
+/// binding on `web` and a token scoped to acme, and is a baseline approver
+/// of `prod` with Bob.
+struct SignInWorld {
     _tdb: crate::common::TestDb,
     pg: Arc<PostgresDb>,
     forge: Forge,
     app: axum::Router,
 }
 
-impl ForgejoWorld {
+impl SignInWorld {
+    /// acme as a Forgejo org, served by a connection stored as one created
+    /// before this release is: no account id. With `readable`, its
+    /// credential is in the secret store, so the server can ask the forge
+    /// about acme with it; without, the forge cannot be read for the
+    /// connection.
     async fn new(readable: bool) -> Option<Self> {
         let (tdb, pg) = fresh_pg().await?;
         let f = forge().await;
@@ -653,41 +790,7 @@ impl ForgejoWorld {
         } else {
             FakeSecrets::new()
         };
-        let adapters = Arc::new(RegistryForge::new(
-            pg.clone(),
-            Arc::new(secrets),
-            None,
-            None,
-        ));
-        let left = Arc::new(LeftOrg::new(
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-            pg.clone(),
-        ));
-        let login = Arc::new(
-            OAuthAuthenticator::new(oauth_config(&f))
-                .with_identities(pg.clone())
-                .with_forge_org_memberships(pg.clone(), adapters)
-                .with_left_org(left),
-        );
-        let logs = Arc::new(LogService::new(
-            Arc::new(InMemoryObjectStore::new()),
-            pg.clone(),
-        ));
-        let db: Arc<dyn Db> = pg.clone();
-        let app = router(
-            AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
-                .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
-                .with_oauth_login(login)
-                .with_rbac(pg.clone())
-                .with_identities(pg.clone())
-                .with_org_environments(pg.clone())
-                .with_environment_governance(pg.clone())
-                .with_forge_connections(pg.clone()),
-        );
+        let app = signin_router(&pg, &f, secrets, false);
         let web = Scope::Project {
             org: "acme".into(),
             name: "web".into(),
@@ -760,7 +863,7 @@ impl ForgejoWorld {
 /// the rename as Ada leaving and offboards her.
 #[tokio::test]
 async fn a_forgejo_org_renamed_on_the_forge_takes_nothing_away() {
-    let Some(w) = ForgejoWorld::new(true).await else {
+    let Some(w) = SignInWorld::new(true).await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -787,7 +890,7 @@ async fn a_forgejo_org_renamed_on_the_forge_takes_nothing_away() {
 /// Kills: a login miss counted as leaving when the org's id is not known.
 #[tokio::test]
 async fn a_forgejo_login_miss_without_the_orgs_id_takes_nothing_away() {
-    let Some(w) = ForgejoWorld::new(false).await else {
+    let Some(w) = SignInWorld::new(false).await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -809,7 +912,7 @@ async fn a_forgejo_login_miss_without_the_orgs_id_takes_nothing_away() {
 /// login, so someone who left keeps what the import gave them.
 #[tokio::test]
 async fn someone_who_left_a_forgejo_org_is_offboarded_though_its_name_is_listed() {
-    let Some(w) = ForgejoWorld::new(true).await else {
+    let Some(w) = SignInWorld::new(true).await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -821,5 +924,96 @@ async fn someone_who_left_a_forgejo_org_is_offboarded_though_its_name_is_listed(
     w.forge.forgejo_org("acme", 900, "acme");
     w.ada_signs_in(serde_json::json!([{ "id": 900, "name": "acme" }]))
         .await;
+    assert_eq!(w.ada_holds().await, (false, false, false, false));
+}
+
+/// Forgejo puts fewer orgs on a page than Scarab asks for (its
+/// `MAX_RESPONSE_ITEMS` set to 1), and Ada's second org is acme. A short
+/// page is not the end of the list: she keeps everything. Then she is in
+/// eleven orgs and acme is not on the first ten pages Scarab reads: a list
+/// cut off there is no answer, and nothing is taken away either.
+/// Kills: a short page, or the page ceiling, taken as the whole list.
+#[tokio::test]
+async fn a_forgejo_org_list_cut_short_takes_nothing_away() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.forge.forgejo_org("acme", 500, "acme");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
+    assert_eq!(w.ada_holds().await, (true, true, true, true));
+
+    w.forge.forgejo_pages_of(1);
+    w.ada_signs_in(serde_json::json!([
+        { "id": 9, "name": "other" },
+        { "id": 500, "name": "acme" },
+    ]))
+    .await;
+    assert_eq!(w.ada_holds().await, (true, true, true, true), "page 2");
+
+    let mut orgs: Vec<_> = (0..10)
+        .map(|i| serde_json::json!({ "id": 10 + i, "name": format!("other{i}") }))
+        .collect();
+    orgs.push(serde_json::json!({ "id": 500, "name": "acme" }));
+    w.ada_signs_in(serde_json::Value::Array(orgs)).await;
+    assert_eq!(w.ada_holds().await, (true, true, true, true), "page 11");
+}
+
+/// GitHub org acme (account 500, one App installation) is renamed
+/// `acme-inc` after Ada signed in as its member, and no installation
+/// delivery has said so: the connection still names `acme`, which GitHub
+/// now answers 404 for. At her next sign-in Ada keeps her imported binding,
+/// her token, her place on the approver list and her membership row. Then
+/// she leaves acme-inc: her next sign-in takes them away.
+/// Kills: asking GitHub about the org by the login stored at the last
+/// delivery, and a 404 for a renamed org read as the member leaving.
+#[tokio::test]
+async fn a_github_org_renamed_on_the_forge_takes_nothing_away() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let f = forge().await;
+    for c in github_orgs(&f, 1) {
+        pg.put_connection(&c).await.unwrap();
+    }
+    seed_principal(&pg, "default", &ADA.to_string(), "ada").await;
+    seed_prod(&pg, &["ada", "bob"], &[]).await;
+    let app = signin_router(&pg, &f, FakeSecrets::new(), true);
+    let web = Scope::Project {
+        org: "acme".into(),
+        name: "web".into(),
+    };
+    pg.import_seeds(&web, "default", &[("ada".into(), Role::Member)], false)
+        .await
+        .unwrap();
+    token(&pg, "t-ada", "ada").await;
+    let w = SignInWorld {
+        _tdb: tdb,
+        pg,
+        forge: f,
+        app,
+    };
+    let ada_signs_in = || async {
+        w.forge
+            .signs_in(serde_json::json!({ "id": ADA, "login": "ada" }));
+        assert_eq!(sign_in(&w.app).await.1, "ada");
+    };
+
+    w.forge.says("acme", "ada", StatusCode::NO_CONTENT);
+    ada_signs_in().await;
+    assert_eq!(w.ada_holds().await, (true, true, true, true));
+
+    w.forge.github_renames("acme", "acme-inc");
+    ada_signs_in().await;
+    assert_eq!(
+        w.ada_holds().await,
+        (true, true, true, true),
+        "binding, token, approver place, membership row"
+    );
+
+    w.forge.says("acme-inc", "ada", StatusCode::NOT_FOUND);
+    ada_signs_in().await;
     assert_eq!(w.ada_holds().await, (false, false, false, false));
 }
