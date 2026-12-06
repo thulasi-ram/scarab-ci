@@ -996,16 +996,19 @@ async fn forgejo_delivery(
 /// 409 while the first runs. This holds for every event kind, push, tag,
 /// pull request, release and comment alike.
 ///
-/// Forgejo serializes one event's payload from the same value for each of
-/// a repository's hooks and sends the stored text as the body, so both
-/// copies carry the same payload. Two events differ in it: a pull request
-/// at a new head or a later `updated_at`, a tag at a new commit, another
-/// release or comment id. The payload is parsed and written again before
-/// it is hashed, so whitespace and key order do not count. Two events
-/// with the same payload are taken for copies while the repository is
-/// marked shared: a tag deleted and pushed again at the same commit, or a
-/// branch pushed back to where it was and forward again (the same
-/// `before` and `after`).
+/// Forgejo writes one event's payload to JSON once per hook, from the same
+/// value, and sends the stored text as the body (its `PrepareWebhook` and
+/// `NewRequest`), so both copies carry the same payload as long as that
+/// serialization gives the same text each time; were they ever to differ,
+/// the copies would be told apart and each could start a Run, as before.
+/// Two events differ in it: a pull request at a new head or a later
+/// `updated_at`, a tag at a new commit, another release or comment id. The
+/// payload is parsed and written again before it is hashed, so whitespace
+/// and key order do not count. Two events with the same payload are taken
+/// for copies while the repository is marked shared: a tag deleted and
+/// pushed again at the same commit, a branch pushed back to where it was
+/// and forward again (the same `before` and `after`), and a replay from
+/// Forgejo of a delivery already finished.
 ///
 /// Once the repository is marked moved, the delivery id is used again. A
 /// copy the connection's endpoint receives during the move and processes
