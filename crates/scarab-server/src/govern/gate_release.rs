@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::library::LibraryStore;
-use scarab_project::{EffectiveProtection, EnvironmentGovernanceStore};
+use scarab_project::{ApprovalProgress, EffectiveProtection, EnvironmentGovernanceStore};
 
 use crate::base::error::ApiError;
 use crate::govern::libraries;
@@ -204,13 +204,13 @@ impl<'a> ApprovalRule<'a> {
     /// else has approved: on an Environment approval gate with approvers,
     /// only if they are one of them (an approval that would meet one more
     /// rule on a wait nobody has approved yet,
-    /// [`awaits_approval_of`](EffectiveProtection::awaits_approval_of)).
+    /// [`waiting_on`](EffectiveProtection::waiting_on)).
     /// Anyone with write may approve a plain or Fork Run approval gate, and
     /// a held gate's approvers are not known, so both answer yes. Ids, as
     /// for [`waiting_on`](Self::waiting_on).
     pub(crate) fn counts_approval_of(&self, person: &str) -> bool {
         match self {
-            ApprovalRule::Approvers(p) => p.awaits_approval_of(&[], person),
+            ApprovalRule::Approvers(p) => p.waiting_on(&[], person).is_some(),
             ApprovalRule::Plain | ApprovalRule::Held => true,
         }
     }
@@ -236,7 +236,7 @@ impl<'a> ApprovalRule<'a> {
     ///
     /// On an Environment approval gate with approvers only the approvals
     /// its rules count are counted
-    /// ([`approvals_counted`](EffectiveProtection::approvals_counted)), so
+    /// ([`waiting_on`](EffectiveProtection::waiting_on)), so
     /// an approval from anyone else is recorded and counts for nothing.
     pub(crate) fn waiting_on(&self, given: &[String], person: &str) -> Option<ApprovalProgress> {
         match self {
@@ -245,23 +245,9 @@ impl<'a> ApprovalRule<'a> {
                 counted: given.len(),
                 needed: 1,
             }),
-            ApprovalRule::Approvers(p) => {
-                p.awaits_approval_of(given, person)
-                    .then(|| ApprovalProgress {
-                        counted: p.approvals_counted(given),
-                        needed: p.approvals_needed(),
-                    })
-            }
+            ApprovalRule::Approvers(p) => p.waiting_on(given, person),
         }
     }
-}
-
-/// How far a wait's approvals have come ([`ApprovalRule::waiting_on`]):
-/// how many count, and how many release the gate (the Environment's rules
-/// for one with approvers, else 1).
-pub(crate) struct ApprovalProgress {
-    pub(crate) counted: usize,
-    pub(crate) needed: usize,
 }
 
 /// [`GateRelease::environment`]: the Run's Environment's effective rules

@@ -193,6 +193,15 @@ pub fn effective_protection(
     }
 }
 
+/// How far an approval gate's approvals have come
+/// ([`EffectiveProtection::waiting_on`]): how many count, and how many
+/// release it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalProgress {
+    pub counted: usize,
+    pub needed: usize,
+}
+
 impl EffectiveProtection {
     /// Whether `git_ref` (a **symbolic** ref — `refs/heads/main`,
     /// `refs/tags/v1` — never a commit) may deploy here.
@@ -275,12 +284,28 @@ impl EffectiveProtection {
         }
     }
 
+    /// How far the release's approvals have come, given `approvals`, when
+    /// it still waits on `who`'s approval ([`awaits_approval_of`]); `None`
+    /// when it does not. The approvals counted are those the rules count
+    /// ([`approvals_counted`]), so an approval from anyone else counts for
+    /// nothing.
+    ///
+    /// [`awaits_approval_of`]: EffectiveProtection::awaits_approval_of
+    /// [`approvals_counted`]: EffectiveProtection::approvals_counted
+    pub fn waiting_on(&self, approvals: &[String], who: &str) -> Option<ApprovalProgress> {
+        self.awaits_approval_of(approvals, who)
+            .then(|| ApprovalProgress {
+                counted: self.approvals_counted(approvals),
+                needed: self.approvals_needed(),
+            })
+    }
+
     /// Whether the release still waits on `who`'s approval, given
     /// `approvals`: adding it would meet one more of
     /// [`approval_violations`](Self::approval_violations). False for someone
     /// who is not an approver, who already approved, or whose approval the
     /// rules no longer need (`n` of the baseline's are in).
-    pub fn awaits_approval_of(&self, approvals: &[String], who: &str) -> bool {
+    fn awaits_approval_of(&self, approvals: &[String], who: &str) -> bool {
         if approvals.iter().any(|a| a == who) {
             return false;
         }
@@ -335,7 +360,7 @@ impl EffectiveProtection {
     /// with no approvers releases on the first approval.
     ///
     /// [`approval_violations`]: EffectiveProtection::approval_violations
-    pub fn approvals_needed(&self) -> usize {
+    fn approvals_needed(&self) -> usize {
         let needed = match self.approval_gate.required_approvals {
             None => self.approvers.len(),
             Some(n) => {
@@ -359,7 +384,7 @@ impl EffectiveProtection {
     /// least one approver).
     ///
     /// [`approvals_needed`]: EffectiveProtection::approvals_needed
-    pub fn approvals_counted(&self, approvals: &[String]) -> usize {
+    fn approvals_counted(&self, approvals: &[String]) -> usize {
         let approved = |who: &&String| approvals.iter().any(|a| a == *who);
         let Some(n) = self.approval_gate.required_approvals else {
             return self.approvers.iter().filter(approved).count();

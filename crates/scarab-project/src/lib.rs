@@ -30,7 +30,7 @@ pub use org_environment::{
 /// per-Project privilege grant, and the store admission reads them through.
 mod environment_governance;
 pub use environment_governance::{
-    effective_protection, AllowedRefConstraint, DeployGovernance, EffectiveProtection,
+    effective_protection, AllowedRefConstraint, ApprovalProgress, DeployGovernance, EffectiveProtection,
     EnvironmentCascadeDeletion, EnvironmentGovernanceChange, EnvironmentGovernanceStore,
     EnvironmentNameClaim, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
     EnvironmentProjectRecord, Release, RunRefusal,
