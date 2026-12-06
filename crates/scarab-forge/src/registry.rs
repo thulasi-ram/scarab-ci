@@ -237,6 +237,16 @@ pub fn is_reserved_org(org: &str) -> bool {
     org.starts_with('_')
 }
 
+/// A webhook delivery as the store holds it
+/// ([`ForgeConnectionStore::delivery_record`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryRecord {
+    /// How long ago it arrived, in ms by the store's clock.
+    pub age_ms: i64,
+    /// Whether every Pipeline of it is decided.
+    pub finished: bool,
+}
+
 /// What the store found when a try of a webhook delivery began
 /// ([`ForgeConnectionStore::begin_delivery_try`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,15 +478,16 @@ pub trait ForgeConnectionStore: Send + Sync {
         finished: bool,
     ) -> Result<(), RegistryError>;
 
-    /// How long ago delivery `delivery_id` of `forge` arrived, in ms by the
-    /// store's clock, finished or not; `None` when it is not recorded. Tells
-    /// a copy of a Forgejo event sent to both hooks during a hook move from
-    /// a later event with the same payload.
-    async fn delivery_age_ms(
+    /// Delivery `delivery_id` of `forge` as the store holds it: how long
+    /// ago it arrived and whether it is finished; `None` when it is not
+    /// recorded. Tells a copy of a Forgejo event sent to both hooks during a
+    /// hook move, or a later try of one, from a later event with the same
+    /// payload.
+    async fn delivery_record(
         &self,
         forge: ForgeKind,
         delivery_id: &str,
-    ) -> Result<Option<i64>, RegistryError>;
+    ) -> Result<Option<DeliveryRecord>, RegistryError>;
 
     /// Unix-ms of the most recent delivery recorded for `forge`, if any — a
     /// liveness signal for the Settings connection health readout (ADR-0060).

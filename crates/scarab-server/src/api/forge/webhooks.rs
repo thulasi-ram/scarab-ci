@@ -1067,9 +1067,13 @@ async fn forgejo_delivery(
 /// yet (the first copy), and any delivery the endpoint takes is matched to
 /// it while the first copy arrived at most [`HOOK_MOVE_COPY_WINDOW_MS`]
 /// ago, so it is a duplicate of the first copy (or a later try of it, when
-/// that one did not finish). Once the repository is marked moved, only a
-/// late copy is matched: one Forgejo sent during the move that arrives, or
-/// is processed, only after the mark. Within the window an event with the
+/// that one did not finish). A delivery recorded under it that did not
+/// finish (a try that ended 502 with some Pipelines decided) is matched
+/// whatever its age, until the store prunes it, so a replay from Forgejo is
+/// a later try that decides only what the first left undecided. Once the
+/// repository is marked moved, only a late copy is matched: one Forgejo
+/// sent during the move that arrives, or is processed, only after the
+/// mark. Within the window an event with the
 /// same payload is taken for a copy: a tag deleted and pushed again at the
 /// same commit, a branch pushed back to where it was and forward again (the
 /// same `before` and `after`), a replay from Forgejo. Past it the same
@@ -1093,16 +1097,16 @@ async fn moving_hook_try_id(
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     let id = format!("{HOOK_MOVE_ID_PREFIX}{}:{hex}", bound.connection.id);
-    let age = connections
-        .delivery_age_ms(scarab_forge::ForgeKind::Forgejo, &id)
+    let record = connections
+        .delivery_record(scarab_forge::ForgeKind::Forgejo, &id)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
     let shared = bound.hook == Some(scarab_forge::RepoHook::Shared);
     // The shared endpoint reaches only a repository marked shared, so a late
     // copy after the mark comes in on the connection's endpoint.
-    let matched = match age {
+    let matched = match record {
         None => shared,
-        Some(age) => age <= HOOK_MOVE_COPY_WINDOW_MS,
+        Some(r) => !r.finished || r.age_ms <= HOOK_MOVE_COPY_WINDOW_MS,
     };
     Ok(matched.then_some(id))
 }

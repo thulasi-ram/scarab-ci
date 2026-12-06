@@ -22,12 +22,21 @@ const SHARED_SECRET: &[u8] = b"forgejo-secret";
 const OWN_SECRET: &str = "acme-conn-own-secret";
 
 fn app(db: Arc<InMemoryDb>) -> axum::Router {
+    app_with(
+        db,
+        Arc::new(FakeClock::new(1_000)),
+        Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML)),
+    )
+}
+
+/// The app on `db`, reading the time from `clock` and `.scarab/` from
+/// `forge`.
+fn app_with(db: Arc<InMemoryDb>, clock: Arc<FakeClock>, forge: Arc<FakeForge>) -> axum::Router {
     let logs = Arc::new(LogService::new(
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    let forge: Arc<dyn ForgePort> =
-        Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
+    let forge: Arc<dyn ForgePort> = forge;
     let secrets = FakeSecrets::new().with_secret(
         &SecretScope::Org {
             org: FORGE_CREDENTIALS_ORG.into(),
@@ -36,12 +45,19 @@ fn app(db: Arc<InMemoryDb>) -> axum::Router {
         OWN_SECRET.as_bytes(),
     );
     router(
-        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+        AppState::new(db.clone(), clock, logs)
             .with_forgejo_webhook_secret(SHARED_SECRET.to_vec())
             .with_forge_connections(db)
             .with_secrets(Arc::new(secrets))
             .with_forge(forge),
     )
+}
+
+fn acme_app() -> RepoRef {
+    RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    }
 }
 
 /// A push of `acme/app`, posted to `uri`, signed with `secret`.
@@ -95,12 +111,8 @@ async fn the_move_marking_the_repo_between_a_copys_steps_still_runs_it_once() {
         "begin_delivery_try",
         Box::new(move || {
             Box::pin(async move {
-                let repo = RepoRef {
-                    owner: "acme".into(),
-                    name: "app".into(),
-                };
                 marker
-                    .set_repo_hook("acme-conn", &repo, RepoHook::Own)
+                    .set_repo_hook("acme-conn", &acme_app(), RepoHook::Own)
                     .await
                     .unwrap();
             })
@@ -125,4 +137,39 @@ async fn the_move_marking_the_repo_between_a_copys_steps_still_runs_it_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ignored"], "duplicate delivery", "{body}");
     assert_eq!(db.active_runs().await.unwrap().len(), 1);
+}
+
+/// A copy whose try ends 502 with one Pipeline decided, replayed from
+/// Forgejo more than an hour later while the repository has not moved, is
+/// a later try of that copy: only the undecided Pipeline runs.
+/// Kills: matching an unfinished delivery under the move's id only within
+/// the hour (the replay is a first try under its own id, and the decided
+/// Pipeline runs again).
+#[tokio::test]
+async fn a_copy_left_unfinished_is_tried_again_under_the_moves_id_after_the_hour() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    db.use_clock(clock.clone());
+    enable_app(&db, ForgeKind::Forgejo).await;
+    let forge = Arc::new(
+        FakeForge::new()
+            .with_file(".scarab/a.yaml", CI_YAML)
+            .with_file(".scarab/c.yaml", CI_YAML),
+    );
+    forge.set_read_error_for(".scarab/c.yaml", Some("502 bad gateway"));
+    let app = app_with(db.clone(), clock.clone(), forge.clone());
+
+    let (status, body) = send(&app, push("/webhooks/forgejo", SHARED_SECRET, "old-hook-1")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(db.active_runs().await.unwrap().len(), 1);
+
+    clock.advance(2 * 60 * 60 * 1000);
+    forge.set_read_error_for(".scarab/c.yaml", None);
+    let (status, body) = send(&app, push("/webhooks/forgejo", SHARED_SECRET, "old-hook-1")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        db.active_runs().await.unwrap().len(),
+        2,
+        "only c runs: {body}"
+    );
 }

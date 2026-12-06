@@ -7,7 +7,7 @@ use scarab_engine::{
     DbError, DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, HeadQuery,
     OutcomeWrite, RunCreationState, RunId, Timestamp,
 };
-use scarab_forge::{DeliveryPins, DeliveryTry, ForgeKind, RegistryError};
+use scarab_forge::{DeliveryPins, DeliveryRecord, DeliveryTry, ForgeKind, RegistryError};
 
 use sqlx::PgPool;
 
@@ -461,19 +461,23 @@ pub(crate) async fn begin_delivery_try(
     })
 }
 
-pub(crate) async fn delivery_age_ms(
+pub(crate) async fn delivery_record(
     pool: &PgPool,
     forge: ForgeKind,
     delivery_id: &str,
-) -> Result<Option<i64>, RegistryError> {
-    sqlx::query_scalar(&format!(
-        "SELECT {NOW_MS} - at FROM webhook_deliveries WHERE forge = $1 AND id = $2"
+) -> Result<Option<DeliveryRecord>, RegistryError> {
+    let row: Option<(i64, bool)> = sqlx::query_as(&format!(
+        "SELECT {NOW_MS} - at, unfinished FROM webhook_deliveries WHERE forge = $1 AND id = $2"
     ))
     .bind(forge.as_str())
     .bind(delivery_id)
     .fetch_optional(pool)
     .await
-    .map_err(reg_err)
+    .map_err(reg_err)?;
+    Ok(row.map(|(age_ms, unfinished)| DeliveryRecord {
+        age_ms,
+        finished: !unfinished,
+    }))
 }
 
 pub(crate) async fn pin_delivery(

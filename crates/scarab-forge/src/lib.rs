@@ -48,7 +48,8 @@ pub use refs::{
     RepoRef,
 };
 pub use registry::{
-    derived_orgs, installation_id_of, is_reserved_org, DeliveryPins, DeliveryTry, ForgeAdapters,
-    ForgeConnection, ForgeConnectionStore, OrgAssignView, RegistryError, RepoHook, ResolvedRepo,
+    derived_orgs, installation_id_of, is_reserved_org, DeliveryPins, DeliveryRecord, DeliveryTry,
+    ForgeAdapters, ForgeConnection, ForgeConnectionStore, OrgAssignView, RegistryError, RepoHook,
+    ResolvedRepo,
 };
 pub use status::{Status, StatusState};

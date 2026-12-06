@@ -346,12 +346,12 @@ impl ForgeConnectionStore for PostgresDb {
         delivery::begin_delivery_try(self.pool(), forge, delivery_id, lease_ms).await
     }
 
-    async fn delivery_age_ms(
+    async fn delivery_record(
         &self,
         forge: ForgeKind,
         delivery_id: &str,
-    ) -> Result<Option<i64>, RegistryError> {
-        delivery::delivery_age_ms(self.pool(), forge, delivery_id).await
+    ) -> Result<Option<scarab_forge::DeliveryRecord>, RegistryError> {
+        delivery::delivery_record(self.pool(), forge, delivery_id).await
     }
 
     async fn pin_delivery(
