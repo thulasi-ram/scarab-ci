@@ -9,7 +9,9 @@
 //! email is matched at sign-in and can't be checked here: while the
 //! install has one, an approver with no binding still counts. An approval
 //! given before the org's security log recorded that its approver left the
-//! org and was kept on the Environment's approver list does not count.
+//! org and was kept on the Environment's approver list does not count; one
+//! given again after that is judged by the Write rule alone, at the
+//! approval and at the timer release (pre-release verification 0.14.0 F4).
 
 use scarab_engine::{EventKind, EventPayload, StepId};
 use scarab_identity::{
@@ -85,8 +87,10 @@ impl ApproverStanding<'_> {
             if out.iter().any(|u| u.approver == approver) {
                 continue;
             }
-            // When this approval was given: its latest record is in the
-            // current wait, an approval being recorded once per wait.
+            // When this approval was given: its latest record in the
+            // current wait. An approval is recorded once per wait, and
+            // again when one that stopped counting is given again
+            // (`record_gate_approval_again`).
             let approved_at = events
                 .iter()
                 .rev()

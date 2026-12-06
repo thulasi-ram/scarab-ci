@@ -791,6 +791,103 @@ async fn an_email_owner_entry_keeps_counting_an_approver_with_no_role() {
     assert_eq!(s.status(&run, "approve").await, StepStatus::Succeeded);
 }
 
+/// Turn authentication on for `s`: each of `who` signs in with
+/// `"{who}-code"` and holds Member on acme, and the approve route and the
+/// timer release read standing from the same role bindings and security
+/// log, with no owners entries.
+async fn sign_in_approvers(s: &mut Stack, who: &[&str]) {
+    use scarab_identity::RbacStore;
+    let rbac = Arc::new(scarab_testkit::InMemoryRbac::new());
+    let security_events = Arc::new(scarab_testkit::InMemorySecurityEvents::new());
+    let mut auth = scarab_testkit::FakeAuthenticator::new();
+    for w in who {
+        rbac.grant(
+            &scarab_identity::Binding {
+                subject: w.to_string(),
+                scope: scarab_identity::Scope::Org("acme".into()),
+                role: scarab_identity::Role::Member,
+            },
+            scarab_identity::BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+        auth = auth.with_credential(
+            &format!("{w}-code"),
+            scarab_identity::Principal {
+                subject: w.to_string(),
+                handle: w.to_string(),
+                display_name: None,
+                roles: vec![],
+            },
+        );
+    }
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        s.db.clone(),
+    ));
+    s.app = router(
+        AppState::new(s.db.clone(), s.clock.clone(), logs)
+            .with_environment_governance(s.governance.clone())
+            .with_auth(
+                Arc::new(auth),
+                Arc::new(scarab_testkit::InMemorySessions::new()),
+            )
+            .with_rbac(rbac.clone())
+            .with_security_events(security_events.clone()),
+    );
+    s.standing = Some(Standing {
+        rbac,
+        owners: Vec::new(),
+        security_events,
+    });
+}
+
+/// `who` (signed in by [`sign_in_approvers`]) approves gate `approve` of
+/// `run` through the route.
+async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
+    let login = s
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/v1/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "credential": format!("{who}-code") }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(login.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let session: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = crate::common::approve_body(s.db.as_ref(), run, "approve").await;
+    let resp = s
+        .app
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
+                .header("content-type", "application/json")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", session["session"].as_str().unwrap()),
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+    (status, body)
+}
+
 /// flow audit 0.14.0 L9, at an approval: with authentication on, ada and
 /// bob are `prod`'s approvers and both are required, each holding Member
 /// on acme. Ada approves, then loses her role. Bob's approval does not
@@ -803,98 +900,78 @@ async fn an_approval_from_someone_who_lost_their_role_does_not_count_at_the_next
     let mut protection = rules(&["ada", "bob"]);
     protection.approval_gate.required_approvals = Some(2);
     let mut s = Stack::new(protection).await;
-    let rbac = Arc::new(scarab_testkit::InMemoryRbac::new());
-    for who in ["ada", "bob"] {
-        rbac.grant(
-            &scarab_identity::Binding {
-                subject: who.into(),
-                scope: scarab_identity::Scope::Org("acme".into()),
-                role: scarab_identity::Role::Member,
-            },
-            scarab_identity::BindingOrigin::Native,
-        )
-        .await
-        .unwrap();
-    }
-    let person = |who: &str| scarab_identity::Principal {
-        subject: who.into(),
-        handle: who.into(),
-        display_name: None,
-        roles: vec![],
-    };
-    let logs = Arc::new(LogService::new(
-        Arc::new(InMemoryObjectStore::new()),
-        s.db.clone(),
-    ));
-    s.app = router(
-        AppState::new(s.db.clone(), s.clock.clone(), logs)
-            .with_environment_governance(s.governance.clone())
-            .with_auth(
-                Arc::new(
-                    scarab_testkit::FakeAuthenticator::new()
-                        .with_credential("ada-code", person("ada"))
-                        .with_credential("bob-code", person("bob")),
-                ),
-                Arc::new(scarab_testkit::InMemorySessions::new()),
-            )
-            .with_rbac(rbac.clone())
-            .with_security_events(Arc::new(scarab_testkit::InMemorySecurityEvents::new())),
-    );
+    sign_in_approvers(&mut s, &["ada", "bob"]).await;
     let run = s.dispatch(GATED).await.expect("admitted");
     s.tick(&run, 6).await;
-    let approve_as = |credential: &'static str| {
-        let (app, db, run) = (s.app.clone(), s.db.clone(), run.clone());
-        async move {
-            let login = app
-                .clone()
-                .oneshot(
-                    Request::post("/v1/auth/login")
-                        .header("content-type", "application/json")
-                        .body(Body::from(json!({ "credential": credential }).to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(login.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(login.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let session: Value = serde_json::from_slice(&bytes).unwrap();
-            let body = crate::common::approve_body(db.as_ref(), &run, "approve").await;
-            let resp = app
-                .oneshot(
-                    Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
-                        .header("content-type", "application/json")
-                        .header(
-                            "authorization",
-                            format!("Bearer {}", session["session"].as_str().unwrap()),
-                        )
-                        .body(Body::from(body.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            let status = resp.status();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
-            (status, body)
-        }
-    };
 
-    let (status, body) = approve_as("ada-code").await;
+    let (status, body) = approve_as(&s, &run, "ada").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["released"], false, "{body}");
+    let rbac = &s.standing.as_ref().unwrap().rbac;
     rbac.revoke("ada", &scarab_identity::Scope::Org("acme".into()))
         .await
         .unwrap();
-    let (status, body) = approve_as("bob-code").await;
+    let (status, body) = approve_as(&s, &run, "bob").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["released"], false, "{body}");
     assert_eq!(body["approvals"], json!(["bob"]), "{body}");
     assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
+}
+
+/// Pre-release verification 0.14.0 F4: ada and bob are required under a
+/// 60 s wait timer. Ada approves, then leaves the org and is kept on the
+/// list (recorded in the org's log); she still holds her native role. Bob
+/// approves: ada's earlier approval does not count. Ada approves again:
+/// an approval given after she left counts at the route, and at the timer
+/// release too, so the gate releases.
+/// Kills: a timer release that dates ada's approval by her first one and
+/// fails the gate the route counted as met.
+#[tokio::test]
+async fn a_kept_leavers_approval_given_again_counts_at_the_timer_release() {
+    use scarab_identity::OrgSecurityEventLog;
+    let mut protection = rules(&["ada", "bob"]);
+    protection.approval_gate.required_approvals = Some(2);
+    protection.wait_timer_s = 60;
+    let mut s = Stack::new(protection).await;
+    sign_in_approvers(&mut s, &["ada", "bob"]).await;
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+
+    let (status, body) = approve_as(&s, &run, "ada").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    s.clock.advance(1_000);
+    let log = &s.standing.as_ref().unwrap().security_events;
+    log.append(&scarab_identity::SecurityEvent {
+        seq: 0,
+        id: "left".into(),
+        org: Some("acme".into()),
+        at: s.clock.now().await.0,
+        kind: scarab_identity::security_event_kind::LEFT_ORG_APPROVER_KEPT.into(),
+        subject: "ada".into(),
+        caller: "server:left_org".into(),
+        op: None,
+        target: Some("prod".into()),
+        confirmation_id: None,
+        request_id: None,
+        passkey_id: None,
+        session_hash: None,
+        detail: json!({ "list": "baseline", "reason": "below_required_approvals" }),
+    })
+    .await
+    .unwrap();
+    s.clock.advance(1_000);
+    let (status, body) = approve_as(&s, &run, "bob").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["approvals"], json!(["bob"]), "{body}");
+    s.clock.advance(1_000);
+    let (status, body) = approve_as(&s, &run, "ada").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "the timer holds it: {body}");
+    assert_eq!(body["approvals"], json!(["ada", "bob"]), "{body}");
+
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Succeeded);
 }
 
 /// The reason gate `approve` of `run` failed with.

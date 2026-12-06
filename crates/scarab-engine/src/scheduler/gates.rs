@@ -1107,6 +1107,37 @@ pub async fn record_gate_approval(
     via: Option<DelegationTrail>,
     wait: Option<&AttemptId>,
 ) -> Result<(), RerunError> {
+    append_gate_approval(db, clock, run, step, by, via, wait, false).await
+}
+
+/// [`record_gate_approval`], appended though `by` already approved the
+/// current wait: the server stopped counting their earlier approval (they
+/// left the org after giving it) and they approve again now. The new
+/// record dates their approval; the count stays one per principal
+/// ([`gate_approvers`]).
+pub async fn record_gate_approval_again(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    by: &str,
+    via: Option<DelegationTrail>,
+    wait: Option<&AttemptId>,
+) -> Result<(), RerunError> {
+    append_gate_approval(db, clock, run, step, by, via, wait, true).await
+}
+
+#[allow(clippy::too_many_arguments)] // record_gate_approval's arguments plus `again`
+async fn append_gate_approval(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    by: &str,
+    via: Option<DelegationTrail>,
+    wait: Option<&AttemptId>,
+    again: bool,
+) -> Result<(), RerunError> {
     ensure_creation_finished(db, run).await?;
     let steps = db.steps_of_run(run).await?;
     let open = approvable_gate_wait(&steps, step)?;
@@ -1128,7 +1159,7 @@ pub async fn record_gate_approval(
     let already = gate_approvers(&db.events(run).await?, step)
         .iter()
         .any(|b| b == by);
-    if already {
+    if already && !again {
         return Ok(());
     }
 

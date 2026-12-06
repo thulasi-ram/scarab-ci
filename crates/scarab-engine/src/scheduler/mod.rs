@@ -37,9 +37,9 @@ pub use self::gate_wait::{
 };
 pub use self::gates::{
     approvable_gate_wait, environment_approval_met, gate_approvers, gate_released_at,
-    note_plugin_gate, record_gate_approval, reject_gate, release_gate, releases_plugin_gate,
-    resolve_plugin_gate, wait_began_at, EnvironmentApproval, PluginGateError, PluginGateVerdict,
-    GATE_NO_LONGER_NEEDED,
+    note_plugin_gate, record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
+    releases_plugin_gate, resolve_plugin_gate, wait_began_at, EnvironmentApproval, PluginGateError,
+    PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{
     pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened, retry_step, retry_step_widened,
