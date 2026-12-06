@@ -48,6 +48,7 @@ import OrgEnvironments from "../components/OrgEnvironments";
 import Plugins from "../components/Plugins";
 import Libraries from "../components/Libraries";
 import SecretKeyList from "../components/SecretKeyList";
+import OrphanedSecrets from "../components/OrphanedSecrets";
 import { MyApiTokens, OrgApiTokens } from "../components/ApiTokens";
 import { ConnectedApps } from "../components/ConnectedApps";
 import OrgSecurity from "../components/OrgSecurity";
@@ -401,11 +402,14 @@ function OrgSecrets(props: { org: string }) {
   const [search, setSearch] = useSearchParams();
   const env = () => (typeof search.secret_env === "string" ? search.secret_env : "");
   return (
-    <SecretKeyList
-      org={props.org}
-      environment={env()}
-      onEnvironment={(e) => setSearch({ secret_env: e || undefined }, { replace: true })}
-    />
+    <>
+      <SecretKeyList
+        org={props.org}
+        environment={env()}
+        onEnvironment={(e) => setSearch({ secret_env: e || undefined }, { replace: true })}
+      />
+      <OrphanedSecrets org={props.org} />
+    </>
   );
 }
 
