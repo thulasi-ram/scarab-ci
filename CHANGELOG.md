@@ -186,6 +186,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Binding a second spelling, in another case, of a bound repository answers 409.**
 - **A Forgejo delivery with no signature is answered 401**, and one with a well-formed signature
   but no delivery id 400, before the signature is checked.
+- **Two registrations of one Forgejo repository's webhook at once leave one hook.** The startup
+  move, **Register webhook**, a re-sync and enabling a repository could each make a hook at the
+  same time, and the repository kept both, so every event was delivered twice and started two
+  Runs. Registration now lists the hooks after it makes its own and keeps only the newest at the
+  connection's endpoint.
 - **Discard changes on an Environment reads it again**, so the next Save is no longer refused
   with 412.
 - **A run start or secret write refused with no text shows the status**; a 5xx says the run may

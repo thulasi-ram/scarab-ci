@@ -32,7 +32,7 @@ use scarab_forge::{
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::forge_router::RegistryForge;
-use scarab_server::forgejo_hook_move::{spawn_hook_move, HookMove};
+use scarab_server::forgejo_hook_move::{spawn_hook_move, HookMove, HOOK_MOVE_LEASE};
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
@@ -66,6 +66,21 @@ struct StubState {
     next_id: u64,
     /// Repos `/user/repos` lists.
     repos: Vec<(String, String)>,
+    /// Every hook request, in the order served: `GET acme/app`,
+    /// `POST acme/app 901` (the hook made), `DELETE acme/app 900 204`.
+    log: Vec<String>,
+    /// Holds hook creates for one repository until the set number arrive.
+    post_gate: Option<PostGate>,
+}
+
+/// Holds the first `left` hook creates for `repo`, each until all of them
+/// have arrived, so the registrations making them are under way at once.
+/// `arrived` is told of each.
+struct PostGate {
+    repo: String,
+    left: usize,
+    barrier: Arc<tokio::sync::Barrier>,
+    arrived: Arc<tokio::sync::Notify>,
 }
 
 type Stub = Arc<Mutex<StubState>>;
@@ -86,6 +101,23 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
         async move {
             let path = uri.path().to_string();
             let parts: Vec<&str> = path.trim_start_matches("/api/v1/").split('/').collect();
+            if let (true, ["repos", o, n, "hooks"]) = (method == Method::POST, parts.as_slice()) {
+                let held = {
+                    let mut st = s.lock().unwrap();
+                    let repo = format!("{o}/{n}");
+                    st.post_gate
+                        .as_mut()
+                        .filter(|g| g.repo == repo && g.left > 0)
+                        .map(|g| {
+                            g.left -= 1;
+                            (g.barrier.clone(), g.arrived.clone())
+                        })
+                };
+                if let Some((barrier, arrived)) = held {
+                    arrived.notify_one();
+                    barrier.wait().await;
+                }
+            }
             let mut st = s.lock().unwrap();
             let answer: Response = match (method, parts.as_slice()) {
                 (Method::GET, ["user", "repos"]) => {
@@ -101,6 +133,7 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     axum::Json(items).into_response()
                 }
                 (Method::GET, ["repos", o, n, "hooks"]) => {
+                    st.log.push(format!("GET {o}/{n}"));
                     let hooks = st
                         .hooks
                         .get(&format!("{o}/{n}"))
@@ -113,8 +146,10 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     axum::Json(listed).into_response()
                 }
                 (Method::POST, ["repos", o, n, "hooks"]) => {
+                    let repo = format!("{o}/{n}");
                     let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let id = st.next_id;
+                    st.log.push(format!("POST {repo} {id}"));
                     st.next_id += 1;
                     st.hooks
                         .entry(format!("{o}/{n}"))
@@ -128,10 +163,18 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                 }
                 (Method::DELETE, ["repos", o, n, "hooks", id]) => {
                     let id: u64 = id.parse().unwrap_or_default();
-                    if let Some(hooks) = st.hooks.get_mut(&format!("{o}/{n}")) {
-                        hooks.retain(|h| h.id != id);
-                    }
-                    StatusCode::NO_CONTENT.into_response()
+                    let hooks = st.hooks.entry(format!("{o}/{n}")).or_default();
+                    let held = hooks.len();
+                    hooks.retain(|h| h.id != id);
+                    // Forgejo answers 404 for a hook already gone.
+                    let status = if hooks.len() < held {
+                        StatusCode::NO_CONTENT
+                    } else {
+                        StatusCode::NOT_FOUND
+                    };
+                    st.log
+                        .push(format!("DELETE {o}/{n} {id} {}", status.as_u16()));
+                    status.into_response()
                 }
                 _ => StatusCode::NOT_FOUND.into_response(),
             };
@@ -619,6 +662,140 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     let made = stub.lock().unwrap().next_id;
     s.move_hooks().await;
     assert_eq!(stub.lock().unwrap().next_id, made, "no hook made again");
+    s.tdb.cleanup().await;
+}
+
+/// A mover that loses its lease in the middle of a repository's move, and
+/// the replica that takes the lease over and moves the same repository
+/// (review A1). Both make a hook on the connection's endpoint before either
+/// deletes one, as the stub holds the creates until both arrive. Each
+/// repository ends with one hook, on the connection's endpoint, signed with
+/// the stored secret, and marked moved; no repository is left without a
+/// hook, and the hook that stays is never deleted. The old hook may be
+/// deleted by both, and the second delete is answered 404.
+/// Kills: a registration that keeps the hook it made and deletes only the
+/// ones it listed before making it (two hooks on the connection's endpoint,
+/// so every event is delivered twice and, once marked moved, starts two
+/// Runs), and one that deletes every other hook at its URL (each racer
+/// deletes the other's, leaving none).
+#[tokio::test]
+async fn a_mover_that_loses_its_lease_mid_move_and_its_successor_leave_one_hook_per_repo() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let id = "forgejo-old";
+    s.pg.put_connection(&ForgeConnection {
+        id: id.into(),
+        kind: ForgeKind::Forgejo,
+        base_url: base.clone(),
+        credential_ref: format!("{id}-credential"),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: format!("{id}-credential"),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let repos = ["app", "lib"].map(|name| RepoRef {
+        owner: "acme".into(),
+        name: name.into(),
+    });
+    for (i, repo) in repos.iter().enumerate() {
+        s.pg.bind_repo(id, repo, "acme", &repo.name).await.unwrap();
+        s.pg.set_repo_hook(id, repo, RepoHook::Shared)
+            .await
+            .unwrap();
+        stub.lock().unwrap().hooks.insert(
+            format!("acme/{}", repo.name),
+            vec![StubHook {
+                id: 900 + i as u64,
+                url: format!("{PUBLIC_URL}/webhooks/forgejo"),
+                secret: Some("shared-forgejo-secret".into()),
+            }],
+        );
+    }
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut st = stub.lock().unwrap();
+        st.next_id = 910;
+        st.post_gate = Some(PostGate {
+            repo: "acme/app".into(),
+            left: 2,
+            barrier: Arc::new(tokio::sync::Barrier::new(2)),
+            arrived: arrived.clone(),
+        });
+    }
+    let mover = |owner: &str| {
+        spawn_hook_move(HookMove {
+            db: s.pg.clone(),
+            connections: s.pg.clone(),
+            secrets: s.secrets.clone(),
+            adapters: s.registry.clone(),
+            public_url: PUBLIC_URL.into(),
+            owner: owner.into(),
+        })
+    };
+
+    // A lists `acme/app`'s hooks and is held making its own; its lease
+    // lapses there, and B takes it over and moves the same repositories.
+    let a = mover("replica-a");
+    tokio::time::timeout(std::time::Duration::from_secs(10), arrived.notified())
+        .await
+        .expect("A reaches the create");
+    s.pg.release_lease(HOOK_MOVE_LEASE, "replica-a")
+        .await
+        .unwrap();
+    let b = mover("replica-b");
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        (a.await.unwrap(), b.await.unwrap())
+    })
+    .await
+    .expect("both movers end");
+    assert!(a.led && b.led, "{a:?} {b:?}");
+
+    let log = stub.lock().unwrap().log.clone();
+    let app_log: Vec<&String> = log.iter().filter(|l| l.contains("acme/app")).collect();
+    let posts: Vec<usize> = (0..app_log.len())
+        .filter(|&i| app_log[i].starts_with("POST"))
+        .collect();
+    let first_delete = app_log.iter().position(|l| l.starts_with("DELETE"));
+    assert!(
+        posts.len() == 2 && first_delete.is_some_and(|d| posts[1] < d),
+        "both made a hook before either deleted one: {log:?}"
+    );
+
+    let secret = s.stored_secret(id).await.unwrap();
+    for repo in &repos {
+        let name = format!("acme/{}", repo.name);
+        let hooks = hooks_of(&stub, &name);
+        assert_eq!(hooks.len(), 1, "{name}: {hooks:?}; {log:?}");
+        assert_eq!(hooks[0].url, format!("{PUBLIC_URL}/webhooks/forgejo/{id}"));
+        assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+        let kept = format!("DELETE {name} {} ", hooks[0].id);
+        assert!(
+            !log.iter().any(|l| l.starts_with(&kept)),
+            "{name}: the hook that stays was never deleted: {log:?}"
+        );
+    }
+    let recorded = s.pg.repo_hooks(id).await.unwrap();
+    assert_eq!(
+        recorded,
+        repos
+            .iter()
+            .map(|r| (r.clone(), Some(RepoHook::Own)))
+            .collect::<Vec<_>>()
+    );
     s.tdb.cleanup().await;
 }
 

@@ -94,10 +94,11 @@ pub trait ForgePort: Send + Sync {
     }
 
     /// Put `hook` on `repo`: create it, then remove the repo's hooks that
-    /// post to its callback URL or to one it [`replaces`](HookRegistration::replaces).
-    /// Created first, so a failure leaves a hook that delivers. A forge whose
-    /// hooks Scarab does not manage (a GitHub App's) accepts it and does
-    /// nothing.
+    /// post to one it [`replaces`](HookRegistration::replaces) and every
+    /// hook at its callback URL but one, so two registrations at once leave
+    /// one hook. Created first, so a failure leaves a hook that delivers. A
+    /// forge whose hooks Scarab does not manage (a GitHub App's) accepts it
+    /// and does nothing.
     async fn register_webhook(
         &self,
         repo: &RepoRef,
