@@ -601,6 +601,31 @@ fn a_file_library_out_of_range_is_refused_by_version_before_its_syntax() {
              {THIS}"
         )]
     );
+
+    // A caller that reads the library's outputs gets the same one message:
+    // nothing else is said about a library refused by version.
+    let reader = format!(
+        "{}  - {{ id: c, image: busybox, needs: [b], env: [[TAG, \"${{{{ outputs.b.tag }}}}\"]], command: [echo] }}\n",
+        caller("file:.scarab/lib/new.yaml")
+    );
+    for interface in [
+        "interface: { outputs: [tag] }",
+        "interface: { outputs: [tag], future_key: 1 }",
+    ] {
+        let newer = newer_library(">=999.0.0").replace(
+            "from_the_future: true\n",
+            &format!("from_the_future: true\n{interface}\n"),
+        );
+        let errs = errors_with(&reader, &libs(&[(".scarab/lib/new.yaml", &newer)]));
+        assert_eq!(
+            errs,
+            vec![format!(
+                "step `b`: library `.scarab/lib/new.yaml` needs Scarab >=999.0.0; this server \
+                 is {THIS}"
+            )],
+            "{interface}"
+        );
+    }
 }
 
 #[test]

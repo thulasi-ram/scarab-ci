@@ -5,7 +5,7 @@
 #     async-trait and on each other. They list NO infra crate (sqlx, kube,
 #     reqwest, object_store, axum, tokio-runtime, aws) in their Cargo.toml.
 #     A further I/O-free library (`cel`, `sha2`, `tracing`, `regex`,
-#     `chrono`) may be
+#     `chrono`, `semver`) may be
 #     admitted per ADR-0031 when the capability is part of the domain rather
 #     than of a backend — see the `allowed inside pure domain crates` block
 #     below, and the justification each admitting crate carries next to its own
