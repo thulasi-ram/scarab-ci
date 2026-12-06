@@ -23,9 +23,8 @@
 //!
 //! From the bottom layer up: [`diagnostic`] (the error type, and reading its
 //! lines back), [`params`] (the interface types and launch-parameter
-//! coercion), `requires` (the Scarab versions a library works with),
-//! [`step`] and [`ir`] (the IR types and the rules about their values),
-//! [`compile`] (YAML to IR: libraries, `invoke:` inlining, matrix
+//! coercion), [`step`] and [`ir`] (the IR types and the rules about their
+//! values), [`compile`] (YAML to IR: libraries, `invoke:` inlining, matrix
 //! expansion), [`validate`] (the checks a compiled IR must pass, and lint),
 //! and [`when`] (which pipelines and steps run for an event).
 
@@ -39,7 +38,6 @@ mod ir;
 pub mod oci;
 pub mod params;
 pub mod render;
-mod requires;
 pub mod scope;
 mod step;
 mod validate;

@@ -19,10 +19,10 @@ use crate::compile::limits::{
 use crate::compile::matrix::{expand_step, MatrixWork};
 use crate::diagnostic::PipelineError;
 use crate::ir::{
-    upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES, IR_VERSION_SCOPED,
+    requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES,
+    IR_VERSION_SCOPED,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
-use crate::requires;
 use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
 use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
 use crate::validate::checks::validate_allow_failure;
@@ -211,7 +211,7 @@ impl Work {
                 "is past the limit on library source: the libraries one Pipeline invokes may \
                  hold {MAX_LIBRARY_SOURCE_BYTES} bytes (16 MiB) in all, each counted once"
             ))
-        } else if let Some(why) = requires::refusal(src) {
+        } else if let Some(why) = requires_refusal(src) {
             // Before the strict parse: a library for a newer Scarab may use
             // syntax this one cannot read.
             Err(why)
@@ -783,7 +783,7 @@ pub fn check_installed_library(
     if content.len() > MAX_SOURCE_BYTES {
         return Err(vec![source_too_large("the library", content.len())]);
     }
-    if let Some(why) = requires::refusal(content) {
+    if let Some(why) = requires_refusal(content) {
         return Err(vec![format!("library `{qualified}` {why}")]);
     }
     let lib: PipelineIr = serde_yaml::from_str(content)
