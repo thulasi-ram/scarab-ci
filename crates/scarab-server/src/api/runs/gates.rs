@@ -263,9 +263,11 @@ pub(crate) async fn approve_gate(
         None
     };
     let now = st.clock.now().await.0;
-    let release_rule = |approvals: &[String]| {
+    // An approval that no longer counts is left out, and while the gate
+    // does not release the rule says why (flow audit 0.14.0 L9).
+    let release_rule = |approvals: &[String], uncounted: &[String]| {
         rules.map(|(c, p)| {
-            scarab_policy::environment_rules::gate_release(
+            let mut release = scarab_policy::environment_rules::gate_release(
                 scarab_policy::environment_rules::GateReleaseFacts {
                     git_ref: &c.git_ref,
                     protection: p,
@@ -273,11 +275,17 @@ pub(crate) async fn approve_gate(
                     wait_began_ms: wait_began,
                     now_ms: now,
                 },
-            )
+            );
+            if let scarab_policy::decision::PolicyOutcome::Requires { messages } =
+                &mut release.result.outcome
+            {
+                messages.extend(uncounted.iter().cloned());
+            }
+            release
         })
     };
-    let decide = |approvals: Vec<String>| {
-        let release = release_rule(&approvals);
+    let decide = |(approvals, uncounted): (Vec<String>, Vec<String>)| {
+        let release = release_rule(&approvals, &uncounted);
         let checkpoint = checkpoint.as_ref();
         let actor = policy_checkpoints::Named {
             id: principal.subject.clone(),
@@ -312,11 +320,18 @@ pub(crate) async fn approve_gate(
             Ok::<_, ApiError>((approvals, release, decision))
         }
     };
-    let mut prospective = current_gate_approvers(&st, &run, &step).await?;
+    let counting = ApprovalCounting {
+        st: &st,
+        run: &run,
+        step: &step,
+        ctx: ctx.as_ref().filter(|_| approval_gate),
+        actor: &principal.subject,
+    };
+    let (mut prospective, uncounted) = counting.counted().await?;
     if !prospective.contains(&principal.subject) {
         prospective.push(principal.subject.clone());
     }
-    let mut decided = decide(prospective).await?;
+    let mut decided = decide((prospective, uncounted)).await?;
     if let (Some(f), Some(decision)) = (&checkpoint, &decided.2) {
         if decision.is_denied() {
             let messages = decision.attributed_messages();
@@ -373,12 +388,12 @@ pub(crate) async fn approve_gate(
     //    admin's change since — tightened rules, a withdrawn eligibility, a
     //    deleted Environment — governs the release. Another approval recorded
     //    since the decision was made changes the approvals: decide again.
-    let approvers = current_gate_approvers(&st, &run, &step).await?;
+    let (approvers, uncounted) = counting.counted().await?;
     if let Err(e) = governance {
         return Err(e);
     }
     if approvers != decided.0 {
-        decided = decide(approvers).await?;
+        decided = decide((approvers, uncounted)).await?;
     }
     let (approvers, release, decision) = decided;
     if let (Some(f), Some(decision)) = (&checkpoint, decision) {
@@ -776,6 +791,64 @@ async fn current_gate_approvers(
 ) -> Result<Vec<String>, ApiError> {
     let events = st.db.events(run).await.map_err(ApiError::Db)?;
     Ok(people::canonical_ids(st.identities.as_deref(), &gate_approvers(&events, step)).await)
+}
+
+/// Which approvals of an Environment approval gate's current wait count
+/// when an approval is recorded (flow audit 0.14.0 L9): one whose approver
+/// no longer holds Write on the Project, or left the org after approving,
+/// does not ([`ApproverStanding`]). The actor's own approval counts: they
+/// were authorized as a write for it now. With authentication off every
+/// caller is an Owner, and every approval counts.
+///
+/// [`ApproverStanding`]: crate::base::approval_standing::ApproverStanding
+struct ApprovalCounting<'a> {
+    st: &'a AppState,
+    run: &'a RunId,
+    step: &'a StepId,
+    /// The Run's deploy context, on an Environment approval gate only.
+    ctx: Option<&'a scarab_engine::DeployContext>,
+    actor: &'a str,
+}
+
+impl ApprovalCounting<'_> {
+    /// The approvals that count (ids), and why each other one does not,
+    /// naming its approver by handle.
+    async fn counted(&self) -> Result<(Vec<String>, Vec<String>), ApiError> {
+        let mut counted = current_gate_approvers(self.st, self.run, self.step).await?;
+        let ports = crate::auth::AuthState::auth_ports(self.st);
+        let Some(ctx) = self.ctx.filter(|_| ports.sessions.is_some()) else {
+            return Ok((counted, Vec::new()));
+        };
+        let owners: Vec<String> = ports
+            .oauth_providers
+            .iter()
+            .flat_map(|p| p.owners().iter().cloned())
+            .collect();
+        let standing = crate::base::approval_standing::ApproverStanding {
+            rbac: ports.rbac,
+            identities: ports.identities,
+            owners: &owners,
+            security_events: self.st.security_events.as_deref(),
+        };
+        let events = self.st.db.events(self.run).await.map_err(ApiError::Db)?;
+        let uncounted: Vec<_> = standing
+            .uncounted(&events, self.step, &ctx.org, &ctx.project, &ctx.environment)
+            .await
+            .map_err(ApiError::Unavailable)?
+            .into_iter()
+            .filter(|u| u.approver != self.actor)
+            .collect();
+        counted.retain(|a| !uncounted.iter().any(|u| &u.approver == a));
+        let people = self
+            .st
+            .people(uncounted.iter().map(|u| u.approver.as_str()))
+            .await;
+        let reasons = uncounted
+            .iter()
+            .map(|u| u.reason(&people.handle(&u.approver), &ctx.org, &ctx.project))
+            .collect();
+        Ok((counted, reasons))
+    }
 }
 
 /// `approvers` (ids) as the handles people read.

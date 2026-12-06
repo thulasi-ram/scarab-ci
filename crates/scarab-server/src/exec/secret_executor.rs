@@ -70,6 +70,19 @@ pub struct SecretInjectingExecutor {
     /// Principals: a recorded approver set compares as ids (ADR-0080 §3).
     /// `None` compares the strings as stored.
     identities: Option<Arc<dyn scarab_identity::IdentityStore>>,
+    /// Where whether an approval still counts at a timer release is read
+    /// from: role bindings, the owners entries and the org security log.
+    /// `None` (authentication off, or a hand-built executor) counts every
+    /// approval of an approver on the list.
+    approver_standing: Option<ApproverStandingStores>,
+}
+
+/// The stores [`ApproverStanding`](crate::base::approval_standing::ApproverStanding)
+/// reads, owned.
+struct ApproverStandingStores {
+    rbac: Arc<dyn scarab_identity::RbacStore>,
+    owners: Vec<String>,
+    security_events: Arc<dyn scarab_identity::OrgSecurityEventLog>,
 }
 
 /// What the launch decorators learn from a Step's admission.
@@ -604,7 +617,27 @@ impl SecretInjectingExecutor {
             clock: Arc::new(crate::base::clock::SystemClock),
             policies: None,
             identities: None,
+            approver_standing: None,
         }
+    }
+
+    /// Count an approval at a timer release only while its approver holds
+    /// Write on the Project (a binding in `rbac`, or one of the `owners`
+    /// entries by id or handle) and has not left the org since approving
+    /// (`security_events`) (flow audit 0.14.0 L9). Wire it with
+    /// authentication on.
+    pub fn with_approver_standing(
+        mut self,
+        rbac: Arc<dyn scarab_identity::RbacStore>,
+        owners: Vec<String>,
+        security_events: Arc<dyn scarab_identity::OrgSecurityEventLog>,
+    ) -> Self {
+        self.approver_standing = Some(ApproverStandingStores {
+            rbac,
+            owners,
+            security_events,
+        });
+        self
     }
 
     /// Compare recorded approver sets as Principal ids at every launch
@@ -748,6 +781,7 @@ impl SecretInjectingExecutor {
             crate::base::people::canonical_approver_set(identities, &met.approvers).await,
             met.required,
         );
+        let (counted, uncounted) = self.counted_approvals(gate, &ctx, &events).await?;
         let refusal = scarab_policy::environment_rules::release_recheck(
             scarab_policy::environment_rules::ReleaseFacts {
                 environment: &ctx.environment,
@@ -756,6 +790,8 @@ impl SecretInjectingExecutor {
                 gate: &gate.step.0,
                 met: &met,
                 wait_began_ms,
+                counted: &counted,
+                uncounted: &uncounted,
                 now_ms: self.clock.now().await.0,
             },
         );
@@ -763,6 +799,46 @@ impl SecretInjectingExecutor {
             return Err(ExecError::Refused(r));
         }
         self.ensure_gate_resolve_allows(gate, &ctx, &events).await
+    }
+
+    /// The approvals of `gate`'s current wait that still count (ids), and
+    /// why each other one does not, naming its approver by handle.
+    async fn counted_approvals(
+        &self,
+        gate: &StepRun,
+        ctx: &scarab_engine::DeployContext,
+        events: &[scarab_engine::EventKind],
+    ) -> Result<(Vec<String>, Vec<String>), ExecError> {
+        let identities = self.identities.as_deref();
+        let mut counted = crate::base::people::canonical_ids(
+            identities,
+            &scarab_engine::gate_approvers(events, &gate.step),
+        )
+        .await;
+        let Some(stores) = &self.approver_standing else {
+            return Ok((counted, Vec::new()));
+        };
+        let standing = crate::base::approval_standing::ApproverStanding {
+            rbac: Some(stores.rbac.as_ref()),
+            identities,
+            owners: &stores.owners,
+            security_events: Some(stores.security_events.as_ref()),
+        };
+        let uncounted = standing
+            .uncounted(events, &gate.step, &ctx.org, &ctx.project, &ctx.environment)
+            .await
+            .map_err(ExecError::Other)?;
+        counted.retain(|a| !uncounted.iter().any(|u| &u.approver == a));
+        let people = crate::base::people::People::lookup(
+            identities,
+            uncounted.iter().map(|u| u.approver.as_str()),
+        )
+        .await;
+        let reasons = uncounted
+            .iter()
+            .map(|u| u.reason(&people.handle(&u.approver), &ctx.org, &ctx.project))
+            .collect();
+        Ok((counted, reasons))
     }
 
     /// Refuse a timer release that a `gate.resolve` Policy denies now

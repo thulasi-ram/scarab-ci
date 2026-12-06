@@ -110,6 +110,17 @@ struct Stack {
     /// The snapshot oracle the scheduler resolves cache key files through;
     /// `None` turns every Cache off.
     snapshots: Option<Arc<FilesOracle>>,
+    /// Role bindings, owners entries and the org security log a timer
+    /// release reads whether an approval still counts from; `None` counts
+    /// every approval of an approver on the list (authentication off).
+    standing: Option<Standing>,
+}
+
+/// What [`Stack::standing`] reads.
+struct Standing {
+    rbac: Arc<scarab_testkit::InMemoryRbac>,
+    owners: Vec<String>,
+    security_events: Arc<scarab_testkit::InMemorySecurityEvents>,
 }
 
 /// A snapshot oracle over fixed `(root, path) → blob hash` entries.
@@ -165,6 +176,7 @@ impl Stack {
             policies: Arc::new(scarab_testkit::InMemoryPolicies::new()),
             app,
             snapshots: None,
+            standing: None,
         }
     }
 
@@ -238,7 +250,7 @@ impl Stack {
             Arc::new(InMemoryObjectStore::new()),
             self.db.clone(),
         ));
-        SecretInjectingExecutor::new(
+        let exec = SecretInjectingExecutor::new(
             self.exec.clone(),
             self.db.clone() as Arc<dyn Db>,
             Arc::new(FakeSecrets::new()),
@@ -251,7 +263,15 @@ impl Stack {
             "https://scarab.example",
             "sts.example.com",
         )
-        .with_clock(self.clock.clone())
+        .with_clock(self.clock.clone());
+        match &self.standing {
+            Some(st) => exec.with_approver_standing(
+                st.rbac.clone(),
+                st.owners.clone(),
+                st.security_events.clone(),
+            ),
+            None => exec,
+        }
     }
 
     async fn status(&self, run: &RunId, step: &str) -> StepStatus {
@@ -595,6 +615,286 @@ async fn a_timer_lengthened_while_it_holds_the_gate_refuses_the_release() {
     let reason = gate_failure(&s, &run).await;
     assert!(reason.contains("wait timer"), "{reason}");
     assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
+/// [`GATED`] under rules needing both `anonymous` and carol, a 60 s wait
+/// timer, and approver standing read from `owners` and from role bindings
+/// where `anonymous` holds Member on `acme/Web` (the Project's name in
+/// another case) and carol holds Member on `acme`.
+async fn standing_stack(owners: &[&str]) -> Stack {
+    use scarab_identity::RbacStore;
+    let mut protection = rules(&[ME, "carol"]);
+    protection.wait_timer_s = 60;
+    protection.approval_gate.required_approvals = Some(2);
+    let mut s = Stack::new(protection).await;
+    let rbac = Arc::new(scarab_testkit::InMemoryRbac::new());
+    for (subject, scope) in [
+        (
+            ME,
+            scarab_identity::Scope::Project {
+                org: "acme".into(),
+                name: "Web".into(),
+            },
+        ),
+        ("carol", scarab_identity::Scope::Org("acme".into())),
+    ] {
+        rbac.grant(
+            &scarab_identity::Binding {
+                subject: subject.into(),
+                scope,
+                role: scarab_identity::Role::Member,
+            },
+            scarab_identity::BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    }
+    s.standing = Some(Standing {
+        rbac,
+        owners: owners.iter().map(|o| o.to_string()).collect(),
+        security_events: Arc::new(scarab_testkit::InMemorySecurityEvents::new()),
+    });
+    s
+}
+
+/// Drive [`standing_stack`]'s Run to its gate, record carol's approval and
+/// then `anonymous`'s, held by the timer.
+async fn approved_by_carol_and_me(s: &Stack) -> RunId {
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let gate = StepId("approve".into());
+    let wait =
+        s.db.attempts_of_step(&run, &gate)
+            .await
+            .unwrap()
+            .last()
+            .expect("the open wait")
+            .id
+            .clone();
+    scarab_engine::record_gate_approval(
+        s.db.as_ref(),
+        s.clock.as_ref(),
+        &run,
+        &gate,
+        "carol",
+        None,
+        Some(&wait),
+    )
+    .await
+    .unwrap();
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "the timer holds it: {body}");
+    run
+}
+
+/// flow audit 0.14.0 L9: carol approved, then lost her role in the org
+/// while the timer held the gate. Her approval no longer counts, so the
+/// approvals that do no longer meet the rules: the gate fails, naming her
+/// and why.
+/// Kills: a timer release that counts an approval from someone who no
+/// longer holds Write on the Project.
+#[tokio::test]
+async fn an_approver_whose_role_was_revoked_after_approving_does_not_release_the_gate() {
+    use scarab_identity::RbacStore;
+    let s = standing_stack(&[]).await;
+    let run = approved_by_carol_and_me(&s).await;
+    let rbac = &s.standing.as_ref().unwrap().rbac;
+    rbac.revoke("carol", &scarab_identity::Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
+    let reason = gate_failure(&s, &run).await;
+    assert!(
+        reason.contains(
+            "the approval of `carol` does not count: `carol` no longer holds Write on `acme/web`"
+        ),
+        "{reason}"
+    );
+    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
+/// flow audit 0.14.0 L9: carol approved, then left the org. The server
+/// kept her on the approver list (removing her would leave fewer approvers
+/// than required) and recorded so in the org's log. Her role there is
+/// native, so she still holds it; her approval still does not count.
+/// Kills: a timer release on an approval from a kept leaver.
+#[tokio::test]
+async fn a_kept_leavers_earlier_approval_does_not_release_the_gate() {
+    use scarab_identity::OrgSecurityEventLog;
+    let s = standing_stack(&[]).await;
+    let run = approved_by_carol_and_me(&s).await;
+    s.clock.advance(1_000);
+    let log = &s.standing.as_ref().unwrap().security_events;
+    log.append(&scarab_identity::SecurityEvent {
+        seq: 0,
+        id: "left".into(),
+        org: Some("acme".into()),
+        at: s.clock.now().await.0,
+        kind: scarab_identity::security_event_kind::LEFT_ORG_APPROVER_KEPT.into(),
+        subject: "carol".into(),
+        caller: "server:left_org".into(),
+        op: None,
+        target: Some("prod".into()),
+        confirmation_id: None,
+        request_id: None,
+        passkey_id: None,
+        session_hash: None,
+        detail: json!({ "list": "baseline", "reason": "below_required_approvals" }),
+    })
+    .await
+    .unwrap();
+    s.clock.advance(59_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
+    let reason = gate_failure(&s, &run).await;
+    assert!(
+        reason.contains("the approval of `carol` does not count: `carol` left the org `acme`"),
+        "{reason}"
+    );
+    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
+/// flow audit 0.14.0 L9: an owners entry naming carol by handle gives her
+/// Write with no binding, so her approval counts at the release.
+#[tokio::test]
+async fn an_owner_named_by_handle_still_counts_at_the_release() {
+    use scarab_identity::RbacStore;
+    let s = standing_stack(&["carol"]).await;
+    let run = approved_by_carol_and_me(&s).await;
+    let rbac = &s.standing.as_ref().unwrap().rbac;
+    rbac.revoke("carol", &scarab_identity::Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Succeeded);
+}
+
+/// flow audit 0.14.0 L9, the documented gap: an owners entry matching a
+/// verified email is matched at sign-in, and the server keeps no email to
+/// check it against later. While the install has one, an approver with no
+/// binding may be that owner, so carol's approval still counts.
+#[tokio::test]
+async fn an_email_owner_entry_keeps_counting_an_approver_with_no_role() {
+    use scarab_identity::RbacStore;
+    let s = standing_stack(&["github:boss@acme.test"]).await;
+    let run = approved_by_carol_and_me(&s).await;
+    let rbac = &s.standing.as_ref().unwrap().rbac;
+    rbac.revoke("carol", &scarab_identity::Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Succeeded);
+}
+
+/// flow audit 0.14.0 L9, at an approval: with authentication on, ada and
+/// bob are `prod`'s approvers and both are required, each holding Member
+/// on acme. Ada approves, then loses her role. Bob's approval does not
+/// release the gate: ada's no longer counts, and only bob's is listed.
+/// Kills: an approval route that counts an earlier approval from someone
+/// who no longer holds Write on the Project.
+#[tokio::test]
+async fn an_approval_from_someone_who_lost_their_role_does_not_count_at_the_next_approval() {
+    use scarab_identity::RbacStore;
+    let mut protection = rules(&["ada", "bob"]);
+    protection.approval_gate.required_approvals = Some(2);
+    let mut s = Stack::new(protection).await;
+    let rbac = Arc::new(scarab_testkit::InMemoryRbac::new());
+    for who in ["ada", "bob"] {
+        rbac.grant(
+            &scarab_identity::Binding {
+                subject: who.into(),
+                scope: scarab_identity::Scope::Org("acme".into()),
+                role: scarab_identity::Role::Member,
+            },
+            scarab_identity::BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    }
+    let person = |who: &str| scarab_identity::Principal {
+        subject: who.into(),
+        handle: who.into(),
+        display_name: None,
+        roles: vec![],
+    };
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        s.db.clone(),
+    ));
+    s.app = router(
+        AppState::new(s.db.clone(), s.clock.clone(), logs)
+            .with_environment_governance(s.governance.clone())
+            .with_auth(
+                Arc::new(
+                    scarab_testkit::FakeAuthenticator::new()
+                        .with_credential("ada-code", person("ada"))
+                        .with_credential("bob-code", person("bob")),
+                ),
+                Arc::new(scarab_testkit::InMemorySessions::new()),
+            )
+            .with_rbac(rbac.clone())
+            .with_security_events(Arc::new(scarab_testkit::InMemorySecurityEvents::new())),
+    );
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let approve_as = |credential: &'static str| {
+        let (app, db, run) = (s.app.clone(), s.db.clone(), run.clone());
+        async move {
+            let login = app
+                .clone()
+                .oneshot(
+                    Request::post("/v1/auth/login")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({ "credential": credential }).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(login.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(login.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let session: Value = serde_json::from_slice(&bytes).unwrap();
+            let body = crate::common::approve_body(db.as_ref(), &run, "approve").await;
+            let resp = app
+                .oneshot(
+                    Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
+                        .header("content-type", "application/json")
+                        .header(
+                            "authorization",
+                            format!("Bearer {}", session["session"].as_str().unwrap()),
+                        )
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+            (status, body)
+        }
+    };
+
+    let (status, body) = approve_as("ada-code").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "{body}");
+    rbac.revoke("ada", &scarab_identity::Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    let (status, body) = approve_as("bob-code").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "{body}");
+    assert_eq!(body["approvals"], json!(["bob"]), "{body}");
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
 }
 
 /// The reason gate `approve` of `run` failed with.

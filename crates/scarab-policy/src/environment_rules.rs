@@ -343,6 +343,10 @@ pub struct ReleaseFacts<'a> {
     /// When the gate's current wait began: the wait timer counts from it.
     /// `None` when the gate has no open wait, which no timer holds.
     pub wait_began_ms: Option<i64>,
+    /// The approvals of the gate's current wait that still count (ids).
+    pub counted: &'a [String],
+    /// Why each other approval does not count, naming its approver.
+    pub uncounted: &'a [String],
     pub now_ms: i64,
 }
 
@@ -360,6 +364,11 @@ pub struct ReleaseFacts<'a> {
 /// scheduled for when the timer the approvals met ran out, and a timer
 /// lengthened since has not run out yet. That release is refused too; a
 /// shortened timer only means the gate released later than it had to.
+///
+/// An approval whose approver no longer holds Write on the Project, or
+/// left the org after approving, does not count: when the approvals that
+/// still count no longer meet the rules, the release is refused with why
+/// each other one does not.
 pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
     let gates = [UpstreamGateFacts {
         gate: f.gate.to_string(),
@@ -378,7 +387,29 @@ pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
     if f.protection.approvers.is_empty() {
         return (!f.protection.ref_allowed(f.git_ref)).then(|| ref_no_longer_allowed(launch));
     }
-    refusal(launch).or_else(|| timer_not_run_out(f))
+    refusal(launch)
+        .or_else(|| timer_not_run_out(f))
+        .or_else(|| approvals_no_longer_count(f))
+}
+
+/// The refusal of a release whose approvals that still count no longer
+/// meet the rules.
+fn approvals_no_longer_count(f: ReleaseFacts<'_>) -> Option<String> {
+    if f.uncounted.is_empty() {
+        return None;
+    }
+    f.protection
+        .release(f.git_ref, f.counted, f.wait_began_ms.unwrap_or(f.now_ms))
+        .is_err()
+        .then(|| {
+            format!(
+                "the approvals of Environment approval gate `{}` no longer meet environment \
+                 `{}`'s rules: {}; rerun the gate to ask the approvers again",
+                f.gate,
+                f.environment,
+                f.uncounted.join("; ")
+            )
+        })
 }
 
 /// The refusal of a release before the Environment's wait timer, counted
