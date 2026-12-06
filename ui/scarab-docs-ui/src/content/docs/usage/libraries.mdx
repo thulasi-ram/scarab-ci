@@ -513,6 +513,41 @@ invoke's `placement_profiles` map, `"build[arch=linux/arm64]": [arm64-builders]`
 ([Reuse: `invoke`](/scarab-ci/usage/pipeline-syntax/#reuse-invoke)), so which nodes each
 instance runs on stays the caller's choice, among the profiles the operator defined.
 
+## Requiring a Scarab version
+
+For library authors. A library can name the Scarab versions it works with:
+
+```yaml
+kind: library
+requires:
+  scarab: ">=0.14.0"
+steps: …
+```
+
+The value is a [semver requirement](https://docs.rs/semver/1/semver/struct.VersionReq.html),
+such as `">=0.14.0"` or `">=0.14, <2"`. Quote it: unquoted, `>=0.14.0` starts a YAML block
+scalar and the file does not parse.
+
+A server outside the range refuses the library and names both versions:
+
+```
+library `scarab-ci::image::build` needs Scarab >=0.14.0; this server is 0.13.2
+```
+
+The server reads `requires:` before the rest of the file, so it refuses by version even when
+the library uses syntax that server cannot parse, such as a field added in the version the
+library requires. The check runs wherever a server reads a library: fetching and installing it,
+creating a Run that invokes it (`lib:` or `file:`), `scarab validate` and the policy test. A
+library with no `requires:` works on any version.
+
+`scarab` is the only key. Another key under `requires:`, or a value that is not a semver
+requirement, is a compile error. A Pipeline file cannot set `requires:`.
+
+A server shows its version on the About page and at `GET /v1/about`. A build from source reports
+the version in Cargo.toml, which on `main` stays the last release's until the release bumps it,
+so a library that requires the next version installs only on that release or later. When you
+upgrade, upgrade every server replica first, then the libraries that require the new version.
+
 ## Check a Pipeline before you push
 
 `scarab validate` without `--server` reports each `lib:` target as unresolved and checks the rest
