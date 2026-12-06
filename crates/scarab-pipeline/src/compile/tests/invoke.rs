@@ -620,7 +620,7 @@ fn a_file_library_out_of_range_is_refused_by_version_before_its_syntax() {
         assert_eq!(
             errs,
             vec![format!(
-                "step `b`: library `.scarab/lib/new.yaml` needs Scarab >=999.0.0; this server \
+                "step `b`: library `.scarab/lib/new.yaml` needs Scarab >=999.0.0; this Scarab \
                  is {THIS}"
             )],
             "{interface}"
@@ -643,7 +643,7 @@ fn an_installed_library_out_of_range_is_refused_by_version_before_its_syntax() {
     assert_eq!(
         errs,
         vec![format!(
-            "step `b`: library `lib:acme::libs::new` needs Scarab >=0.0.1, <0.0.2; this server \
+            "step `b`: library `lib:acme::libs::new` needs Scarab >=0.0.1, <0.0.2; this Scarab \
              is {THIS}"
         )]
     );
