@@ -35,7 +35,7 @@ use scarab_identity::{
     PrincipalToken, RbacStore, Role, Scope, SecurityEventFilter,
 };
 use scarab_project::{EnvironmentGovernanceChange, EnvironmentGovernanceStore};
-use scarab_server::forge_router::RegistryForge;
+use scarab_server::forge::router::RegistryForge;
 use scarab_server::oauth::{LeftOrg, ListingPass, OAuthAuthenticator, OrgMemberListing};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{

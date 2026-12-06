@@ -7,7 +7,7 @@
 //! and Scarab gave it to every Forgejo host an org admin connected: any of
 //! them could sign a push naming another org's repository.
 //!
-//! The secret is kept in [`crate::base::webhook_secrets`]. Hooks made
+//! The secret is kept in [`crate::base::forge::webhook_secrets`]. Hooks made
 //! before (on the shared endpoint) are moved at the server's start
 //! ([`crate::serve::forgejo_hook_move`]). Registering a bound repo's
 //! webhook (enabling it, its Register webhook action, a connection's
@@ -19,8 +19,8 @@ use scarab_forge::{
 use scarab_secrets::SecretProvider;
 
 use crate::api::forge::repo_identity::{pin_repo_identity, recreated_refusal, RepoIdentity};
-use crate::base::connections_config::connection_adapter;
-use crate::base::webhook_secrets::ensure_webhook_secret;
+use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::webhook_secrets::ensure_webhook_secret;
 use crate::state::AppState;
 
 /// The shared endpoint hooks posted to before each connection had its own.

@@ -28,7 +28,7 @@ use tower::ServiceExt;
 use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_forge::{ForgeConnectionStore, ForgePort, RepoRef};
-use scarab_server::forge_router::RegistryForge;
+use scarab_server::forge::router::RegistryForge;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeSecrets, InMemoryDb, InMemoryObjectStore};
 

@@ -11,8 +11,8 @@ use scarab_policy::library::{LibraryStore, LibraryStoreError};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::base::connections_config::connection_adapter;
 use crate::base::error::ApiError;
+use crate::base::forge::connections_config::connection_adapter;
 use crate::base::library_fetch::{
     anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error,
     AnonymousFetcher, KnownForges, LibrarySource,

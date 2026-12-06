@@ -31,7 +31,7 @@ use scarab_forge::{
     ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoHook, RepoRef,
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
-use scarab_server::forge_router::RegistryForge;
+use scarab_server::forge::router::RegistryForge;
 use scarab_server::forgejo_hook_move::{
     spawn_hook_move, HookMove, HookMoveReport, HOOK_MOVE_LEASE,
 };

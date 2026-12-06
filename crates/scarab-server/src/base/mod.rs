@@ -4,10 +4,12 @@
 /// The wall clock production wires.
 pub mod clock;
 pub mod config;
-pub mod connections_config;
 /// The error every handler answers with.
 pub mod error;
-pub mod forge_router;
+/// Forge connections: the config-declared ones and their credentials, the
+/// router that picks a connection's adapter, and each Forgejo connection's
+/// webhook secret.
+pub mod forge;
 pub mod library_fetch;
 pub mod metrics;
 pub mod oauth;
@@ -21,5 +23,3 @@ pub(crate) mod redact;
 /// Facts read back from a stored Run: what triggered it, whether that was
 /// fork code, and the wire names of its statuses.
 pub mod run_facts;
-/// Each Forgejo connection's own webhook secret.
-pub(crate) mod webhook_secrets;

@@ -17,12 +17,12 @@ use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
 use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::auth::{authenticate, Caller};
-use crate::base::connections_config;
-use crate::base::connections_config::{connection_adapter, connection_credential};
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::forge::connections_config;
+use crate::base::forge::connections_config::{connection_adapter, connection_credential};
+use crate::base::forge::webhook_secrets;
 use crate::base::oauth::forge_account::record_forgejo_account;
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
-use crate::base::webhook_secrets;
 use crate::state::AppState;
 
 /// The forge WEB (html) base for a repo — what the UI appends `/commit/<sha>`

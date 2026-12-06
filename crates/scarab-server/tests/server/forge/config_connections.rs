@@ -30,7 +30,7 @@ use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{Principal, Role};
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::config::{connections_from_env, ConnectionSpec};
-use scarab_server::connections_config::{
+use scarab_server::forge::connections_config::{
     provision, resolve_connection_credential, CredentialOverrides, ProvisionError,
 };
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};

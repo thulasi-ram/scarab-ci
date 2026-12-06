@@ -756,11 +756,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // declared in config that already exists as a DB-owned row is a single-owner
     // collision that REFUSES the boot rather than picking a winner.
     let credential_overrides = Arc::new(
-        scarab_server::connections_config::CredentialOverrides::from_specs(&config.connections)
-            .with_github_app_pem(github_app_pem.clone(), config.github_app_id.is_some()),
+        scarab_server::forge::connections_config::CredentialOverrides::from_specs(
+            &config.connections,
+        )
+        .with_github_app_pem(github_app_pem.clone(), config.github_app_id.is_some()),
     );
     {
-        let provisioned = scarab_server::connections_config::provision(
+        let provisioned = scarab_server::forge::connections_config::provision(
             pg.as_ref(),
             secrets.as_ref(),
             &config.connections,
@@ -824,7 +826,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // need (a connection with nothing bound yet has no repo to route through).
     // They share the adapter cache by construction.
     let registry_forge = Arc::new(
-        scarab_server::forge_router::RegistryForge::new(
+        scarab_server::forge::router::RegistryForge::new(
             pg.clone(),
             secrets.clone(),
             config.github_app_id.clone(),

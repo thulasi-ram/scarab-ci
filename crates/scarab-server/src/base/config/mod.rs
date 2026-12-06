@@ -108,8 +108,8 @@ mod stores;
 
 pub use cli::{AdminCommand, Cli, ExecutorKind, Role, ServerCommand};
 pub use client_address::ClientAddresses;
-pub use connections::{connections_from_env, ConnectionSpec};
 pub(crate) use connections::forge_base_url;
+pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};

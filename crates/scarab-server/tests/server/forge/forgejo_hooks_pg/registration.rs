@@ -129,7 +129,7 @@ async fn binding_a_second_spelling_of_a_bound_repository_is_a_409() {
 async fn two_spellings_bound_before_the_upgrade_do_not_stop_the_start() {
     let Some(s) = stack().await else { return };
     let (base, _stub) = stub_forgejo(&[]).await;
-    scarab_server::connections_config::provision(
+    scarab_server::forge::connections_config::provision(
         s.pg.as_ref(),
         s.secrets.as_ref(),
         &config_specs(&base, &["acme/web"]),
@@ -146,7 +146,7 @@ async fn two_spellings_bound_before_the_upgrade_do_not_stop_the_start() {
     .unwrap();
 
     for declared in [&["acme/Web"][..], &["acme/web", "acme/Web"][..]] {
-        let done = scarab_server::connections_config::provision(
+        let done = scarab_server::forge::connections_config::provision(
             s.pg.as_ref(),
             s.secrets.as_ref(),
             &config_specs(&base, declared),
@@ -163,7 +163,7 @@ async fn two_spellings_bound_before_the_upgrade_do_not_stop_the_start() {
 
     // A third spelling the config adds is a new second spelling: left
     // unbound, and named.
-    let done = scarab_server::connections_config::provision(
+    let done = scarab_server::forge::connections_config::provision(
         s.pg.as_ref(),
         s.secrets.as_ref(),
         &config_specs(&base, &["acme/WEB"]),

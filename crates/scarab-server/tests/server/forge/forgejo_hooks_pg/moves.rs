@@ -692,7 +692,7 @@ async fn a_start_registers_a_config_connections_missing_hook_again() {
         )
         .await
         .unwrap();
-    scarab_server::connections_config::provision(
+    scarab_server::forge::connections_config::provision(
         s.pg.as_ref(),
         s.secrets.as_ref(),
         &config_specs(&base, &["acme/app"]),
