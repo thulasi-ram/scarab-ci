@@ -189,9 +189,12 @@ impl crate::base::people::ShowsPeople for OrgLibrariesDto {
     }
 }
 
-/// `DELETE …/library-trust?source=…&grant=…`.
+/// `DELETE …/library-trust?source=…&grant=…`. Another parameter is 400,
+/// naming it (flow audit 0.14.0 L41): a misspelt `grant` would read as no
+/// grant, which removes every grant of the source.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct UntrustSourceQuery {
     /// The trusted source, `<host>/<owner>/<repo>//<path>`.
     #[serde(default)]
@@ -319,6 +322,7 @@ pub struct InstallLibraryRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct YankLibraryRequest {
     pub content_hash: String,
     /// Shown in every refusal.
@@ -641,15 +645,18 @@ fn carry_refusal(
 }
 
 /// `source` in its trust form ([`trust_key`](scarab_policy::library::trust_key)),
-/// checked by parsing it as a source pinned to a commit.
+/// checked by parsing it as a source pinned to a commit, and written as the
+/// parse reads it: `https://github.com/...` is `github.com/...`, the form
+/// an installed library's source has, so the trust applies to it (flow
+/// audit 0.14.0 L39).
 fn trust_source_key(source: &str) -> Result<String, ApiError> {
-    let key = scarab_policy::library::trust_key(source.trim()).to_string();
-    LibrarySource::parse(&format!("{key}@{}", "0".repeat(40))).map_err(|e| {
+    let key = scarab_policy::library::trust_key(source.trim());
+    let parsed = LibrarySource::parse(&format!("{key}@{}", "0".repeat(40))).map_err(|e| {
         ApiError::BadRequest(format!(
             "`{key}` is not a library source: write `<host>/<owner>/<repo>//<path>` ({e})"
         ))
     })?;
-    Ok(key)
+    Ok(scarab_policy::library::trust_key(&parsed.to_string()).to_string())
 }
 
 /// Trust a library source with one grant. With `forge_credentials` (the
@@ -1134,7 +1141,7 @@ pub(crate) async fn yank_library(
     State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<YankLibraryRequest>,
+    StrictJson(body): StrictJson<YankLibraryRequest>,
 ) -> Result<Json<LibraryYankDto>, ApiError> {
     let caller = crate::auth::authorize_scoped_caller(
         &st,
