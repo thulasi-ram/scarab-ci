@@ -199,6 +199,20 @@ async fn a_plain_delete_lists_what_blocks_it_and_a_cascade_deletes_it_all() {
         .is_some());
     h.open_window(&s, &mut soft).await;
 
+    // A misspelt `cascade` is 400 naming it, not a plain delete (flow
+    // audit 0.14.0 L47).
+    let (st, b) = h
+        .cookie("DELETE", &format!("{PROD}?cascde=true"), None, &s)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("cascde"), "{b}");
+    assert!(f
+        .pg
+        .get_org_environment("acme", "prod")
+        .await
+        .unwrap()
+        .is_some());
+
     // Without `cascade`: 409, and the body names every holder by kind.
     let (st, b) = h.cookie("DELETE", PROD, None, &s).await;
     assert_eq!(st, StatusCode::CONFLICT, "{b}");

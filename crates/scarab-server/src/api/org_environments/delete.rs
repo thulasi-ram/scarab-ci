@@ -22,9 +22,12 @@ use crate::api::org_environments::duplicate::environment_secret_keys;
 use crate::api::org_environments::governance::project_or_typed;
 use crate::api::org_environments::release_claim;
 
-/// `DELETE /v1/orgs/{org}/environments/{env}?cascade=true`.
+/// `DELETE /v1/orgs/{org}/environments/{env}?cascade=true`. Another
+/// parameter is 400, naming it: a misspelt `cascade` would be a plain
+/// delete.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
 pub struct DeleteOrgEnvironmentQuery {
     /// `true`: delete every Project's overlay, privilege grant and secret
     /// in the Environment with it. Without it a delete is refused (409)
