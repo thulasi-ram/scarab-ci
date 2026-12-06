@@ -331,3 +331,37 @@ fn the_migration_and_the_store_define_one_function() {
     };
     assert_eq!(body(MIGRATION), body(SCOPE_MATCH_FUNCTION));
 }
+
+/// A secret deleted on this release stays deleted after the revert: the
+/// set-aside rows of its key are not put back (they would be delivered
+/// again at the next upgrade), while those whose kept row is still there
+/// are (pre-release review 0.14.0 B-7).
+/// Kills: a revert that restores every set-aside row.
+#[tokio::test]
+async fn the_0127_revert_leaves_out_the_twins_of_a_secret_deleted_since() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    seed_spellings(&pool).await;
+    db.migrate().await.unwrap();
+    environment(&pool, "prod").await;
+    let secrets = PostgresSecrets::with_master(pool.clone(), MASTER);
+    secrets.delete(&repo("web-api"), "TOKEN").await.unwrap();
+
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    assert_eq!(
+        stored(&pool).await,
+        [
+            "env:acme/X-Svc/prod TOKEN",
+            "env:acme/x-svc/Prod TOKEN",
+            "env:acme/x-svc/prod TOKEN",
+            "repo:acme/web-api OTHER",
+        ]
+    );
+    tdb.cleanup().await;
+}

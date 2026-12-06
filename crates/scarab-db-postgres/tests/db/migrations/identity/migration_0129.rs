@@ -179,3 +179,38 @@ async fn the_0129_revert_restores_the_rows_runs_twice_and_0129_runs_again() {
     assert_eq!(rows(&pool).await.len(), 4);
     tdb.cleanup().await;
 }
+
+/// A binding deleted on this release stays deleted after the revert: amy
+/// left the org, so her imported row, the one 0129 kept, was deleted, and
+/// the rows set aside beside it are not put back (they would apply again
+/// at the next upgrade). Bob's, whose kept row is still there, are
+/// (pre-release review 0.14.0 B-7).
+/// Kills: a revert that restores every set-aside row.
+#[tokio::test]
+async fn the_0129_revert_leaves_out_the_twins_of_a_binding_deleted_since() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    seed_spellings(&pool).await;
+    db.migrate().await.unwrap();
+    let dropped = db.drop_org_imports("amy", "acme").await.unwrap();
+    assert_eq!(dropped.len(), 1);
+
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    assert_eq!(
+        rows(&pool).await,
+        [
+            "bob:X-SVC:viewer:native",
+            "bob:X-Svc:member:native",
+            "bob:x-svc:admin:import",
+            "carol::member:native",
+            "carol:web-api:viewer:native",
+        ]
+    );
+    tdb.cleanup().await;
+}

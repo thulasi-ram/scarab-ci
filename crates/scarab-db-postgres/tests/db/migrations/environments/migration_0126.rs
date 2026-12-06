@@ -198,3 +198,40 @@ async fn the_0126_revert_restores_the_rows_runs_twice_and_0126_runs_again() {
     );
     tdb.cleanup().await;
 }
+
+/// A privilege grant deleted on this release stays deleted after the
+/// revert: its set-aside twin is not put back (it would apply again at the
+/// next upgrade), while the overlays, whose kept row is still there, are
+/// (pre-release review 0.14.0 B-7).
+/// Kills: a revert that restores every set-aside row.
+#[tokio::test]
+async fn the_0126_revert_leaves_out_the_twin_of_a_row_deleted_since() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    seed_spellings(&pool).await;
+    db.migrate().await.unwrap();
+    // As this release deletes a grant: by the key.
+    sqlx::query(
+        "DELETE FROM environment_project_privilege_grants
+         WHERE org = 'acme' AND environment = 'prod' AND lower(project COLLATE \"C\") = 'x-svc'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    assert!(projects(&pool, "environment_project_privilege_grants")
+        .await
+        .is_empty());
+    assert_eq!(
+        projects(&pool, "environment_project_overlays").await,
+        ["WEB-API", "Web-API", "web-api"]
+    );
+    tdb.cleanup().await;
+}

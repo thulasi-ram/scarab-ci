@@ -12,6 +12,10 @@
 --
 -- What changes: the rows 0126 set aside go back into their tables, unless
 -- their Environment is gone or a row of the same exact name is there now.
+-- A set-aside row goes back only while its group's kept row (same org,
+-- Environment and name ignoring case) is still there: an overlay or grant
+-- an admin deleted on the newer server stays deleted, and does not come
+-- back at the next upgrade (pre-release review 0.14.0 B-7).
 -- The older server matches overlays and grants by the exact name again, so
 -- a row whose name is spelled differently from its Project's stops applying
 -- to that Project's Runs (an overlay's stricter rules are then shown but
@@ -36,6 +40,11 @@ BEGIN
         WHERE d.source_table = 'environment_project_overlays'
           AND EXISTS (SELECT 1 FROM org_environments e
                       WHERE e.org = d.row_data->>'org' AND e.name = d.row_data->>'environment')
+          AND EXISTS (SELECT 1 FROM environment_project_overlays o
+                      WHERE o.org = d.row_data->>'org'
+                        AND o.environment = d.row_data->>'environment'
+                        AND lower(o.project COLLATE "C")
+                            = lower((d.row_data->>'project') COLLATE "C"))
         ON CONFLICT DO NOTHING;
 
         INSERT INTO environment_project_privilege_grants
@@ -44,6 +53,11 @@ BEGIN
         WHERE d.source_table = 'environment_project_privilege_grants'
           AND EXISTS (SELECT 1 FROM org_environments e
                       WHERE e.org = d.row_data->>'org' AND e.name = d.row_data->>'environment')
+          AND EXISTS (SELECT 1 FROM environment_project_privilege_grants g
+                      WHERE g.org = d.row_data->>'org'
+                        AND g.environment = d.row_data->>'environment'
+                        AND lower(g.project COLLATE "C")
+                            = lower((d.row_data->>'project') COLLATE "C"))
         ON CONFLICT DO NOTHING;
     END IF;
 END $$;

@@ -197,3 +197,43 @@ async fn the_index_key_is_the_servers_trust_match_key() {
     }
     tdb.cleanup().await;
 }
+
+/// A trust untrusted on this release stays untrusted after the revert: its
+/// set-aside twin is not put back, while a twin whose kept row is still
+/// there is (pre-release review 0.14.0 B-7).
+/// Kills: a revert that restores every set-aside row, so a source an admin
+/// untrusted gets forge credentials again on the older server.
+#[tokio::test]
+async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    seed_spellings(&pool).await;
+    db.migrate().await.unwrap();
+    let gone = db
+        .untrust_source(
+            "acme",
+            "github.com/acme/libs//b.yaml",
+            TrustGrant::ForgeCredentials,
+        )
+        .await
+        .unwrap();
+    assert!(gone.is_some());
+
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    assert_eq!(
+        rows(&pool).await,
+        [
+            "github.com/ACME/libs//b.yaml build_sandbox",
+            "github.com/Acme/Libs//b.yaml registry_credential",
+            "github.com/acme/libs//B.yaml forge_credentials",
+            "github.com/acme/libs//b.yaml build_sandbox",
+        ]
+    );
+    tdb.cleanup().await;
+}

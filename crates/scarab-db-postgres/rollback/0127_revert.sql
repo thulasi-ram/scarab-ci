@@ -14,7 +14,11 @@
 -- were, unless a row of the same exact scope and key is there now, or the
 -- row belongs to an Environment deleted since (`env:{org}/{project}/{name}`
 -- with no `org_environments` row `(org, name)`): deleting an Environment
--- deleted its secrets, so such a row is dropped with the table. The
+-- deleted its secrets, so such a row is dropped with the table. A
+-- set-aside row also goes back only while its group's kept row (the same
+-- key under the same scope, its Project ignoring case) is still there: a
+-- value an admin deleted on the newer server stays deleted, and is not
+-- delivered again at the next upgrade (pre-release review 0.14.0 B-7). The
 -- older server reads secrets by the exact scope again, so a value stored
 -- under a Project spelled differently from its repository stops being
 -- delivered to that repository's Runs. A value a newer server wrote for a
@@ -41,7 +45,11 @@ BEGIN
         CROSS JOIN LATERAL (
             SELECT substr(d.row_data->>'scope', 5) AS rest
         ) r
-        WHERE NOT starts_with(d.row_data->>'scope', 'env:')
+        WHERE EXISTS (SELECT 1 FROM secrets s
+                      WHERE s.key = d.row_data->>'key'
+                        AND scarab_secret_scope_match(s.scope)
+                            = scarab_secret_scope_match(d.row_data->>'scope'))
+          AND (NOT starts_with(d.row_data->>'scope', 'env:')
            OR EXISTS (
                 SELECT 1 FROM org_environments e
                 WHERE e.org = split_part(r.rest, '/', 1)
@@ -49,7 +57,7 @@ BEGIN
                   AND e.name = substr(r.rest,
                                       length(split_part(r.rest, '/', 1))
                                         + length(split_part(r.rest, '/', 2)) + 3)
-           )
+           ))
         ON CONFLICT DO NOTHING;
     END IF;
 END $$;
