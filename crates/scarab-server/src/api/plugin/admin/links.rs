@@ -25,7 +25,7 @@ use scarab_plugin::{
     LinkSlot, LinkSlotState, PluginInstallation, PluginLinkBinding, PluginStoreError,
 };
 
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
 use crate::step_up::ops::url_lines;
@@ -220,7 +220,7 @@ pub(crate) async fn put_plugin_link(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name, slot)): Path<(String, String, String)>,
-    Json(body): Json<PutPluginLinkRequest>,
+    StrictJson(body): StrictJson<PutPluginLinkRequest>,
 ) -> Result<Json<PluginLinkDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let installation = installation(&st, &org, &name).await?;

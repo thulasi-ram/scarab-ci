@@ -1985,9 +1985,15 @@ async fn moving_a_plugin_to_another_image_repository_needs_a_step_up() {
         .await;
     assert_ok(st, &b);
     assert_eq!(b["needs_step_up"], json!(true), "{b}");
+    // The fixture records no source, so the source it moves to is named
+    // beside the image (flow audit 0.14.0 L34).
     assert_eq!(
         b["step_up_reasons"],
-        json!(["moves the image from `ghcr.io/acme/argocd` to `ghcr.io/elsewhere/argocd`"])
+        json!([
+            "moves the image from `ghcr.io/acme/argocd` to `ghcr.io/elsewhere/argocd`",
+            format!("manifest_source = {source}"),
+            "was manifest_source = (none recorded)",
+        ])
     );
     let (st, b) = h
         .cookie(

@@ -1825,3 +1825,49 @@ async fn every_broker_route_the_argocd_plugin_calls_is_served_and_wants_a_plugin
     assert_eq!(status, StatusCode::NOT_FOUND);
     h.finish().await;
 }
+
+/// Flow audit 0.14.0 L44: a binding an older server kept for a slot the
+/// manifest no longer declares can be deleted through the API. With
+/// nothing bound, an undeclared slot is still 400.
+/// Kills: looking the slot up in the manifest before deleting its binding.
+#[tokio::test]
+async fn a_binding_for_a_slot_the_manifest_no_longer_declares_can_be_deleted() {
+    let Some(h) = harness().await else { return };
+    let (id, _) = install(&h).await;
+    let (_up, base) = spawn_upstream().await;
+    let (status, body) = bind(&h, &base).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // As an upgrade before this release left it: the row under a slot the
+    // installed manifest does not declare.
+    sqlx::query("UPDATE plugin_connections SET slot = 'legacy' WHERE installation_id = $1")
+        .bind(&id)
+        .execute(&h.tdb.pool)
+        .await
+        .unwrap();
+
+    let (status, body) = admin(
+        &h.public,
+        "DELETE",
+        "/v1/orgs/acme/plugins/argo/connections/legacy",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM plugin_connections WHERE installation_id = $1")
+            .bind(&id)
+            .fetch_one(&h.tdb.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "the binding is gone");
+
+    let (status, body) = admin(
+        &h.public,
+        "DELETE",
+        "/v1/orgs/acme/plugins/argo/connections/legacy",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    h.finish().await;
+}

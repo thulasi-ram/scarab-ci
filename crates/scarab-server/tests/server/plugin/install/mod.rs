@@ -341,7 +341,7 @@ async fn an_install_body_that_names_the_plugin_or_skips_the_review_is_refused() 
             Some(body.clone()),
         )
         .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {msg}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {msg}");
     }
     assert_eq!(fetcher.asked(), Vec::<String>::new(), "no source was read");
     assert_eq!(installed(&apps.public, "acme").await, Vec::<String>::new());
