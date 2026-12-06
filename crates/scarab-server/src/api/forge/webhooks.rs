@@ -28,6 +28,12 @@ use crate::state::AppState;
 /// secret could otherwise record a delivery under another connection's
 /// move id and have the real copies of that event answered as duplicates.
 /// Forgejo and GitHub send UUIDs.
+///
+/// An id with a `:` is refused too (pre-release review 0.14.0 C-12): a
+/// connection's endpoint records a delivery as `{connection}:{id}`
+/// ([`connection_try_id`]), so a sender holding the shared or the GitHub
+/// secret could otherwise record, ahead of it, the id a connection's
+/// delivery will be recorded under.
 fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError> {
     if st.connections.is_some() && delivery_id.is_empty() {
         return Err(ApiError::BadRequest("missing delivery id".into()));
@@ -37,7 +43,28 @@ fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError>
             "a delivery id may not start with `{HOOK_MOVE_ID_PREFIX}`"
         )));
     }
+    if delivery_id.contains(':') {
+        return Err(ApiError::BadRequest(
+            "a delivery id may not contain `:`".into(),
+        ));
+    }
     Ok(())
+}
+
+/// The id a delivery on connection `connection`'s endpoint is recorded
+/// under (flow audit 0.14.0 L28): the registry keys deliveries by forge and
+/// id, so a sender holding one connection's secret could otherwise record,
+/// ahead of it, the id of a delivery another connection's Forgejo will
+/// send. The connection id is percent-encoded, so it holds no `:`, and no
+/// sender's id does ([`require_delivery_id`]): the key names one
+/// connection and one delivery, and is not a move id
+/// ([`HOOK_MOVE_ID_PREFIX`]), whatever a config-declared connection is
+/// called.
+fn connection_try_id(connection: &str, delivery_id: &str) -> String {
+    format!(
+        "{}:{delivery_id}",
+        scarab_forge::encode_url_component(connection)
+    )
 }
 
 /// What every id the server records a delivery under during a hook move
@@ -1100,14 +1127,10 @@ async fn forgejo_delivery(
             _ => None,
         };
         // On a connection's endpoint the delivery is recorded under an id
-        // scoped to the connection (flow audit 0.14.0 L28): the registry
-        // keys deliveries by forge and id, so a sender holding one
-        // connection's secret could otherwise record, ahead of it, the id of
-        // a delivery another connection's Forgejo will send, and have it
-        // answered as a duplicate.
+        // scoped to the connection ([`connection_try_id`]).
         let try_id = match (try_id, &endpoint) {
             (Some(id), _) => id,
-            (None, Endpoint::ForgejoConnection(conn)) => format!("{conn}:{}", delivery.id),
+            (None, Endpoint::ForgejoConnection(conn)) => connection_try_id(conn, &delivery.id),
             (None, _) => delivery.id.clone(),
         };
         let try_ = match start_delivery_try(&st, kind, &try_id).await? {

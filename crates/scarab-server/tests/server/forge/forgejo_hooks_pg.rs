@@ -1759,6 +1759,91 @@ async fn a_delivery_id_in_the_form_of_a_move_id_is_refused() {
     s.tdb.cleanup().await;
 }
 
+/// A connection's endpoint records a delivery as `{connection}:{id}`, so a
+/// sender holding the shared secret could record, ahead of it, the id a
+/// connection's delivery will be recorded under, by sending that text as
+/// its own delivery id (pre-release review 0.14.0 C-12). A delivery id with
+/// a `:` is refused 400 on every endpoint before it is recorded, and the
+/// connection's own delivery under the same UUID then runs.
+#[tokio::test]
+async fn a_delivery_id_with_a_colon_is_refused() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+    let uuid = "6d1c2a3e-0000-4000-8000-000000000001";
+    let aliased = format!("{id}:{uuid}");
+    let body = tag("dddd001");
+    for (uri, key) in [
+        ("/webhooks/forgejo", SHARED_SECRET),
+        (own.as_str(), secret.as_bytes()),
+    ] {
+        let (st, answer) = s
+            .send(forgejo_event(uri, key, "push", &aliased, &body))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+    }
+    let (st, answer) = s
+        .send(forgejo_event(&own, secret.as_bytes(), "push", uuid, &body))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(s.runs().await, 1);
+    s.tdb.cleanup().await;
+}
+
+/// Enabling a repository that moves off another Forgejo connection (a
+/// legacy unassigned one) replaces that connection's hook, as a re-sync's
+/// move does (pre-release review 0.14.0 C-7). The bind registered the new
+/// hook with nothing to replace, so the repository kept a hook posting to
+/// the old connection's endpoint, answered "repository not enabled" with a
+/// warning for every event.
+#[tokio::test]
+async fn enabling_a_repository_moved_off_another_connection_replaces_its_hook() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[("acme", "app")]).await;
+    s.pg.put_connection(&ForgeConnection {
+        id: "forgejo-old".into(),
+        kind: ForgeKind::Forgejo,
+        base_url: base.clone(),
+        credential_ref: "forgejo-old-credential".into(),
+        org: None,
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.bind_repo("forgejo-old", &app, "acme", "app")
+        .await
+        .unwrap();
+    s.pg.set_repo_hook("forgejo-old", &app, RepoHook::Own)
+        .await
+        .unwrap();
+    stub.lock().unwrap().hooks.insert(
+        "acme/app".into(),
+        vec![StubHook {
+            id: 700,
+            url: format!("{PUBLIC_URL}/webhooks/forgejo/forgejo-old"),
+            secret: Some("old-connections-secret".into()),
+        }],
+    );
+
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let urls: Vec<String> = hooks_of(&stub, "acme/app")
+        .into_iter()
+        .map(|h| h.url)
+        .collect();
+    assert_eq!(urls, vec![format!("{PUBLIC_URL}/webhooks/forgejo/{id}")]);
+    s.tdb.cleanup().await;
+}
+
 /// While a repository stays marked `shared` (a move that keeps failing),
 /// a payload is matched to the first copy only for an hour after that copy
 /// arrived, as on the connection's endpoint after the move: past it, a

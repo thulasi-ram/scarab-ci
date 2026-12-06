@@ -614,11 +614,11 @@ pub(crate) async fn bind_repo(
     // registry allows (git-bug 19b0a45), which is how a repo leaves a legacy
     // connection for its own Org's. The registry checks the same rule in the
     // write itself, so a concurrent bind is refused too.
-    if let Some(existing) = connections
+    let existing = connections
         .resolve(&repo)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-    {
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(existing) = &existing {
         if existing.connection.id != id
             && existing.connection.org.as_deref() == Some(repo.owner.as_str())
         {
@@ -628,6 +628,15 @@ pub(crate) async fn bind_repo(
             )));
         }
     }
+    // A repository that moves here off another Forgejo connection keeps
+    // that connection's hook, whose endpoint now answers "repository not
+    // enabled" to every event: the registration replaces it, as a re-sync's
+    // move does (pre-release review 0.14.0 C-7).
+    let former_hooks: Vec<String> = existing
+        .filter(|e| e.connection.id != id && e.connection.kind == scarab_forge::ForgeKind::Forgejo)
+        .map(|e| crate::api::forge::hooks::connection_webhook_url(&st.public_url, &e.connection.id))
+        .into_iter()
+        .collect();
 
     // A Project is one repository whatever the case of its name (flow audit
     // B16): a second spelling of a bound one would be a second Project
@@ -663,7 +672,7 @@ pub(crate) async fn bind_repo(
             e => ApiError::BadRequest(e.to_string()),
         })?;
     let (webhook_registered, webhook_error) = if req.register_webhook {
-        match try_register_webhook(&st, &conn, &repo, Vec::new()).await {
+        match try_register_webhook(&st, &conn, &repo, former_hooks).await {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e)),
         }
