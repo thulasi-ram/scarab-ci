@@ -7,7 +7,7 @@ use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoHook, RepoRef};
 use sqlx::PgPool;
 
-const REVERT: &str = include_str!("../../../rollback/0125_revert.sql");
+const REVERT: &str = include_str!("../../../../rollback/0125_revert.sql");
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {

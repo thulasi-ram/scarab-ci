@@ -9,7 +9,7 @@ use scarab_engine::{DeliveryOutcomeKind, DeliveryPipeline, DeliveryRunClaim, Run
 use scarab_forge::{DeliveryTry, ForgeConnectionStore, ForgeKind};
 use sqlx::PgPool;
 
-const REVERT: &str = include_str!("../../../rollback/0104_revert.sql");
+const REVERT: &str = include_str!("../../../../rollback/0104_revert.sql");
 
 /// 0.7.1's `record_delivery` insert.
 const RECORD_DELIVERY_0_7_1: &str = "INSERT INTO webhook_deliveries (forge, id, at)
@@ -165,79 +165,79 @@ async fn the_0104_revert_runs_twice_and_the_migrator_upgrades_again() {
     // indexes, then the forge org memberships, then the Fork Run approval setting, then the OAuth and
     // delegated-call tables, then to
     // 0.8.3, then 0.8.2, then 0.7.5, then 0.7.2.
-    sqlx::raw_sql(include_str!("../../../rollback/0127_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0127_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0126_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0126_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0125_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0125_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0124_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0124_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0123_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0123_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0122_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0122_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0121_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0121_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0120_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0120_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0119_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0119_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0118_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0118_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0116_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0116_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0115_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0115_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0114_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0114_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0113_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0113_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0112_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0112_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0111_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0111_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0110_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0110_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0109_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0109_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0106_revert.sql"))
+    sqlx::raw_sql(include_str!("../../../../rollback/0106_revert.sql"))
         .execute(&pool)
         .await
         .unwrap();

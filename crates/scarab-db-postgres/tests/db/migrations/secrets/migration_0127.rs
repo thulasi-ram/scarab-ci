@@ -12,8 +12,8 @@ use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 use scarab_secrets_postgres::{PostgresSecrets, SCOPE_MATCH_FUNCTION};
 use sqlx::PgPool;
 
-const MIGRATION: &str = include_str!("../../../migrations/0127_secret_project_case_blind.sql");
-const REVERT: &str = include_str!("../../../rollback/0127_revert.sql");
+const MIGRATION: &str = include_str!("../../../../migrations/0127_secret_project_case_blind.sql");
+const REVERT: &str = include_str!("../../../../rollback/0127_revert.sql");
 const MASTER: [u8; 32] = [7u8; 32];
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
