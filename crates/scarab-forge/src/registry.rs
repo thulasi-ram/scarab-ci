@@ -122,6 +122,13 @@ pub struct ResolvedRepo {
     /// Scarab has not registered it since the repo was bound through this
     /// connection.
     pub hook: Option<RepoHook>,
+    /// How long ago, in ms by the store's clock, the hook moved off the
+    /// shared endpoint: set when [`hook`](Self::hook) went from
+    /// [`Shared`](RepoHook::Shared) to [`Own`](RepoHook::Own), and only
+    /// while it stays `Own`. `None` otherwise, and for a hook that moved
+    /// before the store recorded it (read as moved long ago).
+    #[serde(default)]
+    pub hook_moved_age_ms: Option<i64>,
 }
 
 /// Where a repo's webhook posts (flow audit A1). Only Forgejo hooks are
@@ -387,6 +394,9 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// Record where `repo`'s webhook posts now (flow audit A1). No-op when
     /// the repo is not bound through `connection_id`. A bind through another
     /// connection clears it ([`upsert_repo_binding`](Self::upsert_repo_binding)).
+    /// Going from `Shared` to `Own` records when, by the store's clock
+    /// ([`ResolvedRepo::hook_moved_age_ms`]); `Own` again keeps that time,
+    /// and anything else clears it.
     async fn set_repo_hook(
         &self,
         connection_id: &str,

@@ -139,6 +139,53 @@ async fn the_move_marking_the_repo_between_a_copys_steps_still_runs_it_once() {
     assert_eq!(db.active_runs().await.unwrap().len(), 1);
 }
 
+/// The copy on the shared endpoint reads the repository as not moved and
+/// takes the move's id; the move then marks it moved, and the copy on the
+/// connection's endpoint is processed whole before the first records
+/// anything. The second copy takes the move's id too, as the repository
+/// was marked moved within the hour, so the first copy is its duplicate:
+/// one Run.
+/// Kills: a copy of a repository marked moved that takes its own delivery
+/// id while no delivery is recorded under the move's id yet (both copies
+/// run).
+#[tokio::test]
+async fn a_copy_after_the_mark_and_one_read_before_it_meet_on_the_moves_id() {
+    let db = Arc::new(InMemoryDb::new());
+    enable_app(&db, ForgeKind::Forgejo).await;
+    let app = app(db.clone());
+    let (marker, second) = (db.clone(), app.clone());
+    let answered = Arc::new(std::sync::Mutex::new(None));
+    let out = answered.clone();
+    db.interleave_before_next(
+        "begin_delivery_try",
+        Box::new(move || {
+            Box::pin(async move {
+                marker
+                    .set_repo_hook("acme-conn", &acme_app(), RepoHook::Own)
+                    .await
+                    .unwrap();
+                let copy = push(
+                    "/webhooks/forgejo/acme-conn",
+                    OWN_SECRET.as_bytes(),
+                    "new-hook-1",
+                );
+                *out.lock().unwrap() = Some(send(&second, copy).await);
+            })
+        }),
+    );
+
+    let (status, body) = send(&app, push("/webhooks/forgejo", SHARED_SECRET, "old-hook-1")).await;
+    let (second_status, second_body) = answered
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the second copy ran inside the first");
+    assert_eq!(second_status, StatusCode::ACCEPTED, "{second_body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ignored"], "duplicate delivery", "{body}");
+    assert_eq!(db.active_runs().await.unwrap().len(), 1);
+}
+
 /// A copy whose try ends 502 with one Pipeline decided, replayed from
 /// Forgejo more than an hour later while the repository has not moved, is
 /// a later try of that copy: only the undecided Pipeline runs.

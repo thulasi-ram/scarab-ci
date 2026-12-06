@@ -7,7 +7,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 use scarab_secrets_postgres::{PostgresSecrets, SCOPE_MATCH_FUNCTION};
 use sqlx::PgPool;
@@ -71,11 +71,15 @@ async fn seed_spellings(pool: &PgPool) {
     })
     .await
     .unwrap();
-    let bound = RepoRef {
-        owner: "acme".into(),
-        name: "Web-API".into(),
-    };
-    db.bind_repo("gh", &bound, "acme", "Web-API").await.unwrap();
+    // As a server before 0127 binds: the store's own bind writes the
+    // columns of later migrations.
+    sqlx::query(
+        "INSERT INTO forge_repos (connection_id, owner, name, org, project)
+         VALUES ('gh', 'acme', 'Web-API', 'acme', 'Web-API')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 
     let secrets = PostgresSecrets::with_master(pool.clone(), MASTER);
     secrets.migrate().await.unwrap();

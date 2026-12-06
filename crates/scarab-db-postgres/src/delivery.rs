@@ -15,7 +15,7 @@ use crate::{db_err, insert_outbox, reg_err, run_status_from_str};
 
 /// The database clock in unix ms: the delivery row's `at` and its lease are
 /// read and written with it, so every replica agrees on them.
-const NOW_MS: &str = "(extract(epoch from now()) * 1000)::bigint";
+pub(crate) const NOW_MS: &str = "(extract(epoch from now()) * 1000)::bigint";
 
 /// A fresh lease token for a try (ADR-0083 §7), made by the database.
 const NEW_TOKEN: &str = "md5(random()::text || clock_timestamp()::text)";

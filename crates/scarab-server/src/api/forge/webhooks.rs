@@ -1062,24 +1062,29 @@ async fn forgejo_delivery(
 /// payload is parsed and written again before it is hashed, so whitespace
 /// and key order do not count.
 ///
-/// One rule decides which copies the move's id matches: a delivery of a
-/// repository marked shared takes it when no delivery is recorded under it
-/// yet (the first copy), and any delivery the endpoint takes is matched to
-/// it while the first copy arrived at most [`HOOK_MOVE_COPY_WINDOW_MS`]
-/// ago, so it is a duplicate of the first copy (or a later try of it, when
-/// that one did not finish). A delivery recorded under it that did not
-/// finish (a try that ended 502 with some Pipelines decided) is matched
-/// whatever its age, until the store prunes it, so a replay from Forgejo is
-/// a later try that decides only what the first left undecided. Once the
-/// repository is marked moved, only a late copy is matched: one Forgejo
-/// sent during the move that arrives, or is processed, only after the
-/// mark. Within the window an event with the
-/// same payload is taken for a copy: a tag deleted and pushed again at the
-/// same commit, a branch pushed back to where it was and forward again (the
-/// same `before` and `after`), a replay from Forgejo. Past it the same
+/// One rule decides which deliveries take the move's id:
+///
+/// * none is recorded under it yet: the repository is marked shared, or was
+///   marked moved at most [`HOOK_MOVE_COPY_WINDOW_MS`] ago (the first copy);
+/// * one is recorded and finished: it arrived at most that long ago (a
+///   duplicate of it);
+/// * one is recorded and did not finish (a try that ended 502 with some
+///   Pipelines decided): whatever its age, until the store prunes it, so a
+///   replay from Forgejo is a later try that decides only what the first
+///   left undecided.
+///
+/// The hour after the mark covers a copy that reaches the connection's
+/// endpoint after the mark while the copy the shared endpoint read before
+/// it has not recorded anything yet: both take the move's id, whatever
+/// order they are processed in. The mark is written only once the hook on
+/// the shared endpoint is deleted, so the two hooks exist together only
+/// while the repository is marked shared. Within the window an event with
+/// the same payload is taken for a copy: a tag deleted and pushed again at
+/// the same commit, a branch pushed back to where it was and forward again
+/// (the same `before` and `after`), a replay from Forgejo. Past it the same
 /// payload is an event of its own, recorded under its delivery id; were it
-/// sent to both hooks of a repository whose move keeps failing, each copy
-/// could start a Run.
+/// sent to both hooks of a repository whose move keeps failing (still
+/// marked shared), each copy could start a Run.
 async fn moving_hook_try_id(
     st: &AppState,
     endpoint: &Endpoint,
@@ -1101,24 +1106,32 @@ async fn moving_hook_try_id(
         .delivery_record(scarab_forge::ForgeKind::Forgejo, &id)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    let shared = bound.hook == Some(scarab_forge::RepoHook::Shared);
-    // The shared endpoint reaches only a repository marked shared, so a late
-    // copy after the mark comes in on the connection's endpoint.
+    // Moving: still marked shared, or marked moved within the hour. The
+    // shared endpoint reaches only a repository marked shared, so a copy
+    // after the mark comes in on the connection's endpoint.
+    let moving = match bound.hook {
+        Some(scarab_forge::RepoHook::Shared) => true,
+        Some(scarab_forge::RepoHook::Own) => bound
+            .hook_moved_age_ms
+            .is_some_and(|age| age <= HOOK_MOVE_COPY_WINDOW_MS),
+        None => false,
+    };
     let matched = match record {
-        None => shared,
+        None => moving,
         Some(r) => !r.finished || r.age_ms <= HOOK_MOVE_COPY_WINDOW_MS,
     };
     Ok(matched.then_some(id))
 }
 
 /// How long after the first copy of an event arrived during a hook move a
-/// delivery with the same payload is still matched to it
-/// ([`moving_hook_try_id`]): an hour, on both endpoints. Forgejo queues both
-/// copies when the event happens and sends each once, so a late copy is
-/// late by its delivery queue, seconds to minutes. A replay from Forgejo
-/// after the hour, or an event with the same payload (a tag pushed again at
-/// the same commit), runs. Measured from the first copy's arrival, as the
-/// store keeps it; the time a repository was marked moved is not kept.
+/// delivery with the same payload is still matched to it, and how long
+/// after a repository is marked moved its deliveries still take the move's
+/// id ([`moving_hook_try_id`]): an hour, on both endpoints. Forgejo queues
+/// both copies when the event happens and sends each once, so a late copy
+/// is late by its delivery queue, seconds to minutes. A finished delivery's
+/// replay from Forgejo after the hour, or an event with the same payload (a
+/// tag pushed again at the same commit), runs. Measured by the store's
+/// clock.
 const HOOK_MOVE_COPY_WINDOW_MS: i64 = 60 * 60 * 1000;
 
 /// A Forgejo delivery's signature header (`X-Forgejo-Signature`, or

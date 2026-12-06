@@ -1353,14 +1353,6 @@ async fn a_move_id_is_matched_for_an_hour_while_the_repo_stays_shared() {
     s.tdb.cleanup().await;
 }
 
-/// Two registrations of a repository whose connection has no webhook secret
-/// yet (one from before), at once: both read it as absent and each makes
-/// one. The first value stored is the one both sign their hook with, so the
-/// hook that stays carries the stored secret, whichever registration made
-/// it.
-/// Kills: a write that replaces a value another registration stored and
-/// signed a hook with (that hook, if it is the one kept, fails every
-/// delivery with 401 while the repository is marked moved).
 /// A Forgejo connection `forgejo-old` of `acme` on `base`, made as a server
 /// before connections had their own webhook secrets made it (with none),
 /// and `acme/app` bound through it; the connection's id.
@@ -1398,6 +1390,14 @@ async fn connection_from_before(s: &Stack, base: &str) -> &'static str {
     id
 }
 
+/// Two registrations of a repository whose connection has no webhook secret
+/// yet (one from before), at once: both read it as absent and each makes
+/// one. The first value stored is the one both sign their hook with, so the
+/// hook that stays carries the stored secret, whichever registration made
+/// it.
+/// Kills: a write that replaces a value another registration stored and
+/// signed a hook with (that hook, if it is the one kept, fails every
+/// delivery with 401 while the repository is marked moved).
 #[tokio::test]
 async fn two_first_registrations_sign_their_hooks_with_the_secret_that_is_stored() {
     let Some(s) = stack().await else { return };
@@ -1464,5 +1464,65 @@ async fn registering_a_hook_replaces_an_empty_stored_webhook_secret() {
     let hooks = hooks_of(&stub, "acme/app");
     assert_eq!(hooks.len(), 1, "{hooks:?}");
     assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+    s.tdb.cleanup().await;
+}
+
+/// For an hour after a repository is marked moved, a delivery on its
+/// connection's endpoint takes the move's id even when none is recorded
+/// under it yet, so a copy that reached the endpoint after the mark and one
+/// that read the repository as not moved before it meet on one id. Past
+/// the hour, a delivery with no copy recorded takes its own id.
+/// Kills: a store that does not record when the hook moved, or does not
+/// read it back (the second copy here starts a second Run); a window that
+/// never closes (the later pair is taken for one event).
+#[tokio::test]
+async fn a_repo_marked_moved_within_the_hour_takes_the_moves_id_on_its_endpoint() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+    let send = |delivery: &'static str, body: Value| {
+        let (s, own, secret) = (&s, &own, &secret);
+        async move {
+            s.send(forgejo_event(
+                own,
+                secret.as_bytes(),
+                "push",
+                delivery,
+                &body,
+            ))
+            .await
+        }
+    };
+
+    let (st, answer) = send("new-1", tag("eeee001")).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    let (st, answer) = send("new-2", tag("eeee001")).await;
+    assert_eq!(ignored(&answer), "duplicate delivery", "{st} {answer}");
+    assert_eq!(s.runs().await, 1);
+
+    sqlx::query(
+        "UPDATE forge_repos SET hook_moved_at = hook_moved_at - 2 * 60 * 60 * 1000
+         WHERE connection_id = $1",
+    )
+    .bind(&id)
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
+    let (st, answer) = send("new-3", tag("eeee002")).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    let (st, answer) = send("new-4", tag("eeee002")).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(s.runs().await, 3);
     s.tdb.cleanup().await;
 }
