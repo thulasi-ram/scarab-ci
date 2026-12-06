@@ -1218,3 +1218,67 @@ async fn a_delivery_id_in_the_form_of_a_move_id_is_refused() {
     assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
     s.tdb.cleanup().await;
 }
+
+/// While a repository stays marked `shared` (a move that keeps failing),
+/// a payload is matched to the first copy only for an hour after that copy
+/// arrived, as on the connection's endpoint after the move: past it, a
+/// push with the same payload (a replay from Forgejo, a tag pushed again at
+/// the same commit) runs.
+/// Kills: a move id with no bound on the shared side (the later push is
+/// answered as a duplicate for as long as deliveries are kept).
+#[tokio::test]
+async fn a_move_id_is_matched_for_an_hour_while_the_repo_stays_shared() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let body = tag("dddd001");
+    let (st, answer) = s
+        .send(forgejo_event(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "push",
+            "old-1",
+            &body,
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    let (st, answer) = s
+        .send(forgejo_event(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "push",
+            "old-2",
+            &body,
+        ))
+        .await;
+    assert_eq!(ignored(&answer), "duplicate delivery", "{st} {answer}");
+    assert_eq!(s.runs().await, 1);
+
+    sqlx::query(
+        "UPDATE webhook_deliveries SET at = at - 2 * 60 * 60 * 1000
+         WHERE starts_with(id, 'hook-move:')",
+    )
+    .execute(&s.tdb.pool)
+    .await
+    .unwrap();
+    let (st, answer) = s
+        .send(forgejo_event(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "push",
+            "old-3",
+            &body,
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(s.runs().await, 2);
+    s.tdb.cleanup().await;
+}

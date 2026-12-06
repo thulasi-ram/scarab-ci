@@ -461,20 +461,17 @@ pub(crate) async fn begin_delivery_try(
     })
 }
 
-pub(crate) async fn delivery_arrived_within(
+pub(crate) async fn delivery_age_ms(
     pool: &PgPool,
     forge: ForgeKind,
     delivery_id: &str,
-    window_ms: i64,
-) -> Result<bool, RegistryError> {
+) -> Result<Option<i64>, RegistryError> {
     sqlx::query_scalar(&format!(
-        "SELECT EXISTS (SELECT 1 FROM webhook_deliveries
-                        WHERE forge = $1 AND id = $2 AND at >= {NOW_MS} - $3)"
+        "SELECT {NOW_MS} - at FROM webhook_deliveries WHERE forge = $1 AND id = $2"
     ))
     .bind(forge.as_str())
     .bind(delivery_id)
-    .bind(window_ms)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
     .map_err(reg_err)
 }
