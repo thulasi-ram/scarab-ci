@@ -644,7 +644,9 @@ async fn rt_look_alike_sources_do_not_match_a_trusted_source() {
     let yaml = "on: { push: {} }\nsteps: [{ id: s, invoke: lib:acme/pusher }]\n";
     for source in [
         "gitlab.com/acme/libs//pusher.yaml",
-        "github.com/ACME/libs//pusher.yaml",
+        // The host, owner and repository match ignoring case (flow audit
+        // 0.14.0 L40); the file path keeps its case.
+        "github.com/acme/libs//Pusher.yaml",
         "github.com/acme/libs//pusher.yaml/",
         "github.com/acme/libs///pusher.yaml",
         "github.com/acme-fork/libs//pusher.yaml",
