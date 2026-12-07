@@ -167,7 +167,13 @@ clean days="7":
       echo "error: cargo-sweep not installed — run: cargo install cargo-sweep" >&2
       exit 1
     fi
-    # --recursive so sibling worktrees under .workspaces/ and .claude/worktrees/
-    # are swept too; they are the reason the total multiplies.
-    cargo sweep --recursive --time {{days}} .
+    # Each git worktree by name, this checkout included. `cargo sweep
+    # --recursive .` skipped .workspaces/live-test (2026-12-07), so the
+    # worktrees under .workspaces/ and .claude/worktrees/, the reason the total
+    # multiplies, were never swept.
+    git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r w; do
+      [ -d "$w/target" ] || continue
+      echo "==> sweeping $w"
+      cargo sweep --time {{days}} "$w"
+    done
     echo "==> after"; report
