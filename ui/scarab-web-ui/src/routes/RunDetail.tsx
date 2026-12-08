@@ -136,6 +136,7 @@ import RunMoreMenu from "../components/RunMoreMenu";
 import RunArtifacts from "../components/RunArtifacts";
 import RunActivity from "../components/RunActivity";
 import RunManifest, { loadRunManifest } from "../components/RunManifest";
+import { clockTime } from "../fmt";
 import RunInputs from "../components/RunInputs";
 import RunPipelineDialog from "../components/RunPipelineDialog";
 import { relaunchAt, relaunchPipeline, type FormRef } from "../dispatch-request";
@@ -1237,6 +1238,7 @@ export default function RunDetail() {
                 startedAt={startedAt() ?? null}
                 finishedAt={finishedAt() ?? null}
                 live={live() && !timeTraveling()}
+                now={nowTick()}
               />
             </div>
 
@@ -1267,7 +1269,7 @@ export default function RunDetail() {
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
                 installed version. */}
-            <Show when={yankNote(yanks(), stepList(), (ms) => new Date(ms).toLocaleTimeString())}>
+            <Show when={yankNote(yanks(), stepList(), (ms) => clockTime(ms, { now: nowTick() }))}>
               {(note) => (
                 <div
                   class="rd-toast rd-yank"

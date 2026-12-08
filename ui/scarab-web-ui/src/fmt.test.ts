@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockTime, clockTitle } from "./fmt-time";
+import { clockTime, clockTitle } from "./fmt";
 
 const at = (iso: string) => Date.parse(iso);
 const L = "en-US";
@@ -24,6 +24,12 @@ describe("clockTime", () => {
     const now = at("2026-12-08T02:00:00Z"); // 18:00 on 7 Dec in Los Angeles
     expect(clockTime(at("2026-12-08T01:00:00Z"), { now, timeZone: "America/Los_Angeles", locale: L })).toBe("17:00:00 PST");
     expect(clockTime(at("2026-12-07T07:00:00Z"), { now, timeZone: "America/Los_Angeles", locale: L })).toBe("6 Dec 23:00:00 PST");
+  });
+  it("gives the date once now passes midnight", () => {
+    const t = at("2026-12-08T18:00:00Z");
+    const o = { timeZone: "UTC", locale: L };
+    expect(clockTime(t, { ...o, now: at("2026-12-08T23:59:59Z") })).toBe("18:00:00 UTC");
+    expect(clockTime(t, { ...o, now: at("2026-12-09T00:00:01Z") })).toBe("8 Dec 18:00:00 UTC");
   });
   it("names daylight time on each side of a DST change", () => {
     const before = at("2026-03-08T09:59:59Z"); // 01:59:59 PST

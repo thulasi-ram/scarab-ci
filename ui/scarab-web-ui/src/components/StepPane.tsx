@@ -73,8 +73,8 @@ import { clock, clockLow, expiryPercent, isYankRefusal, pluginGateState } from "
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
 import { waitApprovers, type WaitResolution } from "../run-tabs";
-import { absTime, duration, relTime } from "../fmt";
-import { clockTime, clockTitle } from "../fmt-time";
+import { absTime, clockTime, duration, relTime } from "../fmt";
+import ClockTime from "./ClockTime";
 import { resultView } from "../result-value";
 import Icon from "./Icon";
 import { loadRunManifest } from "./RunManifest";
@@ -824,13 +824,13 @@ export default function StepPane(props: {
             <Show when={selTry()?.startedAt}>
               {(at) => (
                 <div class="sp-times">
-                  <span title={clockTitle(at())}>
-                    Started {clockTime(at())} <span class="subtle">· {relTime(at())}</span>
+                  <span>
+                    Started <ClockTime ms={at()} now={props.now} />
                   </span>
                   <Show when={selTry()?.finishedAt}>
                     {(end) => (
-                      <span title={clockTitle(end())}>
-                        Finished {clockTime(end())} <span class="subtle">· {relTime(end())}</span>
+                      <span>
+                        Finished <ClockTime ms={end()} now={props.now} />
                       </span>
                     )}
                   </Show>
@@ -854,7 +854,7 @@ export default function StepPane(props: {
                     {(left) => (
                       <>
                         {" · approvals in, releases at "}
-                        <span class="mono">{clockTime(s().approval_release_at!)}</span>
+                        <span class="mono">{clockTime(s().approval_release_at!, { now: props.now })}</span>
                         {` (in ${clock(left())})`}
                       </>
                     )}

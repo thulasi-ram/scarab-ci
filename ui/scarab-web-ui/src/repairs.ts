@@ -1,11 +1,14 @@
 // Org settings › Repairs, the pure part: what a Diagnosis's facts say, row
 // by row, and whether a Repair may be applied now.
-import type { Diagnosis, DiagnosisDetail, DiagnosisFacts } from "./api/repairs";
+import type { Diagnosis, DiagnosisDetail, DiagnosisFacts } from "./api/connections";
+import { clockTime, clockTitle, type ClockOpts } from "./fmt";
 
 /** One labelled line of a Diagnosis's facts. */
 export interface FactRow {
   label: string;
   value: string;
+  /** Hover text, when the value is a time. */
+  title?: string;
 }
 
 /** The facts of a repository created again, as labelled lines. */
@@ -21,17 +24,18 @@ export function factRows(f: DiagnosisFacts): FactRow[] {
     rows.push({ label: "New repository's owner", value: `${f.new_owner_login ?? "unknown"}${id}` });
   }
   if (f.new_created_at) {
-    rows.push({ label: "New repository created", value: createdAt(f.new_created_at) });
+    rows.push(createdAt(f.new_created_at));
   }
   return rows;
 }
 
-/** An RFC 3339 time as `2026-12-07 08:30 UTC`; the text as given when it
- *  does not parse. */
-export function createdAt(rfc3339: string): string {
+/** The row for an RFC 3339 creation time: the clock time with its zone, and
+ *  the UTC instant on hover; the text as given when it does not parse. */
+export function createdAt(rfc3339: string, opts: ClockOpts = {}): FactRow {
+  const label = "New repository created";
   const t = Date.parse(rfc3339);
-  if (Number.isNaN(t)) return rfc3339;
-  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  if (Number.isNaN(t)) return { label, value: rfc3339 };
+  return { label, value: clockTime(t, opts), title: clockTitle(t, opts) };
 }
 
 /** Why the Repair cannot be applied now, or `null` when it can. */

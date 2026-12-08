@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DiagnosisDetail, DiagnosisFacts } from "./api/repairs";
+import type { DiagnosisDetail, DiagnosisFacts } from "./api/connections";
 import { createdAt, factRows, repairBlocked, stateLabel } from "./repairs";
 
 const facts: DiagnosisFacts = {
@@ -37,8 +37,10 @@ describe("repairs", () => {
   });
 
   it("formats the creation time and keeps text it cannot parse", () => {
-    expect(createdAt("2026-12-07T08:30:00Z")).toBe("2026-12-07 08:30 UTC");
-    expect(createdAt("yesterday")).toBe("yesterday");
+    const o = { timeZone: "UTC", locale: "en-US", now: Date.parse("2026-12-08T10:00:00Z") };
+    expect(createdAt("2026-12-07T08:30:00Z", o).value).toBe("7 Dec 08:30:00 UTC");
+    expect(createdAt("2026-12-07T08:30:00Z", o).title).toContain("2026-12-07T08:30:00.000Z (UTC)");
+    expect(createdAt("yesterday").value).toBe("yesterday");
   });
 
   it("allows a Repair only for an open Diagnosis the forge confirms", () => {

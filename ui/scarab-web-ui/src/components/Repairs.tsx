@@ -144,7 +144,7 @@ function RepairReview(props: { org: string; id: string; onClose: () => void; onC
                 {(row) => (
                   <>
                     <dt>{row.label}</dt>
-                    <dd class="mono">{row.value}</dd>
+                    <dd class="mono" title={row.title}>{row.value}</dd>
                   </>
                 )}
               </For>

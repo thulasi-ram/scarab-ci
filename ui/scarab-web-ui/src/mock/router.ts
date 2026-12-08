@@ -1,7 +1,6 @@
 // The mock's request router: a path and method in, a fixture Response out.
 import { libraryRoute, libraryRunSummaries } from "./libraries";
 import { policyRoute } from "./policies";
-import { repairsRoute } from "./repairs";
 import { failedGatesRoute, waitingGatesRoute } from "./gates";
 import { mockStepId, withStepKeys } from "./step-keys";
 import { type OrgEnvironmentDto, json, min, now } from "./base";
@@ -76,6 +75,7 @@ import {
   connections,
   orgRepos,
   orgReposPage,
+  repairsRoute,
   setRepoEnabled,
   withCounts,
 } from "./connections";
