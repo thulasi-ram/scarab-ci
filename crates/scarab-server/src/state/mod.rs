@@ -26,11 +26,17 @@ use crate::step_up::state::StepUpState;
 use crate::{auth, plugin, step_up};
 
 /// The converged driver's health, which `/livez` reads.
+mod delivery_turns;
 pub mod health;
 mod hook_secrets;
 pub mod step_path;
 
-pub(crate) use hook_secrets::HookSecretCache;
+pub(crate) use delivery_turns::{DeliveryTurns, Turn};
+pub use delivery_turns::{
+    DELIVERY_SLOTS_PER_ORG, REGISTERED_APP_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOTS,
+    WEBHOOK_DELIVERY_SLOT_WAIT,
+};
+pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -247,7 +253,7 @@ pub struct AppState {
     /// What the startup check of BuildKit's process sandbox found (git-bug
     /// dfa1b5f), for the notice org admins see: set only when it found the
     /// cluster cannot run the sandbox.
-    pub build_sandbox_warning: crate::exec::build_sandbox::BuildSandboxWarning,
+    pub build_sandbox_warning: crate::base::config::BuildSandboxWarning,
     /// Deployment-supplied forge-connection credentials (ADR-0060 part D): the
     /// env-override half of the one credential-resolution path. The API needs
     /// it so a connection whose credential comes from configuration is not
@@ -300,9 +306,10 @@ pub struct AppState {
     /// against its profile registry ([`PlacementConfig::profile_refusals`](scarab_executor_k8s::PlacementConfig::profile_refusals)).
     /// `None` (another executor, or a hand-built state): not checked.
     pub placement: Option<Arc<scarab_executor_k8s::PlacementConfig>>,
-    /// The turns webhook deliveries take ([`DeliverySlots`]); the shutdown
+    /// The turns webhook deliveries take ([`DeliveryTurns`]): the server's,
+    /// and the registered GitHub Apps' share of them, per Org. The shutdown
     /// path waits for them with [`drain_webhook_deliveries`].
-    delivery_slots: DeliverySlots,
+    pub(crate) delivery_turns: DeliveryTurns,
     /// The Forgejo connections' webhook secrets this replica read lately,
     /// so a burst of posts with a wrong signature reads the store once.
     pub(crate) hook_secrets: HookSecretCache,
@@ -319,125 +326,7 @@ pub struct AppState {
     /// stub), never by an Org admin.
     pub github_api_base: String,
     /// The registered Apps' webhook secrets this replica read lately.
-    pub(crate) app_hook_secrets: crate::base::forge::github_apps::AppHookSecretCache,
-    /// The turns registered Apps' deliveries take, on top of a turn of
-    /// [`delivery_slots`](Self::delivery_slots): whoever holds a registered
-    /// App's key can sign deliveries for it, so together they hold at most
-    /// [`REGISTERED_APP_DELIVERY_SLOTS`] of the server's turns, and the
-    /// server App's and Forgejo's deliveries keep the rest; each App holds
-    /// at most [`DELIVERY_SLOTS_PER_APP`] of them, so one Org's App cannot
-    /// keep another's out.
-    app_delivery_slots: AppDeliveryShare,
-}
-
-/// How many of the [`WEBHOOK_DELIVERY_SLOTS`] deliveries of registered
-/// GitHub Apps may hold at once.
-pub const REGISTERED_APP_DELIVERY_SLOTS: u32 = 16;
-
-/// How many of the [`REGISTERED_APP_DELIVERY_SLOTS`] one registered App's
-/// deliveries hold at once.
-pub const DELIVERY_SLOTS_PER_APP: u32 = 4;
-
-/// The turns a registered App's delivery holds: its App's, the registered
-/// Apps' share's and the server's. Dropped together when the delivery's
-/// task ends.
-pub(crate) struct AppDeliverySlot {
-    _app: tokio::sync::OwnedSemaphorePermit,
-    _share: tokio::sync::OwnedSemaphorePermit,
-    _server: tokio::sync::OwnedSemaphorePermit,
-}
-
-/// The registered Apps' share of the delivery turns: a pool they all draw
-/// from, and a smaller cap per App.
-#[derive(Clone)]
-struct AppDeliveryShare {
-    pool: DeliverySlots,
-    per_app: u32,
-    apps: Arc<std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>>,
-}
-
-/// Apps whose turns are tracked at most; past it the idle ones are dropped.
-const TRACKED_APPS: usize = 1024;
-
-impl AppDeliveryShare {
-    fn new(count: u32, per_app: u32, wait: std::time::Duration) -> Self {
-        Self {
-            pool: DeliverySlots::new(count, wait),
-            per_app,
-            apps: Default::default(),
-        }
-    }
-
-    fn app_permits(&self, app_id: u64) -> Arc<tokio::sync::Semaphore> {
-        let mut apps = self.apps.lock().unwrap_or_else(|e| e.into_inner());
-        if apps.len() >= TRACKED_APPS && !apps.contains_key(&app_id) {
-            let per_app = self.per_app as usize;
-            apps.retain(|_, s| s.available_permits() < per_app);
-        }
-        apps.entry(app_id)
-            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.per_app as usize)))
-            .clone()
-    }
-
-    /// One of App `app_id`'s turns, then one of the share's; each waited for
-    /// at most the share's wait. 503 when either cannot be had.
-    async fn take(
-        &self,
-        app_id: u64,
-    ) -> Result<
-        (
-            tokio::sync::OwnedSemaphorePermit,
-            tokio::sync::OwnedSemaphorePermit,
-        ),
-        ApiError,
-    > {
-        let wait = self.pool.wait;
-        let app = match tokio::time::timeout(wait, self.app_permits(app_id).acquire_owned()).await {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) | Err(_) => {
-                return Err(ApiError::Unavailable(format!(
-                    "too many deliveries of GitHub App {app_id} are running; redeliver later"
-                )))
-            }
-        };
-        let share =
-            match tokio::time::timeout(wait, self.pool.permits.clone().acquire_owned()).await {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) | Err(_) => return Err(ApiError::Unavailable(
-                    "too many deliveries of registered GitHub Apps are running; redeliver later"
-                        .into(),
-                )),
-            };
-        Ok((app, share))
-    }
-}
-
-/// How many webhook deliveries run at once (git-bug 23e3a09): each one holds
-/// a permit from the moment before its id is recorded until its task ends.
-pub const WEBHOOK_DELIVERY_SLOTS: u32 = 64;
-
-/// How long a delivery waits for a permit before it is answered 503 with
-/// nothing recorded: GitHub's delivery timeout.
-pub const WEBHOOK_DELIVERY_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The permits webhook deliveries take ([`WEBHOOK_DELIVERY_SLOTS`]) and how
-/// long one waits for a permit. Which try of a delivery runs is decided by
-/// the database, on every replica (the try lease, ADR-0083 §7).
-#[derive(Clone)]
-struct DeliverySlots {
-    permits: Arc<tokio::sync::Semaphore>,
-    count: u32,
-    wait: std::time::Duration,
-}
-
-impl DeliverySlots {
-    fn new(count: u32, wait: std::time::Duration) -> Self {
-        Self {
-            permits: Arc::new(tokio::sync::Semaphore::new(count as usize)),
-            count,
-            wait,
-        }
-    }
+    pub(crate) app_hook_secrets: AppHookSecretCache,
 }
 
 /// Wait, at most `wait`, for every webhook delivery task to end, and return
@@ -446,12 +335,7 @@ impl DeliverySlots {
 /// runs in a task nothing else waits for, and its try holds the delivery
 /// until it ends or its lease lapses.
 pub async fn drain_webhook_deliveries(st: &AppState, wait: std::time::Duration) -> usize {
-    let slots = &st.delivery_slots;
-    let all = slots.permits.acquire_many(slots.count);
-    match tokio::time::timeout(wait, all).await {
-        Ok(_) => 0,
-        Err(_) => (slots.count as usize).saturating_sub(slots.permits.available_permits()),
-    }
+    st.delivery_turns.drain(wait).await
 }
 
 impl AppState {
@@ -519,17 +403,12 @@ impl AppState {
             diagnoses: None,
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
             placement: None,
-            delivery_slots: DeliverySlots::new(WEBHOOK_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOT_WAIT),
+            delivery_turns: DeliveryTurns::default(),
             hook_secrets: Default::default(),
             github_apps: None,
             server_github_app_id: None,
             github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
             app_hook_secrets: Default::default(),
-            app_delivery_slots: AppDeliveryShare::new(
-                REGISTERED_APP_DELIVERY_SLOTS,
-                DELIVERY_SLOTS_PER_APP,
-                WEBHOOK_DELIVERY_SLOT_WAIT,
-            ),
         }
     }
 
@@ -552,64 +431,30 @@ impl AppState {
     }
 
     /// Let registered Apps' deliveries hold at most `count` turns at once,
-    /// one App's at most `per_app`, each waiting at most `wait` for one.
+    /// one Org's at most `per_org`, each waiting at most `wait` for one.
     pub fn with_registered_app_delivery_slots(
         mut self,
         count: u32,
-        per_app: u32,
+        per_org: u32,
         wait: std::time::Duration,
     ) -> Self {
-        self.app_delivery_slots = AppDeliveryShare::new(count, per_app, wait);
+        self.delivery_turns = self.delivery_turns.with_app_share(count, per_org, wait);
         self
     }
 
     /// Read a registered App's webhook secrets again, after a delivery that
-    /// does not verify, once the last read is `after` old
-    /// ([`REREAD_AFTER`](crate::base::forge::github_apps::REREAD_AFTER) by
+    /// does not verify, once the last read is `after` old (two seconds by
     /// default).
     pub fn with_app_hook_reread_after(mut self, after: std::time::Duration) -> Self {
-        self.app_hook_secrets = crate::base::forge::github_apps::AppHookSecretCache::new(after);
+        self.app_hook_secrets = AppHookSecretCache::new(after);
         self
-    }
-
-    /// A turn for a delivery of registered App `app_id`: one of that App's,
-    /// one of the registered Apps' share, then one of the server's
-    /// ([`webhook_delivery_slot`](Self::webhook_delivery_slot)). 503 when
-    /// one cannot be had in time, with nothing recorded.
-    pub(crate) async fn app_webhook_delivery_slot(
-        &self,
-        app_id: u64,
-    ) -> Result<AppDeliverySlot, ApiError> {
-        let (app, share) = self.app_delivery_slots.take(app_id).await?;
-        let server = self.webhook_delivery_slot().await?;
-        Ok(AppDeliverySlot {
-            _app: app,
-            _share: share,
-            _server: server,
-        })
-    }
-
-    /// A turn for one delivery ([`DeliverySlots`]), taken before its id is
-    /// recorded. Waits at most [`WEBHOOK_DELIVERY_SLOT_WAIT`], then answers 503
-    /// with nothing recorded, so the forge's redelivery is processed. A sender
-    /// that goes away while this waits has recorded nothing either.
-    pub(crate) async fn webhook_delivery_slot(
-        &self,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-        let slots = &self.delivery_slots;
-        match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned()).await {
-            Ok(Ok(permit)) => Ok(permit),
-            Ok(Err(_)) | Err(_) => Err(ApiError::Unavailable(
-                "too many webhook deliveries are running; redeliver later".into(),
-            )),
-        }
     }
 
     /// Run at most `count` webhook deliveries at once, and answer 503 to a
     /// delivery that waited `wait` for a turn. [`AppState::new`] sets
     /// [`WEBHOOK_DELIVERY_SLOTS`] and [`WEBHOOK_DELIVERY_SLOT_WAIT`].
     pub fn with_webhook_delivery_slots(mut self, count: u32, wait: std::time::Duration) -> Self {
-        self.delivery_slots = DeliverySlots::new(count, wait);
+        self.delivery_turns = self.delivery_turns.with_server(count, wait);
         self
     }
 
@@ -1132,7 +977,7 @@ impl AppState {
     /// admins are told (git-bug dfa1b5f).
     pub fn with_build_sandbox_warning(
         mut self,
-        warning: crate::exec::build_sandbox::BuildSandboxWarning,
+        warning: crate::base::config::BuildSandboxWarning,
     ) -> Self {
         self.build_sandbox_warning = warning;
         self
@@ -1307,24 +1152,5 @@ impl ServerFacts {
             role: None,
             executor: None,
         }
-    }
-}
-
-#[cfg(test)]
-mod app_delivery_share_tests {
-    use super::*;
-
-    /// One registered App that holds all its turns keeps neither another
-    /// App out nor takes the share's other turns (red team G2 M2).
-    #[tokio::test]
-    async fn one_app_holds_at_most_its_own_turns() {
-        let share = AppDeliveryShare::new(16, 2, std::time::Duration::ZERO);
-        let a1 = share.take(1).await.ok().expect("first turn of App 1");
-        let a2 = share.take(1).await.ok().expect("second turn of App 1");
-        assert!(matches!(share.take(1).await, Err(ApiError::Unavailable(_))));
-        let _b = share.take(2).await.ok().expect("App 2 is not kept out");
-        assert_eq!(share.pool.permits.available_permits(), 13);
-        drop((a1, a2));
-        let _again = share.take(1).await.ok().expect("App 1's turn is back");
     }
 }

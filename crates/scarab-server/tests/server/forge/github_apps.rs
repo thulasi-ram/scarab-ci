@@ -1,7 +1,9 @@
 //! GitHub Apps an Org registers (git-bug 0765b19): registration against
 //! GitHub, deliveries verified with the App's own secret, the reach of an
 //! App's deliveries, rotation, installation deliveries GitHub must confirm,
-//! and tokens minted with the App's key.
+//! Find installations, the delivery turns an Org's Apps share, the cache of
+//! their webhook secrets, the sweep of secrets no App has, and tokens minted
+//! with the App's key.
 //!
 //! GitHub is a stub HTTP server on loopback (a true external, ADR-0017);
 //! the registry is the InMemoryDb, the secret store FakeSecrets, the clock a
@@ -70,6 +72,9 @@ struct StubState {
     seen: HashMap<String, Vec<Seen>>,
     /// `"METHOD /path"` → scripted replies, before the defaults.
     replies: HashMap<String, VecDeque<(u16, String)>>,
+    /// `"METHOD /path"` → a request there signals the first, then waits for
+    /// the second before it is answered.
+    parked: HashMap<String, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 /// A stub GitHub: scripted replies per `"METHOD /path"`, else the answers
@@ -90,6 +95,11 @@ impl GitHub {
             body: Bytes,
         ) -> Response {
             let key = format!("{method} {}", uri.path());
+            let parked = st.lock().unwrap().parked.get(&key).cloned();
+            if let Some((arrived, release)) = parked {
+                arrived.notify_one();
+                release.notified().await;
+            }
             let mut st = st.lock().unwrap();
             st.seen.entry(key.clone()).or_default().push(Seen {
                 auth: headers
@@ -146,6 +156,18 @@ impl GitHub {
             .entry(key.to_string())
             .or_default()
             .push_back((status, body.to_string()));
+    }
+
+    /// Hold requests to `key` until the second `Notify` is notified; the
+    /// first is notified when one arrives.
+    fn park(&self, key: &str) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let pair = (Arc::default(), Arc::default());
+        self.state
+            .lock()
+            .unwrap()
+            .parked
+            .insert(key.to_string(), pair.clone());
+        pair
     }
 
     fn seen(&self, key: &str) -> Vec<Seen> {
@@ -918,10 +940,10 @@ impl SecretProvider for CountingSecrets {
     }
 }
 
-fn seeded_app(app_id: u64) -> scarab_forge::RegisteredGithubApp {
+fn seeded_app(app_id: u64, org: &str) -> scarab_forge::RegisteredGithubApp {
     scarab_forge::RegisteredGithubApp {
         app_id,
-        org: "acme".into(),
+        org: org.into(),
         slug: format!("app-{app_id}"),
         name: format!("App {app_id}"),
         owner_login: "acme".into(),
@@ -937,12 +959,16 @@ fn seeded_app(app_id: u64) -> scarab_forge::RegisteredGithubApp {
 }
 
 /// Posts with a wrong signature read a registered App's secrets at most once
-/// per two seconds, and an App id found unregistered is answered from
-/// memory for thirty seconds (red team G2 M1). Paused tokio time.
+/// per two seconds (red team G2 M1). An App id found unregistered is read
+/// again, for a signed delivery, after two seconds: an App registered on
+/// another replica is not refused for the thirty seconds the id is kept
+/// (review M4). Paused tokio time.
 #[tokio::test(start_paused = true)]
 async fn bad_signatures_read_an_app_at_most_once_per_interval() {
     let db = Arc::new(InMemoryDb::new());
-    db.insert_github_app(&seeded_app(APP)).await.unwrap();
+    db.insert_github_app(&seeded_app(APP, "acme"))
+        .await
+        .unwrap();
     let scope = SecretScope::Org {
         org: FORGE_CREDENTIALS_ORG.into(),
     };
@@ -983,13 +1009,13 @@ async fn bad_signatures_read_an_app_at_most_once_per_interval() {
     }
     assert_eq!(secrets.gets(), 2 * read_once, "one read after two seconds");
 
-    // An unregistered id, then registered elsewhere: answered from memory
-    // until thirty seconds pass.
+    // An unregistered id, then registered behind this replica's back:
+    // answered from memory for two seconds, then read again.
     assert_eq!(
         status_of(&app, ping(77, "u0", b"seventy-seven")).await,
         StatusCode::UNAUTHORIZED
     );
-    db.insert_github_app(&seeded_app(77)).await.unwrap();
+    db.insert_github_app(&seeded_app(77, "acme")).await.unwrap();
     secrets
         .put(
             &scope,
@@ -1004,9 +1030,288 @@ async fn bad_signatures_read_an_app_at_most_once_per_interval() {
         status_of(&app, ping(77, "u1", b"seventy-seven")).await,
         StatusCode::UNAUTHORIZED
     );
-    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
     assert_eq!(
         status_of(&app, ping(77, "u2", b"seventy-seven")).await,
         StatusCode::OK
     );
+}
+
+/// Store App `app_id`'s webhook secret, as a registration would.
+async fn put_hook_secret(secrets: &FakeSecrets, app_id: u64, secret: &[u8]) {
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    secrets
+        .put(
+            &scope,
+            scarab_secrets::Secret {
+                key: format!("github-app-{app_id}-hook-hmac"),
+                value: secret.to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// The deliveries of one Org's Apps share the Org's turns, however many
+/// Apps it registered: with them held, a delivery of another App of the Org
+/// is answered 503, and an App of another Org still gets a turn (red team
+/// B4). One turn per Org; the held delivery waits at the stub GitHub.
+#[tokio::test]
+async fn one_orgs_apps_share_its_delivery_turns() {
+    let s = Stack::new().await;
+    let secret = s.register(&s.replica()).await;
+    s.db.insert_github_app(&seeded_app(43, "acme"))
+        .await
+        .unwrap();
+    put_hook_secret(&s.secrets, 43, b"acme-43").await;
+    s.db.insert_github_app(&seeded_app(44, "globex"))
+        .await
+        .unwrap();
+    put_hook_secret(&s.secrets, 44, b"globex-44").await;
+    let app = router(s.state().with_registered_app_delivery_slots(
+        16,
+        1,
+        std::time::Duration::ZERO,
+    ));
+
+    let (arrived, release) = s.github.park("GET /app/installations/9");
+    let held = tokio::spawn({
+        let app = app.clone();
+        let req = delivery(
+            Some(APP),
+            "installation",
+            "h1",
+            &installation_body(9, "created", "acme"),
+            secret.as_bytes(),
+        );
+        async move { status_of(&app, req).await }
+    });
+    arrived.notified().await;
+    let same_org = delivery(Some(43), "ping", "h2", b"{}", b"acme-43");
+    assert_eq!(
+        status_of(&app, same_org).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let other_org = delivery(Some(44), "ping", "h3", b"{}", b"globex-44");
+    assert_eq!(status_of(&app, other_org).await, StatusCode::OK);
+    release.notify_one();
+    assert_eq!(held.await.unwrap(), StatusCode::OK);
+}
+
+/// A delete of an App id no registration has is 404 and removes nothing,
+/// whoever asks: another org's admin cannot remove secrets a registration
+/// is about to use (red team B6). The retention sweep removes the secrets
+/// of an id with no registration and keeps a registered App's.
+#[tokio::test]
+async fn orphaned_app_secrets_are_left_to_the_sweep() {
+    let s = Stack::new().await;
+    s.register(&s.replica()).await;
+    put_hook_secret(&s.secrets, 77, b"left-behind").await;
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+
+    let delete = api("DELETE", "/v1/orgs/globex/github-apps/77", None);
+    assert_eq!(status_of(&s.replica(), delete).await, StatusCode::NOT_FOUND);
+    assert!(s
+        .secrets
+        .get(&scope, "github-app-77-hook-hmac")
+        .await
+        .is_ok());
+
+    let removed = scarab_server::retention::sweep_orphaned_github_app_secrets(
+        s.db.as_ref(),
+        s.db.as_ref(),
+        s.secrets.as_ref(),
+        "replica-a",
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed, 1);
+    assert!(s
+        .secrets
+        .get(&scope, "github-app-77-hook-hmac")
+        .await
+        .is_err());
+    assert!(s.secrets.get(&scope, "github-app-42-key").await.is_ok());
+    assert!(s
+        .secrets
+        .get(&scope, "github-app-42-hook-hmac")
+        .await
+        .is_ok());
+}
+
+/// The App registry over the InMemoryDb, where an org admin assigns an
+/// installation's connection to the org just before a refused delivery's
+/// clean-up of it runs: the order red team B7 found.
+struct AssignedMeanwhile(Arc<InMemoryDb>);
+
+#[async_trait::async_trait]
+impl GithubAppStore for AssignedMeanwhile {
+    async fn insert_github_app(
+        &self,
+        app: &scarab_forge::RegisteredGithubApp,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        self.0.insert_github_app(app).await
+    }
+    async fn github_app(
+        &self,
+        app_id: u64,
+    ) -> Result<Option<scarab_forge::RegisteredGithubApp>, scarab_forge::RegistryError> {
+        self.0.github_app(app_id).await
+    }
+    async fn github_apps_of(
+        &self,
+        org: &str,
+    ) -> Result<Vec<scarab_forge::RegisteredGithubApp>, scarab_forge::RegistryError> {
+        self.0.github_apps_of(org).await
+    }
+    async fn github_app_key_replaced(
+        &self,
+        app_id: u64,
+        at: i64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        self.0.github_app_key_replaced(app_id, at).await
+    }
+    async fn set_github_app_hook(
+        &self,
+        app_id: u64,
+        previous_hook_secret_until: Option<i64>,
+        hook_confirmed: bool,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.0
+            .set_github_app_hook(app_id, previous_hook_secret_until, hook_confirmed)
+            .await
+    }
+    async fn claim_github_app_hook(
+        &self,
+        app_id: u64,
+        now: i64,
+        until: i64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        self.0.claim_github_app_hook(app_id, now, until).await
+    }
+    async fn release_github_app_hook(
+        &self,
+        app_id: u64,
+        until: i64,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.0.release_github_app_hook(app_id, until).await
+    }
+    async fn insert_app_connection(
+        &self,
+        conn: &ForgeConnection,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        self.0.insert_app_connection(conn).await
+    }
+    async fn delete_unassigned_app_connection(
+        &self,
+        id: &str,
+        app_id: u64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        let assigned = self.0.assign_connection_org(id, "acme", &|_| None).await?;
+        assert!(assigned.is_ok(), "the admin's assignment goes through");
+        self.0.delete_unassigned_app_connection(id, app_id).await
+    }
+    async fn delete_github_app(
+        &self,
+        app_id: u64,
+    ) -> Result<scarab_forge::GithubAppDelete, scarab_forge::RegistryError> {
+        self.0.delete_github_app(app_id).await
+    }
+    async fn connections_of_github_app(
+        &self,
+        app_id: u64,
+    ) -> Result<Vec<String>, scarab_forge::RegistryError> {
+        self.0.connections_of_github_app(app_id).await
+    }
+    async fn set_connection_github_app(
+        &self,
+        id: &str,
+        app_id: Option<u64>,
+        server_credential_ref: &str,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.0
+            .set_connection_github_app(id, app_id, server_credential_ref)
+            .await
+    }
+}
+
+/// A delivery refused for an installation removes its connection only while
+/// nobody assigned it: one an org admin assigned in the meantime keeps its
+/// row and its org (red team B7).
+#[tokio::test]
+async fn a_refused_delivery_keeps_a_connection_assigned_meanwhile() {
+    let s = Stack::new().await;
+    let secret = s.register(&s.replica()).await;
+    s.github.script(
+        "GET /app/installations/6",
+        200,
+        r#"{ "id": 6, "account": { "login": "globex", "id": 99 } }"#,
+    );
+    let app = router(
+        s.state()
+            .with_github_apps(Arc::new(AssignedMeanwhile(s.db.clone()))),
+    );
+    let install = delivery(
+        Some(APP),
+        "installation",
+        "r1",
+        &installation_body(6, "created", "globex"),
+        secret.as_bytes(),
+    );
+    assert_eq!(status_of(&app, install).await, StatusCode::OK);
+    let conn =
+        s.db.get_connection("github-install-6")
+            .await
+            .unwrap()
+            .expect("the assigned connection is kept");
+    assert_eq!(conn.org.as_deref(), Some("acme"));
+}
+
+/// Find installations registers an installation on an account known to be
+/// the org's only by its login once the admin confirms that installation:
+/// until then it is answered `needs_confirmation` and no connection is made
+/// (red team B8).
+#[tokio::test]
+async fn find_installations_asks_before_registering_by_login() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    s.register(&app).await;
+    let listed = r#"[{ "id": 6, "account": { "login": "acme", "id": 99 } }]"#;
+    s.github.script("GET /app/installations", 200, listed);
+    s.github.script("GET /app/installations", 200, listed);
+    let sync = |query: &str| {
+        api(
+            "POST",
+            &format!("/v1/orgs/acme/github-apps/42/sync{query}"),
+            None,
+        )
+    };
+
+    let resp = app.clone().oneshot(sync("")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&text(resp).await).unwrap();
+    let found = &body["installations"][0];
+    assert_eq!(found["outcome"], "needs_confirmation", "{body}");
+    assert_eq!(found["account_id"], 99);
+    assert!(s
+        .db
+        .get_connection("github-install-6")
+        .await
+        .unwrap()
+        .is_none());
+
+    let resp = app.clone().oneshot(sync("?confirm=6")).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(body["installations"][0]["outcome"], "registered", "{body}");
+    let conn =
+        s.db.get_connection("github-install-6")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(conn.org.as_deref(), Some("acme"));
+    assert_eq!(conn.account_id, Some(99));
 }

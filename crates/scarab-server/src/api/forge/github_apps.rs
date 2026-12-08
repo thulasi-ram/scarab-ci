@@ -11,7 +11,7 @@
 //! The App's key and webhook secret are kept in the secret store and never
 //! returned.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -25,17 +25,23 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::{authenticate, Caller};
+use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config;
-use crate::base::forge::github_apps::{
-    app_client, app_key, delete_app_secrets, hook_secrets_stored, new_hook_secret, put_app_key,
-    put_hook_secrets, stored_app_client, PREVIOUS_HOOK_SECRET_MS, UNCONFIRMED_HOOK_SECRET_MS,
-};
+use crate::base::forge::github_apps::{app_client, AppSecrets};
 use crate::base::orgs::{
     note_org, refuse_reserved_org, secret_err, validate_org_name, GITHUB_APP_CREDENTIAL_REF,
 };
 use crate::state::AppState;
+
+/// How long the previous webhook secret still verifies after a rotation
+/// GitHub confirmed: deliveries GitHub signed before it took the new one.
+const PREVIOUS_HOOK_SECRET_MS: i64 = 10 * 60 * 1000;
+
+/// How long both webhook secrets verify after a rotation whose outcome is
+/// not known (GitHub did not answer): a leaked old secret stops working
+/// after a day even if no rotation is confirmed.
+const UNCONFIRMED_HOOK_SECRET_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn registry(e: scarab_forge::RegistryError) -> ApiError {
     ApiError::Db(DbError::Other(e.to_string()))
@@ -148,9 +154,13 @@ pub struct ReplaceGithubAppKeyRequest {
 pub struct AppInstallationResultDto {
     pub installation_id: u64,
     pub account_login: String,
+    /// GitHub's id of the account the installation is on.
+    pub account_id: u64,
     /// `registered` (a connection of the org now), `exists` (it was), `other_app`
-    /// (its connection mints with another App: move it to this one), or
-    /// `refused` (`reason` says why).
+    /// (its connection mints with another App: move it to this one),
+    /// `needs_confirmation` (on an account known to be the org's only by its
+    /// login: Find installations with `?confirm=<installation_id>` registers
+    /// it), or `refused` (`reason` says why).
     pub outcome: String,
     pub connection: String,
     pub reason: Option<String>,
@@ -195,16 +205,17 @@ impl crate::base::error::BodyRules for ReplaceGithubAppKeyRequest {
 impl crate::base::error::BodyRules for SetConnectionGithubAppRequest {}
 
 /// The caller, refused unless it administers `org` (or holds the global
-/// role).
-async fn org_admin(st: &AppState, headers: &HeaderMap, org: &str) -> Result<Caller, ApiError> {
-    let caller = authenticate(st, headers, Action::Administer).await?;
+/// role), for a write to `org`'s Apps that does `what`: a reserved org
+/// registers no App.
+async fn org_admin_writing(
+    st: &AppState,
+    headers: &HeaderMap,
+    org: &str,
+    what: &str,
+) -> Result<Caller, ApiError> {
     let scope = scarab_identity::Scope::Org(org.to_string());
-    if !(caller.may_globally(Action::Administer)
-        || caller.may(st, Action::Administer, &scope).await?)
-    {
-        return Err(ApiError::Forbidden);
-    }
-    refuse_reserved_org(org, "register a GitHub App")?;
+    let caller = authorize_scoped_caller(st, headers, Action::Administer, Some(&scope)).await?;
+    refuse_reserved_org(org, what)?;
     Ok(caller)
 }
 
@@ -266,36 +277,39 @@ async fn app_dto(
 pub(crate) enum InstallationBy {
     /// An installation delivery: nobody saw the account.
     Delivery,
-    /// An org admin, with a passkey (registration, Find installations),
-    /// who sees the account in the answer.
-    Admin,
+    /// An org admin, with a passkey (registration, Find installations).
+    /// `confirmed` is the installation the admin confirmed after seeing its
+    /// account (`?confirm=<installation_id>`).
+    Admin { confirmed: Option<u64> },
 }
 
-/// Why installation `inst` of registered App `app` may **not** become
+/// Why installation `inst` of registered App `app` may not become
 /// `view.conn`'s Org, or `None`: decided under the store's hold on the
 /// connection and the Org, against the connections that serve the Org then.
 /// The Org takes no connection to another forge or host. When a connection
 /// serving it knows its GitHub account id, the installation must be on that
-/// account. When none does, a delivery is believed only for an installation
-/// on the account that owns the App (an id: a login can be renamed and taken
-/// by another account); an admin may also add one on the account whose login
-/// is the Org's name.
+/// account. When none does, an installation on the account that owns the
+/// App is taken (an id: a login can be renamed and taken by another
+/// account). One on an account whose login is the Org's name is taken only
+/// once an admin, shown the account, confirmed that installation (red team
+/// B8): on a public App, an account that took the org's old login could
+/// install it.
 fn app_installation_refusal(
     view: &OrgAssignView,
     app: &RegisteredGithubApp,
     inst: &AppInstallation,
     by: InstallationBy,
-) -> Option<String> {
+) -> Option<Refusal> {
     let org = app.org.as_str();
     let same_forge = |c: &ForgeConnection| {
         c.kind == view.conn.kind
             && c.base_url.trim_end_matches('/') == view.conn.base_url.trim_end_matches('/')
     };
     if let Some(other) = view.servers.iter().find(|c| !same_forge(c)) {
-        return Some(format!(
+        return Some(Refusal::Refused(format!(
             "org `{org}` has connection `{}` to {}, another forge or host",
             other.id, other.base_url
-        ));
+        )));
     }
     let known: Vec<u64> = view
         .servers
@@ -307,27 +321,51 @@ fn app_installation_refusal(
         return None;
     }
     if let Some(theirs) = known.first() {
-        return Some(format!(
+        return Some(Refusal::Refused(format!(
             "org `{org}` is served by GitHub account {theirs}; the installation is on account \
              `{}` ({})",
             inst.account_login, inst.account_id
-        ));
+        )));
     }
     if inst.account_id == app.owner_id {
         return None;
     }
+    let named_like_org = inst.account_login.eq_ignore_ascii_case(org);
     match by {
-        InstallationBy::Admin if inst.account_login.eq_ignore_ascii_case(org) => None,
-        InstallationBy::Admin => Some(format!(
+        InstallationBy::Admin { confirmed } if named_like_org => {
+            (confirmed != Some(inst.id)).then_some(Refusal::NeedsConfirmation)
+        }
+        InstallationBy::Admin { .. } => Some(Refusal::Refused(format!(
             "the installation is on account `{}`, which neither owns the App nor is named \
              `{org}`",
             inst.account_login
-        )),
-        InstallationBy::Delivery => Some(format!(
+        ))),
+        InstallationBy::Delivery => Some(Refusal::Refused(format!(
             "the installation is on account `{}` ({}), not on the account that owns the App; \
              an org admin adds it with Find installations",
             inst.account_login, inst.account_id
-        )),
+        ))),
+    }
+}
+
+/// Why an installation was not registered.
+enum Refusal {
+    Refused(String),
+    /// On an account known to be the Org's only by its login: registered
+    /// once an admin confirms it.
+    NeedsConfirmation,
+}
+
+impl Refusal {
+    fn reason(&self, inst: &AppInstallation) -> String {
+        match self {
+            Refusal::Refused(why) => why.clone(),
+            Refusal::NeedsConfirmation => format!(
+                "the installation is on account `{}` ({}), which is named like the org but \
+                 neither owns the App nor serves the org yet; confirm it to register it",
+                inst.account_login, inst.account_id
+            ),
+        }
     }
 }
 
@@ -336,6 +374,7 @@ pub(crate) enum InstallationOutcome {
     Registered(String),
     Exists(String),
     OtherApp(String),
+    NeedsConfirmation(String, String),
     Refused(String, String),
 }
 
@@ -345,11 +384,13 @@ impl InstallationOutcome {
             InstallationOutcome::Registered(c) => ("registered", c, None),
             InstallationOutcome::Exists(c) => ("exists", c, None),
             InstallationOutcome::OtherApp(c) => ("other_app", c, None),
+            InstallationOutcome::NeedsConfirmation(c, why) => ("needs_confirmation", c, Some(why)),
             InstallationOutcome::Refused(c, why) => ("refused", c, Some(why)),
         };
         AppInstallationResultDto {
             installation_id: inst.id,
             account_login: inst.account_login.clone(),
+            account_id: inst.account_id,
             outcome: outcome.into(),
             connection,
             reason,
@@ -363,9 +404,10 @@ impl InstallationOutcome {
 /// another App is left as it is (an admin moves it). The row is inserted
 /// unassigned, only when no connection has its id, and then assigned under
 /// the Org's lock ([`ForgeConnectionStore::assign_connection_org`]), which
-/// decides [`app_installation_refusal`]; a refusal removes the row. A row of
-/// this App left unassigned (a registration that stopped between the two
-/// steps) is assigned again.
+/// decides [`app_installation_refusal`]; a refusal removes the row while it
+/// is still unassigned and this App's, so a request that assigned it in the
+/// meantime keeps it (red team B7). A row of this App left unassigned (a
+/// registration that stopped between the two steps) is assigned again.
 pub(crate) async fn register_installation_connection(
     st: &AppState,
     connections: &dyn ForgeConnectionStore,
@@ -408,16 +450,29 @@ pub(crate) async fn register_installation_connection(
     if conn.org.is_some() {
         return Ok(InstallationOutcome::Exists(id));
     }
+    // The decision is made under the store's hold; whether it asked for a
+    // confirmation is kept beside the reason it gives.
+    let needs_confirmation = std::sync::atomic::AtomicBool::new(false);
     let assigned = connections
         .assign_connection_org(&id, &app.org, &|view| {
-            app_installation_refusal(view, app, inst, by)
+            let refusal = app_installation_refusal(view, app, inst, by)?;
+            needs_confirmation.store(
+                matches!(refusal, Refusal::NeedsConfirmation),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            Some(refusal.reason(inst))
         })
         .await
         .map_err(registry)?;
     match assigned {
         Ok(_) => Ok(InstallationOutcome::Registered(id)),
         Err(reason) => {
-            connections.delete_connection(&id).await.map_err(registry)?;
+            apps.delete_unassigned_app_connection(&id, app.app_id)
+                .await
+                .map_err(registry)?;
+            if needs_confirmation.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(InstallationOutcome::NeedsConfirmation(id, reason));
+            }
             tracing::warn!(
                 app = app.app_id,
                 installation = inst.id,
@@ -432,13 +487,14 @@ pub(crate) async fn register_installation_connection(
 }
 
 /// Register every installation of `app` GitHub lists; each is decided as
-/// [`register_installation_connection`] decides.
+/// [`register_installation_connection`] decides, for an admin who
+/// confirmed installation `confirmed`, when one.
 async fn register_installations(
     st: &AppState,
-    connections: &dyn ForgeConnectionStore,
-    apps: &dyn GithubAppStore,
+    s: &Stores<'_>,
     app: &RegisteredGithubApp,
     client: &GithubAppClient,
+    confirmed: Option<u64>,
 ) -> (Vec<AppInstallationResultDto>, Option<String>) {
     let listed = match client.installations().await {
         Ok(listed) => listed,
@@ -448,11 +504,11 @@ async fn register_installations(
     for inst in &listed {
         match register_installation_connection(
             st,
-            connections,
-            apps,
+            s.connections,
+            s.apps,
             app,
             inst,
-            InstallationBy::Admin,
+            InstallationBy::Admin { confirmed },
         )
         .await
         {
@@ -509,7 +565,8 @@ pub(crate) async fn app_installation_delivery(
         Some(_) => false,
         None if sync.covers_nothing => return ignored("no connection of this installation"),
         None => {
-            let client = stored_app_client(s.secrets, &st.github_api_base, app_id)
+            let client = AppSecrets::of(s.secrets, app_id)
+                .client(&st.github_api_base)
                 .await
                 .map_err(secret_err)?;
             let Some(inst) = client
@@ -539,7 +596,8 @@ pub(crate) async fn app_installation_delivery(
                 InstallationOutcome::OtherApp(_) => {
                     return ignored("the installation's connection mints with another App")
                 }
-                InstallationOutcome::Refused(_, reason) => return ignored(&reason),
+                InstallationOutcome::NeedsConfirmation(_, reason)
+                | InstallationOutcome::Refused(_, reason) => return ignored(&reason),
             }
         }
     };
@@ -621,7 +679,7 @@ pub(crate) async fn register_github_app(
     Path(org): Path<String>,
     Json(req): Json<RegisterGithubAppRequest>,
 ) -> Result<Response, ApiError> {
-    let caller = org_admin(&st, &headers, &org).await?;
+    let caller = org_admin_writing(&st, &headers, &org, "register a GitHub App").await?;
     validate_org_name(&org)?;
     let s = stores(&st)?;
     let exists = s
@@ -712,19 +770,17 @@ pub(crate) async fn register_github_app(
             "GitHub App {app_id} is registered on this server already"
         )));
     }
-    let secret = new_hook_secret();
+    let app_secrets = AppSecrets::of(s.secrets, app_id);
     // A failed registration removes the secrets while it still holds the
     // row, so it cannot remove a later registration's.
-    let stored = async {
-        put_app_key(s.secrets, app_id, &pem).await?;
-        put_hook_secrets(s.secrets, app_id, secret.as_bytes(), None).await
-    }
-    .await;
-    if let Err(e) = stored {
-        let _ = delete_app_secrets(s.secrets, app_id).await;
-        let _ = s.apps.delete_github_app(app_id).await;
-        return Err(secret_err(e));
-    }
+    let secret = match app_secrets.store(&pem).await {
+        Ok(secret) => secret,
+        Err(e) => {
+            let _ = app_secrets.delete().await;
+            let _ = s.apps.delete_github_app(app_id).await;
+            return Err(secret_err(e));
+        }
+    };
     st.app_hook_secrets.forget(app_id);
     // Then GitHub. A refusal leaves GitHub as it was: nothing is kept. No
     // answer may mean GitHub took the secret: the registration is kept, and
@@ -736,7 +792,7 @@ pub(crate) async fn register_github_app(
             .await
             .map_err(registry)?,
         Err(e @ (AppCallError::Refused { .. } | AppCallError::Key(_))) => {
-            let _ = delete_app_secrets(s.secrets, app_id).await;
+            let _ = app_secrets.delete().await;
             let _ = s.apps.delete_github_app(app_id).await;
             st.app_hook_secrets.forget(app_id);
             return Err(github_err("GitHub refused the App's webhook settings", e));
@@ -754,8 +810,7 @@ pub(crate) async fn register_github_app(
         .await
         .map_err(registry)?
         .ok_or(ApiError::NotFound)?;
-    let (installations, unavailable) =
-        register_installations(&st, s.connections, s.apps, &app, &client).await;
+    let (installations, unavailable) = register_installations(&st, &s, &app, &client, None).await;
     Ok((
         StatusCode::CREATED,
         Json(GithubAppInstallationsDto {
@@ -790,7 +845,7 @@ pub(crate) async fn replace_github_app_key(
     Path((org, app_id)): Path<(String, u64)>,
     Json(req): Json<ReplaceGithubAppKeyRequest>,
 ) -> Result<StatusCode, ApiError> {
-    org_admin(&st, &headers, &org).await?;
+    org_admin_writing(&st, &headers, &org, "replace a GitHub App's key").await?;
     let s = stores(&st)?;
     app_of_org(s.apps, &org, app_id).await?;
     let pem = req.private_key.trim().to_string();
@@ -807,33 +862,18 @@ pub(crate) async fn replace_github_app_key(
             record.id
         )));
     }
-    // The key, then its version. When the version cannot be raised, the
-    // old key goes back: replicas build their adapters again only for a
-    // new version, so a new key under the old version would reach some of
-    // them and not others, and the admin, told it failed, keeps the old key
-    // on GitHub.
-    let old = app_key(s.secrets, app_id).await.map_err(secret_err)?;
-    put_app_key(s.secrets, app_id, &pem)
+    // The key, then its version; the old key goes back when the version
+    // cannot be raised, and the admin, told it failed, keeps the old key on
+    // GitHub.
+    let now = st.clock.now().await.0;
+    let raised = AppSecrets::of(s.secrets, app_id)
+        .replace_key(&pem, || s.apps.github_app_key_replaced(app_id, now))
         .await
         .map_err(secret_err)?;
-    let now = st.clock.now().await.0;
-    let raised = s.apps.github_app_key_replaced(app_id, now).await;
-    if !matches!(raised, Ok(true)) {
-        let old = String::from_utf8_lossy(&old).into_owned();
-        if let Err(e) = put_app_key(s.secrets, app_id, &old).await {
-            tracing::error!(
-                app = app_id,
-                error = %e,
-                "replacing a GitHub App's key: the new key is stored but its version was not \
-                 raised, and the old key could not be put back; replace the key again"
-            );
-        }
-        return Err(match raised {
-            Err(e) => registry(e),
-            _ => ApiError::NotFound,
-        });
+    match raised.map_err(registry)? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::NotFound),
     }
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// **Rotate a registered App's webhook secret** (org admin, passkey).
@@ -863,16 +903,18 @@ pub(crate) async fn rotate_github_app_webhook_secret(
     headers: HeaderMap,
     Path((org, app_id)): Path<(String, u64)>,
 ) -> Result<StatusCode, ApiError> {
-    org_admin(&st, &headers, &org).await?;
+    org_admin_writing(&st, &headers, &org, "rotate a GitHub App's webhook secret").await?;
     let s = stores(&st)?;
     app_of_org(s.apps, &org, app_id).await?;
-    let client = stored_app_client(s.secrets, &st.github_api_base, app_id)
+    let client = AppSecrets::of(s.secrets, app_id)
+        .client(&st.github_api_base)
         .await
         .map_err(secret_err)?;
     let now = st.clock.now().await.0;
+    let until = now + ROTATION_CLAIM_MS;
     if !s
         .apps
-        .claim_github_app_hook(app_id, now, now + ROTATION_CLAIM_MS)
+        .claim_github_app_hook(app_id, now, until)
         .await
         .map_err(registry)?
     {
@@ -882,7 +924,9 @@ pub(crate) async fn rotate_github_app_webhook_secret(
         )));
     }
     let rotated = rotate_claimed(&st, &s, app_id, &client).await;
-    if let Err(e) = s.apps.release_github_app_hook(app_id).await {
+    // Only this rotation's claim: one that outlived it may have been taken
+    // by the next rotation since (red team B9).
+    if let Err(e) = s.apps.release_github_app_hook(app_id, until).await {
         tracing::warn!(app = app_id, error = %e, "a rotation's claim was not released; it lapses");
     }
     st.app_hook_secrets.forget(app_id);
@@ -906,9 +950,8 @@ async fn rotate_claimed(
         .await
         .map_err(registry)?
         .ok_or(ApiError::NotFound)?;
-    let (current, previous) = hook_secrets_stored(s.secrets, app_id)
-        .await
-        .map_err(secret_err)?;
+    let app_secrets = AppSecrets::of(s.secrets, app_id);
+    let (current, previous) = app_secrets.hooks().await.map_err(secret_err)?;
     let current = current.ok_or_else(|| {
         ApiError::Internal(format!("GitHub App {app_id} has no webhook secret stored"))
     })?;
@@ -935,7 +978,6 @@ async fn rotate_claimed(
             .await
             .map_err(registry)?;
     }
-    let secret = new_hook_secret();
     // The row first, so a replica that reads the new secrets finds the old
     // one still verifying; then the secrets, then GitHub.
     let now = st.clock.now().await.0;
@@ -943,7 +985,8 @@ async fn rotate_claimed(
         .set_github_app_hook(app_id, Some(now + UNCONFIRMED_HOOK_SECRET_MS), false)
         .await
         .map_err(registry)?;
-    put_hook_secrets(s.secrets, app_id, secret.as_bytes(), Some(&current))
+    let secret = app_secrets
+        .put_new_hook(Some(&current))
         .await
         .map_err(secret_err)?;
     st.app_hook_secrets.forget(app_id);
@@ -958,7 +1001,8 @@ async fn rotate_claimed(
         }
         Err(e @ (AppCallError::Refused { .. } | AppCallError::Key(_))) => {
             // GitHub applied nothing: the old secrets go back.
-            put_hook_secrets(s.secrets, app_id, &current, previous.as_deref())
+            app_secrets
+                .put_hooks(&current, previous.as_deref())
                 .await
                 .map_err(secret_err)?;
             s.apps
@@ -974,13 +1018,23 @@ async fn rotate_claimed(
     }
 }
 
+/// `POST /v1/orgs/{org}/github-apps/{app_id}/sync` query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct SyncGithubAppQuery {
+    /// An installation the answer listed as `needs_confirmation`: register
+    /// it. The passkey confirmation names it.
+    pub confirm: Option<u64>,
+}
+
 /// **Register the App's installations GitHub lists** (org admin, passkey):
-/// for an installation whose delivery never arrived. Each is decided as a
-/// delivery would be, from GitHub's answer to the App's own key.
+/// for an installation whose delivery never arrived. Each is decided from
+/// GitHub's answer to the App's own key. One on an account known to be the
+/// org's only by its login is answered `needs_confirmation` and registered
+/// only by a call that names it in `confirm`.
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/github-apps/{app_id}/sync",
-    params(("org" = String, Path, description = "org"), ("app_id" = u64, Path, description = "GitHub App id")),
+    params(("org" = String, Path, description = "org"), ("app_id" = u64, Path, description = "GitHub App id"), SyncGithubAppQuery),
     summary = "Register a GitHub App's installations on the org's account (admin; step-up)",
     responses(
         (status = 200, body = GithubAppInstallationsDto),
@@ -992,15 +1046,17 @@ pub(crate) async fn sync_github_app(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, app_id)): Path<(String, u64)>,
+    Query(query): Query<SyncGithubAppQuery>,
 ) -> Result<Json<GithubAppInstallationsDto>, ApiError> {
-    org_admin(&st, &headers, &org).await?;
+    org_admin_writing(&st, &headers, &org, "register a GitHub App's installations").await?;
     let s = stores(&st)?;
     let app = app_of_org(s.apps, &org, app_id).await?;
-    let client = stored_app_client(s.secrets, &st.github_api_base, app_id)
+    let client = AppSecrets::of(s.secrets, app_id)
+        .client(&st.github_api_base)
         .await
         .map_err(secret_err)?;
     let (installations, unavailable) =
-        register_installations(&st, s.connections, s.apps, &app, &client).await;
+        register_installations(&st, &s, &app, &client, query.confirm).await;
     Ok(Json(GithubAppInstallationsDto {
         app: app_dto(&st, s.apps, app).await?,
         installations,
@@ -1010,7 +1066,9 @@ pub(crate) async fn sync_github_app(
 
 /// **Remove a registered App** (org admin, passkey), with its key and
 /// webhook secret. Refused while a connection mints with it. The App stays
-/// installed on GitHub.
+/// installed on GitHub. Secrets an earlier remove left behind are the
+/// retention sweep's to remove, not this call's: any org's admin may name
+/// any id here (red team B6).
 #[utoipa::path(
     delete,
     path = "/v1/orgs/{org}/github-apps/{app_id}",
@@ -1028,33 +1086,19 @@ pub(crate) async fn delete_github_app(
     headers: HeaderMap,
     Path((org, app_id)): Path<(String, u64)>,
 ) -> Result<StatusCode, ApiError> {
-    org_admin(&st, &headers, &org).await?;
+    org_admin_writing(&st, &headers, &org, "remove a GitHub App").await?;
     let s = stores(&st)?;
-    // No App of that id at all: a delete that removed the row but not the
-    // secrets left them behind; this one removes them, and is still 404.
-    let clean_orphan = || async {
-        if let Err(e) = delete_app_secrets(s.secrets, app_id).await {
-            tracing::warn!(app = app_id, error = %e, "a removed GitHub App's secrets were not removed");
-        }
-        st.app_hook_secrets.forget(app_id);
-    };
-    if s.apps.github_app(app_id).await.map_err(registry)?.is_none() {
-        clean_orphan().await;
-        return Err(ApiError::NotFound);
-    }
     app_of_org(s.apps, &org, app_id).await?;
     match s.apps.delete_github_app(app_id).await.map_err(registry)? {
-        GithubAppDelete::Missing => {
-            clean_orphan().await;
-            Err(ApiError::NotFound)
-        }
+        GithubAppDelete::Missing => Err(ApiError::NotFound),
         GithubAppDelete::InUse(ids) => Err(ApiError::Conflict(format!(
             "connections mint with GitHub App {app_id}: {}. Move them to another App or delete \
              them first",
             ids.join(", ")
         ))),
         GithubAppDelete::Deleted => {
-            delete_app_secrets(s.secrets, app_id)
+            AppSecrets::of(s.secrets, app_id)
+                .delete()
                 .await
                 .map_err(secret_err)?;
             st.app_hook_secrets.forget(app_id);
@@ -1118,7 +1162,8 @@ pub(crate) async fn set_connection_github_app(
     let client = match req.app_id {
         Some(app_id) => {
             app_of_org(s.apps, &org, app_id).await?;
-            stored_app_client(s.secrets, &st.github_api_base, app_id)
+            AppSecrets::of(s.secrets, app_id)
+                .client(&st.github_api_base)
                 .await
                 .map_err(secret_err)?
         }

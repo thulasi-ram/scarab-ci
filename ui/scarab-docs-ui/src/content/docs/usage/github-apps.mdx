@@ -23,8 +23,8 @@ GitHub Apps › New GitHub App):
   checks the App against them.
 - **Where can this GitHub App be installed?** Only on this account. Scarab adds an installation
   from GitHub's delivery only when it is on the account that owns the App, or on the account the
-  organization's connections already serve; any other is added only by an admin with **Find
-  installations**.
+  organization's connections already serve. One on an account named like the organization is
+  added only when an admin confirms it in **Find installations**.
 
 Then generate a private key. GitHub downloads a `.pem` file.
 
@@ -49,9 +49,12 @@ Choose **Install** on the App's row, and install the App on your organization's 
 adds the installation when GitHub's delivery arrives, after asking GitHub whether the
 installation is this App's. If the delivery never arrived, choose **Find installations**.
 
-An installation on another account is not added from the delivery. With **Find
-installations**, an admin also adds one on the account named like the organization; the result
-names the account of each installation.
+An installation on another account is not added from the delivery. **Find installations** lists
+one on an account named like the organization, with the account's name and id, as needing
+confirmation, and adds nothing. Check that the account is your organization's: an account can
+take a name another account gave up. Then choose **Register this installation** on that line,
+and confirm with your passkey; Scarab adds that installation and records the account's id, so
+the organization's later installations must be on the same account.
 
 ## Moving a connection
 

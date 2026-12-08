@@ -765,7 +765,9 @@ pub static GITHUB_APP_SYNC: Op = op(
     ADMIN,
     OrgOf::Path("org"),
     &[],
-    &["path:org", "path:app_id"],
+    // `confirm` names the installation the admin confirms: the passkey
+    // confirms that one.
+    &["path:org", "path:app_id", "query:confirm"],
 );
 
 pub static GITHUB_APP_DELETE: Op = op(

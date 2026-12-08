@@ -585,9 +585,14 @@ async fn ingest_event(
             // the delivery's (or it carries none): the repository was
             // deleted and created again under the name, and is not the
             // Project (flow audit B11). Recorded finished, so a redelivery
-            // is a duplicate; an admin who disables and enables the
-            // repository makes the new one the Project.
+            // is a duplicate; an admin, or an operator, repairs the open
+            // Diagnosis of the repository to make the new one the Project.
             Some(r) if r.forge_repo_id.is_some_and(|id| delivered_id != Some(id)) => {
+                // The open Diagnosis of this repository, which an admin
+                // repairs (git-bug 38f1443); with none, the forge is read in
+                // the background to open one.
+                let diagnosis =
+                    repo_identity::after_refused_delivery(st, &r, repo, delivered_id).await;
                 tracing::warn!(
                     delivery = %delivery_id,
                     endpoint = endpoint.name(),
@@ -595,15 +600,12 @@ async fn ingest_event(
                     repo = %format!("{}/{}", repo.owner, repo.name),
                     recorded_id = r.forge_repo_id,
                     delivered_id = ?delivered_id,
+                    diagnosis = ?diagnosis,
                     "a delivery named an enabled repository with another forge id: the \
                      repository was deleted and created again on the forge; refused, nothing \
-                     started. Disable and enable it to make the new repository this Project"
+                     started. {}",
+                    crate::launch::repo_identity::repair_hint(diagnosis.as_deref())
                 );
-                // The open Diagnosis of this repository, which an admin
-                // repairs (git-bug 38f1443); with none, the forge is read in
-                // the background to open one.
-                let diagnosis =
-                    repo_identity::after_refused_delivery(st, &r, repo, delivered_id).await;
                 let mut body = serde_json::json!({
                     "ignored": "repository created again on the forge"
                 });
@@ -1029,7 +1031,7 @@ pub(crate) async fn github_webhook(
     // The secret is chosen by the App the delivery names, before the body
     // is parsed (git-bug 0765b19).
     let app = match delivery_app(&st, &headers, sig, &body).await? {
-        DeliveryApp::Registered(id) => Some(id),
+        DeliveryApp::Registered { id, org } => Some((id, org)),
         DeliveryApp::Server => {
             // Verify HMAC-SHA256 over the raw body (ADR-0032). No secret
             // configured => the endpoint is closed.
@@ -1063,18 +1065,17 @@ pub(crate) async fn github_webhook(
     require_delivery_id(&st, &delivery.id)?;
     // A registered App's delivery is recorded under an id of its own, so a
     // sender holding one App's secret cannot record, ahead of it, the id
-    // of another App's delivery; and it takes a turn of the registered
-    // Apps' share first, so their deliveries never hold every turn.
-    let (try_id, slot): (String, Box<dyn Send + Sync>) = match app {
-        Some(id) => (
-            app_try_id(id, &delivery.id),
-            Box::new(st.app_webhook_delivery_slot(id).await?),
+    // of another App's delivery; and it takes a turn of its Org's share of
+    // the registered Apps' turns first, so their deliveries never hold
+    // every turn, and one Org's Apps never hold every App's.
+    let (try_id, slot) = match &app {
+        Some((id, org)) => (
+            app_try_id(*id, &delivery.id),
+            st.delivery_turns.app(org).await?,
         ),
-        None => (
-            delivery.id.clone(),
-            Box::new(st.webhook_delivery_slot().await?),
-        ),
+        None => (delivery.id.clone(), st.delivery_turns.server().await?),
     };
+    let app = app.map(|(id, _)| id);
     finish_delivery(slot, async move {
         let kind = scarab_forge::ForgeKind::GitHub;
         // Replay guard and try lease — only verified deliveries are
@@ -1161,8 +1162,9 @@ enum DeliveryApp {
     /// does not know while the server runs no App of its own (a token-mode
     /// server, as before Apps could be registered).
     Server,
-    /// A registered App, whose secret the delivery is verified with.
-    Registered(u64),
+    /// A registered App, whose secret the delivery is verified with, and
+    /// the Org it serves.
+    Registered { id: u64, org: String },
     /// An App neither the server's nor registered, on a server that runs an
     /// App of its own: refused without parsing the body.
     Unknown(u64),
@@ -1231,18 +1233,16 @@ async fn delivery_app(
             else {
                 return Ok(None);
             };
-            crate::base::forge::github_apps::read_hook_secrets(secrets, &app)
+            crate::state::AppHookSecrets::read(secrets, &app)
                 .await
                 .map(Some)
                 .map_err(crate::base::orgs::secret_err)
         })
         .await?;
     match verdict {
-        crate::base::forge::github_apps::Verdict::Verified => Ok(DeliveryApp::Registered(id)),
-        crate::base::forge::github_apps::Verdict::BadSignature => {
-            Err(bad_signature("/webhooks/github"))
-        }
-        crate::base::forge::github_apps::Verdict::Unregistered => unknown(),
+        crate::state::Verdict::Verified { org } => Ok(DeliveryApp::Registered { id, org }),
+        crate::state::Verdict::BadSignature => Err(bad_signature("/webhooks/github")),
+        crate::state::Verdict::Unregistered => unknown(),
     }
 }
 
@@ -1265,14 +1265,15 @@ fn app_try_id(app_id: u64, delivery_id: &str) -> String {
 /// is dropped. Nothing is recorded before the task is spawned, so a handler
 /// dropped earlier leaves nothing for a redelivery to trip on.
 ///
-/// Two bounds keep the tasks in check. The task holds `slot`, one of
-/// [`WEBHOOK_DELIVERY_SLOTS`] permits, until it ends: at most that many
-/// deliveries run at once, and a delivery that cannot get a permit in
-/// [`WEBHOOK_DELIVERY_SLOT_WAIT`] is answered 503 with nothing recorded
-/// ([`AppState::webhook_delivery_slot`]). On shutdown, [`drain_webhook_deliveries`] waits a
-/// bounded time for every permit, so the running deliveries finish.
+/// Two bounds keep the tasks in check. The task holds `slot`, its turn of
+/// the [`WEBHOOK_DELIVERY_SLOTS`](crate::state::WEBHOOK_DELIVERY_SLOTS), until it ends: at most that many
+/// deliveries run at once, and a delivery that cannot get a turn in
+/// [`WEBHOOK_DELIVERY_SLOT_WAIT`](crate::state::WEBHOOK_DELIVERY_SLOT_WAIT) is answered 503 with nothing recorded
+/// ([`DeliveryTurns`](crate::state::DeliveryTurns)). On shutdown,
+/// [`drain_webhook_deliveries`](crate::state::drain_webhook_deliveries) waits a bounded time for every turn, so the
+/// running deliveries finish.
 async fn finish_delivery(
-    slot: impl Send + 'static,
+    slot: crate::state::Turn,
     work: impl std::future::Future<Output = Result<(StatusCode, Json<serde_json::Value>), ApiError>>
         + Send
         + 'static,
@@ -1485,7 +1486,7 @@ async fn forgejo_delivery(
         payload,
     };
 
-    let slot = st.webhook_delivery_slot().await?;
+    let slot = st.delivery_turns.server().await?;
     finish_delivery(slot, async move {
         let kind = endpoint.kind();
         let normalized = match scarab_forge_forgejo::normalize(&delivery) {
