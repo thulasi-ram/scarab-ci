@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796749500,"nonce":"0ngp9VFJzDc1beSn/mySQqzrvz4=","message":"Fixed in v0.15.0 (PR #288, merge 21f4a5cdb). A branch-delete push is answered ignored after the head pin; tag deletes start nothing.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796749500,"nonce":"0IaSy+Q20MXVVzTvDPZwI0kgqQw=","status":2}]}
