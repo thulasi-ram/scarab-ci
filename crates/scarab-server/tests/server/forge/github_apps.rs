@@ -387,7 +387,10 @@ async fn a_rotation_is_seen_by_another_replica_and_the_old_secret_expires() {
     assert_eq!(status_of(&a, ping("p2", &new)).await, StatusCode::OK);
     assert_eq!(status_of(&a, ping("p3", &old)).await, StatusCode::OK);
     s.clock.advance(10 * 60 * 1000 + 1);
-    assert_eq!(status_of(&a, ping("p4", &old)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_of(&a, ping("p4", &old)).await,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(status_of(&a, ping("p5", &new)).await, StatusCode::OK);
 }
 
@@ -406,12 +409,18 @@ async fn an_unconfirmed_rotation_keeps_the_confirmed_secret() {
     assert_eq!(status_of(&app, rotate()).await, StatusCode::BAD_GATEWAY);
     let first = s.github.last_secret();
     s.clock.advance(24 * 60 * 60 * 1000);
-    assert_eq!(status_of(&app, ping("p1", &confirmed)).await, StatusCode::OK);
+    assert_eq!(
+        status_of(&app, ping("p1", &confirmed)).await,
+        StatusCode::OK
+    );
     assert_eq!(status_of(&app, ping("p2", &first)).await, StatusCode::OK);
 
     s.github.script("PATCH /app/hook/config", 500, "{}");
     assert_eq!(status_of(&app, rotate()).await, StatusCode::BAD_GATEWAY);
-    assert_eq!(status_of(&app, ping("p3", &confirmed)).await, StatusCode::OK);
+    assert_eq!(
+        status_of(&app, ping("p3", &confirmed)).await,
+        StatusCode::OK
+    );
 }
 
 /// An App whose webhook posts elsewhere is not pointed here until the admin
@@ -448,7 +457,8 @@ async fn registration_asks_before_replacing_a_webhook_url_and_keeps_nothing_on_r
         200,
         r#"{"url": "https://elsewhere.example/hook"}"#,
     );
-    s.github.script("PATCH /app/hook/config", 422, r#"{"message": "no"}"#);
+    s.github
+        .script("PATCH /app/hook/config", 422, r#"{"message": "no"}"#);
     let resp = app.clone().oneshot(register(true)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert!(s.db.github_app(APP).await.unwrap().is_none());
@@ -503,7 +513,11 @@ async fn installation_deliveries_are_confirmed_with_github() {
         status_of(&app, install(5, "created", "globex", "i1")).await,
         StatusCode::OK
     );
-    let conn = s.db.get_connection("github-install-5").await.unwrap().unwrap();
+    let conn =
+        s.db.get_connection("github-install-5")
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(github_app_of(&conn), Some(APP));
     assert_eq!(conn.org.as_deref(), Some("acme"));
     assert_eq!(conn.account_login.as_deref(), Some("acme"));
@@ -516,7 +530,12 @@ async fn installation_deliveries_are_confirmed_with_github() {
         status_of(&app, install(6, "created", "acme", "i2")).await,
         StatusCode::OK
     );
-    assert!(s.db.get_connection("github-install-6").await.unwrap().is_none());
+    assert!(s
+        .db
+        .get_connection("github-install-6")
+        .await
+        .unwrap()
+        .is_none());
 
     let server_app = ForgeConnection {
         id: "github-install-8".into(),
@@ -650,7 +669,10 @@ async fn an_app_in_use_is_kept_and_the_list_leaks_nothing() {
     assert_eq!(resp.status(), StatusCode::OK);
     let raw = text(resp).await;
     assert!(raw.contains("github-install-5"), "{raw}");
-    assert!(!raw.contains("PRIVATE KEY") && !raw.contains(&secret), "{raw}");
+    assert!(
+        !raw.contains("PRIVATE KEY") && !raw.contains(&secret),
+        "{raw}"
+    );
 
     let delete = || api("DELETE", "/v1/orgs/acme/github-apps/42", None);
     assert_eq!(status_of(&app, delete()).await, StatusCode::CONFLICT);
@@ -660,7 +682,11 @@ async fn an_app_in_use_is_kept_and_the_list_leaks_nothing() {
         org: FORGE_CREDENTIALS_ORG.into(),
     };
     assert!(s.secrets.get(&scope, "github-app-42-key").await.is_err());
-    assert!(s.secrets.get(&scope, "github-app-42-hook-hmac").await.is_err());
+    assert!(s
+        .secrets
+        .get(&scope, "github-app-42-hook-hmac")
+        .await
+        .is_err());
 }
 
 /// An admin moves a connection to a registered App only once GitHub
@@ -693,11 +719,19 @@ async fn a_connection_moves_to_an_app_github_confirms() {
     s.github.script("GET /app/installations/5", 404, "{}");
     let refused = app.clone().oneshot(set(Some(APP))).await.unwrap();
     assert!(refused.status().is_client_error(), "{}", refused.status());
-    let conn = s.db.get_connection("github-install-5").await.unwrap().unwrap();
+    let conn =
+        s.db.get_connection("github-install-5")
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(github_app_of(&conn), None);
 
     let moved = app.clone().oneshot(set(Some(APP))).await.unwrap();
     assert!(moved.status().is_success(), "{}", text(moved).await);
-    let conn = s.db.get_connection("github-install-5").await.unwrap().unwrap();
+    let conn =
+        s.db.get_connection("github-install-5")
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(github_app_of(&conn), Some(APP));
 }

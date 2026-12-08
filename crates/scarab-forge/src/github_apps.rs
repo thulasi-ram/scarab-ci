@@ -140,7 +140,10 @@ mod tests {
 
     #[test]
     fn the_credential_ref_names_a_registered_app_only_in_its_own_shape() {
-        assert_eq!(github_app_of_credential_ref(&github_app_credential_ref(42)), Some(42));
+        assert_eq!(
+            github_app_of_credential_ref(&github_app_credential_ref(42)),
+            Some(42)
+        );
         for other in [
             "github-app",
             "github-app:",

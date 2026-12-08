@@ -157,7 +157,11 @@ impl GithubAppClient {
     /// App's. `Ok(None)` when GitHub answers 404: it is not.
     pub async fn installation(&self, id: u64) -> Result<Option<AppInstallation>, AppCallError> {
         match self
-            .call(reqwest::Method::GET, &format!("/app/installations/{id}"), None)
+            .call(
+                reqwest::Method::GET,
+                &format!("/app/installations/{id}"),
+                None,
+            )
             .await
         {
             Ok(body) => Ok(installation_from(&body)),

@@ -157,17 +157,18 @@ impl RegistryForge {
         // version: a connection moved to another App, or whose App's key
         // was replaced, is served by an adapter with the key it has now.
         let key_version = match (scarab_forge::github_app_of(conn), &self.apps) {
-            (Some(app), Some(apps)) => apps
-                .github_app(app)
-                .await
-                .map_err(|e| ForgeError::Api(e.to_string()))?
-                .ok_or_else(|| {
-                    ForgeError::Api(format!(
-                        "connection `{}` names GitHub App {app}, which is not registered",
-                        conn.id
-                    ))
-                })?
-                .key_version,
+            (Some(app), Some(apps)) => {
+                apps.github_app(app)
+                    .await
+                    .map_err(|e| ForgeError::Api(e.to_string()))?
+                    .ok_or_else(|| {
+                        ForgeError::Api(format!(
+                            "connection `{}` names GitHub App {app}, which is not registered",
+                            conn.id
+                        ))
+                    })?
+                    .key_version
+            }
             _ => 0,
         };
         let key = format!(
@@ -292,11 +293,17 @@ impl ForgePort for RegistryForge {
         &self,
         repo: &RepoRef,
     ) -> Result<scarab_forge::RepoIdentityRead, ForgeError> {
-        self.adapter_for(repo).await?.repository_identity(repo).await
+        self.adapter_for(repo)
+            .await?
+            .repository_identity(repo)
+            .await
     }
 
     async fn repository_named_by_id(&self, via: &RepoRef, id: u64) -> Result<RepoRef, ForgeError> {
-        self.adapter_for(via).await?.repository_named_by_id(via, id).await
+        self.adapter_for(via)
+            .await?
+            .repository_named_by_id(via, id)
+            .await
     }
 
     async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {

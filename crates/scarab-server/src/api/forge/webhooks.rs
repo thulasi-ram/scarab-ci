@@ -1144,7 +1144,15 @@ async fn github_delivery(
         Err(e) => return (Err(e), false),
     };
     let delivered_id = repo_identity::delivered_repo_id(&delivery.payload);
-    ingest_event(st, event, &Endpoint::GitHub(app), binding, delivered_id, try_).await
+    ingest_event(
+        st,
+        event,
+        &Endpoint::GitHub(app),
+        binding,
+        delivered_id,
+        try_,
+    )
+    .await
 }
 
 /// Which secret a GitHub delivery is verified with ([`delivery_app`]).

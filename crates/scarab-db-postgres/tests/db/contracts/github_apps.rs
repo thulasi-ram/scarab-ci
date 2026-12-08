@@ -84,8 +84,16 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
         .put_connection(&installation(6, github_app_credential_ref(42)))
         .await
         .unwrap();
-    let five = store.get_connection("github-install-5").await.unwrap().unwrap();
-    let six = store.get_connection("github-install-6").await.unwrap().unwrap();
+    let five = store
+        .get_connection("github-install-5")
+        .await
+        .unwrap()
+        .unwrap();
+    let six = store
+        .get_connection("github-install-6")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(github_app_of(&five), Some(42));
     assert_eq!(github_app_of(&six), None);
 

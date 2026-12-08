@@ -436,12 +436,7 @@ pub(crate) async fn app_installation_delivery(
     app_id: u64,
     sync: &scarab_forge_github::InstallationSync,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    let ignored = |why: &str| {
-        Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({ "ignored": why })),
-        ))
-    };
+    let ignored = |why: &str| Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": why }))));
     let Ok(s) = stores(st) else {
         return ignored("no registry configured");
     };
@@ -569,7 +564,12 @@ pub(crate) async fn register_github_app(
     let caller = org_admin(&st, &headers, &org).await?;
     validate_org_name(&org)?;
     let s = stores(&st)?;
-    let exists = s.connections.list_orgs().await.map_err(registry)?.contains(&org);
+    let exists = s
+        .connections
+        .list_orgs()
+        .await
+        .map_err(registry)?
+        .contains(&org);
     if !exists && !caller.may_globally(Action::Administer) {
         return Err(ApiError::Forbidden);
     }
@@ -963,9 +963,10 @@ pub(crate) async fn set_connection_github_app(
             app_client(&st.github_api_base, server, pem)
         }
     };
-    let target = req
-        .app_id
-        .map_or_else(|| "the server's App".to_string(), |a| format!("GitHub App {a}"));
+    let target = req.app_id.map_or_else(
+        || "the server's App".to_string(),
+        |a| format!("GitHub App {a}"),
+    );
     let inst = client
         .installation(installation)
         .await

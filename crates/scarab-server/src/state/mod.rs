@@ -488,17 +488,14 @@ impl AppState {
     /// 503 when either cannot be had in time, with nothing recorded.
     pub(crate) async fn app_webhook_delivery_slot(&self) -> Result<AppDeliverySlot, ApiError> {
         let slots = &self.app_delivery_slots;
-        let share = match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned())
-            .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) | Err(_) => {
-                return Err(ApiError::Unavailable(
+        let share =
+            match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) | Err(_) => return Err(ApiError::Unavailable(
                     "too many deliveries of registered GitHub Apps are running; redeliver later"
                         .into(),
-                ))
-            }
-        };
+                )),
+            };
         let server = self.webhook_delivery_slot().await?;
         Ok(AppDeliverySlot {
             _share: share,

@@ -4,7 +4,9 @@
 //! together.
 
 use async_trait::async_trait;
-use scarab_forge::{github_app_credential_ref, GithubAppDelete, GithubAppStore, RegisteredGithubApp};
+use scarab_forge::{
+    github_app_credential_ref, GithubAppDelete, GithubAppStore, RegisteredGithubApp,
+};
 use sqlx::Row;
 
 use crate::{reg_err, PostgresDb};
@@ -13,7 +15,9 @@ const COLUMNS: &str = "app_id, org, slug, name, owner_login, html_url, key_versi
                        previous_hook_secret_until, hook_confirmed, registered_by, registered_at, \
                        key_replaced_at";
 
-fn app_from_row(row: sqlx::postgres::PgRow) -> Result<RegisteredGithubApp, scarab_forge::RegistryError> {
+fn app_from_row(
+    row: sqlx::postgres::PgRow,
+) -> Result<RegisteredGithubApp, scarab_forge::RegistryError> {
     Ok(RegisteredGithubApp {
         app_id: row.try_get::<i64, _>("app_id").map_err(reg_err)? as u64,
         org: row.try_get("org").map_err(reg_err)?,
@@ -67,13 +71,15 @@ impl GithubAppStore for PostgresDb {
         &self,
         app_id: u64,
     ) -> Result<Option<RegisteredGithubApp>, scarab_forge::RegistryError> {
-        sqlx::query(&format!("SELECT {COLUMNS} FROM github_apps WHERE app_id = $1"))
-            .bind(app_id as i64)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(reg_err)?
-            .map(app_from_row)
-            .transpose()
+        sqlx::query(&format!(
+            "SELECT {COLUMNS} FROM github_apps WHERE app_id = $1"
+        ))
+        .bind(app_id as i64)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(reg_err)?
+        .map(app_from_row)
+        .transpose()
     }
 
     async fn github_apps_of(

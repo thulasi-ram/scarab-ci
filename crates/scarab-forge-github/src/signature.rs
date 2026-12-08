@@ -112,7 +112,10 @@ mod tests {
         assert_eq!(hook_app(None, Some("7")), HookApp::Absent);
         assert_eq!(hook_app(Some("repository"), Some("7")), HookApp::Absent);
         assert_eq!(hook_app(Some("integration"), Some("7")), HookApp::App(7));
-        assert_eq!(hook_app(Some("integration"), Some("x7")), HookApp::Malformed);
+        assert_eq!(
+            hook_app(Some("integration"), Some("x7")),
+            HookApp::Malformed
+        );
         assert_eq!(hook_app(Some("integration"), None), HookApp::Malformed);
     }
 

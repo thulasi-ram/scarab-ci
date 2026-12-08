@@ -74,7 +74,10 @@ async fn a_repository_id_names_its_repository_now() {
     let forge = GithubForge::new("ghp_test").with_base_url(&serve().await);
 
     assert_eq!(
-        forge.repository_named_by_id(&repo("app"), 10).await.unwrap(),
+        forge
+            .repository_named_by_id(&repo("app"), 10)
+            .await
+            .unwrap(),
         repo("app-old")
     );
     assert!(matches!(
