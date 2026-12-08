@@ -13455,7 +13455,7 @@
       },
       "GateFailureOutcome": {
         "type": "string",
-        "description": "How a listed failed gate ended: `rejected` by a person, or `expired`.",
+        "description": "How a failed gate ended: `rejected` or `expired`.\n\nIn `GET /v1/gates/failed`, `rejected` is a person's rejection, directly or\nthrough a token or a plugin acting for them. In a Run's `failed_gate` and\n`rejection`, it is also an external gate's token saying no (`by`\n`external:<step>`): the Run reads Rejected, while the failed list leaves\nthat gate out as no person's.",
         "enum": [
           "rejected",
           "expired"
@@ -13714,6 +13714,49 @@
           "cancelled",
           "skipped"
         ]
+      },
+      "GateVerdictDto": {
+        "type": "object",
+        "description": "The gate verdict that stopped a failed Run: a rejection, or an expiry.",
+        "required": [
+          "step",
+          "outcome"
+        ],
+        "properties": {
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who rejected it, by handle; `external:<step>` for an external gate's\ntoken. Absent for an expiry."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/GateFailureOutcome",
+            "description": "`rejected`: a person, an agent acting for one (`via`), or an external\ngate's token (`by` `external:<step>`) said no. `expired`: nobody\nanswered within the gate's `gate_expires_after`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The rejection's reason, or the expiry's."
+          },
+          "step": {
+            "type": "string",
+            "description": "The gate step's id."
+          },
+          "via": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DelegationTrailDto",
+                "description": "When a token or a plugin installation rejected it for `by`, which."
+              }
+            ]
+          }
+        }
       },
       "GateWaitDto": {
         "allOf": [
@@ -18052,6 +18095,26 @@
           }
         }
       },
+      "RunFailedGateDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GateVerdictDto"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "other_failed_step": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The first other failed step, in the order the Run's steps failed,\nthat is not a gate someone rejected. Absent when every failed step is\na rejected gate: the Run reads Rejected."
+              }
+            }
+          }
+        ],
+        "description": "A runs list row's gate stop: the verdict, and whether another step of the\nRun failed too."
+      },
       "RunListResponse": {
         "type": "object",
         "description": "`GET /v1/runs` body: the most recent runs, newest first.",
@@ -18164,6 +18227,17 @@
             },
             "description": "The Plugin pages the Run page may show in a sandboxed frame: one per\ngate step an enabled installation releases (`step_panel`), and one\nper such installation below the step graph (`run_panel`), where its\nmanifest has a page for that place. Empty when none, and on a server\nwhere no frame can be minted (no sign-in)."
           },
+          "rejection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GateVerdictDto",
+                "description": "For a `failed` Run whose every failed step is a gate someone rejected\n(a person, an agent acting for one, or an external gate's token):\nthe rejection. The Run reads Rejected. Absent for any other Run."
+              }
+            ]
+          },
           "run_number": {
             "type": [
               "integer",
@@ -18255,6 +18329,17 @@
               "null"
             ],
             "description": "The Environment this run deploys into — present only for a\ndeploy run, whose pipeline declared `environment:`."
+          },
+          "failed_gate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunFailedGateDto",
+                "description": "For a `failed` Run that a gate's rejection or expiry failed, that\nverdict, and the first other step that failed. Absent for any other\nRun, and for a Run whose failed gates failed some other way (a\nplugin's own verdict)."
+              }
+            ]
           },
           "failed_step": {
             "type": [
