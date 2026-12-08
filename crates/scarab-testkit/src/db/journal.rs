@@ -86,6 +86,24 @@ impl InMemoryState {
         Ok(true)
     }
 
+    fn expedite_outbox_claims(&mut self, owner: &str, kind: &str, keys: &[String]) -> u64 {
+        let now = std::time::Instant::now();
+        let mut changed = 0;
+        for e in self.outbox.iter_mut() {
+            if !e.dispatched
+                && !e.dead_lettered
+                && e.msg.kind == kind
+                && e.claimed_by.as_deref() == Some(owner)
+                && e.claimed_until.is_some_and(|until| until > now)
+                && keys.contains(&e.msg.idempotency_key)
+            {
+                e.claimed_until = Some(now);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     fn mark_dispatched(&mut self, id: OutboxId) -> Result<(), DbError> {
         if let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) {
             e.dispatched = true;
@@ -165,6 +183,15 @@ impl JournalStore for InMemoryDb {
         visibility_ms: i64,
     ) -> Result<bool, DbError> {
         self.state().renew_outbox_claim(id, owner, visibility_ms)
+    }
+
+    async fn expedite_outbox_claims(
+        &self,
+        owner: &str,
+        kind: &str,
+        keys: &[String],
+    ) -> Result<u64, DbError> {
+        Ok(self.state().expedite_outbox_claims(owner, kind, keys))
     }
 
     async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError> {

@@ -333,6 +333,10 @@ struct Config {
     lease_ttl_ms: i64,
     outbox_batch: u32,
     outbox_visibility_ms: i64,
+    /// How soon a launch intent whose poll said [`ExecState::Settling`] is
+    /// polled again (GH 287): this replica shortens its own claim to it,
+    /// instead of holding it for `outbox_visibility_ms`. Default 1 s.
+    settling_repoll_ms: i64,
     /// Max `Running` runs per project (fairness, ADR-0011). `None`, the
     /// default, is no cap (`SCARAB_PROJECT_RUN_CAP`).
     project_run_cap: Option<u32>,
@@ -359,6 +363,60 @@ struct Config {
     /// creation is a handful of db writes, so a run this old is not being
     /// written by any live request — the server that began it stopped.
     unfinished_creation_bound_ms: i64,
+}
+
+/// The most launch keys an [`AttemptWakes`] holds between two reconciles.
+/// Past it a wake is dropped, and its attempt is polled when its claim
+/// lapses, as without wakes.
+pub const ATTEMPT_WAKES_CAP: usize = 4_096;
+
+/// The attempts whose unit changed since the last reconcile (GH 287), as
+/// reported by an executor's watch: on k8s, a step Pod whose step container
+/// exited, whose phase ended, or that was deleted. Per process, like
+/// [`Supervision`]; thread one set into every cycle with
+/// [`with_attempt_wakes`](Scheduler::with_attempt_wakes).
+///
+/// A wake only records the attempt. [`reconcile`](Scheduler::reconcile)
+/// reads the set **at its start** and makes this replica's own claims on
+/// those attempts' launch intents claimable now. Nothing else may shorten a
+/// claim: at the start of `reconcile`, the one sequential driver task of
+/// this process drives none of its claims, so no poll (or drain) of this
+/// replica is in flight on them. Shortening a claim from the watch itself
+/// would let another replica start a second drain of a Pod this one is
+/// draining (git-bug 068cc0b).
+///
+/// Losing every wake changes nothing but latency: each claim lapses after
+/// its window, as before.
+#[derive(Clone, Default)]
+pub struct AttemptWakes(std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>);
+
+impl AttemptWakes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record that `attempt` of `step` in `run` changed. Dropped when the
+    /// set already holds [`ATTEMPT_WAKES_CAP`] attempts.
+    pub fn wake(&self, run: &RunId, step: &StepId, attempt: &AttemptId) {
+        let mut set = self.0.lock().expect("attempt wakes poisoned");
+        if set.len() < ATTEMPT_WAKES_CAP {
+            set.insert(launch_key(run, step, attempt));
+        }
+    }
+
+    /// Forget every recorded wake. The converged driver calls it when it cuts
+    /// off a stalled cycle: that cycle's poll was dropped mid-work, and its
+    /// claim is left to lapse rather than handed to another replica at once.
+    pub fn clear(&self) {
+        self.0.lock().expect("attempt wakes poisoned").clear();
+    }
+
+    /// The launch keys woken since the last call, removed from the set.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().expect("attempt wakes poisoned"))
+            .into_iter()
+            .collect()
+    }
 }
 
 /// The reason a run left mid-creation by a stopped server is failed with.
@@ -498,6 +556,8 @@ pub struct Scheduler<'a> {
     supervised: Supervision,
     /// See [`TickHealth`] — same per-process threading rule as `supervised`.
     health: TickHealth,
+    /// See [`AttemptWakes`] — same per-process threading rule as `supervised`.
+    wakes: AttemptWakes,
     /// The lease term this scheduler acts under, set only on the copy a
     /// leader leg runs on ([`as_leader`](Self::as_leader), git-bug
     /// aaf4e3e). Shared helpers pass it to the writes that fence on it, so
@@ -523,12 +583,14 @@ impl<'a> Scheduler<'a> {
             owner: owner.into(),
             supervised: Supervision::new(),
             health: TickHealth::new(),
+            wakes: AttemptWakes::new(),
             leader: None,
             leader_pulse: None,
             cfg: Config {
                 lease_ttl_ms: 30_000,
                 outbox_batch: 16,
                 outbox_visibility_ms: 30_000,
+                settling_repoll_ms: 1_000,
                 project_run_cap: None,
                 global_run_cap: u32::MAX,
                 collects_results: true,
@@ -573,6 +635,19 @@ impl<'a> Scheduler<'a> {
     /// like the first one and the dead-letter bound is never reached.
     pub fn with_tick_health(mut self, health: TickHealth) -> Self {
         self.health = health;
+        self
+    }
+
+    /// Thread the process-lifetime [`AttemptWakes`] in.
+    pub fn with_attempt_wakes(mut self, wakes: AttemptWakes) -> Self {
+        self.wakes = wakes;
+        self
+    }
+
+    /// Override how soon a settling launch intent is polled again (see
+    /// `settling_repoll_ms`). Tests use 0: claimable at once.
+    pub fn with_settling_repoll_ms(mut self, ms: i64) -> Self {
+        self.cfg.settling_repoll_ms = ms;
         self
     }
 
@@ -832,6 +907,7 @@ impl<'a> Scheduler<'a> {
             cfg: self.cfg.clone(),
             supervised: self.supervised.clone(),
             health: self.health.clone(),
+            wakes: self.wakes.clone(),
             leader: Some(term),
             leader_pulse: self.leader_pulse.clone(),
         }

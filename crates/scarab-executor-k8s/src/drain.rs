@@ -311,8 +311,7 @@ fn names_missing_executable(msg: &str) -> bool {
 /// is not this Pod's name is refused (`None`).
 pub(crate) fn pod_fence(pod: &Pod) -> Option<(String, String, String)> {
     let fence = pod_env_fence(pod)?;
-    let named = pod_name_for(&fence.0, &fence.1, &fence.2);
-    if pod.metadata.name.as_deref() != Some(named.as_str()) {
+    if !named_for_fence(pod, &fence) {
         tracing::warn!(
             pod = ?pod.metadata.name,
             run = %fence.0,
@@ -323,6 +322,20 @@ pub(crate) fn pod_fence(pod: &Pod) -> Option<(String, String, String)> {
         return None;
     }
     Some(fence)
+}
+
+/// [`pod_fence`] without its warning, for a reader that sees each Pod many
+/// times (the attempt watch reads every event of every step Pod): one Pod
+/// with a mismatched fence would warn on each of its events.
+pub(crate) fn pod_fence_quiet(pod: &Pod) -> Option<(String, String, String)> {
+    let fence = pod_env_fence(pod)?;
+    named_for_fence(pod, &fence).then_some(fence)
+}
+
+/// Whether `pod` carries the name the executor gives the Pod of `fence`.
+fn named_for_fence(pod: &Pod, fence: &(String, String, String)) -> bool {
+    let named = pod_name_for(&fence.0, &fence.1, &fence.2);
+    pod.metadata.name.as_deref() == Some(named.as_str())
 }
 
 /// The fence env on the step container, unchecked; see [`pod_fence`].

@@ -907,6 +907,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // host (dev/CLI, ADR-0036).
     let mut driver_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut ledger_sweep_handle: Option<tokio::task::JoinHandle<()>> = None;
+    let mut attempt_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
+    // The Attempts whose step Pod changed (GH 287): the k8s attempt watch
+    // records them, the driver's reconcile polls them without waiting out
+    // their claim. Empty on the local executor, which has no watch.
+    let attempt_wakes = scarab_engine::AttemptWakes::new();
     // The driver's health, shared with `/livez` (git-bug afa9f07).
     let mut driver_health: Option<Arc<DriverHealth>> = None;
     if config.role.runs_driver() {
@@ -989,6 +994,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                              `results:` fails, and `${{{{ outputs.… }}}}` reads nothing"
                         );
                     }
+                    let wakes = attempt_wakes.clone();
+                    attempt_watch_handle = exec.spawn_attempt_watch(move |(run, step, attempt)| {
+                        wakes.wake(
+                            &scarab_engine::RunId(run),
+                            &scarab_engine::StepId(step),
+                            &scarab_engine::AttemptId(attempt),
+                        )
+                    });
                     Some(Arc::new(exec))
                 }
                 Err(e) => {
@@ -1115,6 +1128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // A k8s server with no results egress takes no results.
                 matches!(config.executor, ExecutorKind::Local) || results_egress.is_some(),
                 health,
+                attempt_wakes.clone(),
             ));
             tracing::info!("converged driver started");
             // Revoke the forge tokens in due value ledgers and purge them
@@ -1734,6 +1748,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("shutdown: stopping the converged driver");
         handle.abort();
         let _ = handle.await;
+    }
+    if let Some(handle) = attempt_watch_handle {
+        handle.abort();
     }
     if let Some(handle) = ledger_sweep_handle {
         // It got the same signal and lets its lease go, so another replica

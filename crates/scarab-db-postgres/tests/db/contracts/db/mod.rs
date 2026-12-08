@@ -687,6 +687,80 @@ async fn outbox_claim_and_poison_semantics(db: &dyn Db) {
 contract_test!(outbox_poison, outbox_claim_and_poison_semantics);
 
 // ---------------------------------------------------------------------------
+// 5b. Expedite (GH 287): an owner frees only its OWN unexpired claims on
+//     pending messages of the kind and keys it names. Another drainer's claim
+//     may be mid-poll (a drain), so it is never shortened (git-bug 068cc0b).
+// ---------------------------------------------------------------------------
+
+async fn outbox_expedite_frees_only_own_pending_claims(db: &dyn Db) {
+    let run = RunId("expedite-run".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    let keys = |ks: &[&str]| ks.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+
+    // "b" holds k4; "a" holds k1, k2, k3 and a message of another kind.
+    db.enqueue_outbox(&msg(&run, "launch_step", "k4"))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.claim_outbox("b", None, 1, 60_000).await.unwrap().len(),
+        1
+    );
+    for k in ["k1", "k2", "k3"] {
+        db.enqueue_outbox(&msg(&run, "launch_step", k))
+            .await
+            .unwrap();
+    }
+    db.enqueue_outbox(&msg(&run, "post_status", "k5"))
+        .await
+        .unwrap();
+    let held = db.claim_outbox("a", None, 16, 60_000).await.unwrap();
+    assert_eq!(held.len(), 4);
+    let k3 = held.iter().find(|m| m.idempotency_key == "k3").unwrap().id;
+    db.mark_dispatched(k3).await.unwrap();
+
+    let changed = db
+        .expedite_outbox_claims("a", "launch_step", &keys(&["k1", "k3", "k4", "k5"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        changed, 1,
+        "only k1: k3 is dispatched, k4 is b's claim, k5 another kind"
+    );
+    let next = db.claim_outbox("c", None, 16, 60_000).await.unwrap();
+    assert_eq!(
+        next.iter()
+            .map(|m| m.idempotency_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["k1"],
+        "k2 was not named, and b's claim on k4 must still hide it"
+    );
+
+    // Nothing named, nothing changed; an already-lapsed own claim is not
+    // counted (it is claimable as it is).
+    assert_eq!(
+        db.expedite_outbox_claims("a", "launch_step", &[])
+            .await
+            .unwrap(),
+        0
+    );
+    db.enqueue_outbox(&msg(&run, "launch_step", "k6"))
+        .await
+        .unwrap();
+    assert_eq!(db.claim_outbox("a", None, 16, 0).await.unwrap().len(), 1);
+    assert_eq!(
+        db.expedite_outbox_claims("a", "launch_step", &keys(&["k6"]))
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+contract_test!(
+    outbox_expedite,
+    outbox_expedite_frees_only_own_pending_claims
+);
+
+// ---------------------------------------------------------------------------
 // 6. Attempt-ordering determinism: attempts list back ordered by the
 //    NUMERIC `a{n}` id suffix alone (so `a2` < `a10`), no matter the insertion
 //    order or the `started_at` stamps — the frontier (`.last()`) that anchors

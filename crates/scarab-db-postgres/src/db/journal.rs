@@ -128,6 +128,35 @@ impl JournalStore for PostgresDb {
         Ok(renewed == 1)
     }
 
+    async fn expedite_outbox_claims(
+        &self,
+        owner: &str,
+        kind: &str,
+        keys: &[String],
+    ) -> Result<u64, DbError> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        // Only `owner`'s own unexpired claims (GH 287): another drainer's
+        // claim may be in the middle of a poll, and freeing it would let a
+        // third drainer drive the same message (git-bug 068cc0b).
+        let changed = sqlx::query(
+            "UPDATE outbox
+             SET claimed_until = (extract(epoch from now()) * 1000)::bigint
+             WHERE claimed_by = $1 AND kind = $2 AND idempotency_key = ANY($3)
+               AND dispatched_at IS NULL AND dead_lettered_at IS NULL
+               AND claimed_until > (extract(epoch from now()) * 1000)::bigint",
+        )
+        .bind(owner)
+        .bind(kind)
+        .bind(keys)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        Ok(changed)
+    }
+
     async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError> {
         sqlx::query(
             "UPDATE outbox SET dispatched_at = (extract(epoch from now()) * 1000)::bigint

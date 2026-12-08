@@ -1065,3 +1065,47 @@ async fn a_clean_end_is_confirmed_on_a_real_kubelet() {
         }
     }
 }
+
+/// GH 287: the attempt watch reports a step Pod whose step exited, with its
+/// fence verbatim, so the scheduler polls it before its claim lapses. Other
+/// tests' Pods share the namespace, so the case waits for its own fence
+/// among the reports; the timeout is a failure bound, not a wait.
+#[tokio::test]
+#[ignore = "requires a dev kubernetes cluster; opt in with SCARAB_TEST_KUBE=1"]
+async fn the_attempt_watch_reports_a_step_that_exited() {
+    let ns = enter_tier();
+    let exec = K8sExecutor::with_client(ns, kube_client().await);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let watch = exec
+        .spawn_attempt_watch(move |fence| {
+            let _ = tx.send(fence);
+        })
+        .expect("an executor with a client starts the watch");
+
+    let step = step("watch-exit");
+    let h = exec
+        .launch(&step, &busybox_spec("true", true))
+        .await
+        .expect("launch");
+    let want = (
+        step.run.0.clone(),
+        step.step.0.clone(),
+        step.attempts[0].id.0.clone(),
+    );
+    let reported = tokio::time::timeout(std::time::Duration::from_secs(180), async {
+        while let Some(fence) = rx.recv().await {
+            if fence == want {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    watch.abort();
+    exec.cancel(&h).await.expect("cancel cleans up the pod");
+    assert_eq!(
+        reported,
+        Ok(true),
+        "the watch never reported the exited step {want:?}"
+    );
+}

@@ -29,7 +29,8 @@ use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
 };
 use crate::status::settle::{
-    pod_results_delivery_failure, results_settled_state, settled_state, workspace_leg, WorkspaceLeg,
+    pod_results_delivery_failure, results_settled_state, settled_state, settling_hint,
+    workspace_leg, WorkspaceLeg,
 };
 use crate::status::{
     latest_warning_message, may_have_user_namespace_sandbox_failure, pod_infra_condition,
@@ -512,7 +513,11 @@ impl Executor for K8sExecutor {
                     // harvested, is the retried Infra failure — never green.
                     let now = unix_now_secs();
                     if workspace_leg(&pod, now) == WorkspaceLeg::PastCeiling {
-                        return Ok(settled_state(&pod, self.artifact_store.is_some(), now));
+                        return Ok(settling_hint(
+                            settled_state(&pod, self.artifact_store.is_some(), now),
+                            &pod,
+                            now,
+                        ));
                     }
                     match self.drive_workspace(&pods, &pod).await {
                         Ok(()) => {}
@@ -651,17 +656,22 @@ impl Executor for K8sExecutor {
                         Some(pod) => pod,
                         None => return Ok(ExecState::Lost),
                     };
-                    return Ok(settled_state(
+                    // A verdict withheld right after the step exited is
+                    // seconds away: `Settling` gets it polled again soon
+                    // (GH 287) instead of after the claim window.
+                    let now = unix_now_secs();
+                    return Ok(settling_hint(
+                        settled_state(&pod, self.artifact_store.is_some(), now),
                         &pod,
-                        self.artifact_store.is_some(),
-                        unix_now_secs(),
+                        now,
                     ));
                 }
                 // No workspace settle, but the results-egress drain may
                 // still be owed (ADR-0042): withhold `Succeeded` until it
                 // finished (see `results_draining`), bounded by
                 // `results_drain_overdue` (git-bug f02588d).
-                Ok(results_settled_state(&pod, unix_now_secs()))
+                let now = unix_now_secs();
+                Ok(settling_hint(results_settled_state(&pod, now), &pod, now))
             }
             // The Pod is gone (evicted, GC'd, node lost) — the backend lost it.
             None => Ok(ExecState::Lost),

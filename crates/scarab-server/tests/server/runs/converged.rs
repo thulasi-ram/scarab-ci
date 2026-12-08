@@ -80,6 +80,7 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
         "http://scarab.test".to_string(),
         true,
         driver.clone(),
+        scarab_engine::AttemptWakes::new(),
     );
 
     // Wait for the driver to carry the run to Succeeded.

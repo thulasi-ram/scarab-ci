@@ -18,6 +18,16 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Enhancement
+
+- **On Kubernetes, the next step starts seconds after a step ends, not about a minute later.** The
+  server noticed a step's end only when its 30 s claim on the step lapsed, and the poll after the
+  workspace drain kept the claim for another 30 s while the drain's sidecars stopped (GH #287). The
+  server now watches step Pods and polls a step as soon as its step container exits, then polls
+  again within a second while the sidecars stop. When the watch is down, steps are polled every
+  30 s as before. The chart's Role already allows `watch` on Pods; with a Role that does not, the
+  server logs a warning and keeps the 30 s pace.
+
 ### Bug Fixes
 
 - **The Runs list's status card stays open on a click, and its text can be copied.** The card

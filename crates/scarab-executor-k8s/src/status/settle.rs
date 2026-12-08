@@ -120,6 +120,31 @@ fn frozen_step_failure(pod: &Pod) -> Option<ExecState> {
     })
 }
 
+/// How long after the step container finished a withheld verdict is
+/// reported as [`ExecState::Settling`] rather than `Running` (GH 287).
+/// Settling makes the scheduler poll again within about a second, which is
+/// right while the sidecars stop after their drain (the egress helper checks
+/// its release marker every 200 ms, then the kubelet reports it). A Pod
+/// still withheld this long after the step exited is waiting on something
+/// slower (a long drain, a node that stopped reporting), and is polled at
+/// the claim window's pace again.
+const SETTLING_HINT_SECS: i64 = 120;
+
+/// `state` as the scheduler should read it: a `Running` whose step
+/// container has exited, within [`SETTLING_HINT_SECS`] of its exit, is
+/// [`ExecState::Settling`]. Every other state is passed through.
+pub(crate) fn settling_hint(state: ExecState, pod: &Pod, now_secs: i64) -> ExecState {
+    match state {
+        ExecState::Running
+            if step_terminated_finished_at(pod)
+                .is_some_and(|finished| now_secs < finished.saturating_add(SETTLING_HINT_SECS)) =>
+        {
+            ExecState::Settling
+        }
+        other => other,
+    }
+}
+
 pub(crate) fn settled_state(pod: &Pod, harvesting: bool, now_secs: i64) -> ExecState {
     // The results-egress drain is owed on a workspace Pod too (ADR-0042):
     // see `results_settled_state`.
@@ -610,8 +635,8 @@ pub(crate) fn artifact_harvest_owed(pod: &Pod, harvesting: bool) -> bool {
 mod tests {
     use super::{
         artifact_harvest_owed, is_workspace_pod, pod_results_delivery_failure, results_draining,
-        results_settled_state, settled_state, workspace_leg, workspace_snapshot_lost, WorkspaceLeg,
-        RESULTS_DRAIN_SLACK_SECS,
+        results_settled_state, settled_state, settling_hint, workspace_leg,
+        workspace_snapshot_lost, WorkspaceLeg, RESULTS_DRAIN_SLACK_SECS, SETTLING_HINT_SECS,
     };
     use crate::names::{
         ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_WS_ROOT,
@@ -844,6 +869,35 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    /// GH 287: a withheld verdict on an exited step is `Settling` (polled
+    /// again within a second) only near the exit; a step still running, a
+    /// verdict already given, and a Pod withheld past the bound pass through.
+    #[test]
+    fn settling_is_reported_only_soon_after_the_step_exited() {
+        let exited = step_finished_at(plain_pod("Running", 0), NOW - 5);
+        assert_eq!(
+            settling_hint(ExecState::Running, &exited, NOW),
+            ExecState::Settling
+        );
+        assert_eq!(
+            settling_hint(ExecState::Succeeded, &exited, NOW),
+            ExecState::Succeeded
+        );
+
+        let long_ago = step_finished_at(plain_pod("Running", 0), NOW - SETTLING_HINT_SECS);
+        assert_eq!(
+            settling_hint(ExecState::Running, &long_ago, NOW),
+            ExecState::Running
+        );
+
+        // No `finishedAt` recorded: the step has not visibly exited.
+        let unstamped = plain_pod("Running", 0);
+        assert_eq!(
+            settling_hint(ExecState::Running, &unstamped, NOW),
+            ExecState::Running
+        );
     }
 
     /// Non-workspace Pod (the `poll` branch that used to return `pod_state`

@@ -61,6 +61,15 @@ pub enum ExecState {
     /// The step's process has started, or did start and its verdict is not
     /// readable yet.
     Running,
+    /// The step's process exited, and its verdict waits on work the backend
+    /// finishes within seconds (on k8s: the workspace and results sidecars
+    /// stopping after their drain). The engine treats it as [`Running`] and
+    /// polls again soon instead of after a full outbox claim window
+    /// (GH 287). An executor that cannot tell the two apart reports
+    /// `Running`.
+    ///
+    /// [`Running`]: ExecState::Running
+    Settling,
     Succeeded,
     /// Terminal failure, classified by the adapter (ADR-0047). `exit_code` is
     /// the step container's exit code when one exists (`Step` failures); infra

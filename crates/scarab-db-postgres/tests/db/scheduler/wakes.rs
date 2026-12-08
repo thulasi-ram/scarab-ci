@@ -1,0 +1,203 @@
+//! A step's end reaches its scheduler without waiting out the launch
+//! intent's claim (GH 287).
+//!
+//! On k8s a launch intent is claimed for 30 s and polled once per claim, so
+//! a step's exit was noticed up to 30 s late, and the poll after its drain
+//! (which still saw the sidecars running) held the claim another 30 s. Two
+//! things now shorten it, and both shorten only this replica's own claim,
+//! while it drives none of its intents:
+//!
+//! - an attempt wake (the k8s attempt watch saw the step Pod end), read at
+//!   the start of the next reconcile;
+//! - a poll that answers `Settling` (the step exited, its verdict is
+//!   seconds away).
+//!
+//! Each case uses a claim window of an hour, so a poll the window allows
+//! cannot happen inside the test: a second poll is the wake's or the
+//! hint's doing. No case waits on a clock.
+//!
+//! Runs on real Postgres (skips without `SCARAB_TEST_DATABASE_URL`) and on the
+//! in-memory twin.
+
+use std::sync::Arc;
+
+use crate::common::fresh_db;
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::ExecState;
+use scarab_engine::{
+    AttemptId, AttemptWakes, Db, RunId, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+};
+use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
+
+/// Longer than any test runs: the window alone never lets an intent be
+/// polled twice here.
+const HOUR_MS: i64 = 3_600_000;
+
+fn run_id() -> RunId {
+    RunId("r1".into())
+}
+
+fn step_id() -> StepId {
+    StepId("s".into())
+}
+
+async fn seed(db: &dyn Db) {
+    let spec: StepSpec = serde_json::from_value(serde_json::json!({
+        "image": "img", "command": ["x"], "env": [],
+    }))
+    .unwrap();
+    let at = Timestamp(1_000);
+    db.create_run(&run_id(), 1, 1, at).await.unwrap();
+    db.create_step_run(&run_id(), &step_id(), Some(&spec), &[], at)
+        .await
+        .unwrap();
+    db.store_run_ir(
+        &run_id(),
+        &serde_json::json!({ "ir_version": 1, "steps": [{ "id": "s", "image": "img" }] }),
+    )
+    .await
+    .unwrap();
+}
+
+/// The step's latest Attempt — the one its launch intent drives.
+async fn attempt(db: &dyn Db) -> AttemptId {
+    let steps = db.steps_of_run(&run_id()).await.unwrap();
+    steps[0].attempts.last().unwrap().id.clone()
+}
+
+async fn status(db: &dyn Db) -> StepStatus {
+    db.steps_of_run(&run_id()).await.unwrap()[0].status
+}
+
+/// A wake makes the next reconcile poll an intent this replica holds;
+/// without it, the window hides the intent (the control).
+async fn a_wake_repolls_a_parked_launch_now(db: Arc<dyn Db>) {
+    seed(&*db).await;
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let wakes = AttemptWakes::new();
+    let a = Scheduler::new(&*db, &clock, &exec, "replica-a")
+        .with_outbox_visibility_ms(HOUR_MS)
+        .with_attempt_wakes(wakes.clone());
+
+    a.tick(&run_id()).await.unwrap();
+    assert_eq!(exec.polls_started(), 1, "launched and polled: Running");
+
+    exec.script_outcome(ExecState::Succeeded);
+    a.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 1, "the claim still hides the intent");
+    assert_eq!(status(&*db).await, StepStatus::Running);
+
+    wakes.wake(&run_id(), &step_id(), &attempt(&*db).await);
+    a.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 2, "the wake freed A's own claim");
+    assert_eq!(status(&*db).await, StepStatus::Succeeded);
+}
+
+/// The invariant that keeps one driver per intent (git-bug 068cc0b): a wake
+/// that arrives while A is inside its poll (a drain, on k8s) frees nothing
+/// then, so replica B cannot take the intent over mid-poll. The wake is
+/// kept, and A's next reconcile, which drives nothing yet at its start,
+/// frees the claim and polls.
+async fn a_wake_during_a_poll_never_frees_the_claim_being_driven(db: Arc<dyn Db>) {
+    seed(&*db).await;
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let wakes = AttemptWakes::new();
+
+    let (db_b, clock_b, exec_b, wakes_in_poll) =
+        (db.clone(), clock.clone(), exec.clone(), wakes.clone());
+    exec.during_next_poll(Box::new(move || {
+        Box::pin(async move {
+            wakes_in_poll.wake(&run_id(), &step_id(), &attempt(&*db_b).await);
+            Scheduler::new(&*db_b, &*clock_b, &*exec_b, "replica-b")
+                .with_outbox_visibility_ms(HOUR_MS)
+                .reconcile()
+                .await
+                .unwrap();
+        })
+    }));
+
+    let a = Scheduler::new(&*db, &*clock, &*exec, "replica-a")
+        .with_outbox_visibility_ms(HOUR_MS)
+        .with_attempt_wakes(wakes.clone());
+    a.tick(&run_id()).await.unwrap();
+    assert_eq!(
+        exec.polls_started(),
+        1,
+        "B polled the intent while A was still polling it: two drivers for one unit"
+    );
+
+    exec.script_outcome(ExecState::Succeeded);
+    a.reconcile().await.unwrap();
+    assert_eq!(
+        exec.polls_started(),
+        2,
+        "the wake from inside the poll was kept"
+    );
+    assert_eq!(status(&*db).await, StepStatus::Succeeded);
+}
+
+/// A poll that answers `Settling` gets the intent polled again at the next
+/// reconcile, with no wake and the hour window as the claim.
+async fn a_settling_poll_is_polled_again_without_a_wake(db: Arc<dyn Db>) {
+    seed(&*db).await;
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let a = Scheduler::new(&*db, &clock, &exec, "replica-a")
+        .with_outbox_visibility_ms(HOUR_MS)
+        .with_settling_repoll_ms(0);
+
+    exec.script_outcome(ExecState::Settling);
+    exec.script_outcome(ExecState::Succeeded);
+    a.tick(&run_id()).await.unwrap();
+    assert_eq!(exec.polls_started(), 1);
+    assert_eq!(status(&*db).await, StepStatus::Running);
+
+    a.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 2, "Settling shortened A's own claim");
+    assert_eq!(status(&*db).await, StepStatus::Succeeded);
+}
+
+async fn pg() -> Option<(Arc<dyn Db>, crate::common::TestDb)> {
+    let tdb = fresh_db().await?;
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    Some((Arc::new(db), tdb))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_a_wake_repolls_a_parked_launch_now() {
+    let Some((db, tdb)) = pg().await else { return };
+    a_wake_repolls_a_parked_launch_now(db).await;
+    tdb.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_a_wake_during_a_poll_never_frees_the_claim_being_driven() {
+    let Some((db, tdb)) = pg().await else { return };
+    a_wake_during_a_poll_never_frees_the_claim_being_driven(db).await;
+    tdb.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_a_settling_poll_is_polled_again_without_a_wake() {
+    let Some((db, tdb)) = pg().await else { return };
+    a_settling_poll_is_polled_again_without_a_wake(db).await;
+    tdb.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inmemory_a_wake_repolls_a_parked_launch_now() {
+    a_wake_repolls_a_parked_launch_now(Arc::new(InMemoryDb::new())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inmemory_a_wake_during_a_poll_never_frees_the_claim_being_driven() {
+    a_wake_during_a_poll_never_frees_the_claim_being_driven(Arc::new(InMemoryDb::new())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inmemory_a_settling_poll_is_polled_again_without_a_wake() {
+    a_settling_poll_is_polled_again_without_a_wake(Arc::new(InMemoryDb::new())).await;
+}

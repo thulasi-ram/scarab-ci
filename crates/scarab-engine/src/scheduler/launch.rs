@@ -5,10 +5,34 @@ use super::cancel::cancel_attempt_intent;
 use super::steps::AttemptFailure;
 use super::*;
 
+/// When a launch intent's next poll is due, after
+/// [`process_launch_intent`](Scheduler::process_launch_intent).
+enum NextPoll {
+    /// When this replica's claim lapses (the outbox visibility window), or
+    /// never: the intent was dispatched.
+    AfterWindow,
+    /// After `settling_repoll_ms`: the unit's process exited and its verdict
+    /// is seconds away ([`ExecState::Settling`]).
+    Soon,
+}
+
 impl<'a> Scheduler<'a> {
     /// Drain launch intents: launch (or adopt), poll, and settle any step whose
     /// execution reached a terminal state — retrying per ADR-0047 policy.
     pub async fn reconcile(&self) -> Result<(), SchedulerError> {
+        // Attempt wakes (GH 287): the units an executor saw change since the
+        // last reconcile get this replica's own claims on their intents
+        // freed now, so the claim below polls them without waiting out the
+        // window. Only here, at the start: this task drives none of its
+        // claims at this point (see `AttemptWakes`). Best-effort; a failed
+        // expedite leaves the claims to lapse, as without wakes.
+        let woken = self.wakes.take();
+        if !woken.is_empty() {
+            let _ = self
+                .db
+                .expedite_outbox_claims(&self.owner, LAUNCH_STEP, &woken)
+                .await;
+        }
         let msgs = self
             .db
             .claim_outbox(
@@ -29,6 +53,19 @@ impl<'a> Scheduler<'a> {
             else {
                 continue;
             };
+            // The unit's process exited and its verdict is seconds away (GH
+            // 287): shorten this replica's own claim, now that it is no longer
+            // driving the intent, so a later reconcile polls it again soon
+            // rather than after the whole window. Best-effort: a failed
+            // renewal leaves the window, which is only slower.
+            if let Ok(NextPoll::Soon) = outcome {
+                if self.cfg.outbox_visibility_ms > 0 {
+                    let _ = self
+                        .db
+                        .renew_outbox_claim(msg.id, &self.owner, self.cfg.settling_repoll_ms)
+                        .await;
+                }
+            }
             // Fault isolation + poison handling (ADR-0047): one failing
             // message must neither stall the batch behind it nor redeliver
             // forever. A processing error counts one failed delivery; at
@@ -269,7 +306,7 @@ impl<'a> Scheduler<'a> {
     /// Process one launch intent: launch-or-adopt, poll, settle. Extracted so
     /// [`reconcile`](Self::reconcile) can fault-isolate each message
     /// (ADR-0047 poison handling).
-    async fn process_launch_intent(&self, msg: &OutboxMessage) -> Result<(), SchedulerError> {
+    async fn process_launch_intent(&self, msg: &OutboxMessage) -> Result<NextPoll, SchedulerError> {
         {
             let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
                 .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
@@ -339,7 +376,7 @@ impl<'a> Scheduler<'a> {
                         self.adopt_unit_of_refused_launch(&run, &step, &attempt)
                             .await?;
                         self.db.mark_dispatched(msg.id).await?;
-                        return Ok(());
+                        return Ok(NextPoll::AfterWindow);
                     }
                     let mut spec =
                         stored.ok_or_else(|| SchedulerError::MissingSpec(step.clone()))?;
@@ -469,7 +506,7 @@ impl<'a> Scheduler<'a> {
                             )
                             .await?;
                             self.db.mark_dispatched(msg.id).await?;
-                            return Ok(());
+                            return Ok(NextPoll::AfterWindow);
                         }
                     };
 
@@ -516,7 +553,7 @@ impl<'a> Scheduler<'a> {
                             )
                             .await?;
                             self.db.mark_dispatched(msg.id).await?;
-                            return Ok(());
+                            return Ok(NextPoll::AfterWindow);
                         }
                         Err(e) => return Err(e.into()),
                     };
@@ -534,7 +571,7 @@ impl<'a> Scheduler<'a> {
                         self.enqueue_late_launch_teardown(&run, &step, &attempt)
                             .await?;
                         self.db.mark_dispatched(msg.id).await?;
-                        return Ok(());
+                        return Ok(NextPoll::AfterWindow);
                     }
                     // We launched it — later re-polls by this instance are
                     // routine supervision, not adoption (ADR-0056).
@@ -543,7 +580,13 @@ impl<'a> Scheduler<'a> {
                 }
             };
 
-            match self.executor.poll(&handle).await? {
+            let state = self.executor.poll(&handle).await?;
+            let next = if state == ExecState::Settling {
+                NextPoll::Soon
+            } else {
+                NextPoll::AfterWindow
+            };
+            match state {
                 ExecState::Succeeded => {
                     // Capture the step's named results (ADR-0041) under the fence,
                     // so a dependent can read them via `${{ outputs.<step>.… }}`.
@@ -579,7 +622,7 @@ impl<'a> Scheduler<'a> {
                         self.settle_failed_attempt(&run, &step, &attempt, failure)
                             .await?;
                         self.db.mark_dispatched(msg.id).await?;
-                        return Ok(());
+                        return Ok(NextPoll::AfterWindow);
                     }
                     // Record the output workspace snapshot (if the backend
                     // produced one) so dependents can materialize it, plus its
@@ -725,9 +768,11 @@ impl<'a> Scheduler<'a> {
                 // never-started infra failure, not a `Timeout`. The run
                 // budget is left as it is: `enforce_run_budget` sums the
                 // Run's own Running intervals, which is a different question.
-                observed @ (ExecState::Pending | ExecState::Running) => {
+                // `Settling` (GH 287) is `Running` whose verdict is seconds
+                // away: the same deadlines, and a sooner re-poll.
+                observed @ (ExecState::Pending | ExecState::Running | ExecState::Settling) => {
                     let now = self.clock.now().await;
-                    let execution_started = if observed == ExecState::Running {
+                    let execution_started = if observed != ExecState::Pending {
                         Some(
                             self.db
                                 .mark_attempt_execution_started(&run, &step, &attempt, now)
@@ -781,8 +826,8 @@ impl<'a> Scheduler<'a> {
                     }
                 }
             }
+            Ok(next)
         }
-        Ok(())
     }
 
     /// Whether a step that exited 0 failed on its results (git-bug

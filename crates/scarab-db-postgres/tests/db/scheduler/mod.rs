@@ -12,3 +12,4 @@ mod restart;
 mod slice2_acceptance;
 mod slice4_acceptance;
 mod supersede;
+mod wakes;
