@@ -7582,7 +7582,11 @@ export interface components {
              *     k8s overlays merge onto the Pod in listed order. Empty = the default profile.
              */
             placement_profiles?: string[];
-            /** @description Requested compute resources: exact `cpu_millis`/`memory_mib`. */
+            /**
+             * @description Compute resources: the requests `cpu_millis`/`memory_mib` and the
+             *     optional limits `cpu_limit_millis`/`memory_limit_mib`. An unset limit
+             *     is the request; a limit needs its request and may not be below it.
+             */
             resources?: Record<string, never>;
             /**
              * @description Opt-in retry policy `{on, max}`. ⚠ At-least-once: retry

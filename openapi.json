@@ -19214,7 +19214,7 @@
           },
           "resources": {
             "type": "object",
-            "description": "Requested compute resources: exact `cpu_millis`/`memory_mib`."
+            "description": "Compute resources: the requests `cpu_millis`/`memory_mib` and the\noptional limits `cpu_limit_millis`/`memory_limit_mib`. An unset limit\nis the request; a limit needs its request and may not be below it."
           },
           "retry": {
             "type": "object",
