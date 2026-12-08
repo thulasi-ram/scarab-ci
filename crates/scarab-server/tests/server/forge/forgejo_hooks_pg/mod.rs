@@ -88,6 +88,8 @@ struct StubState {
     /// `owner/name` → the id `GET /repos/{owner}/{name}` answers; a
     /// repository with none is 404.
     repo_ids: BTreeMap<String, u64>,
+    /// The id `GET /orgs/{org}` answers for every org; 404 when `None`.
+    org_id: Option<u64>,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -157,6 +159,10 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                         "created_at": "2026-12-07T08:30:00Z"
                     }))
                     .into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                },
+                (Method::GET, ["orgs", o]) => match st.org_id {
+                    Some(id) => axum::Json(json!({ "id": id, "username": o })).into_response(),
                     None => StatusCode::NOT_FOUND.into_response(),
                 },
                 // The repository with an id, whatever its name is now.

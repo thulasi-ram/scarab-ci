@@ -264,3 +264,54 @@ async fn an_operator_repairs_from_the_command_line() {
     assert_eq!(repair_records(&s).await, 1);
     s.tdb.cleanup().await;
 }
+
+/// A Forgejo connection declared in configuration records the account its
+/// org names (git-bug b8000e9), but only when that account owns a bound
+/// repository whose recorded id the forge still answers: an org renamed
+/// and its name taken by another account is not recorded. Before, such a
+/// connection never recorded one, so no sign-in offboarded through it.
+#[tokio::test]
+async fn a_config_connection_records_the_account_that_owns_its_repositories() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    stub.lock().unwrap().repo_ids.insert("acme/app".into(), 5);
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: "forgejo-cfg".into(),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    scarab_server::forge::connections_config::provision(
+        s.pg.as_ref(),
+        s.secrets.as_ref(),
+        &config_specs(&base, &["acme/app"]),
+    )
+    .await
+    .unwrap();
+    s.move_hooks_report().await;
+    let check = RepositoryCheck {
+        connections: s.pg.clone(),
+        diagnoses: s.pg.clone(),
+        adapters: s.registry.clone(),
+        clock: Arc::new(FakeClock::new(10_000_000)),
+    };
+    let account = || async { s.pg.get_connection("forgejo-cfg").await.unwrap().unwrap().account_id };
+
+    // The name `acme` answers another account than the repository's owner.
+    stub.lock().unwrap().org_id = Some(OWNER_ID + 2);
+    let report = check.pass(true).await;
+    assert!(report.accounts_recorded.is_empty(), "{report:?}");
+    assert_eq!(account().await, None);
+
+    stub.lock().unwrap().org_id = Some(OWNER_ID);
+    let report = check.pass(true).await;
+    assert_eq!(report.accounts_recorded, vec!["forgejo-cfg".to_string()]);
+    assert_eq!(account().await, Some(OWNER_ID));
+    s.tdb.cleanup().await;
+}
