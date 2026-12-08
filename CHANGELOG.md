@@ -45,7 +45,8 @@ release.yml uses that version's section as the GitHub Release text. See
   `rejected by a.kim: the change window is closed`. The Run page's badge reads rejected. A gate
   nobody answered in time keeps the Run Failed, with `approval expired after 30m` in its card, and
   a rejected gate beside another failed step reads `failed at build · rejected by a.kim`. The runs
-  list API has `failed_gate` and the Run has `rejection`; the Failed filter still lists these Runs
+  list API has `failed_gate` and the Run has `rejection`; the Failed filter still lists these Runs.
+  The Run's `failure` commit status says `Rejected by a.kim: the change window is closed`
   ([Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#statuses-and-the-hover-card)).
 - **A step can request less CPU or memory than its limit.** `resources` takes `cpu_limit_millis`
   and `memory_limit_mib` beside `cpu_millis` and `memory_mib`; an unset limit is the request, as

@@ -321,6 +321,12 @@ the rule requires of that pipeline. A deploy pipeline whose Environment does not
 Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
 
+A Run that failed because someone rejected a gate, and failed no other step, posts its `failure`
+with who rejected it and why as the description: `Rejected by a.kim: the change window is closed`
+(an agent's rejection names the person it acted for; an external gate's token reads `an external
+check`). The description is one line, cut at 140 characters. A gate that expired, or a rejection
+beside another failed step, posts no description.
+
 A Pipeline that a push or pull request does not start because it was refused also posts a
 `failure` under its usual status name, with the reason as the description and a link to the
 repository page, where the refused Run is listed. That covers a Policy deny, a sandbox or library
