@@ -45,12 +45,25 @@ pub enum ProcessSandboxCheck {
     Unknown(String),
 }
 
+/// What every org's admins are told when the check found the cluster cannot
+/// run the sandbox. One fixed sentence: the API server's or an admission
+/// webhook's own text stays in [`ProcessSandboxCheck::Unsupported`], for the
+/// server's log, since it can name the cluster's policies and objects.
+const WARNING: &str = "This cluster cannot run BuildKit's process sandbox: the server's \
+    startup check found that a build step's Pod would not keep `hostUsers: false` and \
+    `procMount: Unmasked` here. Every build step fails until the cluster runs Pods in user \
+    namespaces (Kubernetes 1.33 or later, containerd 2.0 or later with runc 1.2 or later, \
+    Linux 6.3 or later on the nodes) or the operator sets the Scarab chart value \
+    `scarab.build.processSandbox: \"off\"`. The server's log has the reason.";
+
 impl ProcessSandboxCheck {
     /// What an org admin is told: only a cluster the check found cannot run
     /// the sandbox. Every build step fails there until the setting changes.
-    pub fn warning(&self) -> Option<&str> {
+    /// The sentence is the same for every cluster; the reason is in the
+    /// variant, for the log.
+    pub fn warning(&self) -> Option<&'static str> {
         match self {
-            Self::Unsupported(why) => Some(why),
+            Self::Unsupported(_) => Some(WARNING),
             _ => None,
         }
     }

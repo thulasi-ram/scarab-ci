@@ -230,14 +230,17 @@ impl K8sExecutor {
     /// Whether a `rootless-buildkit` Step's Pod lets BuildKit use its process
     /// sandbox (git-bug dfa1b5f). `true`, the default, needs user namespaces
     /// for Pods; `false` keeps the Pod of 0.11.1 and earlier. On a cluster
-    /// without them a build Step with `true` fails without a retry, with a
-    /// message naming the setting that turns it off: the API server would
-    /// store its Pod without `hostUsers: false` and the launch refuses it
-    /// before or after the create
-    /// (`crate::pod::process_sandbox::process_sandbox_refusal`), the API
-    /// server refuses the Pod (`crate::pod::process_sandbox::api_refusal`),
-    /// or the node cannot create it
-    /// (`crate::status::user_namespace_sandbox_failure`). Scarab never builds
+    /// without them a build Step with `true` fails at once, without a retry,
+    /// with a message naming the setting that turns it off, when Scarab
+    /// recognises why: the API server would store its Pod without
+    /// `hostUsers: false` and the launch refuses it before or after the
+    /// create (`crate::pod::process_sandbox::process_sandbox_refusal`), the
+    /// API server refuses the Pod (`crate::pod::process_sandbox::api_refusal`),
+    /// or the node's Events say it cannot create it
+    /// (`crate::status::user_namespace_sandbox_failure`). Otherwise (a node
+    /// error it does not recognise, or no grant to read Events) the Pod waits
+    /// out the start deadline and the step fails as never started, which is
+    /// retried as an infrastructure failure. Scarab never builds
     /// without the sandbox unless this is `false`.
     pub fn with_buildkit_process_sandbox(mut self, on: bool) -> Self {
         self.buildkit_process_sandbox = on;

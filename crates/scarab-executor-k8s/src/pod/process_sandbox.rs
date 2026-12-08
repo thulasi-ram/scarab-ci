@@ -305,6 +305,19 @@ pub(crate) fn api_refusal(pod: &Pod, err: &kube::Error) -> Option<String> {
         })
 }
 
+/// Whether `pod`, the Pod of a step with `spec`, is a build step's Pod made
+/// without BuildKit's process sandbox: neither the subid annotation nor the
+/// subid volume. Such a Pod was made while the setting was off, or by a
+/// replica of an earlier version during an upgrade; a launch with the
+/// setting on finds it when it adopts.
+pub(crate) fn made_without_process_sandbox(pod: &Pod, spec: &StepSpec) -> bool {
+    let rootless_buildkit = matches!(
+        spec.sandbox.as_ref().map(|s| s.sandbox),
+        Some(scarab_pipeline::Sandbox::RootlessBuildkit)
+    );
+    rootless_buildkit && !made_for_process_sandbox(pod) && !has_subid_volume(pod)
+}
+
 /// Whether `pod` has the downward API volume [`with_buildkit_process_sandbox`]
 /// adds. An author's overlay may add only emptyDir volumes, so one of the
 /// same name it adds does not count.

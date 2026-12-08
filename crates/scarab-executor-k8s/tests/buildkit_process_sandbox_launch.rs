@@ -65,6 +65,8 @@ struct Fake {
     posted: Mutex<Vec<Value>>,
     /// Pods POSTed as dry runs, as sent.
     dry_runs: Mutex<Vec<Value>>,
+    /// Signalled when a dry run arrives, before it is answered.
+    dry_run_arrived: tokio::sync::Notify,
     /// DELETEs: the name and the `DeleteOptions` body.
     deleted: Mutex<Vec<(String, Value)>>,
     /// The query strings of the Event LISTs.
@@ -170,6 +172,7 @@ async fn create_pod(
     }
     if dry_run {
         fake.dry_runs.lock().unwrap().push(pod);
+        fake.dry_run_arrived.notify_one();
         if fake.cluster.dry_run_hangs {
             std::future::pending::<()>().await;
         }
@@ -574,6 +577,84 @@ async fn an_existing_pod_without_the_fields_is_deleted_and_refused() {
     assert_deletes_at_once(&fake);
 }
 
+/// The Pod a launch made with the sandbox off, as stored, and the executor
+/// that finds it on a re-drive: a server restarted with the setting on, or
+/// a replica of the new version taking over from one of 0.15.
+async fn pod_made_with_the_sandbox_off(fake: &Fake, url: &str, started: bool) {
+    off_executor(url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched with the sandbox off");
+    let mut stored = fake.stored.lock().unwrap();
+    let pod = stored.as_mut().unwrap();
+    assert!(pod["spec"]["hostUsers"].is_null(), "{pod}");
+    if started {
+        pod["status"] = json!({
+            "phase": "Running",
+            "containerStatuses": [ {
+                "name": "step", "image": "moby/buildkit:rootless", "imageID": "",
+                "ready": true, "restartCount": 0,
+                "state": { "running": { "startedAt": "2026-12-09T00:00:00Z" } },
+            } ],
+        });
+    }
+    drop(stored);
+    fake.posted.lock().unwrap().clear();
+}
+
+/// A build step's Pod made without the sandbox that never started, found
+/// with the sandbox on: deleted at once, and the launch fails to be
+/// retried, so the retry creates a Pod made for the sandbox.
+#[tokio::test]
+async fn an_unstarted_pod_made_without_the_sandbox_is_replaced() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    pod_made_with_the_sandbox_off(&fake, &url, false).await;
+
+    let err = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("replaced");
+    assert!(
+        matches!(&err, ExecError::Launch(why) if why.contains("without BuildKit's process sandbox")),
+        "{err:?}"
+    );
+    assert!(fake.posted.lock().unwrap().is_empty());
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert_deletes_at_once(&fake);
+    assert!(fake.stored.lock().unwrap().is_none());
+}
+
+/// One that has started is left running: it was made under the operator's
+/// earlier setting, and killing a running build on an upgrade does more
+/// harm. It is adopted as it is.
+#[tokio::test]
+async fn a_started_pod_made_without_the_sandbox_is_adopted() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    pod_made_with_the_sandbox_off(&fake, &url, true).await;
+
+    executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("adopted");
+    assert!(fake.deleted.lock().unwrap().is_empty());
+    assert!(fake.posted.lock().unwrap().is_empty());
+}
+
+/// With the sandbox off, the same unstarted Pod is the Pod the launch would
+/// make: adopted, not deleted.
+#[tokio::test]
+async fn with_the_sandbox_off_a_pod_made_without_it_is_adopted() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    pod_made_with_the_sandbox_off(&fake, &url, false).await;
+
+    off_executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("adopted");
+    assert!(fake.deleted.lock().unwrap().is_empty());
+    assert!(fake.posted.lock().unwrap().is_empty());
+}
+
 /// kind's node (2026-12-01): runc cannot mount sysfs in the Pod's user
 /// namespace, so the sandbox is never created.
 const SYSFS: &str = "Failed to create pod sandbox: rpc error: code = Unknown desc = failed to \
@@ -838,6 +919,13 @@ async fn the_startup_check_names_a_cluster_that_cannot_run_the_sandbox() {
                 warning.contains("cannot run BuildKit's process sandbox"),
                 "{warning}"
             );
+            // Every org's admins see it: the API server's own text is for
+            // the log only.
+            let ProcessSandboxCheck::Unsupported(why) = &check else {
+                panic!("unsupported: {check:?}");
+            };
+            assert!(!warning.contains(why.as_str()), "{warning}");
+            assert!(!warning.contains("spec.containers"), "{warning}");
         } else {
             assert!(
                 matches!(check, ProcessSandboxCheck::Unknown(_)),
@@ -850,8 +938,10 @@ async fn the_startup_check_names_a_cluster_that_cannot_run_the_sandbox() {
 }
 
 /// An API server that does not answer: the check gives up after its
-/// timeout (on paused time, no sleep) and cannot tell.
-#[tokio::test(start_paused = true)]
+/// timeout and cannot tell. Time is paused only once the dry run has reached
+/// the fake, so the timeout cannot fire before the request is sent; then it
+/// is advanced past the timeout, with no sleep.
+#[tokio::test]
 async fn the_startup_check_gives_up_after_its_timeout() {
     let (url, fake) = fake_api(Fake {
         cluster: Cluster {
@@ -861,9 +951,15 @@ async fn the_startup_check_gives_up_after_its_timeout() {
         ..Fake::default()
     })
     .await;
-    let check = executor(&url)
-        .check_process_sandbox(std::time::Duration::from_secs(10))
-        .await;
+    let exec = executor(&url);
+    let check = tokio::spawn(async move {
+        exec.check_process_sandbox(std::time::Duration::from_secs(10))
+            .await
+    });
+    fake.dry_run_arrived.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(11)).await;
+    let check = check.await.expect("the check's task");
     let ProcessSandboxCheck::Unknown(why) = &check else {
         panic!("unknown: {check:?}");
     };
