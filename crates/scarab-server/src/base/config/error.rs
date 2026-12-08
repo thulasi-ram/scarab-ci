@@ -213,10 +213,10 @@ pub enum ConfigError {
     InvalidUnschedulableGrace(String),
 
     #[error(
-        "SCARAB_BUILDKIT_PROCESS_SANDBOX is set but invalid (got {0:?}) — want true or \
-         false: whether a build Step's Pod runs in its own user namespace so BuildKit can \
-         use its process sandbox. true needs user namespaces for Pods; false (the default) \
-         keeps the build Pod of 0.11.1."
+        "SCARAB_BUILDKIT_PROCESS_SANDBOX is set but invalid (got {0:?}) — want on or off \
+         (true or false): whether a build Step's Pod runs in its own user namespace so \
+         BuildKit can use its process sandbox. on (the default) needs user namespaces for \
+         Pods; off builds without the sandbox, in the build Pod of 0.11.1."
     )]
     InvalidBuildkitProcessSandbox(String),
 

@@ -8,23 +8,35 @@ export type SummaryLike = {
   enforced: boolean;
   admins_without_passkey: string[];
   admins_total: number;
+  /** Set when the server found the cluster cannot run BuildKit's process
+   *  sandbox: every build step fails until it can, or until the operator
+   *  turns the sandbox off. */
+  build_sandbox_warning?: string | null;
 };
 
 /**
- * The app-wide banner: "step-up enforced; N admins have no passkey", or
- * `null` when there is nothing to act on.
+ * The app-wide banner: "step-up enforced; N admins have no passkey", that
+ * build steps fail because the cluster cannot run BuildKit's process
+ * sandbox, both joined, or `null` when there is nothing to act on.
  *
- * Hidden when step-up is off (nothing is refused, so nothing to warn about)
- * and when every admin holds a passkey — a banner that is always there when
- * all is well is a banner nobody reads on the day it matters. The admins it
- * counts are exactly the ones every crown jewel is refused for until they
- * enroll.
+ * The step-up part is hidden when step-up is off (nothing is refused, so
+ * nothing to warn about) and when every admin holds a passkey — a banner
+ * that is always there when all is well is a banner nobody reads on the
+ * day it matters. The admins it counts are exactly the ones every crown
+ * jewel is refused for until they enroll. The sandbox part is short; the
+ * Security page shows the server's full sentence.
  */
 export function bannerText(s: SummaryLike | null | undefined): string | null {
-  if (!s || !s.enforced) return null;
+  if (!s) return null;
+  const parts: string[] = [];
   const n = s.admins_without_passkey.length;
-  if (n === 0) return null;
-  return `step-up enforced; ${n} ${n === 1 ? "admin has" : "admins have"} no passkey`;
+  if (s.enforced && n > 0) {
+    parts.push(`step-up enforced; ${n} ${n === 1 ? "admin has" : "admins have"} no passkey`);
+  }
+  if (s.build_sandbox_warning) {
+    parts.push("build steps fail: this cluster cannot run BuildKit's process sandbox");
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /** The posture in one line for the Settings → Security header. */

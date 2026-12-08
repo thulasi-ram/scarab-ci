@@ -5873,6 +5873,12 @@ export interface components {
              *     passkey: every crown jewel is refused for them until they enroll one.
              */
             admins_without_passkey: string[];
+            /**
+             * @description Set when the server's startup check found the cluster cannot run
+             *     BuildKit's process sandbox: every build step fails until it can, or
+             *     until the operator sets `scarab.build.processSandbox: "off"`.
+             */
+            build_sandbox_warning?: string | null;
             /** @description Your role in the Org (`owner`, `admin`, …). */
             caller_role?: string | null;
             /** @description Step-up is enforced on this install. */

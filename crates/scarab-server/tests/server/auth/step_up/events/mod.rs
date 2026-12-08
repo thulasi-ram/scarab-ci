@@ -11,6 +11,7 @@
 //! `SCARAB_TEST_DATABASE_URL`); the break-glass is Postgres-only.
 
 mod break_glass;
+mod build_sandbox;
 mod resets;
 
 use std::sync::Arc;

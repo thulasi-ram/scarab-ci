@@ -106,3 +106,6 @@ proptest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 # Fakes for the tests.
 scarab-testkit = { workspace = true }
+# A K8sExecutor against a fake kube API server (the true external): the
+# BuildKit process sandbox startup check reaches the Org summary.
+kube = { workspace = true }

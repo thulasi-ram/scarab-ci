@@ -16436,6 +16436,13 @@
             },
             "description": "Admins of the Org (Admin/Owner bindings on the Org, and — for a\nglobal administrator only — the bootstrap owners) who hold no usable\npasskey: every crown jewel is refused for them until they enroll one."
           },
+          "build_sandbox_warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the server's startup check found the cluster cannot run\nBuildKit's process sandbox: every build step fails until it can, or\nuntil the operator sets `scarab.build.processSandbox: \"off\"`."
+          },
           "caller_role": {
             "type": [
               "string",

@@ -3008,6 +3008,7 @@ dependencies = [
  "futures",
  "hmac",
  "jsonwebtoken",
+ "kube",
  "libc",
  "proptest",
  "rand 0.8.7",

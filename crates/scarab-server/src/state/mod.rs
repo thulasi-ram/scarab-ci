@@ -244,6 +244,10 @@ pub struct AppState {
     /// What `GET /v1/about` says about this process besides its version:
     /// when it started, and the role and executor it was started with.
     pub server_facts: ServerFacts,
+    /// What the startup check of BuildKit's process sandbox found (git-bug
+    /// dfa1b5f), for the notice org admins see: set only when it found the
+    /// cluster cannot run the sandbox.
+    pub build_sandbox_warning: crate::exec::build_sandbox::BuildSandboxWarning,
     /// Deployment-supplied forge-connection credentials (ADR-0060 part D): the
     /// env-override half of the one credential-resolution path. The API needs
     /// it so a connection whose credential comes from configuration is not
@@ -432,6 +436,7 @@ impl AppState {
             public_url: "http://localhost:8080".into(),
             ui_url: None,
             server_facts: ServerFacts::started_now(),
+            build_sandbox_warning: Default::default(),
             credential_overrides: Arc::new(connections_config::CredentialOverrides::new()),
             snapshot_retention_days: DEFAULT_SNAPSHOT_RETENTION_DAYS,
             step_up: step_up::StepUpPolicy::Off,
@@ -1042,6 +1047,16 @@ impl AppState {
         self
     }
 
+    /// Where the startup check of BuildKit's process sandbox keeps what org
+    /// admins are told (git-bug dfa1b5f).
+    pub fn with_build_sandbox_warning(
+        mut self,
+        warning: crate::exec::build_sandbox::BuildSandboxWarning,
+    ) -> Self {
+        self.build_sandbox_warning = warning;
+        self
+    }
+
     pub fn with_ui_url(mut self, ui_url: impl Into<String>) -> Self {
         self.ui_url = Some(ui_url.into());
         self
@@ -1144,6 +1159,7 @@ impl FromRef<AppState> for StepUpState {
             step_up: st.step_up.clone(),
             identities: st.identities.clone(),
             rbac: st.rbac.clone(),
+            build_sandbox_warning: st.build_sandbox_warning.clone(),
         }
     }
 }

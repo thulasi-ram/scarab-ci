@@ -982,6 +982,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attempt_wakes = scarab_engine::AttemptWakes::new();
     // The driver's health, shared with `/livez` (git-bug afa9f07).
     let mut driver_health: Option<Arc<DriverHealth>> = None;
+    // What the startup check of BuildKit's process sandbox tells org admins
+    // (git-bug dfa1b5f): set by the check on a replica that drives.
+    let build_sandbox_warning = scarab_server::build_sandbox::BuildSandboxWarning::default();
     if config.role.runs_driver() {
         let executor: Option<Arc<dyn Executor>> = match config.executor {
             ExecutorKind::Local => {
@@ -1071,7 +1074,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             &scarab_engine::AttemptId(attempt),
                         )
                     });
-                    Some(Arc::new(exec))
+                    let exec = Arc::new(exec);
+                    // Whether the API server would store a build step's Pod
+                    // in a user namespace of its own (git-bug dfa1b5f): a
+                    // dry run off the launch path, with a timeout. It only
+                    // warns; build steps get the sandbox unless the
+                    // operator turned it off.
+                    {
+                        let exec = exec.clone();
+                        let warning = build_sandbox_warning.clone();
+                        tokio::spawn(async move {
+                            scarab_server::build_sandbox::check_at_startup(&exec, &warning).await;
+                        });
+                    }
+                    Some(exec as Arc<dyn Executor>)
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "startup: DEGRADED — no kubernetes cluster reachable; driver not started");
@@ -1324,6 +1340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(health) = driver_health.clone() {
         state = state.with_driver_health(health);
     }
+    state = state.with_build_sandbox_warning(build_sandbox_warning.clone());
     // The rerun-widening oracle's strict handle (git-bug 4afaa3e amendment F1):
     // only exists when a Depot is configured — without one, `workspace_cas` IS
     // the cold store and there is no warm leg to launder an outage through.
