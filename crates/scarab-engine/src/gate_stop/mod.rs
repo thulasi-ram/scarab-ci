@@ -127,9 +127,15 @@ pub fn failed_gate_verdicts(steps: &[StepRun], events: &[EventKind]) -> Vec<Fail
                 return None;
             }
             // The engine journals an expiry's GateExpired just before its
-            // verdict, at the same time.
+            // verdict, at the same time, in the wait the verdict closes: an
+            // expiry before the step's latest AttemptStarted belongs to an
+            // older wait.
+            let opener = events[..i]
+                .iter()
+                .rposition(|x| matches!(&x.kind, EventPayload::AttemptStarted { step, .. } if *step == s.step))
+                .map_or(0, |o| o + 1);
             let expired = by.is_none()
-                && events[..i].iter().rev().find_map(|x| match &x.kind {
+                && events[opener..i].iter().rev().find_map(|x| match &x.kind {
                     EventPayload::GateExpired { step } if *step == s.step => Some(x.at == e.at),
                     _ => None,
                 }) == Some(true);

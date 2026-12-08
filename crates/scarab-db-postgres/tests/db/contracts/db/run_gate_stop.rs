@@ -246,6 +246,36 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     )
     .await;
     end(db, &reopened, RunStatus::Failed).await;
+    // An expiry from an older wait, then a new wait that failed with nobody
+    // named and no expiry of its own, in the same millisecond: not expired.
+    let stale = run("r-stale-expiry");
+    running(db, &stale).await;
+    let gate = waiting_gate(db, &stale, "approve").await;
+    db.append_event(&opened(&stale, &gate, "a1")).await.unwrap();
+    fail_wait(db, &stale, &gate, None, None, 20).await;
+    move_step(db, &stale, &gate, StepStatus::Failed, StepStatus::Pending).await;
+    db.record_attempt(&stale, &gate, &attempt("a2", 30))
+        .await
+        .unwrap();
+    db.append_event(&opened(&stale, &gate, "a2")).await.unwrap();
+    move_step(db, &stale, &gate, StepStatus::Pending, StepStatus::Failed).await;
+    db.append_event(&scarab_engine::EventKind {
+        version: 1,
+        run: stale.clone(),
+        kind: scarab_engine::EventPayload::GateResolved {
+            step: gate.clone(),
+            attempt: AttemptId("a2".into()),
+            passed: false,
+            reason: Some("inputs did not render".into()),
+            deployment: None,
+            by: None,
+            via: None,
+        },
+        at: Timestamp(20),
+    })
+    .await
+    .unwrap();
+    end(db, &stale, RunStatus::Failed).await;
     // A failed gate with no verdict at all, its wait opened.
     let bare = run("r-bare");
     running(db, &bare).await;
@@ -339,6 +369,7 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
         Some("bob")
     );
     assert_eq!(stop(&reopened), None);
+    assert_eq!(stop(&stale), None);
     assert_eq!(stop(&bare), None);
     assert_eq!(
         stop(&found)
