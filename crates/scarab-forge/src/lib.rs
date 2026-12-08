@@ -33,7 +33,7 @@ pub use caps::{
 };
 pub use changed_paths::{
     is_full_commit_id, is_zero_sha, push_deletes_ref, push_ids_answer, push_payload_paths,
-    ChangedPaths, PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
+    release_action_starts_runs, ChangedPaths, PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
 };
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};
@@ -41,8 +41,7 @@ pub use forge_kind::ForgeKind;
 pub use port::{repository_id_from, ForgeAccount, ForgePort, HookRegistration, RepoOwner};
 pub use pull_request::{
     is_commit_sha, pull_request_action_starts_runs, pull_request_head_branch,
-    pull_request_head_is_branch, pull_request_head_sha, pull_request_origin,
-    release_action_starts_runs, PullRequestOrigin,
+    pull_request_head_is_branch, pull_request_head_sha, pull_request_origin, PullRequestOrigin,
 };
 pub use refs::{
     encode_url_component, filter_refs, project_name_key, ref_name_path, repo_path_url, Commit,

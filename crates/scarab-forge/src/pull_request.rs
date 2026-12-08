@@ -88,26 +88,6 @@ pub fn pull_request_action_starts_runs(action: &str, base_changed: bool) -> Resu
     }
 }
 
-/// Whether a `release` webhook delivery with this `action` starts Runs.
-/// The one place that decides it for every forge adapter.
-///
-/// Only `published` does: GitHub sends it once for a release, a prerelease
-/// and a draft when it is published, beside `created`, `released` or
-/// `prereleased` for the same release; Forgejo sends it when a release is
-/// published. An edit of the notes, an unpublish or a deletion starts
-/// nothing, and a delivery with no action is ignored too. Without this one
-/// release started every `on: release` Pipeline up to three times, and
-/// again at each edit and at its deletion.
-pub fn release_action_starts_runs(action: &str) -> Result<(), ForgeError> {
-    match action {
-        "published" => Ok(()),
-        "" => Err(ForgeError::Ignored("release delivery has no action".into())),
-        other => Err(ForgeError::Ignored(format!(
-            "release action `{other}` does not publish a release"
-        ))),
-    }
-}
-
 /// The head branch of a `pull_request` webhook payload
 /// (`pull_request.head.ref`), for [`Event::PullRequest`]'s `head_branch`.
 /// GitHub and Forgejo both send the bare branch name there; a leading
@@ -132,31 +112,6 @@ pub fn pull_request_head_is_branch(head_ref: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-
-    /// Only a published release starts Runs; every other action GitHub or
-    /// Forgejo sends for the same release, and a missing one, is ignored.
-    #[test]
-    fn only_a_published_release_starts_runs() {
-        assert!(super::release_action_starts_runs("published").is_ok());
-        for action in [
-            "created",
-            "released",
-            "prereleased",
-            "edited",
-            "updated",
-            "unpublished",
-            "deleted",
-            "",
-        ] {
-            assert!(
-                matches!(
-                    super::release_action_starts_runs(action),
-                    Err(crate::ForgeError::Ignored(_))
-                ),
-                "{action}"
-            );
-        }
-    }
 
     /// ADR-0083 §5: the pull request head a comment is pinned to, from a
     /// GitHub and a Forgejo `GET pulls/{n}` answer (trimmed to the fields
