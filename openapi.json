@@ -2210,7 +2210,7 @@
     "/v1/orgs/{org}/diagnoses": {
       "get": {
         "tags": [
-          "api::repairs"
+          "Repositories"
         ],
         "summary": "List an org's Diagnoses (admin)",
         "operationId": "list_diagnoses",
@@ -2256,7 +2256,7 @@
     "/v1/orgs/{org}/diagnoses/{id}": {
       "get": {
         "tags": [
-          "api::repairs"
+          "Repositories"
         ],
         "summary": "Read one of an org's Diagnoses, with what the forge says now (admin)",
         "operationId": "get_diagnosis",
@@ -2311,7 +2311,7 @@
     "/v1/orgs/{org}/diagnoses/{id}/repair": {
       "post": {
         "tags": [
-          "api::repairs"
+          "Repositories"
         ],
         "summary": "Repair a Diagnosis (admin; a passkey each time)",
         "operationId": "repair_diagnosis",
@@ -3758,7 +3758,7 @@
     "/v1/orgs/{org}/github-apps": {
       "get": {
         "tags": [
-          "api::forge::github_apps"
+          "Forge Connections"
         ],
         "summary": "The GitHub Apps an org registered",
         "operationId": "list_github_apps",
@@ -3802,7 +3802,7 @@
       },
       "post": {
         "tags": [
-          "api::forge::github_apps"
+          "Forge Connections"
         ],
         "summary": "Register a GitHub App for an org (admin; step-up)",
         "operationId": "register_github_app",
@@ -3877,7 +3877,7 @@
     "/v1/orgs/{org}/github-apps/{app_id}": {
       "delete": {
         "tags": [
-          "api::forge::github_apps"
+          "Forge Connections"
         ],
         "summary": "Remove a registered GitHub App (admin; step-up)",
         "operationId": "delete_github_app",
@@ -3940,7 +3940,7 @@
     "/v1/orgs/{org}/github-apps/{app_id}/key": {
       "put": {
         "tags": [
-          "api::forge::github_apps"
+          "Forge Connections"
         ],
         "summary": "Replace a registered GitHub App's private key (admin; step-up)",
         "operationId": "replace_github_app_key",
@@ -4016,7 +4016,7 @@
     "/v1/orgs/{org}/github-apps/{app_id}/sync": {
       "post": {
         "tags": [
-          "api::forge::github_apps"
+          "Forge Connections"
         ],
         "summary": "Register a GitHub App's installations on the org's account (admin; step-up)",
         "operationId": "sync_github_app",
@@ -4037,6 +4037,20 @@
             "required": true,
             "schema": {
               "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "confirm",
+            "in": "path",
+            "description": "An installation the answer listed as `needs_confirmation`: register\nit. The passkey confirmation names it.",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
               "format": "int64",
               "minimum": 0
             }
@@ -4083,7 +4097,7 @@
     "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret": {
       "post": {
         "tags": [
-          "api::forge::github_apps"
+          "Forge Connections"
         ],
         "summary": "Rotate a registered GitHub App's webhook secret (admin; step-up)",
         "operationId": "rotate_github_app_webhook_secret",
@@ -12076,10 +12090,17 @@
         "required": [
           "installation_id",
           "account_login",
+          "account_id",
           "outcome",
           "connection"
         ],
         "properties": {
+          "account_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "GitHub's id of the account the installation is on.",
+            "minimum": 0
+          },
           "account_login": {
             "type": "string"
           },
@@ -12093,7 +12114,7 @@
           },
           "outcome": {
             "type": "string",
-            "description": "`registered` (a connection of the org now), `exists` (it was), `other_app`\n(its connection mints with another App: move it to this one), or\n`refused` (`reason` says why)."
+            "description": "`registered` (a connection of the org now), `exists` (it was), `other_app`\n(its connection mints with another App: move it to this one),\n`needs_confirmation` (on an account known to be the org's only by its\nlogin: Find installations with `?confirm=<installation_id>` registers\nit), or `refused` (`reason` says why)."
           },
           "reason": {
             "type": [
@@ -12784,6 +12805,15 @@
             "type": "integer",
             "format": "int64",
             "description": "How many repositories are enabled through this connection: its repo\nbindings, each a Project. A count, not the list: a\nconnection can hold thousands. The org's repositories page\n(`GET /v1/orgs/{org}/repos?connection=`) lists them.",
+            "minimum": 0
+          },
+          "github_app_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id of the GitHub App an Org registered that this connection's\ninstallation belongs to; `null` for the server's own App and for\nevery other kind.",
             "minimum": 0
           },
           "id": {
@@ -21284,7 +21314,7 @@
     },
     {
       "name": "Repositories",
-      "description": "The governed repos Scarab knows about, their pipeline catalog, refs, launch interface and manual dispatch."
+      "description": "The governed repos Scarab knows about, their pipeline catalog, refs, launch interface and manual dispatch, and their Diagnoses and Repairs."
     },
     {
       "name": "Environments",
@@ -21312,7 +21342,7 @@
     },
     {
       "name": "Forge Connections",
-      "description": "The ForgeConnections Scarab authenticates to a forge with, and the reconciliation that refreshes what they can see."
+      "description": "The ForgeConnections Scarab authenticates to a forge with, the GitHub Apps an org registered, and the reconciliation that refreshes what they can see."
     },
     {
       "name": "Auth & Identity",

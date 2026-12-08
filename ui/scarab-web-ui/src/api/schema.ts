@@ -3485,14 +3485,21 @@ export interface components {
         };
         /** @description What became of one of the App's installations. */
         AppInstallationResultDto: {
+            /**
+             * Format: int64
+             * @description GitHub's id of the account the installation is on.
+             */
+            account_id: number;
             account_login: string;
             connection: string;
             /** Format: int64 */
             installation_id: number;
             /**
              * @description `registered` (a connection of the org now), `exists` (it was), `other_app`
-             *     (its connection mints with another App: move it to this one), or
-             *     `refused` (`reason` says why).
+             *     (its connection mints with another App: move it to this one),
+             *     `needs_confirmation` (on an account known to be the org's only by its
+             *     login: Find installations with `?confirm=<installation_id>` registers
+             *     it), or `refused` (`reason` says why).
              */
             outcome: string;
             reason?: string | null;
@@ -3919,6 +3926,13 @@ export interface components {
              *     (`GET /v1/orgs/{org}/repos?connection=`) lists them.
              */
             enabled_repos: number;
+            /**
+             * Format: int64
+             * @description The id of the GitHub App an Org registered that this connection's
+             *     installation belongs to; `null` for the server's own App and for
+             *     every other kind.
+             */
+            github_app_id?: number | null;
             id: string;
             /**
              * Format: int64
@@ -11763,6 +11777,11 @@ export interface operations {
                 org: string;
                 /** @description GitHub App id */
                 app_id: number;
+                /**
+                 * @description An installation the answer listed as `needs_confirmation`: register
+                 *     it. The passkey confirmation names it.
+                 */
+                confirm: number | null;
             };
             cookie?: never;
         };
