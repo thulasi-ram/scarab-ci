@@ -79,7 +79,9 @@ pub fn repository_identity_from(
     };
     Ok(RepoIdentityRead {
         id,
-        owner_id: answer.pointer("/owner/id").and_then(serde_json::Value::as_u64),
+        owner_id: answer
+            .pointer("/owner/id")
+            .and_then(serde_json::Value::as_u64),
         owner_login: text("/owner/login").or_else(|| text("/owner/username")),
         created_at: text("/created_at"),
     })

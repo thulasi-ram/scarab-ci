@@ -207,7 +207,9 @@ async fn observe(ports: IdentityPorts<'_>, observation: &Observation) {
         return;
     };
     match store.observe(observation, now_ms()).await {
-        Ok(Some(id)) => tracing::info!(diagnosis = %id, "the Diagnosis's problem is gone; it is closed"),
+        Ok(Some(id)) => {
+            tracing::info!(diagnosis = %id, "the Diagnosis's problem is gone; it is closed")
+        }
         Ok(None) => {}
         Err(e) => tracing::warn!(error = %e, "an open Diagnosis could not be checked"),
     }

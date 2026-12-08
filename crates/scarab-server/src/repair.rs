@@ -14,9 +14,7 @@
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::security_event_kind as kind;
-use scarab_project::repair::{
-    Diagnosis, DiagnosisFacts, DiagnosisStore, RepairHow, RepairRefused,
-};
+use scarab_project::repair::{Diagnosis, DiagnosisFacts, DiagnosisStore, RepairHow, RepairRefused};
 
 use crate::step_up::admin::OperatorInfo;
 
@@ -95,7 +93,10 @@ pub async fn apply(
         now_ms,
     );
     ev.op = Some(crate::step_up::ops::DIAGNOSIS_REPAIR.id.to_string());
-    if let Some(d) = DiagnosisStore::get(db, id).await.map_err(|e| e.to_string())? {
+    if let Some(d) = DiagnosisStore::get(db, id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
         let DiagnosisFacts::RepositoryRecreated(f) = &d.facts;
         ev.target = Some(format!(
             "{}/{} id {} -> {}",

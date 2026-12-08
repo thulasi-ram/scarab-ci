@@ -266,8 +266,11 @@ pub trait DiagnosisStore: Send + Sync {
     /// only when the forge answered the id the Diagnosis recorded, or no
     /// repository. An answer of any other id clears nothing. Returns the id
     /// cleared.
-    async fn observe(&self, observation: &Observation, at: i64)
-        -> Result<Option<String>, RepairError>;
+    async fn observe(
+        &self,
+        observation: &Observation,
+        at: i64,
+    ) -> Result<Option<String>, RepairError>;
 
     /// Clear every open Diagnosis whose precondition no longer holds in the
     /// database (its Project disabled, moved, or recording another id).
@@ -281,8 +284,11 @@ pub trait DiagnosisStore: Send + Sync {
 
     /// Every open Diagnosis, then the latest `closed_limit` closed ones,
     /// each newest first; of `org`, or of every Org when `None`.
-    async fn list(&self, org: Option<&str>, closed_limit: u32)
-        -> Result<Vec<Diagnosis>, RepairError>;
+    async fn list(
+        &self,
+        org: Option<&str>,
+        closed_limit: u32,
+    ) -> Result<Vec<Diagnosis>, RepairError>;
 
     /// Apply Diagnosis `id`'s stored facts, and append `event` to the
     /// OrgSecurityEventLog with them in its detail, in one transaction: both
@@ -301,4 +307,3 @@ pub trait DiagnosisStore: Send + Sync {
     async fn claim_check(&self, name: &str, interval_ms: i64, at: i64)
         -> Result<bool, RepairError>;
 }
-

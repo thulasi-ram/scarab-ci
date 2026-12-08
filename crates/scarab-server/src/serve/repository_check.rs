@@ -20,7 +20,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scarab_engine::Clock;
-use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeIdRead, ForgeKind, RepoRef};
+use scarab_forge::{
+    ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeIdRead, ForgeKind,
+    RepoRef,
+};
 use scarab_project::repair::DiagnosisStore;
 
 use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts, RepoIdentity};
@@ -132,7 +135,9 @@ impl RepositoryCheck {
         }
         match self.diagnoses.sweep(at).await {
             Ok(swept) => report.swept = swept.into_iter().map(|(id, _)| id).collect(),
-            Err(e) => tracing::warn!(error = %e, "repository check: the open Diagnoses could not be checked"),
+            Err(e) => {
+                tracing::warn!(error = %e, "repository check: the open Diagnoses could not be checked")
+            }
         }
         report
     }

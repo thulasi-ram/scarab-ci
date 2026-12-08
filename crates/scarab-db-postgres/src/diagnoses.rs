@@ -12,9 +12,9 @@ use async_trait::async_trait;
 use sqlx::{Postgres, Row, Transaction};
 
 use scarab_project::repair::{
-    repository_subject, ClearedBecause, Diagnosis, DiagnosisFacts, DiagnosisState,
-    DiagnosisStore, Noted, Observation, RepairError, RepairHow, RepairRefused,
-    RepositoryRecreated, REPOSITORY_RECREATED,
+    repository_subject, ClearedBecause, Diagnosis, DiagnosisFacts, DiagnosisState, DiagnosisStore,
+    Noted, Observation, RepairError, RepairHow, RepairRefused, RepositoryRecreated,
+    REPOSITORY_RECREATED,
 };
 
 use crate::PostgresDb;
@@ -497,7 +497,12 @@ impl DiagnosisStore for PostgresDb {
         }))
     }
 
-    async fn claim_check(&self, name: &str, interval_ms: i64, at: i64) -> Result<bool, RepairError> {
+    async fn claim_check(
+        &self,
+        name: &str,
+        interval_ms: i64,
+        at: i64,
+    ) -> Result<bool, RepairError> {
         let claimed: Option<String> = sqlx::query_scalar(
             "INSERT INTO diagnosis_checks (name, last_pass_at) VALUES ($1, $3)
              ON CONFLICT (name) DO UPDATE SET last_pass_at = $3

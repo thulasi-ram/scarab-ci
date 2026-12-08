@@ -229,10 +229,12 @@ pub(crate) async fn list_diagnoses(
 ) -> Result<Json<DiagnosisListDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let store = st.diagnoses.clone().ok_or(ApiError::NotFound)?;
-    let all = store.list(Some(&org), CLOSED_SHOWN).await.map_err(store_err)?;
-    let (open, closed): (Vec<_>, Vec<_>) = all
-        .iter()
-        .partition(|d| d.state == DiagnosisState::Open);
+    let all = store
+        .list(Some(&org), CLOSED_SHOWN)
+        .await
+        .map_err(store_err)?;
+    let (open, closed): (Vec<_>, Vec<_>) =
+        all.iter().partition(|d| d.state == DiagnosisState::Open);
     Ok(Json(DiagnosisListDto {
         open: open.into_iter().map(DiagnosisDto::from).collect(),
         closed: closed.into_iter().map(DiagnosisDto::from).collect(),
@@ -383,25 +385,22 @@ async fn live_check(st: &AppState, f: &RepositoryRecreated) -> LiveCheck {
             rename_unread: None,
         };
     };
-    let forge = match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn)
-        .await
-    {
-        Ok(forge) => forge,
-        Err(_) => {
-            return LiveCheck {
-                answer: Err(ForgeError::Api(format!(
-                    "no forge adapter for connection `{}`",
-                    conn.id
-                ))),
-                renamed_to: None,
-                rename_unread: None,
+    let forge =
+        match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await {
+            Ok(forge) => forge,
+            Err(_) => {
+                return LiveCheck {
+                    answer: Err(ForgeError::Api(format!(
+                        "no forge adapter for connection `{}`",
+                        conn.id
+                    ))),
+                    renamed_to: None,
+                    rename_unread: None,
+                }
             }
-        }
-    };
+        };
     let answer = forge.repository_identity(&repo).await;
-    let (renamed_to, rename_unread) = match forge
-        .repository_named_by_id(&repo, f.recorded_id)
-        .await
+    let (renamed_to, rename_unread) = match forge.repository_named_by_id(&repo, f.recorded_id).await
     {
         Ok(now) if now != repo => (Some(now), None),
         Ok(_) | Err(ForgeError::NotFound(_)) | Err(ForgeError::Unsupported(_)) => (None, None),

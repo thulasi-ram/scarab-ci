@@ -11,8 +11,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoRef};
 use scarab_identity::SecurityEvent;
 use scarab_project::repair::{
-    ClearedBecause, DiagnosisFacts, DiagnosisState, DiagnosisStore, Noted, Observation,
-    RepairHow, RepairRefused, RepositoryRecreated,
+    ClearedBecause, DiagnosisFacts, DiagnosisState, DiagnosisStore, Noted, Observation, RepairHow,
+    RepairRefused, RepositoryRecreated,
 };
 
 fn app() -> RepoRef {
@@ -85,8 +85,12 @@ async fn seeded() -> Option<(TestDb, Arc<PostgresDb>)> {
     })
     .await
     .unwrap();
-    db.set_connection_account("fj", Some(7), "acme").await.unwrap();
-    db.upsert_repo_binding("fj", &app(), "acme", "app").await.unwrap();
+    db.set_connection_account("fj", Some(7), "acme")
+        .await
+        .unwrap();
+    db.upsert_repo_binding("fj", &app(), "acme", "app")
+        .await
+        .unwrap();
     db.record_repo_forge_id("fj", &app(), 11, ForgeIdRead::AtStart)
         .await
         .unwrap();
@@ -140,7 +144,9 @@ async fn until_blocked(tdb: &TestDb, n: i64) {
 /// Project; a replaced Diagnosis left open.
 #[tokio::test]
 async fn one_open_diagnosis_per_problem() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(first) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
         panic!("the first detection opens a Diagnosis");
     };
@@ -167,7 +173,9 @@ async fn one_open_diagnosis_per_problem() {
 /// read before a Repair reopening what the Repair closed.
 #[tokio::test]
 async fn a_detection_the_project_no_longer_matches_writes_nothing() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     assert_eq!(
         db.note(&recreated(10, 12, None), 10).await.unwrap(),
         Noted::NotHeld
@@ -187,14 +195,20 @@ async fn a_detection_the_project_no_longer_matches_writes_nothing() {
 /// person acted and its owner is the connection's account.
 #[tokio::test]
 async fn a_repair_applies_the_stored_facts_with_its_record() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     db.set_repo_hook("fj", &app(), scarab_forge::RepoHook::Own)
         .await
         .unwrap();
     let Noted::Opened(id) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
         panic!("opened");
     };
-    let repaired = db.apply(&id, &admin(), &event(), 50).await.unwrap().unwrap();
+    let repaired = db
+        .apply(&id, &admin(), &event(), 50)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(repaired.state, DiagnosisState::Repaired);
     assert_eq!(recorded_id(&db).await, (Some(12), true));
     assert_eq!(db.resolve(&app()).await.unwrap().unwrap().hook, None);
@@ -211,11 +225,16 @@ async fn a_repair_applies_the_stored_facts_with_its_record() {
 /// otherwise accept an account nobody confirmed.
 #[tokio::test]
 async fn a_repair_nobody_confirmed_on_the_forge_is_not_an_admin_read() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
         panic!("opened");
     };
-    db.apply(&id, &admin(), &event(), 50).await.unwrap().unwrap();
+    db.apply(&id, &admin(), &event(), 50)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(recorded_id(&db).await, (Some(12), false));
     tdb.cleanup().await;
 }
@@ -225,14 +244,18 @@ async fn a_repair_nobody_confirmed_on_the_forge_is_not_an_admin_read() {
 /// Repair applied over a disable/enable (another id recorded since).
 #[tokio::test]
 async fn a_repair_whose_facts_no_longer_hold_changes_nothing() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
         panic!("opened");
     };
     // Disabled and enabled again: the binding records the forge's answer
     // then.
     db.unbind_repo("fj", &app()).await.unwrap();
-    db.upsert_repo_binding("fj", &app(), "acme", "app").await.unwrap();
+    db.upsert_repo_binding("fj", &app(), "acme", "app")
+        .await
+        .unwrap();
     db.record_repo_forge_id("fj", &app(), 14, ForgeIdRead::ByAdmin)
         .await
         .unwrap();
@@ -259,7 +282,9 @@ async fn a_repair_whose_facts_no_longer_hold_changes_nothing() {
 /// Kills: an org A admin repairing org B's Project.
 #[tokio::test]
 async fn a_repair_of_a_project_that_moved_org_is_refused() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
         panic!("opened");
     };
@@ -280,7 +305,9 @@ async fn a_repair_of_a_project_that_moved_org_is_refused() {
 /// account than the one the connection serves.
 #[tokio::test]
 async fn a_repair_that_would_hand_the_project_away_is_blocked() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     // Owned by account 9, the connection serves 7.
     let Noted::Opened(foreign) = db.note(&recreated(11, 12, Some(9)), 10).await.unwrap() else {
         panic!("opened");
@@ -294,7 +321,9 @@ async fn a_repair_that_would_hand_the_project_away_is_blocked() {
         owner: "acme".into(),
         name: "other".into(),
     };
-    db.upsert_repo_binding("fj", &other, "acme", "other").await.unwrap();
+    db.upsert_repo_binding("fj", &other, "acme", "other")
+        .await
+        .unwrap();
     db.record_repo_forge_id("fj", &other, 13, ForgeIdRead::ByAdmin)
         .await
         .unwrap();
@@ -316,7 +345,9 @@ async fn a_repair_that_would_hand_the_project_away_is_blocked() {
 /// recorded id, or no repository, closes the Diagnosis.
 #[tokio::test]
 async fn only_the_recorded_id_or_no_repository_closes_a_diagnosis() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
         panic!("opened");
     };
@@ -335,7 +366,9 @@ async fn only_the_recorded_id_or_no_repository_closes_a_diagnosis() {
 /// The sweep closes a Diagnosis whose Project was disabled.
 #[tokio::test]
 async fn the_sweep_closes_a_disabled_projects_diagnosis() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
         panic!("opened");
     };
@@ -354,7 +387,9 @@ async fn the_sweep_closes_a_disabled_projects_diagnosis() {
 /// row and inserts).
 #[tokio::test]
 async fn two_detections_at_once_leave_one_diagnosis() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let held = hold_subject(&tdb).await;
     let (a, b) = (db.clone(), db.clone());
     let first = tokio::spawn(async move { a.note(&recreated(11, 12, None), 10).await.unwrap() });
@@ -377,7 +412,9 @@ async fn two_detections_at_once_leave_one_diagnosis() {
 /// as closed, and there is one record.
 #[tokio::test]
 async fn two_repairs_at_once_apply_once() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
         panic!("opened");
     };
@@ -388,7 +425,11 @@ async fn two_repairs_at_once_apply_once() {
     until_blocked(&tdb, 2).await;
     held.commit().await.unwrap();
     let results = [first.await.unwrap(), second.await.unwrap()];
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
     assert!(results
         .iter()
         .any(|r| matches!(r, Err(RepairRefused::NotOpen(_)))));
@@ -401,7 +442,9 @@ async fn two_repairs_at_once_apply_once() {
 /// the Repair commits: the Project records the new id then.
 #[tokio::test]
 async fn a_detection_queued_behind_a_repair_reopens_nothing() {
-    let Some((tdb, db)) = seeded().await else { return };
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
     let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
         panic!("opened");
     };
@@ -409,7 +452,8 @@ async fn a_detection_queued_behind_a_repair_reopens_nothing() {
     let (a, b) = (db.clone(), db.clone());
     let repair = tokio::spawn(async move { a.apply(&id, &admin(), &event(), 50).await.unwrap() });
     until_blocked(&tdb, 1).await;
-    let detection = tokio::spawn(async move { b.note(&recreated(11, 12, None), 60).await.unwrap() });
+    let detection =
+        tokio::spawn(async move { b.note(&recreated(11, 12, None), 60).await.unwrap() });
     until_blocked(&tdb, 2).await;
     held.commit().await.unwrap();
     assert!(repair.await.unwrap().is_ok());
@@ -421,9 +465,20 @@ async fn a_detection_queued_behind_a_repair_reopens_nothing() {
 /// The hourly pass is claimed once per interval across every caller.
 #[tokio::test]
 async fn a_check_is_claimed_once_per_interval() {
-    let Some((tdb, db)) = seeded().await else { return };
-    assert!(db.claim_check("repository-check", 100, 1_000).await.unwrap());
-    assert!(!db.claim_check("repository-check", 100, 1_050).await.unwrap());
-    assert!(db.claim_check("repository-check", 100, 1_100).await.unwrap());
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
+    assert!(db
+        .claim_check("repository-check", 100, 1_000)
+        .await
+        .unwrap());
+    assert!(!db
+        .claim_check("repository-check", 100, 1_050)
+        .await
+        .unwrap());
+    assert!(db
+        .claim_check("repository-check", 100, 1_100)
+        .await
+        .unwrap());
     tdb.cleanup().await;
 }

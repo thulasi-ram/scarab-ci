@@ -286,8 +286,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or_default();
-                match scarab_server::repair::apply(&pg, id, reason.as_deref(), &operator, now)
-                    .await
+                match scarab_server::repair::apply(&pg, id, reason.as_deref(), &operator, now).await
                 {
                     Ok(scarab_server::repair::OperatorRepair::Repaired(d)) => {
                         println!(
@@ -304,7 +303,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return Ok(());
                     }
                     Ok(scarab_server::repair::OperatorRepair::Refused(why)) => {
-                        eprintln!("scarab-server admin repair apply: refused, nothing changed: {why}");
+                        eprintln!(
+                            "scarab-server admin repair apply: refused, nothing changed: {why}"
+                        );
                         std::process::exit(3);
                     }
                     Err(e) => {

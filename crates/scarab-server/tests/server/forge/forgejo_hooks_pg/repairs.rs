@@ -131,7 +131,10 @@ async fn a_repair_is_refused_when_the_old_repository_was_renamed_away() {
     assert_eq!(st, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["code"], "repair_blocked");
     assert!(
-        refused["message"].as_str().unwrap().contains("acme/app-old"),
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("acme/app-old"),
         "{refused}"
     );
     assert_eq!(
@@ -238,7 +241,10 @@ async fn an_operator_repairs_from_the_command_line() {
     let (base, stub) = stub_forgejo(&[]).await;
     let (_, id, _) = diagnosed(&s, &stub, &base).await;
     let listed = list(&s.pg, Some("acme"), false).await.unwrap();
-    assert_eq!(listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), vec![id.clone()]);
+    assert_eq!(
+        listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+        vec![id.clone()]
+    );
     let operator = scarab_server::step_up::admin::OperatorInfo {
         host: "ops-1".into(),
         os_user: "root".into(),
@@ -248,7 +254,10 @@ async fn an_operator_repairs_from_the_command_line() {
         .unwrap();
     assert!(matches!(done, OperatorRepair::Repaired(_)), "{done:?}");
     let bound = s.pg.resolve(&app()).await.unwrap().unwrap();
-    assert_eq!((bound.forge_repo_id, bound.forge_repo_id_by_admin), (Some(13), false));
+    assert_eq!(
+        (bound.forge_repo_id, bound.forge_repo_id_by_admin),
+        (Some(13), false)
+    );
     let (caller, detail): (String, Value) = sqlx::query_as(
         "SELECT caller, detail FROM org_security_events WHERE kind = 'repair.applied'",
     )
@@ -301,7 +310,13 @@ async fn a_config_connection_records_the_account_that_owns_its_repositories() {
         adapters: s.registry.clone(),
         clock: Arc::new(FakeClock::new(10_000_000)),
     };
-    let account = || async { s.pg.get_connection("forgejo-cfg").await.unwrap().unwrap().account_id };
+    let account = || async {
+        s.pg.get_connection("forgejo-cfg")
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id
+    };
 
     // The name `acme` answers another account than the repository's owner.
     stub.lock().unwrap().org_id = Some(OWNER_ID + 2);
