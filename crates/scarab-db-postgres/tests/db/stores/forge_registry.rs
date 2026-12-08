@@ -763,3 +763,82 @@ async fn a_forgejo_connection_assigned_to_another_org_drops_the_old_account() {
     let c = db.get_connection("gh-acme").await.unwrap().unwrap();
     assert_eq!(account(&c), (Some(7), Some("acme".to_string())));
 }
+
+/// A bound repository, its connection, and its forge id with how it was
+/// read.
+type Seeded = (
+    &'static str,
+    &'static str,
+    Option<(u64, scarab_forge::ForgeIdRead)>,
+);
+
+/// The repositories the account proof of a Forgejo connection may read
+/// (git-bug b8000e9), the same from Postgres and the in-memory twin: only
+/// this connection's, only those whose forge id an admin read, not those
+/// marked unreachable, in `owner`, `name` order, at most `limit`.
+#[tokio::test]
+async fn admin_read_repo_ids_filters_orders_and_limits_as_the_in_memory_store() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = PostgresDb::with_pool(tdb.pool.clone());
+    pg.migrate().await.unwrap();
+    let mem = scarab_testkit::InMemoryDb::new();
+    let stores: [&dyn ForgeConnectionStore; 2] = [&pg, &mem];
+    for db in stores {
+        db.put_connection(&forgejo_conn()).await.unwrap();
+        db.put_connection(&github_conn()).await.unwrap();
+        // (repository, connection, forge id and how it was read)
+        let seeded: [Seeded; 6] = [
+            (
+                "e",
+                "codeberg-acme",
+                Some((5, scarab_forge::ForgeIdRead::ByAdmin)),
+            ),
+            (
+                "a",
+                "codeberg-acme",
+                Some((1, scarab_forge::ForgeIdRead::ByAdmin)),
+            ),
+            (
+                "b",
+                "codeberg-acme",
+                Some((2, scarab_forge::ForgeIdRead::AtStart)),
+            ),
+            ("c", "codeberg-acme", None),
+            (
+                "d",
+                "codeberg-acme",
+                Some((4, scarab_forge::ForgeIdRead::ByAdmin)),
+            ),
+            (
+                "g",
+                "gh-acme",
+                Some((7, scarab_forge::ForgeIdRead::ByAdmin)),
+            ),
+        ];
+        for (name, conn, id) in seeded {
+            db.bind_repo(conn, &repo("acme", name), "acme", name)
+                .await
+                .unwrap();
+            if let Some((id, read)) = id {
+                db.record_repo_forge_id(conn, &repo("acme", name), id, read)
+                    .await
+                    .unwrap();
+            }
+        }
+        db.mark_repo_unreachable("codeberg-acme", &repo("acme", "d"), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.admin_read_repo_ids("codeberg-acme", 10).await.unwrap(),
+            vec![(repo("acme", "a"), 1), (repo("acme", "e"), 5)],
+        );
+        assert_eq!(
+            db.admin_read_repo_ids("codeberg-acme", 1).await.unwrap(),
+            vec![(repo("acme", "a"), 1)],
+        );
+    }
+    tdb.cleanup().await;
+}

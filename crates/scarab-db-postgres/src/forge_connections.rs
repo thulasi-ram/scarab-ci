@@ -292,6 +292,37 @@ impl ForgeConnectionStore for PostgresDb {
             .collect())
     }
 
+    async fn admin_read_repo_ids(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(RepoRef, u64)>, RegistryError> {
+        let rows = sqlx::query(
+            "SELECT owner, name, forge_repo_id FROM forge_repos
+             WHERE connection_id = $1 AND forge_repo_id_by_admin
+               AND forge_repo_id IS NOT NULL AND unreachable_since IS NULL
+             ORDER BY owner, name LIMIT $2",
+        )
+        .bind(connection_id)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let id = u64::try_from(r.get::<i64, _>("forge_repo_id")).ok()?;
+                Some((
+                    RepoRef {
+                        owner: r.get::<String, _>("owner"),
+                        name: r.get::<String, _>("name"),
+                    },
+                    id,
+                ))
+            })
+            .collect())
+    }
+
     async fn set_repo_hook(
         &self,
         connection_id: &str,

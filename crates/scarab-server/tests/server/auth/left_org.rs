@@ -983,6 +983,113 @@ async fn a_repository_id_read_at_the_start_does_not_prove_the_account() {
     );
 }
 
+impl SignInWorld {
+    /// `n` more repositories bound through the connection, `acme/a00` on,
+    /// sorting before `web`, each with a forge id an admin read. The forge
+    /// no longer has the even ones (deleted) and has the odd ones under
+    /// another id (created again): none confirms acme's account.
+    async fn bind_stale(&self, n: usize) {
+        for i in 0..n {
+            let repo = scarab_forge::RepoRef {
+                owner: "acme".into(),
+                name: format!("a{i:02}"),
+            };
+            self.pg
+                .bind_repo("forgejo-acme", &repo, "acme", &repo.name)
+                .await
+                .unwrap();
+            self.pg
+                .record_repo_forge_id(
+                    "forgejo-acme",
+                    &repo,
+                    1_000 + i as u64,
+                    scarab_forge::ForgeIdRead::ByAdmin,
+                )
+                .await
+                .unwrap();
+            if i % 2 == 1 {
+                self.forge
+                    .forgejo_repo(&format!("acme/{}", repo.name), 9_000 + i as u64, 500);
+            }
+        }
+    }
+
+    /// The connection's recorded account id.
+    async fn account_id(&self) -> Option<u64> {
+        self.pg
+            .get_connection("forgejo-acme")
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id
+    }
+
+    /// How many repositories the forge was asked about.
+    fn repo_reads(&self) -> usize {
+        self.forge
+            .repo_reads
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Six repositories bound through the connection, read before `web`, are
+/// deleted or created again on the forge. The proof reads past them to
+/// `web`, which org 500 owns, and records acme's id at Ada's sign-in.
+/// Before, it read only the first five, and the id was never recorded, so
+/// nobody was offboarded through the connection (git-bug b8000e9).
+#[tokio::test]
+async fn a_connections_account_is_recorded_past_stale_repositories() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.bind_stale(6).await;
+    w.forge.forgejo_org("acme", 500, "acme");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
+    assert_eq!(w.account_id().await, Some(500));
+}
+
+/// Thirty stale repositories sort before `web`: the proof stops at its
+/// bound, records nothing, and the forge is asked about at most 25
+/// repositories at the sign-in. Kills: an unbounded walk of the bindings.
+#[tokio::test]
+async fn the_account_proof_reads_a_bounded_number_of_repositories() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.bind_stale(30).await;
+    w.forge.forgejo_org("acme", 500, "acme");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
+    assert_eq!(w.account_id().await, None);
+    assert!(w.repo_reads() <= 25, "{} reads", w.repo_reads());
+}
+
+/// A repository the connection no longer reaches is not read for the
+/// proof: with `web` marked unreachable nothing is asked and nothing is
+/// recorded.
+#[tokio::test]
+async fn the_account_proof_skips_unreachable_repositories() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let web = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    };
+    w.pg.mark_repo_unreachable("forgejo-acme", &web, 1)
+        .await
+        .unwrap();
+    w.forge.forgejo_org("acme", 500, "acme");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
+    assert_eq!(w.account_id().await, None);
+    assert_eq!(w.repo_reads(), 0);
+}
+
 /// Forgejo puts fewer orgs on a page than Scarab asks for (its
 /// `MAX_RESPONSE_ITEMS` set to 1), and Ada's second org is acme. A short
 /// page is not the end of the list: she keeps everything. Then she is in

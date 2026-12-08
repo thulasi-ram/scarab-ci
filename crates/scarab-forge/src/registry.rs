@@ -481,6 +481,18 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// The repos a connection owns.
     async fn repos_of(&self, connection_id: &str) -> Result<Vec<RepoRef>, RegistryError>;
 
+    /// The repos bound through `connection_id` whose forge id was read
+    /// while an admin acted ([`ForgeIdRead::ByAdmin`]) and that the
+    /// connection still reaches (not [marked
+    /// unreachable](Self::mark_repo_unreachable)), each with that id, at
+    /// most `limit`, in `owner`, `name` order: the repositories the proof of
+    /// a Forgejo connection's account may read (git-bug b8000e9).
+    async fn admin_read_repo_ids(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(RepoRef, u64)>, RegistryError>;
+
     /// Record where `repo`'s webhook posts now (flow audit A1). No-op when
     /// the repo is not bound through `connection_id`. A bind through another
     /// connection clears it ([`upsert_repo_binding`](Self::upsert_repo_binding)).

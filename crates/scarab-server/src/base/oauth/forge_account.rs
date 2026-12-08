@@ -32,7 +32,7 @@
 //! id. With no id recorded, a sign-in takes nothing away (see
 //! [`super::forge_orgs`]).
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort};
 
 /// Why a first account id read by name may be recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +46,14 @@ pub(crate) enum AccountProof {
     OwnsABoundRepository,
 }
 
-/// How many bound repositories a check of the account reads at most.
-const OWNERSHIP_READS: usize = 5;
+/// How many bound repositories a check of the account reads at most
+/// (git-bug b8000e9: five, all deleted or created again, once blocked the
+/// proof for good).
+const OWNERSHIP_READS: usize = 25;
+
+/// How many of those reads are in flight at once: a sign-in reads the
+/// account under its 15 s deadline, so 25 reads go in 5 rounds.
+const OWNERSHIP_READS_AT_ONCE: usize = 5;
 
 /// Read and record the account Forgejo connection `conn` serves, asking the
 /// forge with `adapter` (built from the connection's own credential).
@@ -89,16 +95,18 @@ pub(crate) async fn record_forgejo_account(
             tracing::warn!(connection = %conn.id, org = %org, name = %name, found = account.id, "`{name}` on Forgejo is now another account than the one the connection serves; it keeps account id {id}");
             return Ok(Some(id));
         }
-    } else if proof == AccountProof::OwnsABoundRepository
-        && !owns_a_bound_repository(connections, adapter, conn, account.id).await
-    {
-        return unread(format!(
-            "`{name}` on Forgejo (account {}) owns no repository enabled through the connection \
-             whose id, read when an admin enabled it, registered its webhook or re-synced the \
-             connection, the forge confirms, so it is not known to be the account the \
-             connection serves; its id is not recorded",
-            account.id
-        ));
+    } else if proof == AccountProof::OwnsABoundRepository {
+        if let Ownership::NotConfirmed(why) =
+            owns_a_bound_repository(connections, adapter, conn, account.id).await
+        {
+            return unread(format!(
+                "connection `{}`: `{name}` on Forgejo (account {}) is not known to be the \
+                 account the connection serves, so its id is not recorded and nobody is \
+                 offboarded through the connection: {why}. Re-sync the connection, or enable \
+                 through it a repository the org owns",
+                conn.id, account.id
+            ));
+        }
     }
     // The org may have changed while the forge was asked; the account read
     // is the old org's then, and is not recorded.
@@ -116,37 +124,64 @@ pub(crate) async fn record_forgejo_account(
     Ok(Some(account.id))
 }
 
+/// What [`owns_a_bound_repository`] found.
+enum Ownership {
+    Confirmed,
+    /// Why not, with the counts, for the log line that names the connection.
+    NotConfirmed(String),
+}
+
 /// Whether account `account_id` owns a repository bound through `conn`
 /// whose forge id, recorded while an admin acted
 /// ([`ForgeIdRead::ByAdmin`](scarab_forge::ForgeIdRead::ByAdmin)), is
 /// the one the forge answers now: read with the connection's own
-/// credential, at most [`OWNERSHIP_READS`] repositories.
+/// credential, at most [`OWNERSHIP_READS`] repositories, from one bounded
+/// store read that leaves out the ones the connection no longer reaches.
+/// The first one the forge confirms ends the check; a deleted or recreated
+/// repository only uses up one read.
 async fn owns_a_bound_repository(
     connections: &dyn ForgeConnectionStore,
     adapter: &dyn ForgePort,
     conn: &ForgeConnection,
     account_id: u64,
-) -> bool {
-    let Ok(repos) = connections.repos_of(&conn.id).await else {
-        return false;
+) -> Ownership {
+    let candidates = match connections
+        .admin_read_repo_ids(&conn.id, OWNERSHIP_READS)
+        .await
+    {
+        Ok(candidates) => candidates,
+        Err(e) => {
+            return Ownership::NotConfirmed(format!(
+                "its bound repositories could not be read: {e}"
+            ))
+        }
     };
-    let mut recorded: Vec<(RepoRef, u64)> = Vec::new();
-    for repo in repos {
-        if recorded.len() == OWNERSHIP_READS {
-            break;
-        }
-        if let Ok(Some(bound)) = connections.resolve(&repo).await {
-            if let (Some(id), true) = (bound.forge_repo_id, bound.forge_repo_id_by_admin) {
-                recorded.push((repo, id));
+    if candidates.is_empty() {
+        return Ownership::NotConfirmed(
+            "no repository it reaches has a forge id read while an admin enabled it, \
+             registered its webhook or re-synced the connection"
+                .into(),
+        );
+    }
+    let (mut read, mut other, mut unreadable) = (0usize, 0usize, 0usize);
+    for round in candidates.chunks(OWNERSHIP_READS_AT_ONCE) {
+        let answers =
+            futures::future::join_all(round.iter().map(|(repo, _)| adapter.repository_owner(repo)))
+                .await;
+        for ((_, id), answer) in round.iter().zip(answers) {
+            read += 1;
+            match answer {
+                Ok(owner) if owner.repo_id == *id && owner.owner_id == account_id => {
+                    return Ownership::Confirmed
+                }
+                Ok(_) => other += 1,
+                Err(_) => unreadable += 1,
             }
         }
     }
-    for (repo, id) in recorded {
-        if let Ok(owner) = adapter.repository_owner(&repo).await {
-            if owner.repo_id == id && owner.owner_id == account_id {
-                return true;
-            }
-        }
-    }
-    false
+    Ownership::NotConfirmed(format!(
+        "of {read} bound repositories read (at most {OWNERSHIP_READS}), {other} have another \
+         id or owner on the forge and {unreadable} could not be read (deleted, moved, or the \
+         forge did not answer)"
+    ))
 }
