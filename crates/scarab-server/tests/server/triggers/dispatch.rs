@@ -1765,7 +1765,15 @@ async fn a_dispatch_to_a_repository_created_again_under_the_name_is_refused() {
     assert!(text.contains("created again"), "{text}");
     assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
 
+    // A forge that cannot be read never lets a dispatch through: 400 as
+    // before, no Run (git-bug 38f1443).
     fake.set_repo_id("acme", "web", 7);
+    fake.fail_repo_id_reads(Some("the forge is down"));
+    let resp = app.clone().oneshot(dispatch()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
+
+    fake.fail_repo_id_reads(None);
     let resp = app.oneshot(dispatch()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
 }
