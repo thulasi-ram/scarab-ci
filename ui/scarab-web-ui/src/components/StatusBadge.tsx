@@ -16,13 +16,20 @@ const TONE_OF: Record<string, PillTone> = {
   running: "motion",
   pending: "motion",
   suspended: "motion",
+  // A failed Run whose every failed step is a gate someone rejected.
+  rejected: "warn",
   skipped: "muted",
   superseded: "muted",
 };
 
-export default function StatusBadge(props: { status: string; allowedFailures?: boolean }) {
+export default function StatusBadge(props: { status: string; allowedFailures?: boolean; title?: string }) {
   return (
-    <Pill tone={TONE_OF[props.status] ?? "muted"} look="solid" class={props.allowedFailures ? "pill-allowed" : undefined}>
+    <Pill
+      tone={TONE_OF[props.status] ?? "muted"}
+      look="solid"
+      title={props.title}
+      class={props.allowedFailures ? "pill-allowed" : undefined}
+    >
       {props.status}
     </Pill>
   );

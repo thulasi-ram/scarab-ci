@@ -1921,7 +1921,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   color: var(--danger); background: color-mix(in srgb, var(--danger) 20%, transparent);
 }
 .rr-mark.cancelled { background: color-mix(in srgb, var(--muted-sage) 22%, transparent); }
-.rr-mark.suspended { color: var(--warn); background: color-mix(in srgb, var(--warn) 22%, transparent); }
+.rr-mark.suspended, .rr-mark.rejected { color: var(--warn); background: color-mix(in srgb, var(--warn) 22%, transparent); }
 .rr-mark.running {
   border: 2px solid color-mix(in srgb, var(--running-ink) 30%, transparent);
   border-top-color: var(--running-ink);
@@ -2006,7 +2006,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .rr-word.succeeded { color: var(--ok); }
 .rr-word.failed, .rr-word.dead_lettered, .rr-word.refused { color: var(--danger); }
 .rr-word.running, .rr-word.pending { color: var(--running-ink); }
-.rr-word.suspended { color: var(--warn); }
+.rr-word.suspended, .rr-word.rejected { color: var(--warn); }
 /* A word with more to say: a faint dotted underline, and a card on hover or
    keyboard focus; a click or a tap pins it. */
 .rr-word.has-card {

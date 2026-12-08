@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { iconNode } from "./icons";
 import {
   authorSlot,
   cutName,
@@ -25,6 +26,7 @@ import {
   CLOSED_CARD,
   type CardEvent,
   type CardState,
+  type RunRowFields,
 } from "./run-row";
 
 const line = (o: Parameters<typeof kindFirst>[0]) => {
@@ -160,6 +162,15 @@ describe("statusGlyph", () => {
     expect(statusGlyph("pending")).toBeNull();
     expect(statusGlyph("dead_lettered")).toBe("exclamation");
   });
+
+  it("every glyph a status draws is a registered icon", () => {
+    const statuses = ["succeeded", "failed", "rejected", "dead_lettered", "cancelled", "suspended", "refused"];
+    for (const s of statuses) {
+      const g = statusGlyph(s);
+      expect(g, s).not.toBeNull();
+      expect(iconNode(g!), `${s}: ${g}`).toBeDefined();
+    }
+  });
 });
 
 describe("rowStatus", () => {
@@ -177,6 +188,64 @@ describe("rowStatus", () => {
       },
     });
     const dead = rowStatus({ status: "dead_lettered", failed_step: "migrate", failed_steps_count: 1 }, null);
+    expect([dead.word, dead.detail?.text]).toEqual(["Dead lettered", "failed at migrate"]);
+  });
+
+  it("a failed Run a gate stopped reads Rejected only when every failed step is a rejected gate", () => {
+    const via = { token_kind: "oauth", token_id: "tok-1", plugin_installation: "inst_8f3a91c2", plugin_name: "deploy-guard" };
+    const gone = { token_kind: "oauth", token_id: "tok-1", plugin_installation: "inst_8f3a91c2" };
+    const expiry = "not released within 1800s of its needs finishing";
+    const cases: [string, NonNullable<RunRowFields["failed_gate"]>, string, string][] = [
+      ["a person", { step: "approve", outcome: "rejected", by: "a.kim", reason: "not today" }, "Rejected", "rejected by a.kim: not today"],
+      ["no reason", { step: "approve", outcome: "rejected", by: "a.kim", reason: "  " }, "Rejected", "rejected by a.kim"],
+      [
+        "an agent",
+        { step: "approve", outcome: "rejected", by: "a.kim", via, reason: "window closed" },
+        "Rejected",
+        "rejected by an agent for a.kim through deploy-guard: window closed",
+      ],
+      [
+        "a removed plugin",
+        { step: "approve", outcome: "rejected", by: "a.kim", via: gone },
+        "Rejected",
+        "rejected by an agent for a.kim through a plugin since removed (inst_8f3a91c2)",
+      ],
+      [
+        "an external gate",
+        { step: "live", outcome: "rejected", by: "external:live", reason: "CHG-42 rejected" },
+        "Rejected",
+        "rejected by an external check: CHG-42 rejected",
+      ],
+      [
+        "a rejection beside a failure",
+        { step: "approve", outcome: "rejected", by: "a.kim", reason: "not today", other_failed_step: "build" },
+        "Failed",
+        "failed at build · rejected by a.kim",
+      ],
+      ["an expiry", { step: "approve", outcome: "expired", reason: expiry }, "Failed", "approval expired after 30m"],
+      ["an unreadable expiry", { step: "approve", outcome: "expired", reason: null }, "Failed", "approval expired"],
+      [
+        "an expiry beside a failure",
+        { step: "approve", outcome: "expired", reason: expiry, other_failed_step: "build" },
+        "Failed",
+        "failed at build · approval expired after 30m",
+      ],
+    ];
+    for (const [name, failed_gate, word, text] of cases) {
+      const v = rowStatus({ status: "failed", failed_step: "approve", failed_steps_count: 1, failed_gate }, null);
+      expect([v.word, v.tone, v.detail?.text], name).toEqual([word, word === "Rejected" ? "rejected" : "failed", text]);
+    }
+    // Step names and the plugin's name are set in Mono.
+    const mixed = rowStatus({ status: "failed", failed_gate: cases[5]![1] }, null);
+    expect(mixed.detail?.parts[1]).toEqual({ t: "mono", text: "build" });
+    const agent = rowStatus({ status: "failed", failed_gate: cases[2]![1] }, null);
+    expect(agent.detail?.parts).toContainEqual({ t: "mono", text: "deploy-guard" });
+  });
+
+  it("a gate stop on a Run that is not failed changes nothing", () => {
+    const failed_gate = { step: "approve", outcome: "rejected" as const, by: "a.kim" };
+    expect(rowStatus({ status: "cancelled", failed_gate }, null).word).toBe("Cancelled");
+    const dead = rowStatus({ status: "dead_lettered", failed_step: "migrate", failed_gate }, null);
     expect([dead.word, dead.detail?.text]).toEqual(["Dead lettered", "failed at migrate"]);
   });
 

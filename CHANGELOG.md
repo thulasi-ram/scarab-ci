@@ -37,6 +37,17 @@ release.yml uses that version's section as the GitHub Release text. See
   `scarab/<pipeline>` status a branch protection rule requires. To require a tag pipeline's status,
   name the new context in the rule.
 
+### Features
+
+- **A Run a person stopped at a gate reads Rejected.** When every step that failed is a gate
+  someone rejected (a person, an agent acting for one, or an external gate's token), the Runs list
+  shows Rejected with a copper mark, and its card names who rejected it and why:
+  `rejected by a.kim: the change window is closed`. The Run page's badge reads rejected. A gate
+  nobody answered in time keeps the Run Failed, with `approval expired after 30m` in its card, and
+  a rejected gate beside another failed step reads `failed at build · rejected by a.kim`. The runs
+  list API has `failed_gate` and the Run has `rejection`; the Failed filter still lists these Runs
+  ([Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#statuses-and-the-hover-card)).
+
 ### Enhancement
 
 - **On Kubernetes, the next step starts seconds after a step ends, not about a minute later.** The

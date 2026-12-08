@@ -4,6 +4,7 @@
 // the Runs that arrive while it is read. Pure, so the list and its tests agree
 // without a DOM.
 import type { components } from "./api/schema";
+import { expiryWaitSecs, rejecterSegments, waitText, type Segment } from "./gates";
 import { statusWord, stepDisplayName } from "./run-page";
 
 /** The glyph inside a row's status mark. `null` draws the mark with no glyph:
@@ -20,6 +21,9 @@ export function statusGlyph(status: string): string | null {
       return "minus";
     case "suspended":
       return "pause";
+    // A failed Run whose every failed step is a gate someone rejected.
+    case "rejected":
+      return "octagon-x";
     case "refused":
       return "ban";
   }
@@ -204,7 +208,10 @@ export function lineTwoParts(l: {
 /** The runs list fields the status phrase reads. Each is optional, so an
  *  older server's rows read as plain status words. */
 export type RunRowFields = Partial<
-  Pick<components["schemas"]["RunSummaryDto"], "replaced_by" | "failed_step" | "failed_steps_count" | "waiting_for">
+  Pick<
+    components["schemas"]["RunSummaryDto"],
+    "replaced_by" | "failed_step" | "failed_steps_count" | "waiting_for" | "failed_gate"
+  >
 >;
 
 /** What a Run waits for, by gate kind: "approval", "a timer". */
@@ -233,7 +240,7 @@ export type DetailPart = { t: "text"; text: string } | { t: "mono"; text: string
 
 /** What the status word leaves out, for its hover card. `text` is the card
  *  as one line (its accessible description). */
-export type StatusDetail = { parts: DetailPart[]; text: string; tone: "failed" | "waiting" | "replaced" };
+export type StatusDetail = { parts: DetailPart[]; text: string; tone: "failed" | "rejected" | "waiting" | "replaced" };
 
 /** A refused trigger's card: why it was refused, then each fix, then the
  *  other errors, one to a line. A message may hold a YAML snippet to paste,
@@ -290,7 +297,34 @@ export function replacedBy(r: { status: string; replaced_by?: string | null }): 
   return r.status === "cancelled" ? (r.replaced_by ?? null) : null;
 }
 
+/** A gate's rejecter as card parts: ids and names set in Mono stay Mono. */
+function segmentParts(segs: readonly Segment[]): DetailPart[] {
+  return segs.map((g) => (g.role === "mono" || g.role === "id" ? { t: "mono", text: g.text } : { t: "text", text: g.text }));
+}
+
+/** A failed Run that a gate stopped: `Rejected`, with `rejected by a.kim:
+ *  not today`, when every failed step is a gate someone rejected; else
+ *  `Failed`, with `approval expired after 30m`, or with the other failed step
+ *  first (`failed at build · rejected by a.kim`). */
+function gateStopStatus(g: NonNullable<RunRowFields["failed_gate"]>): RowStatusView {
+  const other: DetailPart[] = g.other_failed_step
+    ? [{ t: "text", text: "failed at " }, { t: "mono", text: stepDisplayName(g.other_failed_step) }, { t: "text", text: " · " }]
+    : [];
+  if (g.outcome === "rejected") {
+    const who = segmentParts(rejecterSegments(g.by, g.via));
+    if (other.length > 0) {
+      return { word: "Failed", tone: "failed", detail: detail("failed", ...other, { t: "text", text: "rejected by " }, ...who) };
+    }
+    const reason = g.reason?.trim() ? [{ t: "text", text: `: ${g.reason.trim()}` } as DetailPart] : [];
+    return { word: "Rejected", tone: "rejected", detail: detail("rejected", { t: "text", text: "rejected by " }, ...who, ...reason) };
+  }
+  const secs = expiryWaitSecs(g.reason);
+  const expired = secs != null ? `approval expired after ${waitText(secs)}` : "approval expired";
+  return { word: "Failed", tone: "failed", detail: detail("failed", ...other, { t: "text", text: expired }) };
+}
+
 /** A row's status: `Failed`, with `failed at test · macos +1` in its card;
+ *  `Rejected` or `Failed` for a Run a gate stopped (see `gateStopStatus`);
  *  `Waiting`, with `waiting for approval`; a cancelled Run that a newer one
  *  replaced reads `Replaced`, with `replaced by #130`; else the plain word
  *  and no card. An older server's row, without the runs list fields, reads
@@ -307,6 +341,7 @@ export function rowStatus(r: { status: string } & RunRowFields, replaced: Replac
     const d = r.waiting_for ? detail("waiting", { t: "text", text: `waiting for ${waitingWord(r.waiting_for.kind)}` }) : null;
     return { word: "Waiting", tone: r.status, detail: d };
   }
+  if (r.status === "failed" && r.failed_gate) return gateStopStatus(r.failed_gate);
   const word = statusWord(r.status);
   if ((r.status === "failed" || r.status === "dead_lettered") && r.failed_step) {
     const more = (r.failed_steps_count ?? 1) - 1;

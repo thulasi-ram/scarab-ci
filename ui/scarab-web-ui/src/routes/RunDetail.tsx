@@ -96,6 +96,7 @@ import {
   allowedTryOf,
   failedSteps,
   isAllowedFailure,
+  runBadge,
   versionStatus,
 } from "../run-page";
 import {
@@ -1026,16 +1027,20 @@ export default function RunDetail() {
       stepList().map((s) => ({ id: s.id, status: s.status })),
     );
 
-  // The header badge: the run's status, or how the older version in view
-  // ended (see `versionStatus`).
-  const shownStatus = (): string => {
-    const now = run()?.status ?? "";
-    if (!timeTraveling()) return now;
-    return versionStatus(
-      dagSteps().map((s) => ({ id: s.id, status: s.status, allowed_failure: s.allowedFailure })),
-      now,
+  // The header badge: the run's status (`rejected` for a Run a person
+  // stopped at a gate), or how the older version in view ended (see
+  // `versionStatus`).
+  const badge = () =>
+    runBadge(
+      run(),
+      timeTraveling()
+        ? versionStatus(
+            dagSteps().map((s) => ({ id: s.id, status: s.status, allowed_failure: s.allowedFailure })),
+            run()?.status ?? "",
+          )
+        : null,
     );
-  };
+  const shownStatus = (): string => badge().status;
 
   // The first allowed failure in the version in view, and opening a step from
   // the header or the tab row: select it and show the Pipeline tab.
@@ -1129,7 +1134,7 @@ export default function RunDetail() {
                       of them. The count is in the tab row. */}
                   <Show
                     when={shownStatus() === "succeeded" && firstAllowedFailure()}
-                    fallback={<StatusBadge status={shownStatus()} />}
+                    fallback={<StatusBadge status={shownStatus()} title={badge().title ?? undefined} />}
                   >
                     {(sid) => (
                       <button

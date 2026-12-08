@@ -82,11 +82,27 @@ export function approvableGates<T extends GateLike>(steps: readonly T[]): T[] {
 
 /** The reason the engine journals when a gate's wait runs past its
  * `expires_after`: "not released within 1800s of its needs finishing". */
-const EXPIRY_REASON = /^not released within \d+s of its needs finishing$/;
+const EXPIRY_REASON = /^not released within (\d+)s of its needs finishing$/;
 
 /** Whether a failed gate's reason says its wait expired. */
 export function isGateExpiry(reason: string | null | undefined): boolean {
   return EXPIRY_REASON.test(reason?.trim() ?? "");
+}
+
+/** The wait an expired gate allowed, in seconds, read from its expiry
+ *  reason; null when the reason is not one. */
+export function expiryWaitSecs(reason: string | null | undefined): number | null {
+  const m = EXPIRY_REASON.exec(reason?.trim() ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+/** A wait in its largest units: `45s`, `1m30s`, `30m`, `1h30m`, `24h`. */
+export function waitText(secs: number): string {
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const out = `${h ? `${h}h` : ""}${m ? `${m}m` : ""}${s ? `${s}s` : ""}`;
+  return out || "0s";
 }
 
 /** The kinds a human can REJECT (fail with a reason): every gate kind. */
@@ -633,6 +649,15 @@ export function agentForSegments(by: string | null | undefined, via: DelegationT
     case "token":
       return [{ text: "for " }, who, { text: " with the API token " }, { text: d.name, role: "mono" }];
   }
+}
+
+/** Who said no to a gate: a person (`a.kim`), an agent acting for one
+ *  (`an agent for a.kim through deploy-guard`), or an external gate's token
+ *  (`by` `external:<step>`: `an external check`). */
+export function rejecterSegments(by: string | null | undefined, via: DelegationTrailLike | null | undefined): Segment[] {
+  if (by?.startsWith("external:")) return [{ text: "an external check" }];
+  if (via) return [{ text: "an agent " }, ...agentForSegments(by, via)];
+  return [{ text: by || "an unknown person", role: "who" }];
 }
 
 /** A failed gate's outcome line: "Expired", "Rejected by <person>", or
