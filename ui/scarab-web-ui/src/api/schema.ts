@@ -11770,18 +11770,19 @@ export interface operations {
     };
     sync_github_app: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description An installation the answer listed as `needs_confirmation`: register
+                 *     it. The passkey confirmation names it.
+                 */
+                confirm?: number;
+            };
             header?: never;
             path: {
                 /** @description org */
                 org: string;
                 /** @description GitHub App id */
                 app_id: number;
-                /**
-                 * @description An installation the answer listed as `needs_confirmation`: register
-                 *     it. The passkey confirmation names it.
-                 */
-                confirm: number | null;
             };
             cookie?: never;
         };

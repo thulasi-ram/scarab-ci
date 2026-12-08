@@ -336,9 +336,7 @@ export async function syncGithubApp(
   confirm?: number,
 ): Promise<GithubAppInstallations> {
   const { data, error, response } = await api.POST("/v1/orgs/{org}/github-apps/{app_id}/sync", {
-    // The generated type lists `confirm` among the path parameters; the
-    // server reads it from the query string.
-    params: { path: { org, app_id: appId }, query: { confirm } } as never,
+    params: { path: { org, app_id: appId }, query: { confirm } },
   });
   if (error || !data) {
     throw new Error(errorText(error) || `could not look for installations (${response.status})`);

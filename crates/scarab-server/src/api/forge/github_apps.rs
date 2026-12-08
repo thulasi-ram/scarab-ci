@@ -1020,6 +1020,7 @@ async fn rotate_claimed(
 
 /// `POST /v1/orgs/{org}/github-apps/{app_id}/sync` query.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SyncGithubAppQuery {
     /// An installation the answer listed as `needs_confirmation`: register
     /// it. The passkey confirmation names it.

@@ -4043,14 +4043,11 @@
           },
           {
             "name": "confirm",
-            "in": "path",
+            "in": "query",
             "description": "An installation the answer listed as `needs_confirmation`: register\nit. The passkey confirmation names it.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64",
               "minimum": 0
             }
