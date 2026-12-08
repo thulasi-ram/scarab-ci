@@ -23,6 +23,7 @@ mod cache;
 mod connections;
 mod evidence;
 mod gates;
+mod github_apps;
 mod journal;
 mod leases;
 mod logs;
@@ -320,6 +321,9 @@ struct InMemoryState {
     /// Connections owned by the declarative `connections:` config, not the DB
     /// (ADR-0060 part D single-owner marker; the `owned_by_config` column).
     forge_config_owned: std::collections::HashSet<String>,
+    /// The GitHub Apps Orgs registered (git-bug 0765b19; the Postgres
+    /// `github_apps`), by App id.
+    github_apps: std::collections::BTreeMap<u64, scarab_forge::RegisteredGithubApp>,
     /// Orgs recorded by `record_org` (the Postgres `orgs` table), beside the
     /// ones the registry names.
     orgs: std::collections::BTreeSet<String>,

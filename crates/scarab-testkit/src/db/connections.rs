@@ -14,6 +14,24 @@ impl InMemoryState {
         // host or a Forgejo connection's org changed (its account is the one
         // the org names).
         let mut conn = conn.clone();
+        // Mirrors Postgres (migration 0134): a write of an existing
+        // connection keeps the GitHub App it names, and a connection may
+        // name only a registered App (the foreign key).
+        if let Some(prev) = self.forge_connections.get(&conn.id) {
+            if scarab_forge::github_app_of_credential_ref(&prev.credential_ref).is_some()
+                || scarab_forge::github_app_of_credential_ref(&conn.credential_ref).is_some()
+            {
+                conn.credential_ref = prev.credential_ref.clone();
+            }
+        }
+        if let Some(app) = scarab_forge::github_app_of(&conn) {
+            if !self.github_apps.contains_key(&app) {
+                return Err(scarab_forge::RegistryError::Store(format!(
+                    "connection `{}` names GitHub App {app}, which is not registered",
+                    conn.id
+                )));
+            }
+        }
         if let Some(prev) = self.forge_connections.get(&conn.id).filter(|prev| {
             prev.base_url == conn.base_url
                 && (conn.kind == scarab_forge::ForgeKind::GitHub || prev.org == conn.org)

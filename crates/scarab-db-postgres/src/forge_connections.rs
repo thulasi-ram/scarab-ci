@@ -30,6 +30,12 @@ impl ForgeConnectionStore for PostgresDb {
         // its org changes the old account's id and login go with it. Moved
         // to another host (pre-release verification 0.14.0 N2), they are the
         // old host's, so they go with the old URL whatever the kind.
+        // Which GitHub App a connection names (its credential reference
+        // `github-app:<id>`, git-bug 0765b19) is not changed by a write of
+        // an existing connection, either way: only
+        // `GithubAppStore::set_connection_github_app` moves it, so a writer
+        // that builds the connection without it (boot provisioning, an
+        // account refresh) never moves it back to the server's App.
         sqlx::query(
             "INSERT INTO forge_connections
                  (id, kind, base_url, credential_ref, org, installation_id, account_id,
@@ -38,7 +44,12 @@ impl ForgeConnectionStore for PostgresDb {
              ON CONFLICT (id) DO UPDATE SET
                  kind = EXCLUDED.kind,
                  base_url = EXCLUDED.base_url,
-                 credential_ref = EXCLUDED.credential_ref,
+                 credential_ref = CASE
+                     WHEN forge_connections.credential_ref ~ '^github-app:[0-9]{1,18}$'
+                          OR EXCLUDED.credential_ref ~ '^github-app:[0-9]{1,18}$'
+                     THEN forge_connections.credential_ref
+                     ELSE EXCLUDED.credential_ref
+                 END,
                  org = EXCLUDED.org,
                  installation_id = EXCLUDED.installation_id,
                  account_id = CASE
