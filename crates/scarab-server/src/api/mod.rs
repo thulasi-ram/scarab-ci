@@ -5,6 +5,8 @@ pub mod auth;
 pub mod forge;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;
+/// An org's Diagnoses and their Repairs (git-bug 38f1443).
+pub mod repairs;
 /// Org-installed libraries (ADR-0076): fetch, install, trust, yank.
 pub mod libraries;
 /// ADR-0071: the org-level Environment — its admin and read API.

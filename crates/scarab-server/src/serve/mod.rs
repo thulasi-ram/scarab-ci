@@ -8,6 +8,9 @@ pub mod converged;
 /// Forgejo hooks moved off the shared endpoint at startup (flow audit A1).
 pub mod forgejo_hook_move;
 pub mod openapi;
+/// The hourly repository check: Diagnoses of repositories created again on
+/// the forge, and config-declared Forgejo accounts (git-bug 38f1443, b8000e9).
+pub mod repository_check;
 pub mod router;
 pub(crate) mod routes;
 

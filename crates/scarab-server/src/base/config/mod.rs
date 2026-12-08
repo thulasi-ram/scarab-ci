@@ -106,7 +106,7 @@ mod plugins;
 mod report;
 mod stores;
 
-pub use cli::{AdminCommand, Cli, ExecutorKind, Role, ServerCommand};
+pub use cli::{AdminCommand, Cli, ExecutorKind, RepairCommand, Role, ServerCommand};
 pub use client_address::ClientAddresses;
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};

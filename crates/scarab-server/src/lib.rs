@@ -49,6 +49,8 @@ pub mod logs;
 /// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
 /// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
 pub mod plugin;
+/// `scarab-server admin repair`: an operator's Repair (git-bug 38f1443).
+pub mod repair;
 pub mod serve;
 /// The server's state and the slices of it each domain reads.
 pub mod state;
@@ -81,6 +83,6 @@ pub use logs::{log_stream, LogService};
 pub use serve::openapi::openapi_json;
 pub use serve::router::{request_id_middleware, router};
 pub use serve::routes::route_table;
-pub use serve::{broker, converged, forgejo_hook_move};
+pub use serve::{broker, converged, forgejo_hook_move, repository_check};
 pub use state::{drain_webhook_deliveries, flush_api_token_uses, AppState};
 pub use step_up::guard::RouteEntry;

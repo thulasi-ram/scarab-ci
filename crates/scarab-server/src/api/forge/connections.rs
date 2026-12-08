@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api::auth::me::administrable_orgs;
 use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
-use crate::api::forge::repo_identity::pin_repo_identity;
+use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts};
 use crate::auth::{authenticate, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config;
@@ -899,13 +899,17 @@ pub(crate) async fn resync_connection(
         }
     }
     // Which repository on the forge each Project is (flow audit B11): read
-    // for every binding of this connection the forge reaches that has no
-    // id recorded yet (bound before ids were, or the forge could not be
-    // read then), or one the server's start read with nobody acting, which
-    // this re-sync marks read by an admin when the forge answers the same
-    // id (pre-release verification 0.14.0 F2). A recorded id is never
-    // replaced: another answer is a repository created again, which
-    // pin_repo_identity logs.
+    // for every binding of this connection the forge reaches. One with no
+    // id recorded yet (bound before ids were, or the forge could not be read
+    // then) records it; one the server's start read with nobody acting is
+    // marked read by an admin when the forge answers the same id
+    // (pre-release verification 0.14.0 F2). A recorded id is never replaced:
+    // another answer is a repository created again, which opens its
+    // Diagnosis (git-bug 38f1443), and the recorded one closes an open one.
+    let identity = IdentityPorts {
+        connections: connections.as_ref(),
+        diagnoses: st.diagnoses.as_deref(),
+    };
     for repo in connections
         .repos_of(&id)
         .await
@@ -915,21 +919,14 @@ pub(crate) async fn resync_connection(
         if !(reached.contains(&repo) || moved.contains(&label)) {
             continue;
         }
-        let read_by_admin = connections
-            .resolve(&repo)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
-            .is_some_and(|r| r.forge_repo_id_by_admin);
-        if !read_by_admin {
-            pin_repo_identity(
-                connections.as_ref(),
-                forge.as_ref(),
-                &conn,
-                &repo,
-                scarab_forge::ForgeIdRead::ByAdmin,
-            )
-            .await;
-        }
+        pin_repo_identity(
+            identity,
+            forge.as_ref(),
+            &conn,
+            &repo,
+            scarab_forge::ForgeIdRead::ByAdmin,
+        )
+        .await;
     }
     // A hook still on the shared endpoint (its move at the server's start
     // failed) is moved now (flow audit A1). A repo with no hook recorded is
@@ -1405,6 +1402,9 @@ pub(crate) async fn delete_connection(
         .delete_connection(&id)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // Its Projects went with it: their open Diagnoses close now, not at the
+    // next repository check.
+    crate::api::forge::repo_identity::sweep_diagnoses(&st).await;
 
     // The credential outlives the row only if something else still points at
     // it — any connection, in any Org: the App credential is shared.

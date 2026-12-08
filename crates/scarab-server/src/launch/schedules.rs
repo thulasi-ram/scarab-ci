@@ -37,6 +37,9 @@ use scarab_engine::{Clock, ScheduleEntry, ScheduleFire, ScheduleStore, Timestamp
 use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use scarab_pipeline::cron::Schedule;
 
+use crate::api::forge::repo_identity::{
+    compare_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
+};
 use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_refusal, CompileErrorDto,
@@ -369,8 +372,13 @@ enum Check {
     Unbound,
     /// The forge answers another id for the name than the one recorded when
     /// the repository was enabled (flow audit B11): it was deleted and
-    /// created again, and is not the Project.
-    Recreated { recorded: u64, now: u64 },
+    /// created again, and is not the Project. `diagnosis` is the open
+    /// Diagnosis whose Repair makes it the Project, when one is stored.
+    Recreated {
+        recorded: u64,
+        now: u64,
+        diagnosis: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -563,8 +571,9 @@ impl CronScheduler {
                     Ok(Check::Recreated {
                         recorded,
                         now: current,
+                        diagnosis,
                     }) => {
-                        self.refuse_recreated(key, &rows, now, recorded, current)
+                        self.refuse_recreated(key, &rows, now, recorded, current, diagnosis)
                             .await;
                         return;
                     }
@@ -621,18 +630,33 @@ impl CronScheduler {
                 return Ok(Check::Unbound);
             };
             // A binding with no id recorded fires as before; one whose id
-            // the adapter cannot read is not compared.
-            if let Some(recorded) = bound.forge_repo_id {
-                match forge.repository_id(repo).await {
-                    Ok(current) if current != recorded => {
-                        return Ok(Check::Recreated {
-                            recorded,
-                            now: current,
-                        })
-                    }
-                    Ok(_) | Err(ForgeError::Unsupported(_)) => {}
-                    Err(e) => return Err(e),
+            // the adapter cannot read is not compared. A read that fails
+            // fails the check (its backoff, its rate-limit wait): nothing of
+            // an unverified repository is read.
+            let ports = IdentityPorts {
+                connections: connections.as_ref(),
+                diagnoses: self.st.diagnoses.as_deref(),
+            };
+            match compare_repo_identity(ports, forge.as_ref(), &bound, repo).await {
+                RepoIdentity::Same | RepoIdentity::NotCompared => {}
+                RepoIdentity::Recreated {
+                    recorded,
+                    now,
+                    diagnosis,
+                } => {
+                    return Ok(Check::Recreated {
+                        recorded,
+                        now,
+                        diagnosis,
+                    })
                 }
+                RepoIdentity::Gone => {
+                    return Err(ForgeError::NotFound(format!(
+                        "repository {}/{} on the forge",
+                        repo.owner, repo.name
+                    )))
+                }
+                RepoIdentity::Unread(e) => return Err(e),
             }
         }
         let branch = forge.default_branch(repo).await?;
@@ -675,14 +699,16 @@ impl CronScheduler {
         now: i64,
         recorded: u64,
         current: u64,
+        diagnosis: Option<String>,
     ) {
         tracing::warn!(
             org = %key.0,
             project = %key.1,
             recorded,
             now = current,
+            diagnosis = ?diagnosis,
             "cron: the repository was deleted and created again on the forge; its slots are \
-             skipped. Disable and enable it to make the new repository this Project"
+             skipped"
         );
         let checked_at = self.st.clock.now().await.0;
         self.state
@@ -690,11 +716,19 @@ impl CronScheduler {
             .unwrap()
             .retry_at
             .insert(key.clone(), checked_at + RETRY_AFTER_ERROR_MS);
+        let repo = RepoRef {
+            owner: key.0.clone(),
+            name: key.1.clone(),
+        };
         let message = format!(
-            "the slot was skipped: {}/{} was deleted and created again on the forge (id \
-             {recorded} when it was enabled, {current} now), so its Pipelines were not read. \
-             Disable and enable it to make the new repository this Project",
-            key.0, key.1
+            "the slot was skipped: {}",
+            recreated_refusal(
+                &repo,
+                recorded,
+                current,
+                diagnosis.as_deref(),
+                "its Pipelines were not read",
+            )
         );
         let due: Vec<&ScheduleEntry> = rows.iter().filter(|r| r.next_fire_at.0 <= now).collect();
         self.record_skipped(&due, now, &message).await;

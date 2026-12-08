@@ -346,7 +346,7 @@ pub struct BindingRow {
 }
 
 /// Append one OrgSecurityEventLog row, on a pool or inside a transaction.
-async fn insert_security_event<'e, E: sqlx::PgExecutor<'e>>(
+pub(crate) async fn insert_security_event<'e, E: sqlx::PgExecutor<'e>>(
     ex: E,
     e: &SecurityEvent,
 ) -> Result<i64, sqlx::Error> {

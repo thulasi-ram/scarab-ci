@@ -38,6 +38,9 @@ pub struct LaunchPorts {
     pub(crate) author_overlay: AuthorOverlayConfig,
     pub(crate) placement: Option<Arc<PlacementConfig>>,
     pub(crate) fork_run_approval: Option<Arc<dyn ForkRunApprovalStore>>,
+    /// Where a repository created again on the forge is recorded as a
+    /// Diagnosis when a cron check finds it; `None` records none.
+    pub(crate) diagnoses: Option<Arc<dyn scarab_project::repair::DiagnosisStore>>,
 }
 
 impl LaunchPorts {

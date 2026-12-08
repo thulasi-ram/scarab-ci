@@ -478,16 +478,23 @@ async fn refuse_unreachable_repo(st: &AppState, owner: &str, name: &str) -> Resu
 
 /// `409` when `owner/name` was deleted and created again on the forge: the
 /// forge answers another id for it than the one recorded when it was
-/// enabled (flow audit B11). A dispatch reads the Pipeline from the
-/// repository holding the name now, and the dispatcher's role is on the
-/// Project, not on that repository, so none is started. A binding with no id
-/// recorded, or an adapter that cannot read ids, dispatches as before.
+/// enabled (flow audit B11), or no repository at all. A dispatch reads the
+/// Pipeline from the repository holding the name now, and the dispatcher's
+/// role is on the Project, not on that repository, so none is started; the
+/// answer names the Diagnosis whose Repair makes the new repository the
+/// Project (git-bug 38f1443). A forge that cannot be read answers 400, as
+/// any other forge error of a dispatch: an unverified repository starts
+/// nothing. A binding with no id recorded, or an adapter that cannot read
+/// ids, dispatches as before.
 async fn refuse_recreated_repo(
     st: &AppState,
     forge: &dyn scarab_forge::ForgePort,
     owner: &str,
     name: &str,
 ) -> Result<(), ApiError> {
+    use crate::api::forge::repo_identity::{
+        compare_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
+    };
     let Some(connections) = st.connections.as_ref() else {
         return Ok(());
     };
@@ -495,23 +502,34 @@ async fn refuse_recreated_repo(
         owner: owner.to_string(),
         name: name.to_string(),
     };
-    let recorded = connections
+    let Some(bound) = connections
         .resolve(&repo)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
-        .and_then(|r| r.forge_repo_id);
-    let Some(recorded) = recorded else {
+    else {
         return Ok(());
     };
-    match forge.repository_id(&repo).await {
-        Ok(now) if now != recorded => Err(ApiError::Conflict(format!(
-            "{owner}/{name} was deleted and created again on the forge (id {recorded} when it \
-             was enabled, {now} now), so no run of it starts. Disable and enable it to make \
-             the new repository this Project."
+    let ports = IdentityPorts {
+        connections: connections.as_ref(),
+        diagnoses: st.diagnoses.as_deref(),
+    };
+    match compare_repo_identity(ports, forge, &bound, &repo).await {
+        RepoIdentity::Same | RepoIdentity::NotCompared => Ok(()),
+        RepoIdentity::Recreated {
+            recorded,
+            now,
+            diagnosis,
+        } => Err(ApiError::Conflict(recreated_refusal(
+            &repo,
+            recorded,
+            now,
+            diagnosis.as_deref(),
+            "no run of it starts",
         ))),
-        Ok(_) | Err(scarab_forge::ForgeError::Unsupported(_)) => Ok(()),
-        // As any other forge error of a dispatch: 400, no Run.
-        Err(e) => Err(ApiError::BadRequest(format!(
+        RepoIdentity::Gone => Err(ApiError::Conflict(format!(
+            "the forge has no repository {owner}/{name} for its connection any more (deleted,              or no longer shared with the connection's account), so no run of it starts"
+        ))),
+        RepoIdentity::Unread(e) => Err(ApiError::BadRequest(format!(
             "the forge could not say which repository {owner}/{name} is: {e}"
         ))),
     }

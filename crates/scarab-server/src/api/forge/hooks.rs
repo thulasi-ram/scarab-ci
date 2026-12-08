@@ -19,7 +19,9 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::api::forge::repo_identity::{pin_repo_identity, recreated_refusal, RepoIdentity};
+use crate::api::forge::repo_identity::{
+    pin_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
+};
 use crate::base::forge::connections_config::connection_adapter;
 use crate::base::forge::webhook_secrets::ensure_webhook_secret;
 use crate::state::AppState;
@@ -77,6 +79,9 @@ pub(crate) struct HookPorts<'a> {
     /// Whether an admin registers the hook now, or the server's start does
     /// ([`ForgeIdRead`]): what the repository's id is recorded as read for.
     pub read: ForgeIdRead,
+    /// Where a repository created again on the forge is recorded as a
+    /// Diagnosis; `None` records none.
+    pub diagnoses: Option<&'a dyn scarab_project::repair::DiagnosisStore>,
 }
 
 /// Put `repo`'s hook on `conn`'s own endpoint, signed with its secret, and
@@ -94,10 +99,23 @@ pub(crate) async fn register_hook(
     // A repository created again on the forge under the name is not this
     // Project (flow audit B11): its events are refused, so no hook is made
     // for it. Its id is recorded here when none is.
-    if let RepoIdentity::Recreated { recorded, now } =
-        pin_repo_identity(ports.connections, ports.forge, conn, repo, ports.read).await
+    let identity = IdentityPorts {
+        connections: ports.connections,
+        diagnoses: ports.diagnoses,
+    };
+    if let RepoIdentity::Recreated {
+        recorded,
+        now,
+        diagnosis,
+    } = pin_repo_identity(identity, ports.forge, conn, repo, ports.read).await
     {
-        return Err(recreated_refusal(repo, recorded, now));
+        return Err(recreated_refusal(
+            repo,
+            recorded,
+            now,
+            diagnosis.as_deref(),
+            "its events are refused and no webhook was registered",
+        ));
     }
     let secret = ensure_webhook_secret(ports.secrets, &conn.id)
         .await
@@ -180,6 +198,7 @@ pub(crate) async fn try_register_webhook(
             forge: forge.as_ref(),
             public_url: &st.public_url,
             read: ForgeIdRead::ByAdmin,
+            diagnoses: st.diagnoses.as_deref(),
         },
         conn,
         repo,

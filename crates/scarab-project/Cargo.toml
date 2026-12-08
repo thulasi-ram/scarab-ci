@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 serde = { workspace = true }
 scarab-forge = { workspace = true }
+# The OrgSecurityEventLog row a Repair appends in its own transaction
+# (`repair::DiagnosisStore::apply`). Pure domain, like this crate.
+scarab-identity = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 

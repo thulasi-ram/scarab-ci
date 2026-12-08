@@ -41,6 +41,10 @@ pub use environment_governance::{
 mod step_up_loosening;
 pub use step_up_loosening::{glob_subsumes, Loosening};
 
+/// Diagnoses and Repairs: problems found with a Project, stored with their
+/// facts, and the one fix each kind offers (git-bug 38f1443).
+pub mod repair;
+
 /// A top-level tenant. Owns Projects. The Scarab tenancy boundary — **not**
 /// the forge's `owner` namespace (one Org may span a GitHub org *and* a
 /// Forgejo instance).

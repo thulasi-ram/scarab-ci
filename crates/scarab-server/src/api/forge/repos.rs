@@ -12,7 +12,7 @@ use crate::api::forge::connections::{
     authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
 use crate::api::forge::hooks::try_register_webhook;
-use crate::api::forge::repo_identity::pin_repo_identity;
+use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts};
 use crate::auth::authenticate;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config::connection_adapter;
@@ -680,7 +680,10 @@ pub(crate) async fn bind_repo(
             connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await
         {
             pin_repo_identity(
-                connections.as_ref(),
+                IdentityPorts {
+                    connections: connections.as_ref(),
+                    diagnoses: st.diagnoses.as_deref(),
+                },
                 forge.as_ref(),
                 &conn,
                 &repo,
@@ -814,5 +817,7 @@ pub(crate) async fn unbind_repo(
         .unbind_repo(&id, &repo)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // A Diagnosis of the Project closes with it.
+    crate::api::forge::repo_identity::sweep_diagnoses(&st).await;
     Ok(StatusCode::NO_CONTENT)
 }

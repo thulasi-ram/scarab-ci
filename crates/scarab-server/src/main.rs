@@ -250,6 +250,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Operator Repairs (git-bug 38f1443): list the Diagnoses, or apply one,
+    // straight at the database. Same shape as the grant above.
+    if let Some(scarab_server::config::ServerCommand::Admin {
+        command: scarab_server::config::AdminCommand::Repair { command },
+    }) = &cli.command
+    {
+        let Some(url) = cli.database_url.as_deref() else {
+            eprintln!("scarab-server admin repair: set --database-url or SCARAB_DATABASE_URL");
+            std::process::exit(2);
+        };
+        let pg = PostgresDb::connect(url).await?;
+        match command {
+            scarab_server::config::RepairCommand::List { org, all } => {
+                match scarab_server::repair::list(&pg, org.as_deref(), *all).await {
+                    Ok(found) if found.is_empty() => {
+                        println!("repair: no Diagnoses.");
+                        return Ok(());
+                    }
+                    Ok(found) => {
+                        for d in &found {
+                            println!("{}", scarab_server::repair::line(d));
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        eprintln!("scarab-server admin repair list: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            scarab_server::config::RepairCommand::Apply { id, reason } => {
+                let operator = scarab_server::step_up::admin::OperatorInfo::current();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or_default();
+                match scarab_server::repair::apply(&pg, id, reason.as_deref(), &operator, now)
+                    .await
+                {
+                    Ok(scarab_server::repair::OperatorRepair::Repaired(d)) => {
+                        println!(
+                            "repair: {} Repaired; recorded as repair.applied (host {}, user {}). \
+                             No webhook was registered: for a Forgejo connection declared in \
+                             configuration the server's next start registers it, for another \
+                             one press Register webhook on the repository's Settings tab. This \
+                             command did not check whether the old repository still exists \
+                             under another name.",
+                            d.facts.summary(),
+                            operator.host,
+                            operator.os_user
+                        );
+                        return Ok(());
+                    }
+                    Ok(scarab_server::repair::OperatorRepair::Refused(why)) => {
+                        eprintln!("scarab-server admin repair apply: refused, nothing changed: {why}");
+                        std::process::exit(3);
+                    }
+                    Err(e) => {
+                        eprintln!("scarab-server admin repair apply: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+    }
+
     // The startup gate: refuse to boot on invalid configuration, before any
     // socket binds or connection is made (ADR-0048).
     let config = match Config::resolve(&cli) {
@@ -1186,6 +1252,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Each org's Fork Run approval setting (ADR-0086 §9), which Run
         // creation reads.
         .with_fork_run_approval(pg.clone())
+        // Diagnoses and their Repairs (git-bug 38f1443).
+        .with_diagnoses(pg.clone())
         // The PluginInstallation registry (ADR-0072). Wired whatever
         // SCARAB_PLUGINS says: it is data — an operator who turned plugins
         // off can still list, kill and uninstall. The policy decides whether
@@ -1681,6 +1749,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         owner: replica_id.clone(),
         shared_secret_set: config.forgejo_webhook_secret.is_some(),
     });
+    // The repository check (git-bug 38f1443, b8000e9): one pass an hour
+    // across every replica keeps the Diagnoses of repositories created again
+    // on the forge up to date; each start records the Forgejo account of a
+    // connection declared in configuration while it is unknown.
+    scarab_server::repository_check::RepositoryCheck {
+        connections: pg.clone(),
+        diagnoses: pg.clone(),
+        adapters: registry_forge.clone(),
+        clock: state.clock.clone(),
+    }
+    .spawn();
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.
     if config.role.runs_driver() {

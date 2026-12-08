@@ -65,6 +65,18 @@ pub struct FakeForge {
     /// by `owner/name` ([`set_repo_id`](Self::set_repo_id)); a repository
     /// with none is `Unsupported`, as for an adapter that cannot read it.
     repo_ids: Mutex<HashMap<String, u64>>,
+    /// What [`repository_identity`](ForgePort::repository_identity) reports
+    /// of a repository besides its id, by `owner/name`
+    /// ([`set_repo_details`](Self::set_repo_details)): owner id, owner login
+    /// and creation time.
+    repo_details: Mutex<HashMap<String, (u64, String, String)>>,
+    /// Names no repository has any more: the id read answers
+    /// [`NotFound`](ForgeError::NotFound) ([`set_repo_gone`](Self::set_repo_gone)).
+    repos_gone: Mutex<std::collections::HashSet<String>>,
+    /// When set, every repository id read fails with this
+    /// [`Api`](ForgeError::Api) error while other reads work
+    /// ([`fail_repo_id_reads`](Self::fail_repo_id_reads)).
+    repo_id_error: Mutex<Option<String>>,
     /// Webhooks registered through [`register_webhook`](ForgePort::register_webhook)
     /// as `(repo, callback_url)` — the record onboarding tests assert against
     /// (ADR-0060): a bound repo with no hook is a Project that never builds.
@@ -535,6 +547,36 @@ impl FakeForge {
             .insert(format!("{owner}/{name}"), id);
     }
 
+    /// Report `owner_id`, `owner_login` and `created_at` for `owner/name`
+    /// with its id.
+    pub fn set_repo_details(
+        &self,
+        owner: &str,
+        name: &str,
+        owner_id: u64,
+        owner_login: &str,
+        created_at: &str,
+    ) {
+        self.repo_details.lock().unwrap().insert(
+            format!("{owner}/{name}"),
+            (owner_id, owner_login.into(), created_at.into()),
+        );
+    }
+
+    /// Answer "no such repository" for `owner/name` from now on.
+    pub fn set_repo_gone(&self, owner: &str, name: &str) {
+        self.repos_gone
+            .lock()
+            .unwrap()
+            .insert(format!("{owner}/{name}"));
+    }
+
+    /// Make every repository id read fail with `error` (a timeout, a `5xx`)
+    /// while the other reads work; `None` makes them work again.
+    pub fn fail_repo_id_reads(&self, error: Option<&str>) {
+        *self.repo_id_error.lock().unwrap() = error.map(str::to_string);
+    }
+
     pub fn with_accessible_repos(self, repos: &[(&str, &str)]) -> Self {
         *self.accessible.lock().unwrap() = Some(
             repos
@@ -709,13 +751,51 @@ impl ForgePort for FakeForge {
     }
 
     async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        Ok(self.repository_identity(repo).await?.id)
+    }
+
+    async fn repository_identity(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoIdentityRead, ForgeError> {
         self.check_rate_limit()?;
+        if let Some(e) = self.repo_id_error.lock().unwrap().clone() {
+            return Err(ForgeError::Api(e));
+        }
+        let key = format!("{}/{}", repo.owner, repo.name);
+        if self.repos_gone.lock().unwrap().contains(&key) {
+            return Err(ForgeError::NotFound(format!("repository {key}")));
+        }
+        let id = self
+            .repo_ids
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .ok_or_else(|| ForgeError::Unsupported("reading a repository's id".into()))?;
+        let details = self.repo_details.lock().unwrap().get(&key).cloned();
+        Ok(scarab_forge::RepoIdentityRead {
+            id,
+            owner_id: details.as_ref().map(|d| d.0),
+            owner_login: details.as_ref().map(|d| d.1.clone()),
+            created_at: details.map(|d| d.2),
+        })
+    }
+
+    async fn repository_named_by_id(&self, _via: &RepoRef, id: u64) -> Result<RepoRef, ForgeError> {
+        self.check_rate_limit()?;
+        let gone = self.repos_gone.lock().unwrap().clone();
         self.repo_ids
             .lock()
             .unwrap()
-            .get(&format!("{}/{}", repo.owner, repo.name))
-            .copied()
-            .ok_or_else(|| ForgeError::Unsupported("reading a repository's id".into()))
+            .iter()
+            .filter(|(key, v)| **v == id && !gone.contains(*key))
+            .find_map(|(key, _)| key.split_once('/'))
+            .map(|(owner, name)| RepoRef {
+                owner: owner.into(),
+                name: name.into(),
+            })
+            .ok_or_else(|| ForgeError::NotFound(format!("repository id {id}")))
     }
 
     async fn default_branch(&self, _repo: &RepoRef) -> Result<String, ForgeError> {

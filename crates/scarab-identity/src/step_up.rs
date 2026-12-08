@@ -742,6 +742,13 @@ pub mod security_event_kind {
     /// The server revoked an issued API token, scoped to the org, of a
     /// person who left it. The target is the token's id.
     pub const LEFT_ORG_TOKEN_REVOKED: &str = "left_org.token_revoked";
+    /// An org admin (after a passkey step-up) or an operator
+    /// (`scarab-server admin repair apply`) repaired a Diagnosis (git-bug
+    /// 38f1443): for a repository created again on the forge, the new
+    /// repository took over the Project. The target is the Project and both
+    /// ids; the detail holds the Diagnosis's id and facts, and for an
+    /// operator the host, OS user and reason.
+    pub const REPAIR_APPLIED: &str = "repair.applied";
 
     /// The Org-less kinds an Org's log shows about its members: the human's
     /// own confirmations and passkey lifecycle. Org-less operations,
