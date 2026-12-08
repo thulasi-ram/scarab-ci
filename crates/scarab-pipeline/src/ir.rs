@@ -335,9 +335,9 @@ pub const FORK_PR_ENV: &str = "SCARAB_FORK_PR";
 /// The env the Kubernetes executor sets on a `rootless-buildkit` sandboxed
 /// Step at each launch (git-bug dfa1b5f): `true` when the Step's Pod runs in
 /// its own user namespace (`hostUsers: false`) with an unmasked `/proc`, so
-/// BuildKit can run with its process sandbox; `false` when the operator left
-/// it off (`SCARAB_BUILDKIT_PROCESS_SANDBOX` unset or `false` on the server,
-/// the default). The build library drops
+/// BuildKit can run with its process sandbox (the default); `false` when the
+/// operator turned it off (`SCARAB_BUILDKIT_PROCESS_SANDBOX=off` on the
+/// server). The server's own setting shares the name. The build library drops
 /// `--oci-worker-no-process-sandbox` only when it is `true` and the
 /// container's uid map shows a user namespace of its own, and stops when it
 /// is `true` and the uid map is the initial user namespace's or cannot be

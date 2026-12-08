@@ -1,15 +1,17 @@
 //! A build step's Pod for BuildKit's process sandbox (git-bug dfa1b5f),
 //! through `K8sExecutor::launch` and `poll` against a fake API server. With
-//! the sandbox on (opt-in), the Pod it POSTs has `hostUsers: false`, the
+//! the sandbox on (the default), the Pod it POSTs has `hostUsers: false`, the
 //! build container's `procMount: Unmasked` and the subid volume. When the
 //! API server would store it without those fields (a feature gate off drops
 //! them), the dry run that comes first shows it and the step is refused
 //! with no Pod stored; when it stores it so anyway, the launch deletes the
 //! Pod (grace 0, its uid as a precondition) and refuses the step, naming the
 //! chart value that turns the sandbox off: on the create, on the create race
-//! (409) and on a re-drive that finds the Pod. A Pod the node cannot start
-//! in a user namespace fails from its kubelet Events on `poll`. Hermetic: no
-//! cluster.
+//! (409) and on a re-drive that finds the Pod. A Pod the API server refuses
+//! for those fields fails the step the same way. A Pod the node cannot start
+//! in a user namespace fails from its kubelet Events on `poll`. The server's
+//! startup check (`check_process_sandbox`) asks with a dry run and changes
+//! nothing. Hermetic: no cluster.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,7 +26,7 @@ use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::{
     ExecError, Executor, RunId, SandboxConfig, StepId, StepRun, StepSpec, StepStatus,
 };
-use scarab_executor_k8s::K8sExecutor;
+use scarab_executor_k8s::{K8sExecutor, ProcessSandboxCheck};
 
 const NS: &str = "scarab-test";
 
@@ -37,6 +39,11 @@ struct Cluster {
     dry_run_drops_fields: bool,
     /// A dry-run create fails (a webhook that does not accept dry runs).
     dry_run_fails: bool,
+    /// A dry-run create is never answered.
+    dry_run_hangs: bool,
+    /// Every create, dry run or not, is refused with this status and
+    /// message, and nothing is stored.
+    refuses: Option<(StatusCode, &'static str)>,
     /// The create stores the Pod without those fields.
     stores_without_fields: bool,
     /// It answers 409, as when a concurrent launcher created the Pod first;
@@ -152,8 +159,20 @@ async fn create_pod(
 ) -> (StatusCode, Json<Value>) {
     let mut answer = pod.clone();
     answer["metadata"]["uid"] = json!("pod-uid-1");
-    if query.is_some_and(|q| q.contains("dryRun=All")) {
+    let dry_run = query.is_some_and(|q| q.contains("dryRun=All"));
+    if let Some((code, message)) = fake.cluster.refuses {
+        if dry_run {
+            fake.dry_runs.lock().unwrap().push(pod);
+        } else {
+            fake.posted.lock().unwrap().push(pod);
+        }
+        return status(code, "Invalid", message.into());
+    }
+    if dry_run {
         fake.dry_runs.lock().unwrap().push(pod);
+        if fake.cluster.dry_run_hangs {
+            std::future::pending::<()>().await;
+        }
         if fake.cluster.dry_run_fails {
             return status(
                 StatusCode::BAD_REQUEST,
@@ -217,18 +236,18 @@ async fn fake_api(fake: Fake) -> (String, Arc<Fake>) {
     (format!("http://{addr}"), fake)
 }
 
-/// An executor as the server makes it with no setting: the sandbox off.
-fn default_executor(url: &str) -> K8sExecutor {
+/// An executor as the server makes it with no setting: the sandbox on.
+fn executor(url: &str) -> K8sExecutor {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = kube::Config::new(url.parse().unwrap());
     let client = kube::Client::try_from(config).expect("kube client");
     K8sExecutor::with_client(NS, client)
 }
 
-/// An executor the operator opted in to the sandbox
-/// (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true`).
-fn executor(url: &str) -> K8sExecutor {
-    default_executor(url).with_buildkit_process_sandbox(true)
+/// An executor the operator turned the sandbox off for
+/// (`SCARAB_BUILDKIT_PROCESS_SANDBOX=off`).
+fn off_executor(url: &str) -> K8sExecutor {
+    executor(url).with_buildkit_process_sandbox(false)
 }
 
 fn step() -> StepRun {
@@ -342,10 +361,10 @@ async fn the_launch_sends_the_process_sandbox_pod() {
     assert!(fake.deleted.lock().unwrap().is_empty());
 }
 
-/// By default the launch sends the Pod of 0.11.1 and tells the build library
-/// so; nothing is dry-run, checked or deleted.
+/// With the sandbox off the launch sends the Pod of 0.11.1 and tells the
+/// build library so; nothing is dry-run, checked or deleted.
 #[tokio::test]
-async fn the_fallback_sends_the_earlier_pod() {
+async fn the_sandbox_off_sends_the_earlier_pod() {
     let (url, fake) = fake_api(Fake {
         cluster: Cluster {
             dry_run_drops_fields: true,
@@ -355,7 +374,7 @@ async fn the_fallback_sends_the_earlier_pod() {
         ..Fake::default()
     })
     .await;
-    default_executor(&url)
+    off_executor(&url)
         .launch(&step(), &build_spec())
         .await
         .expect("launched");
@@ -387,7 +406,10 @@ async fn a_pod_the_api_server_would_store_without_the_fields_is_never_created() 
     let ExecError::Refused(why) = &err else {
         panic!("{err:?}");
     };
-    assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
+    assert!(
+        why.contains("scarab.build.processSandbox: \"off\""),
+        "{why}"
+    );
     assert!(why.contains("`hostUsers: false`"), "{why}");
     assert!(why.contains("No Pod was created"), "{why}");
     assert_eq!(fake.dry_runs.lock().unwrap().len(), 1);
@@ -444,7 +466,10 @@ async fn a_pod_stored_without_the_fields_is_deleted_and_refused() {
         let ExecError::Refused(why) = &err else {
             panic!("{case}: {err:?}");
         };
-        assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
+        assert!(
+            why.contains("scarab.build.processSandbox: \"off\""),
+            "{why}"
+        );
         assert!(why.contains("`hostUsers: false`"), "{why}");
         assert!(why.contains("The Pod was deleted"), "{why}");
         assert_eq!(fake.deleted.lock().unwrap().len(), 1, "{case}");
@@ -631,7 +656,7 @@ async fn poll_fails_a_pod_the_node_cannot_start_in_a_user_namespace() {
     };
     assert!(cause.contains("mounting \"sysfs\""), "{cause}");
     assert!(
-        cause.contains("scarab.build.processSandbox: false"),
+        cause.contains("scarab.build.processSandbox: \"off\""),
         "{cause}"
     );
     let lists = fake.event_lists.lock().unwrap();
@@ -681,6 +706,217 @@ async fn poll_of_a_pod_not_made_for_the_sandbox_reads_no_events() {
     let state = executor(&url).poll(&handle).await.expect("polled");
     assert_eq!(state, ExecState::Pending);
     assert!(fake.event_lists.lock().unwrap().is_empty());
+}
+
+/// The message Kubernetes 1.30 to 1.32 answers with when `ProcMountType`
+/// is on and `UserNamespacesSupport` off: it drops `hostUsers: false`, and
+/// `procMount: Unmasked` needs it.
+const PROC_MOUNT_REFUSAL: &str = "Pod \"x\" is invalid: \
+    spec.containers[0].securityContext.procMount: Invalid value: \"Unmasked\": \
+    `hostUsers` must be false to use `Unmasked`";
+
+/// git-bug dfa1b5f: the API server refuses the build step's Pod for its
+/// user namespace fields. The step fails with what the cluster needs and the
+/// setting that builds without the sandbox, as a refusal (a `Config`
+/// failure, never retried), and no Pod is stored. Before this, the refusal
+/// was a launch error the scheduler retried until the Run dead-lettered.
+#[tokio::test]
+async fn a_pod_the_api_server_refuses_for_the_sandbox_fails_the_step() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            refuses: Some((StatusCode::UNPROCESSABLE_ENTITY, PROC_MOUNT_REFUSAL)),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let err = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("refused");
+    let ExecError::Refused(why) = &err else {
+        panic!("a refusal: {err:?}");
+    };
+    assert!(why.contains("`hostUsers` must be false"), "{why}");
+    assert!(
+        why.contains("This cluster cannot run BuildKit's process sandbox"),
+        "{why}"
+    );
+    assert!(
+        why.contains("scarab.build.processSandbox: \"off\""),
+        "{why}"
+    );
+    assert!(why.contains("No Pod was created"), "{why}");
+    assert_eq!(fake.posted.lock().unwrap().len(), 1);
+    assert!(fake.stored.lock().unwrap().is_none());
+}
+
+/// The server's startup check sends one dry-run create of a build step's
+/// Pod, as a launch makes it with the sandbox, under a generated name; the
+/// API server keeping the fields is `Kept`, and nothing is stored.
+#[tokio::test]
+async fn the_startup_check_dry_runs_a_build_pod() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    let check = executor(&url)
+        .check_process_sandbox(std::time::Duration::from_secs(10))
+        .await;
+    assert_eq!(check, ProcessSandboxCheck::Kept);
+    assert_eq!(check.warning(), None);
+    let dry_runs = fake.dry_runs.lock().unwrap();
+    assert_eq!(dry_runs.len(), 1);
+    let pod = &dry_runs[0];
+    assert_eq!(pod["spec"]["hostUsers"], json!(false), "{pod:#}");
+    assert_eq!(
+        step_container(pod)["securityContext"]["procMount"],
+        json!("Unmasked")
+    );
+    assert_eq!(sandbox_env(pod).as_deref(), Some("true"));
+    assert!(pod["metadata"].get("name").is_none(), "{pod:#}");
+    assert_eq!(
+        pod["metadata"]["generateName"],
+        json!("scarab-sandbox-check-")
+    );
+    assert!(fake.posted.lock().unwrap().is_empty());
+    assert!(fake.stored.lock().unwrap().is_none());
+}
+
+/// The check says the cluster cannot run the sandbox when the API server
+/// would drop its fields or refuses them, with the setting that builds
+/// without it; it cannot tell on any other refusal or failure.
+#[tokio::test]
+async fn the_startup_check_names_a_cluster_that_cannot_run_the_sandbox() {
+    for (cluster, unsupported) in [
+        (
+            Cluster {
+                dry_run_drops_fields: true,
+                ..Cluster::default()
+            },
+            true,
+        ),
+        (
+            Cluster {
+                refuses: Some((StatusCode::UNPROCESSABLE_ENTITY, PROC_MOUNT_REFUSAL)),
+                ..Cluster::default()
+            },
+            true,
+        ),
+        (
+            Cluster {
+                refuses: Some((
+                    StatusCode::FORBIDDEN,
+                    "pods is forbidden: User cannot create",
+                )),
+                ..Cluster::default()
+            },
+            false,
+        ),
+        (
+            Cluster {
+                dry_run_fails: true,
+                ..Cluster::default()
+            },
+            false,
+        ),
+    ] {
+        let (url, fake) = fake_api(Fake {
+            cluster,
+            ..Fake::default()
+        })
+        .await;
+        let check = executor(&url)
+            .check_process_sandbox(std::time::Duration::from_secs(10))
+            .await;
+        if unsupported {
+            let Some(warning) = check.warning() else {
+                panic!("unsupported: {check:?}");
+            };
+            assert!(
+                warning.contains("scarab.build.processSandbox: \"off\""),
+                "{warning}"
+            );
+            assert!(
+                warning.contains("cannot run BuildKit's process sandbox"),
+                "{warning}"
+            );
+        } else {
+            assert!(
+                matches!(check, ProcessSandboxCheck::Unknown(_)),
+                "{check:?}"
+            );
+            assert_eq!(check.warning(), None);
+        }
+        assert!(fake.posted.lock().unwrap().is_empty());
+    }
+}
+
+/// An API server that does not answer: the check gives up after its
+/// timeout (on paused time, no sleep) and cannot tell.
+#[tokio::test(start_paused = true)]
+async fn the_startup_check_gives_up_after_its_timeout() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            dry_run_hangs: true,
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let check = executor(&url)
+        .check_process_sandbox(std::time::Duration::from_secs(10))
+        .await;
+    let ProcessSandboxCheck::Unknown(why) = &check else {
+        panic!("unknown: {check:?}");
+    };
+    assert!(why.contains("did not answer"), "{why}");
+    assert_eq!(fake.dry_runs.lock().unwrap().len(), 1);
+}
+
+/// The check only warns: with the sandbox off it asks nothing, and a check
+/// that found the cluster cannot run the sandbox, or could not tell, leaves
+/// the next build step's Pod as it was, made for the sandbox.
+#[tokio::test]
+async fn the_startup_check_changes_nothing() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    assert_eq!(
+        off_executor(&url)
+            .check_process_sandbox(std::time::Duration::from_secs(10))
+            .await,
+        ProcessSandboxCheck::Off
+    );
+    assert!(fake.dry_runs.lock().unwrap().is_empty());
+
+    for cluster in [
+        Cluster {
+            dry_run_drops_fields: true,
+            ..Cluster::default()
+        },
+        Cluster {
+            refuses: Some((
+                StatusCode::FORBIDDEN,
+                "pods is forbidden: User cannot create",
+            )),
+            ..Cluster::default()
+        },
+    ] {
+        let (url, fake) = fake_api(Fake {
+            cluster,
+            ..Fake::default()
+        })
+        .await;
+        let exec = executor(&url);
+        let check = exec
+            .check_process_sandbox(std::time::Duration::from_secs(10))
+            .await;
+        assert_ne!(check, ProcessSandboxCheck::Kept);
+        // Whatever the launch answers, the Pod it asks about is the
+        // sandbox's.
+        let _ = exec.launch(&step(), &build_spec()).await;
+        let dry_runs = fake.dry_runs.lock().unwrap();
+        let posted = fake.posted.lock().unwrap();
+        let launched = posted.last().or(dry_runs.last()).expect("a create");
+        assert_eq!(launched["spec"]["hostUsers"], json!(false), "{launched:#}");
+        assert_eq!(sandbox_env(launched).as_deref(), Some("true"));
+    }
 }
 
 /// A query string with its percent escapes decoded.
