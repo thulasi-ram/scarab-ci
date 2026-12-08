@@ -622,6 +622,17 @@ const STEP_IS_ALLOWED_FAILURE: &str = concat!(
     LIMIT 1), false))"
 );
 
+/// SQL sort key over a `step_runs` row aliased `s`: where the step's latest
+/// failure sits in the journal, so failed steps order by `seq` and two steps
+/// that failed in the same millisecond keep their order, as the engine's
+/// `gate_stop_of` and the in-memory store order them. A step with no such
+/// event sorts last.
+const STEP_FAILED_AT_SEQ: &str = "(SELECT t.seq FROM events t
+    WHERE t.run_id = s.run_id
+      AND t.payload->'StepTransitioned'->>'step' = s.step_id
+      AND t.payload->'StepTransitioned'->>'to' = 'Failed'
+    ORDER BY t.seq DESC LIMIT 1) NULLS LAST, s.updated_at, s.step_id";
+
 /// Map a `runs` row (as selected by the two `list_runs*` queries) into a
 /// [`RunSummary`], including the tenancy and origin projections. Shared so the
 /// column set stays in lock-step between the global and per-tenant lists.
@@ -639,8 +650,9 @@ const STEP_IS_ALLOWED_FAILURE: &str = concat!(
 ///   failures.
 /// - `failed_gates`: for a `failed` run, its failed steps that are not
 ///   allowed failures, in the order `failed_step` uses, each with its gate
-///   verdict: a gate step's latest `GateResolved` (the last one for the step
-///   in the journal, found by walking `(run_id, seq)` backwards, with no cap), kept when it failed and closed the step's latest attempt, and
+///   verdict: a gate step's latest `GateResolved` (the last one for the step,
+///   found by walking `(run_id, seq)` backwards and stopping at the step's
+///   latest `AttemptStarted`, which opens the wait the verdict closes), kept when it failed and closed the step's latest attempt, and
 ///   whether a `GateExpired` was journalled with it (looked up only for a
 ///   verdict that names nobody). A plain step is read from `step_runs` only.
 ///   [`run_summary_from_row`] decides the gate stop from it.
@@ -653,6 +665,7 @@ const STEP_IS_ALLOWED_FAILURE: &str = concat!(
 fn run_summaries_sql(page: &str) -> String {
     let fork = scarab_pipeline::FORK_RUN_APPROVAL_GATE_KIND;
     let allowed = STEP_IS_ALLOWED_FAILURE;
+    let failed_order = STEP_FAILED_AT_SEQ;
     format!(
         "WITH page AS ({page})
          SELECT r.id, r.status, r.created_at, r.updated_at, r.tenant_org, r.tenant_project,
@@ -675,7 +688,7 @@ fn run_summaries_sql(page: &str) -> String {
                 END AS environment_approval_gates
          FROM page r
          LEFT JOIN LATERAL (
-             SELECT (array_agg(s.step_id ORDER BY s.updated_at, s.step_id))[1] AS failed_step,
+             SELECT (array_agg(s.step_id ORDER BY {failed_order}))[1] AS failed_step,
                     count(*) AS failed_steps
              FROM step_runs s
              WHERE r.status IN ('failed', 'dead_lettered')
@@ -699,15 +712,24 @@ fn run_summaries_sql(page: &str) -> String {
                                              AND v.payload->'GateResolved'->>'by' IS NULL THEN COALESCE((
                                        SELECT x.at = v.at FROM events x
                                        WHERE x.run_id = s.run_id AND x.seq < v.seq
+                                         AND x.seq > COALESCE(o.seq, 0)
                                          AND x.payload->'GateExpired'->>'step' = s.step_id
                                        ORDER BY x.seq DESC LIMIT 1), false)
                                    ELSE false END)
-                    ORDER BY s.updated_at, s.step_id) AS failed_gates
+                    ORDER BY {failed_order}) AS failed_gates
              FROM step_runs s
+             LEFT JOIN LATERAL (
+                 SELECT e.seq FROM events e
+                 WHERE s.gate_kind IS NOT NULL
+                   AND e.run_id = s.run_id
+                   AND e.payload->'AttemptStarted'->>'step' = s.step_id
+                 ORDER BY e.seq DESC LIMIT 1
+             ) o ON true
              LEFT JOIN LATERAL (
                  SELECT e.seq, e.at, e.payload FROM events e
                  WHERE s.gate_kind IS NOT NULL
                    AND e.run_id = s.run_id
+                   AND e.seq > COALESCE(o.seq, 0)
                    AND e.payload->'GateResolved'->>'step' = s.step_id
                  ORDER BY e.seq DESC LIMIT 1
              ) v ON true

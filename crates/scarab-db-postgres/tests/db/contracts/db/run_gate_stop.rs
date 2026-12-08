@@ -194,6 +194,73 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     fail_wait(db, &two, &qa, Some("bob"), None, 30).await;
     end(db, &two, RunStatus::Failed).await;
 
+    // Gates that failed in the same millisecond keep their journal order:
+    // `qa` failed first, though `approve` sorts before it by name.
+    let tie = run("r-tie");
+    running(db, &tie).await;
+    let approve = waiting_gate(db, &tie, "approve").await;
+    let qa = waiting_gate(db, &tie, "qa").await;
+    fail_wait(db, &tie, &qa, Some("bob"), None, 20).await;
+    fail_wait(db, &tie, &approve, Some("amy"), None, 20).await;
+    end(db, &tie, RunStatus::Failed).await;
+
+    // Waits opened with their `AttemptStarted`, as the engine journals them:
+    // the verdict is read after the opener. A retried gate whose new wait
+    // has no verdict of its own does not borrow the old wait's.
+    let opened = |run: &RunId, step: &StepId, attempt: &str| scarab_engine::EventKind {
+        version: 1,
+        run: run.clone(),
+        kind: scarab_engine::EventPayload::AttemptStarted {
+            step: step.clone(),
+            attempt: AttemptId(attempt.into()),
+        },
+        at: Timestamp(0),
+    };
+    let reopened = run("r-reopened");
+    running(db, &reopened).await;
+    let gate = waiting_gate(db, &reopened, "approve").await;
+    db.append_event(&opened(&reopened, &gate, "a1"))
+        .await
+        .unwrap();
+    fail_wait(db, &reopened, &gate, Some("bob"), None, 20).await;
+    move_step(
+        db,
+        &reopened,
+        &gate,
+        StepStatus::Failed,
+        StepStatus::Pending,
+    )
+    .await;
+    db.record_attempt(&reopened, &gate, &attempt("a2", 30))
+        .await
+        .unwrap();
+    db.append_event(&opened(&reopened, &gate, "a2"))
+        .await
+        .unwrap();
+    move_step(
+        db,
+        &reopened,
+        &gate,
+        StepStatus::Pending,
+        StepStatus::Failed,
+    )
+    .await;
+    end(db, &reopened, RunStatus::Failed).await;
+    // A failed gate with no verdict at all, its wait opened.
+    let bare = run("r-bare");
+    running(db, &bare).await;
+    let gate = waiting_gate(db, &bare, "approve").await;
+    db.append_event(&opened(&bare, &gate, "a1")).await.unwrap();
+    move_step(db, &bare, &gate, StepStatus::Pending, StepStatus::Failed).await;
+    end(db, &bare, RunStatus::Failed).await;
+    // A verdict after its opener is found.
+    let found = run("r-found");
+    running(db, &found).await;
+    let gate = waiting_gate(db, &found, "approve").await;
+    db.append_event(&opened(&found, &gate, "a1")).await.unwrap();
+    fail_wait(db, &found, &gate, Some("bob"), None, 20).await;
+    end(db, &found, RunStatus::Failed).await;
+
     // A rejection followed by more than 2000 events of other steps still
     // reads Rejected: the verdict is found however far back it sits.
     let long = run("r-long");
@@ -267,6 +334,20 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     assert_eq!(s.verdict.by.as_deref(), Some("amy"));
     assert!(s.rejected_run());
 
+    assert_eq!(
+        stop(&tie).expect("same millisecond").verdict.by.as_deref(),
+        Some("bob")
+    );
+    assert_eq!(stop(&reopened), None);
+    assert_eq!(stop(&bare), None);
+    assert_eq!(
+        stop(&found)
+            .expect("after its opener")
+            .verdict
+            .by
+            .as_deref(),
+        Some("bob")
+    );
     assert!(stop(&long).expect("far back").rejected_run());
 
     assert_eq!(stop(&dead), None);
