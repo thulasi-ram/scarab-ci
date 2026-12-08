@@ -739,6 +739,43 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "READ",
     ),
     ("GET", "/v1/forges/github/app", "settings.read", "READ"),
+    ("GET", "/v1/orgs/{org}/github-apps", "settings.read", "READ"),
+    (
+        "POST",
+        "/v1/orgs/{org}/github-apps",
+        "github_app.register",
+        "CJ-W",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/github-apps/{app_id}/key",
+        "github_app.replace_key",
+        "CJ-W",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret",
+        "github_app.rotate_webhook_secret",
+        "CJ-W",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/github-apps/{app_id}/sync",
+        "github_app.sync",
+        "CJ-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/github-apps/{app_id}",
+        "github_app.delete",
+        "CJ-W",
+    ),
+    (
+        "PUT",
+        "/v1/connections/{id}/github-app",
+        "connection.set_github_app",
+        "CJ-W",
+    ),
     (
         "GET",
         "/v1/connections/{id}/available-repos",
