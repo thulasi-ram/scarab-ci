@@ -622,7 +622,10 @@ mod tests {
     /// A watch that never opens is given up after its timeout and retried.
     #[tokio::test(start_paused = true)]
     async fn a_watch_that_never_opens_times_out_and_is_retried() {
-        let script = Script::new();
+        let script = Script {
+            hang_open: true,
+            ..Script::new()
+        };
         script
             .lists
             .lock()
