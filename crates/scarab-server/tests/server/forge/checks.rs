@@ -619,12 +619,12 @@ async fn a_rejected_runs_status_names_no_unknown_principal_and_drops_control_cha
         &clock,
         ExecState::Succeeded,
         &amy,
-        "no\u{202E}pe\u{7}\u{2066}!\u{200F}",
+        "no\u{202E}pe\u{7}\u{2066}!\u{200F}\nsecond\u{b}line",
         None,
     )
     .await;
     assert_eq!(
         last_description(&forge, &db, &ids).await.as_deref(),
-        Some("Rejected by amy: nope!")
+        Some("Rejected by amy: nope! second line")
     );
 }

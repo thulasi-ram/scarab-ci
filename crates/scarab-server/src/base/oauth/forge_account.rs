@@ -57,7 +57,7 @@ const OWNERSHIP_READS: usize = 50;
 const OWNERSHIP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many of those reads are in flight at once: a sign-in reads the
-/// account under its 15 s deadline, so 25 reads go in 5 rounds.
+/// account under its 15 s deadline, so 50 reads go in 10 rounds.
 const OWNERSHIP_READS_AT_ONCE: usize = 5;
 
 /// Read and record the account Forgejo connection `conn` serves, asking the
@@ -129,12 +129,6 @@ pub(crate) async fn record_forgejo_account(
     Ok(Some(account.id))
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
 /// What [`owns_a_bound_repository`] found.
 enum Ownership {
     Confirmed,
@@ -188,25 +182,18 @@ async fn owns_a_bound_repository(
                 candidates.len()
             ));
         };
-        for ((repo, id), answer) in round.iter().zip(answers) {
+        for ((_, id), answer) in round.iter().zip(answers) {
             read += 1;
             match answer {
                 Ok(owner) if owner.repo_id == *id && owner.owner_id == account_id => {
                     return Ownership::Confirmed
                 }
                 Ok(_) => other += 1,
-                // The forge says the repository is not there for this
-                // credential: later checks leave it out, so deleted
-                // repositories stop using up reads.
-                Err(ForgeError::NotFound(_)) => {
-                    gone += 1;
-                    if let Err(e) = connections
-                        .mark_repo_unreachable(&conn.id, repo, now_ms())
-                        .await
-                    {
-                        tracing::warn!(connection = %conn.id, error = %e, "could not mark a deleted repository unreachable");
-                    }
-                }
+                // Not there for this credential. Only counted: the stored
+                // unreachable mark also stops the repository's webhooks and
+                // Runs, and a lapse of access here must not do that. The
+                // sync paths own the mark.
+                Err(ForgeError::NotFound(_)) => gone += 1,
                 Err(_) => unreadable += 1,
             }
         }

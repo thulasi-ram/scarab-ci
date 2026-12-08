@@ -1065,12 +1065,22 @@ async fn the_account_proof_reads_past_thirty_stale_repositories() {
     w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
         .await;
     assert_eq!(w.account_id().await, Some(500));
+    let reachable =
+        w.pg.admin_read_repo_ids("forgejo-acme", 100)
+            .await
+            .unwrap()
+            .len();
+    assert_eq!(
+        reachable, 31,
+        "a 404 during the proof marks nothing unreachable"
+    );
 }
 
 /// Sixty stale repositories sort before `web`: the proof stops at its
-/// bound of 50 reads and records nothing. The repositories the forge says
-/// are gone are marked unreachable, and a second sign-in within the
-/// negative-cache window makes no forge read at all. Kills: an unbounded
+/// bound of 50 reads and records nothing. Repositories the forge answers
+/// 404 for keep a NULL `unreachable_since` (that mark also stops their
+/// webhooks and Runs, and a sign-in does not own it), and a second sign-in
+/// within the negative-cache window makes no forge read at all. Kills: an unbounded
 /// walk, and a sign-in that repeats the reads of one that just failed.
 #[tokio::test]
 async fn an_unproven_account_is_not_read_again_within_the_window() {
@@ -1090,7 +1100,10 @@ async fn an_unproven_account_is_not_read_again_within_the_window() {
             .await
             .unwrap()
             .len();
-    assert!(marked < 61, "the gone repositories are marked unreachable");
+    assert_eq!(
+        marked, 61,
+        "a 404 during the proof marks nothing unreachable"
+    );
 
     w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
         .await;

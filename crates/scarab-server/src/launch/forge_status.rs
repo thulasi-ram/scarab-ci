@@ -313,12 +313,7 @@ async fn rejected_description(
         .verdict
         .reason
         .as_deref()
-        .map(|r| {
-            plain_text(r)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(plain_text)
         .unwrap_or_default();
     let text = match (who.as_deref().filter(|w| !w.is_empty()), reason.is_empty()) {
         (Some(who), true) => format!("Rejected by {who}"),
@@ -329,12 +324,16 @@ async fn rejected_description(
     Ok(Some(scarab_forge::cap_status_description(&text)))
 }
 
-/// `text` without control characters and without the bidirectional
-/// formatting characters that reorder what follows them (U+200E, U+200F,
-/// U+202A to U+202E, U+2066 to U+2069). A reason is typed by a person and
-/// shown on the forge's commit page.
+/// `text` on one line, with no control characters and none of the
+/// bidirectional formatting characters that reorder what follows them
+/// (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). Whitespace runs,
+/// newlines included, become one space first, so `a\nb` reads `a b`. A
+/// reason is typed by a person and shown on the forge's commit page.
 fn plain_text(text: &str) -> String {
-    text.chars()
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
         .filter(|c| {
             !c.is_control()
                 && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')

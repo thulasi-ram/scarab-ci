@@ -120,6 +120,9 @@ pub struct FakeForge {
     file_reads: Mutex<usize>,
     /// How many [`ref_commit`](ForgePort::ref_commit) calls asked for a tag.
     tag_lookups: Mutex<usize>,
+    /// How many more tag lookups answer "no such tag" before the tag's
+    /// commit (a forge that has not caught up with a push).
+    tag_misses: Mutex<usize>,
     /// When set, `read_file_at_ref` fails with this [`Api`](ForgeError::Api)
     /// error (a timeout or a `5xx`, not "no such file").
     read_error: Mutex<Option<String>>,
@@ -364,6 +367,12 @@ impl FakeForge {
     /// How many `list_dir_at_ref` and `read_file_at_ref` calls were made.
     pub fn file_reads(&self) -> usize {
         *self.file_reads.lock().unwrap()
+    }
+
+    /// Make the next `n` tag lookups answer "no such tag", though the tag
+    /// has a commit.
+    pub fn miss_next_tag_lookups(&self, n: usize) {
+        *self.tag_misses.lock().unwrap() = n;
     }
 
     /// How many times a tag's commit was asked for
@@ -820,6 +829,13 @@ impl ForgePort for FakeForge {
     ) -> Result<Option<String>, ForgeError> {
         if kind == RefKind::Tag {
             *self.tag_lookups.lock().unwrap() += 1;
+            {
+                let mut misses = self.tag_misses.lock().unwrap();
+                if *misses > 0 {
+                    *misses -= 1;
+                    return Ok(None);
+                }
+            }
             let full = format!("refs/tags/{name}");
             if self.latest_commit_fails.lock().unwrap().contains(&full) {
                 return Err(ForgeError::Api(format!("fake forge: no answer for {full}")));

@@ -1310,6 +1310,44 @@ steps:
     t.run_of("t1", ".scarab/release.yaml").await;
 }
 
+/// A forge that answers "no such tag" twice and then the tag's commit, as
+/// it does while it catches up with a push, starts the Run within the one
+/// request, for a tag push and for a published release alike. Kills: a 404
+/// taken as final on the first answer.
+#[tokio::test(start_paused = true)]
+async fn a_tag_that_appears_within_the_retries_starts_its_run() {
+    const ON_TAG: &str = r#"
+name: release
+on:
+  tag: {}
+  release: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    let commit = "b".repeat(40);
+    let t = Redelivery::new(&[(".scarab/release.yaml", ON_TAG)]).await;
+    t.forge.set_commit("refs/tags/v1", &commit);
+    let app = t.replica();
+
+    t.forge.miss_next_tag_lookups(2);
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(t.forge.tag_lookups(), 3);
+    t.run_of("t1", ".scarab/release.yaml").await;
+
+    t.forge.miss_next_tag_lookups(2);
+    let release = serde_json::json!({
+        "action": "published",
+        "release": { "tag_name": "v1" },
+        "repository": { "name": "app", "owner": { "login": "acme" } },
+        "sender": { "login": "octocat" }
+    });
+    let (status, body) = send(&app, github("release", "r1", release)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(t.forge.tag_lookups(), 6);
+    t.run_of("r1", ".scarab/release.yaml").await;
+}
+
 /// A push that deletes a tag starts nothing and reads nothing: no tag
 /// lookup, no `.scarab/` read.
 #[tokio::test(start_paused = true)]

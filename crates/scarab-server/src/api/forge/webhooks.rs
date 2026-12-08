@@ -82,8 +82,8 @@ fn duplicate_delivery() -> (StatusCode, Json<serde_json::Value>) {
 }
 
 /// A try that read nothing because the forge could not be read: the
-/// delivery stays unfinished, so the forge's redelivery is processed, and
-/// the answer is 502.
+/// delivery stays unfinished, so a redelivery (an operator's, from the
+/// forge's webhook page) is processed, and the answer is 502.
 fn refuse_unread_delivery(
     forge: scarab_forge::ForgeKind,
     delivery_id: &str,
@@ -284,7 +284,7 @@ enum TagUnresolved {
     /// and starts nothing, and stays unfinished so a redelivery looks again.
     NotFound(String),
     /// The forge could not be read after its retries: the delivery answers
-    /// 502 and records nothing, so the forge delivers it again.
+    /// 502 and records nothing, so an operator can redeliver it.
     Unread(scarab_forge::ForgeError),
 }
 

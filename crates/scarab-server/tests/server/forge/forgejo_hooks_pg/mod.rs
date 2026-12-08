@@ -150,12 +150,6 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                         .into_response(),
                     None => StatusCode::NOT_FOUND.into_response(),
                 },
-                // Every tag exists, at one commit: a tag delivery resolves its
-                // commit by name before it starts a Run.
-                (Method::GET, ["repos", _, _, "tags", name]) => {
-                    axum::Json(json!({ "name": name, "commit": { "sha": "c".repeat(40) } }))
-                        .into_response()
-                }
                 (Method::GET, ["repos", o, n, "hooks"]) => {
                     st.log.push(format!("GET {o}/{n}"));
                     // Every hook on the first page, none after it.
@@ -443,10 +437,12 @@ async fn stack() -> Option<Stack> {
         Arc::new(InMemoryObjectStore::new()),
         pg.clone(),
     ));
-    // `.scarab/` is read through a fake (an external); hooks go through the
-    // real adapter to the stub.
-    let reads: Arc<dyn ForgePort> =
-        Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
+    // `.scarab/` and a tag's commit are read through a fake (an external);
+    // hooks go through the real adapter to the stub. Tag `v1` names a commit:
+    // a tag delivery resolves it before it starts a Run.
+    let fake = FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML);
+    fake.set_commit("refs/tags/v1", &"c".repeat(40));
+    let reads: Arc<dyn ForgePort> = Arc::new(fake);
     let hook_secret_reads = Arc::new(AtomicUsize::new(0));
     let secret_race = Arc::new(SecretRace::default());
     let counted = Arc::new(CountingSecrets {

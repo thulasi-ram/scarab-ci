@@ -96,7 +96,7 @@ release.yml uses that version's section as the GitHub Release text. See
   forge.** The check that the org name still means the connection's account read only the first
   five repositories enabled through the connection; five deleted or recreated ones meant the
   account id was never recorded and nobody leaving the org was offboarded through it. It now reads
-  up to 50, marks a repository Forgejo answers 404 for as unreachable so later checks skip it, and
+  up to 50 and counts a repository Forgejo answers 404 for without marking it unreachable, and
   its warning names the connection, how many it read and why none matched, including when the forge
   is slow. A connection whose account could not be proved is not tried again at sign-ins for a
   minute; an admin's re-sync is not held back by that.
