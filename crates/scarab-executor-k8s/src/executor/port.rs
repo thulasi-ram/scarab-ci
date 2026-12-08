@@ -37,6 +37,7 @@ use crate::status::{
     pod_scheduled_at, unix_now_secs, user_namespace_sandbox_failure, with_unschedulable_grace,
     workspace_fetch_terminated, FAILED_CREATE_POD_SANDBOX,
 };
+use crate::upstream_node::{node_of_latest_success, prefer_node, upstream_selector};
 use async_trait::async_trait;
 use k8s_openapi::api::core::v1::{HostAlias, Pod, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
@@ -47,6 +48,21 @@ use scarab_engine::ports::{
 use scarab_engine::{ExecError, Executor, InfraCondition, RunId, StepRun, StepSpec};
 
 impl K8sExecutor {
+    /// The node the step's one upstream last ran on (GH 287), from that
+    /// step's Succeeded Pods ([`node_of_latest_success`]). `None` when the
+    /// step gets no preference ([`upstream_selector`]), the Pod is gone, or
+    /// the read fails: a preference is never worth failing a launch for.
+    async fn upstream_node(&self, pods: &Api<Pod>, step: &StepRun) -> Option<String> {
+        let selector = upstream_selector(&self.placement, step)?;
+        match pods.list(&ListParams::default().labels(&selector)).await {
+            Ok(list) => node_of_latest_success(&list.items),
+            Err(e) => {
+                tracing::debug!(error = %e, %selector, "could not read the upstream's Pods; no node preference");
+                None
+            }
+        }
+    }
+
     /// The most recent `Warning` Event about `pod`, as a bounded message — the
     /// text `kubectl describe pod` prints under Events, and the only place
     /// `FailedScheduling` / `FailedMount` / `FailedCreatePodSandBox` detail
@@ -306,6 +322,12 @@ impl Executor for K8sExecutor {
         let unplaced = spec.k8s_overlay.is_some().then(|| pod.clone());
         let pod = apply_placement(pod, &step.step.0, spec, &self.placement)
             .map_err(PlacementError::into_exec_error)?;
+        // A step with one upstream prefers the node the upstream ran on
+        // (GH 287), added to the affinity the placement left.
+        let pod = match self.upstream_node(&pods, step).await {
+            Some(node) => prefer_node(pod, &node),
+            None => pod,
+        };
         // An operator layer that sets the step container's resources
         // replaces the ones the Step declares (git-bug 869e9e3, P3).
         let replacing = self.placement.layers_replacing_resources(spec);

@@ -51,6 +51,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Features
 
+- **A step with one upstream prefers the upstream's node.** After you upgrade, the Pod of a step
+  that has exactly one upstream step carries a soft node affinity (weight 50) for the node that
+  upstream's latest successful Pod ran on. Steps with no upstream or several get none, and an
+  affinity from your placement baseline or profile is kept. To turn it off, set
+  `prefer_upstream_node: false` in the placement config
+  ([Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#node-stickiness)).
+
 - **A Run a person stopped at a gate reads Rejected.** When every step that failed is a gate
   someone rejected (a person, an agent acting for one, or an external gate's token), the Runs list
   shows Rejected with a copper mark, and its card names who rejected it and why:

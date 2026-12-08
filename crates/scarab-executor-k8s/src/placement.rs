@@ -10,7 +10,7 @@ use scarab_engine::StepSpec;
 /// Default (empty) = no placement mutation, preserving the pre-0055 behavior.
 /// Deserializable so an operator supplies it as one gitops-managed file
 /// (`SCARAB_PLACEMENT_CONFIG_FILE`), never in a pipeline.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlacementConfig {
     /// A raw **Pod** fragment (`{"spec": {"tolerations": …}}`, not a bare
     /// pod-spec) merge-patched onto **every** step Pod first — the pain-killer
@@ -36,6 +36,14 @@ pub struct PlacementConfig {
     /// admits the Pods.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub omit_step_cpu_limit: bool,
+    /// Prefer the node the upstream ran on (GH 287). A step with exactly one
+    /// upstream step gets a soft node affinity (`preferredDuringScheduling`,
+    /// weight 50) for the node its upstream's latest successful Pod ran on,
+    /// so the workspace it consumes may already be there. Added to whatever
+    /// affinity the baseline or a profile sets, never in place of it. On by
+    /// default; an operator turns it off with `false`.
+    #[serde(default = "default_prefer_upstream_node")]
+    pub prefer_upstream_node: bool,
     /// The named profile registry. A step's `placement_profiles` are resolved
     /// against this by name; an unknown name fails the launch (fail-closed).
     #[serde(default)]
@@ -46,6 +54,23 @@ pub struct PlacementConfig {
     /// [`DEFAULT_AUTHOR_LABEL_KEYS`].
     #[serde(default)]
     pub author_overlay: AuthorOverlayConfig,
+}
+
+fn default_prefer_upstream_node() -> bool {
+    true
+}
+
+impl Default for PlacementConfig {
+    fn default() -> Self {
+        Self {
+            baseline: None,
+            default_resources: Default::default(),
+            omit_step_cpu_limit: false,
+            prefer_upstream_node: true,
+            profiles: Vec::new(),
+            author_overlay: Default::default(),
+        }
+    }
 }
 
 impl PlacementConfig {

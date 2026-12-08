@@ -207,8 +207,8 @@ scarab:
   #
   # Rendered verbatim into a mounted ConfigMap, so these keys are the SERVER's
   # schema (snake_case). Only `baseline`, `default_resources`,
-  # `omit_step_cpu_limit`, `profiles` and `author_overlay` are accepted; any
-  # other top-level key fails the render (the
+  # `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles` and
+  # `author_overlay` are accepted; any other top-level key fails the render (the
   # server itself would silently ignore it, leaving every step Pod Pending).
   #
   # `baseline` and each profile's `k8s` are POD fragments, strategic-merged onto
@@ -234,6 +234,9 @@ scarab:
   #                          # whatever the step says; the CPU request stays.
   #                          # A CPU limit throttles a step at the limit even
   #                          # on an idle node, which slows compiles and tests
+  #   prefer_upstream_node: true  # default true: a step with one upstream
+  #                          # prefers the node that upstream ran on (a soft
+  #                          # node affinity, weight 50). false turns it off
   #   profiles:              # named; a step selects with `placement_profiles: [big]`
   #     - name: base         # `default: true`: a step that names no profile,
   #       default: true      # and a shared service Pod, get this one

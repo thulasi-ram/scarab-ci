@@ -516,8 +516,8 @@ full rules.
 
 The block is rendered verbatim into a mounted ConfigMap and
 `SCARAB_PLACEMENT_CONFIG_FILE` points at it, so the keys are the **server's**
-schema (`baseline`, `default_resources`, `omit_step_cpu_limit`, `profiles`,
-`author_overlay`). The server silently accepts
+schema (`baseline`, `default_resources`, `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles`, `author_overlay`).
+The server silently accepts
 two mistakes: an unknown top-level key, and a fragment key other than
 `metadata`/`spec` (dropped when the merged Pod is decoded). Either one leaves
 every step Pod `Pending` with no error. The chart **fails the render** on both
@@ -550,6 +550,20 @@ admits the Pods.
 Scarab does not cap how far a limit may sit above its request. To cap it, give
 the steps namespace a `LimitRange` with `maxLimitRequestRatio`; the pipeline
 syntax page shows one.
+
+### Node stickiness (`prefer_upstream_node`)
+
+```yaml
+scarab:
+  placement:
+    prefer_upstream_node: false  # default true
+```
+
+A step with exactly one upstream step gets a soft node affinity (`preferredDuringScheduling`,
+weight 50) for the node its upstream's latest successful Pod ran on. The step's workspace comes
+from the upstream, so the files may already be near. A step with no upstream or several gets
+none, and neither does one whose upstream Pod is gone. The term is added to any affinity the
+baseline or a profile sets; it never replaces one. Set `false` to turn it off.
 
 ### Keys a step's own overlay may set (`author_overlay`)
 
