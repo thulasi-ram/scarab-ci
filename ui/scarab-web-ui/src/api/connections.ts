@@ -328,10 +328,17 @@ export async function rotateGithubAppWebhookSecret(org: string, appId: number): 
   if (error) throw new Error(errorText(error) || `could not rotate the secret (${response.status})`);
 }
 
-/** Register the installations GitHub lists for the App. */
-export async function syncGithubApp(org: string, appId: number): Promise<GithubAppInstallations> {
+/** Register the installations GitHub lists for the App. `confirm` names an
+ *  installation the last answer held back as `needs_confirmation`. */
+export async function syncGithubApp(
+  org: string,
+  appId: number,
+  confirm?: number,
+): Promise<GithubAppInstallations> {
   const { data, error, response } = await api.POST("/v1/orgs/{org}/github-apps/{app_id}/sync", {
-    params: { path: { org, app_id: appId } },
+    // The generated type lists `confirm` among the path parameters; the
+    // server reads it from the query string.
+    params: { path: { org, app_id: appId }, query: { confirm } } as never,
   });
   if (error || !data) {
     throw new Error(errorText(error) || `could not look for installations (${response.status})`);

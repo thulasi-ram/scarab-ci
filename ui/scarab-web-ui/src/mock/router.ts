@@ -802,10 +802,40 @@ export function route(pathname: string, search: string, method: string, body = "
     return new Response(null, { status: 204 });
   }
   if (/^\/v1\/connections\/[^/]+\/preflight$/.test(p)) return json(connectionPreflight);
-  // The org's registered GitHub Apps: none in the fixture; the panel shows
-  // its empty state and the webhook URL to enter on GitHub.
+  // The org's registered GitHub Apps: one, with an installation on an
+  // account known only by its login. Find installations holds it back until
+  // it is confirmed by id, as the server does.
+  const mockApp = {
+    app_id: 4321,
+    name: "Acme CI",
+    slug: "acme-ci",
+    org: "acme",
+    owner_login: "acme",
+    html_url: "https://github.com/apps/acme-ci",
+    install_url: "https://github.com/apps/acme-ci/installations/new",
+    registered_at: now - 3 * 86_400_000,
+    registered_by: "carl",
+    shadowed: false,
+    webhook_confirmed: true,
+    connections: [],
+  };
   if ((m = p.match(/^\/v1\/orgs\/([^/]+)\/github-apps$/)) && method === "GET") {
-    return json({ apps: [], webhook_url: "https://scarab.example.com/webhooks/github", server_app: true });
+    return json({
+      apps: [mockApp],
+      webhook_url: "https://scarab.example.com/webhooks/github",
+      server_app: true,
+    });
+  }
+  if (method === "POST" && /^\/v1\/orgs\/[^/]+\/github-apps\/\d+\/sync$/.test(p)) {
+    const confirmed = new URLSearchParams(search).get("confirm") === "9001";
+    return json({
+      app: mockApp,
+      installations: [
+        confirmed
+          ? { installation_id: 9001, account_login: "acme", account_id: 7, outcome: "registered", connection: "github-install-9001" }
+          : { installation_id: 9001, account_login: "acme", account_id: 7, outcome: "needs_confirmation", connection: "", reason: "known to be the org's only by its login" },
+      ],
+    });
   }
   if (p === "/v1/forges/github/app") {
     return json({

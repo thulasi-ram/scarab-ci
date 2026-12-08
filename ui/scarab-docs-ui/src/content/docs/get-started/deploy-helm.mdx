@@ -752,8 +752,7 @@ see a notice in the app and on Settings > Security; build steps then fail as bel
 cannot tell (the API server refused the dry run for another reason, or did not answer) logs a
 warning only. The check changes nothing: build steps get the sandbox either way. It cannot see
 the nodes, so a cluster whose API server keeps the fields can still fail a build step on a node
-that cannot run it. A server that runs only the API role, not the scheduler, does not run the
-check.
+that cannot run it. Every server replica on Kubernetes, whatever its role, runs the check.
 
 On a cluster without user namespaces a build step fails in one of these ways. Each message says
 what the cluster needs and names `scarab.build.processSandbox: "off"`.

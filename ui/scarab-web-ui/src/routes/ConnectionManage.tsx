@@ -23,7 +23,6 @@ import {
   setConnectionGithubApp,
   type Connection,
 } from "../api/client";
-import { connectionGithubApp } from "../github-apps";
 import { Select } from "../components/Field";
 import { connectionChips, connectionHost, enabledReposLabel, forgeName, resyncNote } from "../connections";
 import { absTime, relTime } from "../fmt";
@@ -260,7 +259,7 @@ function MintingApp(props: {
   onError: (msg: string) => void;
 }) {
   const [apps] = createResource(() => listGithubApps(props.org));
-  const current = () => connectionGithubApp(props.conn.credential_ref);
+  const current = () => props.conn.github_app_id ?? null;
   const [target, setTarget] = createSignal(current() == null ? "server" : String(current()));
   const move = useAction(async () => {
     const appId = target() === "server" ? null : Number(target());

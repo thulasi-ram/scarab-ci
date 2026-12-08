@@ -19,9 +19,10 @@ import {
   rotateGithubAppWebhookSecret,
   syncGithubApp,
   WebhookUrlDiffers,
+  type AppInstallationResult,
   type OrgGithubApp,
 } from "../api/client";
-import { githubAppChips, installationLines, privateKeyProblem } from "../github-apps";
+import { confirmationLine, githubAppChips, installationLines, needingConfirmation, privateKeyProblem } from "../github-apps";
 import { relTime } from "../fmt";
 import BusyButton, { useBusy } from "./BusyButton";
 import Chips from "./Chips";
@@ -44,12 +45,14 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
   const [replacing, setReplacing] = createSignal<OrgGithubApp | null>(null);
   const [removing, setRemoving] = createSignal<OrgGithubApp | null>(null);
   const [notes, setNotes] = createSignal<string[]>([]);
+  const [held, setHeld] = createSignal<{ appId: number; r: AppInstallationResult }[]>([]);
   const acts = useBusy();
   const rows = () => (apps.error ? [] : (apps()?.apps ?? []));
 
-  const sync = (a: OrgGithubApp) =>
-    acts.run(`sync-${a.app_id}`, async () => {
-      const r = await syncGithubApp(props.org, a.app_id);
+  const sync = (a: OrgGithubApp, confirm?: number) =>
+    acts.run(confirm == null ? `sync-${a.app_id}` : `confirm-${a.app_id}-${confirm}`, async () => {
+      const r = await syncGithubApp(props.org, a.app_id, confirm);
+      setHeld(needingConfirmation(r.installations).map((i) => ({ appId: a.app_id, r: i })));
       setNotes(
         r.installations_unavailable
           ? [`GitHub did not list the installations: ${r.installations_unavailable}`]
@@ -153,6 +156,31 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
           )}
         </For>
         <For each={notes()}>{(n) => <p class="subtle">{n}</p>}</For>
+        <For each={held()}>
+          {(h) => (
+            <div class="run-toolbar">
+              <span class="subtle">{confirmationLine(h.r)}</span>
+              <BusyButton
+                class="btn btn-sm"
+                busy={acts.busy(`confirm-${h.appId}-${h.r.installation_id}`)}
+                busyLabel="Registering…"
+                onClick={() => {
+                  const a = rows().find((x) => x.app_id === h.appId);
+                  if (a) void sync(a, h.r.installation_id);
+                }}
+              >
+                Register this installation
+              </BusyButton>
+            </div>
+          )}
+        </For>
+        <For each={held().map((h) => acts.failure(`confirm-${h.appId}-${h.r.installation_id}`))}>
+          {(f) => (
+            <Show when={f}>
+              <p class="error">{f}</p>
+            </Show>
+          )}
+        </For>
         <p class="subtle">
           <small>
             Register the organization's own GitHub App to have its connections use that App instead

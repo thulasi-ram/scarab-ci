@@ -40,10 +40,29 @@ export function githubAppChips(app: GithubAppLike): Chip[] {
   return out;
 }
 
+/** One installation GitHub listed, and what became of it. */
+export interface InstallationResultLike {
+  installation_id: number;
+  account_login: string;
+  account_id: number;
+  outcome: string;
+  connection: string;
+  reason?: string | null;
+}
+
+/** The installations that wait for an admin to confirm them: each is on an
+ *  account known to be the org's only by its login. */
+export function needingConfirmation<T extends InstallationResultLike>(results: readonly T[]): T[] {
+  return results.filter((r) => r.outcome === "needs_confirmation");
+}
+
+/** What the confirm button asks about: the account the admin is vouching for. */
+export function confirmationLine(r: InstallationResultLike): string {
+  return `Installation ${r.installation_id} is on the account ${r.account_login} (id ${r.account_id}), which is known to be this organization's only by its login. Check it is the right account before you register it.`;
+}
+
 /** One line per installation GitHub listed: what became of it. */
-export function installationLines(
-  results: readonly { installation_id: number; account_login: string; outcome: string; connection: string; reason?: string | null }[],
-): string[] {
+export function installationLines(results: readonly InstallationResultLike[]): string[] {
   return results.map((r) => {
     const who = `Installation ${r.installation_id} on ${r.account_login}`;
     switch (r.outcome) {
@@ -53,18 +72,12 @@ export function installationLines(
         return `${who}: already ${r.connection}.`;
       case "other_app":
         return `${who}: ${r.connection} mints with another App; move it from its page.`;
+      case "needs_confirmation":
+        return `${who}: not added until you confirm it.`;
       default:
         return `${who}: not added. ${r.reason ?? ""}`.trim();
     }
   });
-}
-
-/** The registered App a connection mints with, from its credential
- *  reference (`github-app:<id>`); `null` for the server's App or another
- *  forge. */
-export function connectionGithubApp(credentialRef: string | null | undefined): number | null {
-  const m = /^github-app:(\d{1,18})$/.exec(credentialRef ?? "");
-  return m ? Number(m[1]) : null;
 }
 
 /** A private key as pasted: a PEM block, or the problem with it. */
