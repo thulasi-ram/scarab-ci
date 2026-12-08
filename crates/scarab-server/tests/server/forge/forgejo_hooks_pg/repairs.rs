@@ -227,3 +227,40 @@ async fn the_repository_check_runs_once_an_hour_and_keeps_diagnoses_current() {
     assert!(list["open"].as_array().unwrap().is_empty(), "{b}");
     s.tdb.cleanup().await;
 }
+
+/// `scarab-server admin repair apply`: the operator's Repair applies the
+/// stored facts without the forge, never counts as an admin read, records
+/// the host and reason, and is refused for a closed Diagnosis.
+#[tokio::test]
+async fn an_operator_repairs_from_the_command_line() {
+    use scarab_server::repair::{apply, list, OperatorRepair};
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (_, id, _) = diagnosed(&s, &stub, &base).await;
+    let listed = list(&s.pg, Some("acme"), false).await.unwrap();
+    assert_eq!(listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), vec![id.clone()]);
+    let operator = scarab_server::step_up::admin::OperatorInfo {
+        host: "ops-1".into(),
+        os_user: "root".into(),
+    };
+    let done = apply(&s.pg, &id, Some("forge migration"), &operator, 5_000)
+        .await
+        .unwrap();
+    assert!(matches!(done, OperatorRepair::Repaired(_)), "{done:?}");
+    let bound = s.pg.resolve(&app()).await.unwrap().unwrap();
+    assert_eq!((bound.forge_repo_id, bound.forge_repo_id_by_admin), (Some(13), false));
+    let (caller, detail): (String, Value) = sqlx::query_as(
+        "SELECT caller, detail FROM org_security_events WHERE kind = 'repair.applied'",
+    )
+    .fetch_one(&s.tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(caller, "operator:repair");
+    assert_eq!(detail["host"], "ops-1");
+    assert_eq!(detail["reason"], "forge migration");
+
+    let again = apply(&s.pg, &id, None, &operator, 6_000).await.unwrap();
+    assert!(matches!(again, OperatorRepair::Refused(_)), "{again:?}");
+    assert_eq!(repair_records(&s).await, 1);
+    s.tdb.cleanup().await;
+}
