@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796749500,"nonce":"eyzH2ZjQ8Chgco+/ZuS3hYgC0NQ=","message":"Fixed in v0.15.0 (PR #288, merge 21f4a5cdb). The status card pins on click so its text can be selected.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796749500,"nonce":"gZB06ijFfRNzorlfxv7JsonJkCs=","status":2}]}
