@@ -27,7 +27,6 @@ mod pod;
 mod resources;
 mod status;
 mod strategic_merge;
-mod upstream_node;
 #[cfg(test)]
 mod test_support;
 /// The workspace token codec (ADR-0061): minted here for a Step Pod, verified

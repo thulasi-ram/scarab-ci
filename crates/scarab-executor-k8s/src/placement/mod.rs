@@ -4,6 +4,9 @@
 use crate::author_overlay::AuthorOverlayConfig;
 use scarab_engine::StepSpec;
 
+mod upstream_node;
+pub(crate) use upstream_node::{prefer_node, UpstreamNodes};
+
 /// Operator-owned placement config (ADR-0055): the cluster **baseline** stamped
 /// onto every step Pod plus the named **PlacementProfile** registry a step selects
 /// from. Owned by the operator (server/executor config), never by a pipeline.
@@ -39,9 +42,11 @@ pub struct PlacementConfig {
     /// Prefer the node the upstream ran on (GH 287). A step with exactly one
     /// upstream step gets a soft node affinity (`preferredDuringScheduling`,
     /// weight 50) for the node its upstream's latest successful Pod ran on,
-    /// so the workspace it consumes may already be there. Added to whatever
-    /// affinity the baseline or a profile sets, never in place of it. On by
-    /// default; an operator turns it off with `false`.
+    /// so the images the upstream pulled may already be in that node's cache.
+    /// The workspace is not node-local: Pods fetch it from the Depot. A gate
+    /// as the sole upstream has no Pod, so the step gets no preference. Added
+    /// to whatever affinity the baseline or a profile sets, never in place of
+    /// it. On by default; an operator turns it off with `false`.
     #[serde(default = "default_prefer_upstream_node")]
     pub prefer_upstream_node: bool,
     /// The named profile registry. A step's `placement_profiles` are resolved
@@ -628,7 +633,7 @@ mod tests {
     /// The "Pushing images to Amazon ECR" docs page, read whole: the tests
     /// below prove the page's own `ecr-push` profile (git-bug ace8135).
     const ECR_PAGE: &str =
-        include_str!("../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
+        include_str!("../../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
 
     /// The page's chart values (the one `yaml` block whose top-level
     /// `scarab:` key holds the `ecr-push` profile), with `scarab.placement` parsed as the server parses

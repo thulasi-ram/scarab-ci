@@ -560,9 +560,10 @@ scarab:
 ```
 
 A step with exactly one upstream step gets a soft node affinity (`preferredDuringScheduling`,
-weight 50) for the node its upstream's latest successful Pod ran on. The step's workspace comes
-from the upstream, so the files may already be near. A step with no upstream or several gets
-none, and neither does one whose upstream Pod is gone. The term is added to any affinity the
+weight 50) for the node its upstream's latest successful Pod ran on, where the images the upstream
+pulled may already be cached. The workspace is not node-local: a step fetches it from the Depot.
+A step with no upstream or several gets none, and neither does one whose upstream is a gate or
+whose upstream Pod is gone. The term is added to any affinity the
 baseline or a profile sets; it never replaces one. Set `false` to turn it off.
 
 ### Keys a step's own overlay may set (`author_overlay`)

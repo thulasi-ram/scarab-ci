@@ -11,7 +11,7 @@ pub(crate) mod managed;
 pub(crate) mod port;
 pub(crate) mod workspace;
 
-use crate::placement::PlacementConfig;
+use crate::placement::{PlacementConfig, UpstreamNodes};
 use crate::pod::workspace::DEFAULT_STEP_TIMEOUT_SECS;
 use crate::pod::{ResultsEgress, WorkspaceFetch};
 use crate::status::DEFAULT_UNSCHEDULABLE_GRACE_SECS;
@@ -110,6 +110,8 @@ pub struct K8sExecutor {
     /// both failures at once, which is what the annotation already is —
     /// everywhere except under the RBAC outage itself.
     ws_drain_fallback_anchors: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// The nodes steps' upstreams ran on (GH 287), read once per upstream.
+    upstream_nodes: UpstreamNodes,
 }
 
 impl K8sExecutor {
@@ -129,6 +131,7 @@ impl K8sExecutor {
             artifact_store: None,
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            upstream_nodes: UpstreamNodes::default(),
         }
     }
 
@@ -148,6 +151,7 @@ impl K8sExecutor {
             artifact_store: None,
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            upstream_nodes: UpstreamNodes::default(),
         }
     }
 

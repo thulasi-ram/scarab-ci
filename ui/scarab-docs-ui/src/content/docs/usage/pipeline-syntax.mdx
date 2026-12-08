@@ -1740,11 +1740,12 @@ that routes one to the push step).
 A step with exactly one upstream step (one entry in `needs`) prefers the node its upstream ran on.
 Scarab adds a soft node affinity to the step's Pod: `preferredDuringSchedulingIgnoredDuringExecution`,
 weight 50, matching `kubernetes.io/hostname` of the node the upstream's latest successful Pod ran
-on. The scheduler still places the Pod elsewhere when that node is full or fails the Pod's other
-constraints.
+on. The node may already hold the images the upstream pulled. The workspace is not node-local: a
+step fetches it from the Depot. The scheduler still places the Pod elsewhere when that node is
+full or fails the Pod's other constraints.
 
-- A step with no upstream, or two or more, gets no preference. Neither does a step whose upstream
-  Pod is gone, because the node is read from that Pod.
+- A step with no upstream, or two or more, gets no preference. Neither does a step whose only
+  upstream is a gate, or whose upstream Pod is gone, because the node is read from that Pod.
 - The preference is added to the affinity a placement baseline, profile or `k8s_overlay` sets. It
   never replaces one.
 - An operator turns it off with `prefer_upstream_node: false` in the placement config. It is on by
