@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use scarab_executor_k8s::{K8sExecutor, ProcessSandboxCheck};
 
-pub use crate::base::config::BuildSandboxWarning;
+use crate::base::config::BuildSandboxWarning;
 
 /// How long the check waits for the API server's answer.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(10);

@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use scarab_executor_k8s::K8sExecutor;
 use scarab_identity::{Role, Scope};
-use scarab_server::build_sandbox::{check_at_startup, BuildSandboxWarning};
+use scarab_server::build_sandbox::check_at_startup;
+use scarab_server::config::BuildSandboxWarning;
 
 use crate::step_up_harness::*;
 
