@@ -26,7 +26,6 @@ use utoipa::ToSchema;
 
 use scarab_engine::{EventKind, EventPayload, GateWaitState, StepRun, StepStatus};
 
-use crate::api::runs::gate_lists::GateFailureOutcome;
 use crate::state::AppState;
 
 /// The gate facts of one step. Every field is `None` for a step with nothing
@@ -200,6 +199,20 @@ impl TrailNames {
             plugin_name,
         }
     }
+}
+
+/// How a failed gate ended: `rejected` or `expired`.
+///
+/// In `GET /v1/gates/failed`, `rejected` is a person's rejection, directly or
+/// through a token or a plugin acting for them. In a Run's `failed_gate` and
+/// `rejection`, it is also an external gate's token saying no (`by`
+/// `external:<step>`): the Run reads Rejected, while the failed list leaves
+/// that gate out as no person's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateFailureOutcome {
+    Rejected,
+    Expired,
 }
 
 /// The gate verdict that stopped a failed Run: a rejection, or an expiry.

@@ -35,15 +35,15 @@ use crate::api::runs::create::{
     CreateRunRequest, CreateRunResponse, DispatchRequest, PipelineDto, StepDto,
 };
 use crate::api::runs::gate_lists::{
-    GateApprovalsDto, GateFailureDto, GateFailureOutcome, GateFailuresPage, GatePluginDto,
-    GateRunDto, GateWaitDto, GateWaitsPage,
+    GateApprovalsDto, GateFailureDto, GateFailuresPage, GatePluginDto, GateRunDto, GateWaitDto,
+    GateWaitsPage,
 };
 use crate::api::runs::gates::{
     ApproveGateRequest, ExternalGateVerdict, GateApprovalDto, RejectGateRequest,
 };
 use crate::api::runs::read::gate_view::{
-    DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto, GateVerdictDto,
-    RunFailedGateDto,
+    DelegationTrailDto, GateFailureOutcome, GateNoteDto, GateResolutionDto, GateStateDto,
+    GateVerdictDto, RunFailedGateDto,
 };
 use crate::api::runs::read::withheld;
 use crate::api::runs::read::{

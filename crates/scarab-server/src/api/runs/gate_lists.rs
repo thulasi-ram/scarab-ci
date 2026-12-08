@@ -52,7 +52,9 @@ use scarab_identity::{Action, Scope};
 use scarab_pipeline::{PipelineIr, StepSpec};
 
 use crate::api::runs::gates::is_environment_approval_gate;
-use crate::api::runs::read::gate_view::{DelegationTrailDto, GateNoteDto, TrailNames};
+use crate::api::runs::read::gate_view::{
+    DelegationTrailDto, GateFailureOutcome, GateNoteDto, TrailNames,
+};
 use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;
@@ -80,20 +82,6 @@ pub const FAILED_DEFAULT_WINDOW_MS: i64 = 7 * DAY_MS;
 /// whole window for its totals, and the dashboard polls it; older failed
 /// gates stay on each Run's page.
 pub const FAILED_MAX_WINDOW_MS: i64 = 30 * DAY_MS;
-
-/// How a failed gate ended: `rejected` or `expired`.
-///
-/// In `GET /v1/gates/failed`, `rejected` is a person's rejection, directly or
-/// through a token or a plugin acting for them. In a Run's `failed_gate` and
-/// `rejection`, it is also an external gate's token saying no (`by`
-/// `external:<step>`): the Run reads Rejected, while the failed list leaves
-/// that gate out as no person's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum GateFailureOutcome {
-    Rejected,
-    Expired,
-}
 
 /// Whether the failed list holds `f`, and as what: an expiry, or a
 /// rejection a person made (directly or through a token or plugin acting
