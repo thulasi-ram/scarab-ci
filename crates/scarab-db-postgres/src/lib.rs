@@ -639,8 +639,8 @@ const STEP_IS_ALLOWED_FAILURE: &str = concat!(
 ///   failures.
 /// - `failed_gates`: for a `failed` run, its failed steps that are not
 ///   allowed failures, in the order `failed_step` uses, each with its gate
-///   verdict: a gate step's latest `GateResolved` (read from the journal's
-///   tail), kept when it failed and closed the step's latest attempt, and
+///   verdict: a gate step's latest `GateResolved` (the last one for the step
+///   in the journal, found by walking `(run_id, seq)` backwards, with no cap), kept when it failed and closed the step's latest attempt, and
 ///   whether a `GateExpired` was journalled with it (looked up only for a
 ///   verdict that names nobody). A plain step is read from `step_runs` only.
 ///   [`run_summary_from_row`] decides the gate stop from it.
@@ -699,7 +699,6 @@ fn run_summaries_sql(page: &str) -> String {
                                              AND v.payload->'GateResolved'->>'by' IS NULL THEN COALESCE((
                                        SELECT x.at = v.at FROM events x
                                        WHERE x.run_id = s.run_id AND x.seq < v.seq
-                                         AND x.seq >= v.seq - {expiry_window}
                                          AND x.payload->'GateExpired'->>'step' = s.step_id
                                        ORDER BY x.seq DESC LIMIT 1), false)
                                    ELSE false END)
@@ -709,8 +708,6 @@ fn run_summaries_sql(page: &str) -> String {
                  SELECT e.seq, e.at, e.payload FROM events e
                  WHERE s.gate_kind IS NOT NULL
                    AND e.run_id = s.run_id
-                   AND e.seq > (SELECT max(t.seq) FROM events t WHERE t.run_id = s.run_id)
-                               - {verdict_tail}
                    AND e.payload->'GateResolved'->>'step' = s.step_id
                  ORDER BY e.seq DESC LIMIT 1
              ) v ON true
@@ -719,21 +716,8 @@ fn run_summaries_sql(page: &str) -> String {
          ) g ON true
          ORDER BY r.created_at DESC, r.id DESC",
         latest_first = attempts_latest_first!(),
-        verdict_tail = GATE_VERDICT_TAIL,
-        expiry_window = GATE_EXPIRY_WINDOW,
     )
 }
-
-/// How many of a Run's last journal events the runs list reads for a failed
-/// gate's verdict. The verdict is journalled with the step's failure, a few
-/// events before the Run ended, so it sits in the tail; the bound keeps the
-/// 10 s poll to the `(run_id, seq)` index instead of walking a long journal
-/// for a gate with no verdict (a Run from before verdicts were journalled).
-const GATE_VERDICT_TAIL: i64 = 2000;
-
-/// How many events before a verdict the runs list looks for the
-/// `GateExpired` the engine journals just before it.
-const GATE_EXPIRY_WINDOW: i64 = 16;
 
 /// The gate stop of a `failed` run from its `failed_gates` column
 /// ([`run_summaries_sql`]): `None` for any other run.

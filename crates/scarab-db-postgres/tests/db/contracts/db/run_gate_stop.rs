@@ -194,6 +194,33 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     fail_wait(db, &two, &qa, Some("bob"), None, 30).await;
     end(db, &two, RunStatus::Failed).await;
 
+    // A rejection followed by more than 2000 events of other steps still
+    // reads Rejected: the verdict is found however far back it sits.
+    let long = run("r-long");
+    running(db, &long).await;
+    let gate = waiting_gate(db, &long, "approve").await;
+    fail_wait(db, &long, &gate, Some("bob"), None, 20).await;
+    let noise: Vec<scarab_engine::EventKind> = (0..2500)
+        .map(|i| scarab_engine::EventKind {
+            version: 1,
+            run: long.clone(),
+            kind: scarab_engine::EventPayload::StepTransitioned {
+                step: StepId(format!("fan-{i}")),
+                from: StepStatus::Pending,
+                to: StepStatus::Running,
+            },
+            at: Timestamp(30),
+        })
+        .collect();
+    let guard = RunGuard {
+        status: RunStatus::Running,
+        generation: 0,
+        rearm_seq: 0,
+    };
+    db.commit_run_transition(None, &long, &guard, RunStatus::Failed, &noise, &[])
+        .await
+        .unwrap();
+
     let rows = db
         .list_runs_for_tenant("acme", "web", &Default::default(), 20)
         .await
@@ -239,6 +266,8 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     assert_eq!(s.verdict.step, StepId("approve".into()));
     assert_eq!(s.verdict.by.as_deref(), Some("amy"));
     assert!(s.rejected_run());
+
+    assert!(stop(&long).expect("far back").rejected_run());
 
     assert_eq!(stop(&dead), None);
     assert_eq!(stop(&cancelled), None);
