@@ -104,6 +104,7 @@ mod error;
 mod oauth;
 mod plugins;
 mod report;
+mod sandbox_notice;
 mod stores;
 
 pub use cli::{AdminCommand, Cli, ExecutorKind, RepairCommand, Role, ServerCommand};
@@ -113,6 +114,7 @@ pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
+pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
     BlobAuthzMode, ResultsEgressConfig, S3Config, StoreConfig, WorkspaceServiceConfig,
 };

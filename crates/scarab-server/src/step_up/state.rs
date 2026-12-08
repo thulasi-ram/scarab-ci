@@ -21,7 +21,7 @@ pub(crate) struct StepUpState {
     pub(crate) identities: Option<Arc<dyn IdentityStore>>,
     pub(crate) rbac: Option<Arc<dyn RbacStore>>,
     /// What the Org summary tells admins about BuildKit's process sandbox.
-    pub(crate) build_sandbox_warning: crate::exec::build_sandbox::BuildSandboxWarning,
+    pub(crate) build_sandbox_warning: crate::base::config::BuildSandboxWarning,
 }
 
 impl AuthState for StepUpState {
