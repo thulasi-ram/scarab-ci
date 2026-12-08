@@ -16,10 +16,23 @@ use crate::base::orgs::FORGE_CREDENTIALS_ORG;
 /// GitHub confirmed: deliveries GitHub signed before it took the new one.
 pub(crate) const PREVIOUS_HOOK_SECRET_MS: i64 = 10 * 60 * 1000;
 
+/// How long both webhook secrets verify after a rotation whose outcome is
+/// not known (GitHub did not answer): a leaked old secret stops working
+/// after a day even if no rotation is confirmed.
+pub(crate) const UNCONFIRMED_HOOK_SECRET_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// How long a replica answers an App's deliveries with the secrets it read,
-/// without reading them again (a delivery that does not verify reads them
-/// again at once).
+/// without reading them again.
 const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How old a read must be before a delivery that does not verify against it
+/// reads the App's secrets again: a flood of bad signatures reads each App
+/// at most once in this time, and a rotation on another replica is seen
+/// within it.
+pub(crate) const REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long an App id found unregistered is answered from memory.
+const UNKNOWN_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Apps whose secrets the cache holds at most; past it the cache starts
 /// again empty.
@@ -85,22 +98,38 @@ pub(crate) async fn put_app_key(
     write(secrets, key_handle(app_id), pem.as_bytes()).await
 }
 
-/// Store `secret` as App `app_id`'s webhook secret. The one it replaces
-/// becomes the previous secret, unless `keep_previous`: a rotation GitHub
-/// did not confirm left the previous secret as the one GitHub may still
-/// sign with, and a second rotation must not drop it.
-pub(crate) async fn rotate_hook_secret(
+/// App `app_id`'s webhook secrets as stored: the current one and the
+/// previous one.
+pub(crate) async fn hook_secrets_stored(
     secrets: &dyn SecretProvider,
     app_id: u64,
-    secret: &str,
-    keep_previous: bool,
+) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), SecretError> {
+    Ok((
+        read(secrets, &hook_handle(app_id)).await?,
+        read(secrets, &previous_hook_handle(app_id)).await?,
+    ))
+}
+
+/// Store App `app_id`'s webhook secrets: `previous` first (removed when
+/// `None`), then `current`, so a replica that reads between the two writes
+/// finds the secret it may still get deliveries signed with.
+pub(crate) async fn put_hook_secrets(
+    secrets: &dyn SecretProvider,
+    app_id: u64,
+    current: &[u8],
+    previous: Option<&[u8]>,
 ) -> Result<(), SecretError> {
-    if !keep_previous {
-        if let Some(current) = read(secrets, &hook_handle(app_id)).await? {
-            write(secrets, previous_hook_handle(app_id), &current).await?;
-        }
+    match previous {
+        Some(previous) => write(secrets, previous_hook_handle(app_id), previous).await?,
+        None => match secrets
+            .delete(&scope(), &previous_hook_handle(app_id))
+            .await
+        {
+            Ok(()) | Err(SecretError::NotFound) => {}
+            Err(e) => return Err(e),
+        },
     }
-    write(secrets, hook_handle(app_id), secret.as_bytes()).await
+    write(secrets, hook_handle(app_id), current).await
 }
 
 /// Remove App `app_id`'s key and webhook secrets; one already gone is not
@@ -172,40 +201,147 @@ pub(crate) async fn read_hook_secrets(
     })
 }
 
-/// The webhook secrets of registered Apps this replica read in the last
-/// [`CACHE_TTL`]: a post to `/webhooks/github` naming an App is
-/// unauthenticated until its signature is checked, and each one would read
-/// the App and decrypt its secrets. Only an App found is kept. A rotation on
-/// another replica is seen at once: a delivery that does not verify against
-/// what is cached reads the App again before it is refused.
-#[derive(Clone, Default)]
+/// What a replica knows of an App id a delivery named.
+#[derive(Clone)]
+enum Known {
+    Registered(AppHookSecrets),
+    /// Not registered when it was read.
+    Unregistered,
+}
+
+#[derive(Clone)]
+struct Entry {
+    known: Known,
+    read_at: tokio::time::Instant,
+}
+
+/// The verdict on a delivery that names a registered App id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Signed with the App's secret (or its previous one, while it verifies).
+    Verified,
+    /// Not signed with any secret of the App.
+    BadSignature,
+    /// No App of that id is registered.
+    Unregistered,
+}
+
+/// The webhook secrets of registered Apps, and the App ids found
+/// unregistered, as this replica read them: a post to `/webhooks/github`
+/// naming an App is unauthenticated until its signature is checked, and each
+/// one would otherwise read the App and decrypt its secrets.
+///
+/// A delivery that does not verify against what is cached reads the App
+/// again only when that read is older than [`REREAD_AFTER`], and one read
+/// runs per App at a time: the posts that wait for it are answered from
+/// what it read. So a rotation on another replica is seen within
+/// [`REREAD_AFTER`], and a flood of bad signatures reads each App at most
+/// once in that time.
+#[derive(Clone)]
 pub(crate) struct AppHookSecretCache {
-    entries: std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<u64, (AppHookSecrets, std::time::Instant)>>,
+    entries: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Entry>>>,
+    reads: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     >,
+    reread_after: std::time::Duration,
+}
+
+impl Default for AppHookSecretCache {
+    fn default() -> Self {
+        Self::new(REREAD_AFTER)
+    }
 }
 
 impl AppHookSecretCache {
-    /// App `app_id`'s secrets, as read less than the TTL ago.
-    pub(crate) fn get(&self, app_id: u64) -> Option<AppHookSecrets> {
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries
-            .get(&app_id)
-            .filter(|(_, at)| at.elapsed() < CACHE_TTL)
-            .map(|(secrets, _)| secrets.clone())
+    pub(crate) fn new(reread_after: std::time::Duration) -> Self {
+        Self {
+            entries: Default::default(),
+            reads: Default::default(),
+            reread_after,
+        }
     }
 
-    pub(crate) fn put(&self, app_id: u64, secrets: AppHookSecrets) {
+    fn entry(&self, app_id: u64) -> Option<Entry> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.get(&app_id).cloned().filter(|e| {
+            e.read_at.elapsed()
+                < match e.known {
+                    Known::Registered(_) => CACHE_TTL,
+                    Known::Unregistered => UNKNOWN_TTL,
+                }
+        })
+    }
+
+    fn put(&self, app_id: u64, known: Known) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if entries.len() >= CACHE_CAP && !entries.contains_key(&app_id) {
             entries.clear();
         }
-        entries.insert(app_id, (secrets, std::time::Instant::now()));
+        entries.insert(
+            app_id,
+            Entry {
+                known,
+                read_at: tokio::time::Instant::now(),
+            },
+        );
     }
 
+    /// Forget App `app_id`: registered, rotated or removed on this replica.
     pub(crate) fn forget(&self, app_id: u64) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.remove(&app_id);
+    }
+
+    fn read_lock(&self, app_id: u64) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut reads = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+        if reads.len() >= CACHE_CAP && !reads.contains_key(&app_id) {
+            reads.clear();
+        }
+        reads.entry(app_id).or_default().clone()
+    }
+
+    fn verdict(known: &Known, body: &[u8], signature: Option<&str>, now: i64) -> Verdict {
+        match known {
+            Known::Unregistered => Verdict::Unregistered,
+            Known::Registered(s) if s.verify(body, signature, now) => Verdict::Verified,
+            Known::Registered(_) => Verdict::BadSignature,
+        }
+    }
+
+    /// The verdict on `body` signed `signature`, naming App `app_id`, at
+    /// `now` (unix ms). `load` reads the App's secrets from the stores
+    /// (`None`: not registered); it runs only when the cache cannot answer.
+    pub(crate) async fn verify<F, Fut, E>(
+        &self,
+        app_id: u64,
+        body: &[u8],
+        signature: Option<&str>,
+        now: i64,
+        load: F,
+    ) -> Result<Verdict, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<AppHookSecrets>, E>>,
+    {
+        let asked = tokio::time::Instant::now();
+        if let Some(e) = self.entry(app_id) {
+            let verdict = Self::verdict(&e.known, body, signature, now);
+            if verdict != Verdict::BadSignature || e.read_at.elapsed() < self.reread_after {
+                return Ok(verdict);
+            }
+        }
+        let lock = self.read_lock(app_id);
+        let _one_read = lock.lock().await;
+        // Another post read the App while this one waited: its read answers.
+        if let Some(e) = self.entry(app_id).filter(|e| e.read_at >= asked) {
+            return Ok(Self::verdict(&e.known, body, signature, now));
+        }
+        let known = match load().await? {
+            Some(secrets) => Known::Registered(secrets),
+            None => Known::Unregistered,
+        };
+        self.put(app_id, known.clone());
+        Ok(Self::verdict(&known, body, signature, now))
     }
 }
 

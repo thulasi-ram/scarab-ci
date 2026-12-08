@@ -324,19 +324,92 @@ pub struct AppState {
     /// [`delivery_slots`](Self::delivery_slots): whoever holds a registered
     /// App's key can sign deliveries for it, so together they hold at most
     /// [`REGISTERED_APP_DELIVERY_SLOTS`] of the server's turns, and the
-    /// server App's and Forgejo's deliveries keep the rest.
-    app_delivery_slots: DeliverySlots,
+    /// server App's and Forgejo's deliveries keep the rest; each App holds
+    /// at most [`DELIVERY_SLOTS_PER_APP`] of them, so one Org's App cannot
+    /// keep another's out.
+    app_delivery_slots: AppDeliveryShare,
 }
 
 /// How many of the [`WEBHOOK_DELIVERY_SLOTS`] deliveries of registered
 /// GitHub Apps may hold at once.
 pub const REGISTERED_APP_DELIVERY_SLOTS: u32 = 16;
 
-/// The two turns a registered App's delivery holds: its share's and the
-/// server's. Dropped together when the delivery's task ends.
+/// How many of the [`REGISTERED_APP_DELIVERY_SLOTS`] one registered App's
+/// deliveries hold at once.
+pub const DELIVERY_SLOTS_PER_APP: u32 = 4;
+
+/// The turns a registered App's delivery holds: its App's, the registered
+/// Apps' share's and the server's. Dropped together when the delivery's
+/// task ends.
 pub(crate) struct AppDeliverySlot {
+    _app: tokio::sync::OwnedSemaphorePermit,
     _share: tokio::sync::OwnedSemaphorePermit,
     _server: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// The registered Apps' share of the delivery turns: a pool they all draw
+/// from, and a smaller cap per App.
+#[derive(Clone)]
+struct AppDeliveryShare {
+    pool: DeliverySlots,
+    per_app: u32,
+    apps: Arc<std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>>,
+}
+
+/// Apps whose turns are tracked at most; past it the idle ones are dropped.
+const TRACKED_APPS: usize = 1024;
+
+impl AppDeliveryShare {
+    fn new(count: u32, per_app: u32, wait: std::time::Duration) -> Self {
+        Self {
+            pool: DeliverySlots::new(count, wait),
+            per_app,
+            apps: Default::default(),
+        }
+    }
+
+    fn app_permits(&self, app_id: u64) -> Arc<tokio::sync::Semaphore> {
+        let mut apps = self.apps.lock().unwrap_or_else(|e| e.into_inner());
+        if apps.len() >= TRACKED_APPS && !apps.contains_key(&app_id) {
+            let per_app = self.per_app as usize;
+            apps.retain(|_, s| s.available_permits() < per_app);
+        }
+        apps.entry(app_id)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.per_app as usize)))
+            .clone()
+    }
+
+    /// One of App `app_id`'s turns, then one of the share's; each waited for
+    /// at most the share's wait. 503 when either cannot be had.
+    async fn take(
+        &self,
+        app_id: u64,
+    ) -> Result<
+        (
+            tokio::sync::OwnedSemaphorePermit,
+            tokio::sync::OwnedSemaphorePermit,
+        ),
+        ApiError,
+    > {
+        let wait = self.pool.wait;
+        let app = match tokio::time::timeout(wait, self.app_permits(app_id).acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) | Err(_) => {
+                return Err(ApiError::Unavailable(format!(
+                    "too many deliveries of GitHub App {app_id} are running; redeliver later"
+                )))
+            }
+        };
+        let share =
+            match tokio::time::timeout(wait, self.pool.permits.clone().acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) | Err(_) => return Err(ApiError::Unavailable(
+                    "too many deliveries of registered GitHub Apps are running; redeliver later"
+                        .into(),
+                )),
+            };
+        Ok((app, share))
+    }
 }
 
 /// How many webhook deliveries run at once (git-bug 23e3a09): each one holds
@@ -452,8 +525,9 @@ impl AppState {
             server_github_app_id: None,
             github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
             app_hook_secrets: Default::default(),
-            app_delivery_slots: DeliverySlots::new(
+            app_delivery_slots: AppDeliveryShare::new(
                 REGISTERED_APP_DELIVERY_SLOTS,
+                DELIVERY_SLOTS_PER_APP,
                 WEBHOOK_DELIVERY_SLOT_WAIT,
             ),
         }
@@ -478,31 +552,38 @@ impl AppState {
     }
 
     /// Let registered Apps' deliveries hold at most `count` turns at once,
-    /// each waiting at most `wait` for one.
+    /// one App's at most `per_app`, each waiting at most `wait` for one.
     pub fn with_registered_app_delivery_slots(
         mut self,
         count: u32,
+        per_app: u32,
         wait: std::time::Duration,
     ) -> Self {
-        self.app_delivery_slots = DeliverySlots::new(count, wait);
+        self.app_delivery_slots = AppDeliveryShare::new(count, per_app, wait);
         self
     }
 
-    /// A turn for a registered App's delivery: one of the registered Apps'
-    /// share, then one of the server's ([`webhook_delivery_slot`](Self::webhook_delivery_slot)).
-    /// 503 when either cannot be had in time, with nothing recorded.
-    pub(crate) async fn app_webhook_delivery_slot(&self) -> Result<AppDeliverySlot, ApiError> {
-        let slots = &self.app_delivery_slots;
-        let share =
-            match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned()).await {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) | Err(_) => return Err(ApiError::Unavailable(
-                    "too many deliveries of registered GitHub Apps are running; redeliver later"
-                        .into(),
-                )),
-            };
+    /// Read a registered App's webhook secrets again, after a delivery that
+    /// does not verify, once the last read is `after` old
+    /// ([`REREAD_AFTER`](crate::base::forge::github_apps::REREAD_AFTER) by
+    /// default).
+    pub fn with_app_hook_reread_after(mut self, after: std::time::Duration) -> Self {
+        self.app_hook_secrets = crate::base::forge::github_apps::AppHookSecretCache::new(after);
+        self
+    }
+
+    /// A turn for a delivery of registered App `app_id`: one of that App's,
+    /// one of the registered Apps' share, then one of the server's
+    /// ([`webhook_delivery_slot`](Self::webhook_delivery_slot)). 503 when
+    /// one cannot be had in time, with nothing recorded.
+    pub(crate) async fn app_webhook_delivery_slot(
+        &self,
+        app_id: u64,
+    ) -> Result<AppDeliverySlot, ApiError> {
+        let (app, share) = self.app_delivery_slots.take(app_id).await?;
         let server = self.webhook_delivery_slot().await?;
         Ok(AppDeliverySlot {
+            _app: app,
             _share: share,
             _server: server,
         })
@@ -1226,5 +1307,24 @@ impl ServerFacts {
             role: None,
             executor: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod app_delivery_share_tests {
+    use super::*;
+
+    /// One registered App that holds all its turns keeps neither another
+    /// App out nor takes the share's other turns (red team G2 M2).
+    #[tokio::test]
+    async fn one_app_holds_at_most_its_own_turns() {
+        let share = AppDeliveryShare::new(16, 2, std::time::Duration::ZERO);
+        let a1 = share.take(1).await.ok().expect("first turn of App 1");
+        let a2 = share.take(1).await.ok().expect("second turn of App 1");
+        assert!(matches!(share.take(1).await, Err(ApiError::Unavailable(_))));
+        let _b = share.take(2).await.ok().expect("App 2 is not kept out");
+        assert_eq!(share.pool.permits.available_permits(), 13);
+        drop((a1, a2));
+        let _again = share.take(1).await.ok().expect("App 1's turn is back");
     }
 }

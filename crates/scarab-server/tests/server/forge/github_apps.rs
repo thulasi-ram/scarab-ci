@@ -106,7 +106,7 @@ impl GitHub {
             match key.as_str() {
                 "GET /app" => json(serde_json::json!({
                     "id": APP, "slug": "acme-ci", "name": "Acme CI",
-                    "owner": { "login": "acme" },
+                    "owner": { "login": "acme", "id": 7 },
                     "html_url": "https://github.com/apps/acme-ci",
                 })),
                 "GET /app/hook/config" => json(serde_json::json!({ "url": "" })),
@@ -307,8 +307,9 @@ async fn status_of(app: &axum::Router, req: Request<Body>) -> StatusCode {
 }
 
 /// A delivery naming an App this server does not know is refused before its
-/// body is read, even when the server's own secret signed it, and nothing
-/// is recorded. One naming the server's own App goes the server's way.
+/// body is parsed, even when the server's own secret signed it, nothing is
+/// recorded, and the answer is the one a bad signature gets. One naming the
+/// server's own App goes the server's way.
 #[tokio::test]
 async fn an_unknown_app_is_refused_even_with_the_servers_signature() {
     let s = Stack::new().await;
@@ -321,7 +322,17 @@ async fn an_unknown_app_is_refused_even_with_the_servers_signature() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert!(text(resp).await.contains("not registered"));
+    let unknown = text(resp).await;
+    // Answered as a bad signature to a registered App is: a post cannot
+    // tell which App ids are registered.
+    s.register(&app).await;
+    let resp = app
+        .clone()
+        .oneshot(delivery(Some(APP), "push", "u3", &body, SERVER_SECRET))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(text(resp).await, unknown);
     assert!(s
         .db
         .delivery_record(ForgeKind::GitHub, "u1")
@@ -374,7 +385,13 @@ async fn an_apps_delivery_verifies_with_its_secret_and_reaches_its_connections_o
 #[tokio::test]
 async fn a_rotation_is_seen_by_another_replica_and_the_old_secret_expires() {
     let s = Stack::new().await;
-    let (a, b) = (s.replica(), s.replica());
+    // Replica `a` reads again after any failed delivery; the bound on how
+    // often it does is its own case.
+    let a = router(
+        s.state()
+            .with_app_hook_reread_after(std::time::Duration::ZERO),
+    );
+    let b = s.replica();
     let old = s.register(&a).await;
     let ping = |id: &str, secret: &str| delivery(Some(APP), "ping", id, b"{}", secret.as_bytes());
 
@@ -394,33 +411,147 @@ async fn a_rotation_is_seen_by_another_replica_and_the_old_secret_expires() {
     assert_eq!(status_of(&a, ping("p5", &new)).await, StatusCode::OK);
 }
 
-/// GitHub's answer to a rotation is not known: both secrets keep verifying,
-/// however long it takes. A second rotation GitHub does not confirm keeps
-/// the secret GitHub last confirmed.
+/// GitHub's answer to a rotation is not known: both secrets keep verifying
+/// for a day, not longer. The next rotation first sends GitHub the stored
+/// secret again and changes nothing until GitHub confirms it.
 #[tokio::test]
-async fn an_unconfirmed_rotation_keeps_the_confirmed_secret() {
+async fn an_unconfirmed_rotation_is_bounded_and_confirmed_before_the_next() {
     let s = Stack::new().await;
     let app = s.replica();
     let confirmed = s.register(&app).await;
     let ping = |id: &str, secret: &str| delivery(Some(APP), "ping", id, b"{}", secret.as_bytes());
+    let rotate = || api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
 
     s.github.script("PATCH /app/hook/config", 500, "{}");
-    let rotate = || api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
     assert_eq!(status_of(&app, rotate()).await, StatusCode::BAD_GATEWAY);
     let first = s.github.last_secret();
-    s.clock.advance(24 * 60 * 60 * 1000);
+    s.clock.advance(23 * 60 * 60 * 1000);
     assert_eq!(
         status_of(&app, ping("p1", &confirmed)).await,
         StatusCode::OK
     );
     assert_eq!(status_of(&app, ping("p2", &first)).await, StatusCode::OK);
 
+    // GitHub still does not answer: the stored secret is sent again first,
+    // and nothing changes.
     s.github.script("PATCH /app/hook/config", 500, "{}");
     assert_eq!(status_of(&app, rotate()).await, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        s.github.last_secret(),
+        first,
+        "the stored secret, sent again"
+    );
     assert_eq!(
         status_of(&app, ping("p3", &confirmed)).await,
         StatusCode::OK
     );
+    assert_eq!(status_of(&app, ping("p4", &first)).await, StatusCode::OK);
+
+    s.clock.advance(60 * 60 * 1000 + 1);
+    assert_eq!(
+        status_of(&app, ping("p5", &confirmed)).await,
+        StatusCode::UNAUTHORIZED,
+        "a day after the unconfirmed rotation, the old secret stops"
+    );
+    assert_eq!(status_of(&app, ping("p6", &first)).await, StatusCode::OK);
+}
+
+/// GitHub refuses a new secret: it applied nothing, so the old secret is put
+/// back and the new one does not verify.
+#[tokio::test]
+async fn a_refused_rotation_puts_the_old_secret_back() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let old = s.register(&app).await;
+    s.github
+        .script("PATCH /app/hook/config", 422, r#"{"message": "no"}"#);
+    let rotate = api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
+    assert_eq!(status_of(&app, rotate).await, StatusCode::BAD_REQUEST);
+    let refused = s.github.last_secret();
+    let ping = |id: &str, secret: &str| delivery(Some(APP), "ping", id, b"{}", secret.as_bytes());
+    assert_eq!(status_of(&app, ping("r1", &old)).await, StatusCode::OK);
+    assert_eq!(
+        status_of(&app, ping("r2", &refused)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(s.db.github_app(APP).await.unwrap().unwrap().hook_confirmed);
+}
+
+/// Rotations of one App run one at a time: while another replica holds the
+/// rotation, a second is refused and changes nothing (red team G2 M4).
+#[tokio::test]
+async fn a_rotation_while_another_runs_is_refused() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let old = s.register(&app).await;
+    let patches = s.github.seen("PATCH /app/hook/config").len();
+    assert!(s
+        .db
+        .claim_github_app_hook(APP, 1_000, 1_000 + 60_000)
+        .await
+        .unwrap());
+
+    let rotate = || api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
+    assert_eq!(status_of(&app, rotate()).await, StatusCode::CONFLICT);
+    assert_eq!(s.github.seen("PATCH /app/hook/config").len(), patches);
+    let ping = delivery(Some(APP), "ping", "c1", b"{}", old.as_bytes());
+    assert_eq!(status_of(&app, ping).await, StatusCode::OK);
+
+    s.clock.advance(60_001);
+    assert_eq!(
+        status_of(&app, rotate()).await,
+        StatusCode::NO_CONTENT,
+        "the claim lapsed"
+    );
+}
+
+/// An installation on an account named like the org, but not the one that
+/// owns the App, is not believed from a delivery while the org records no
+/// account id (red team G2 M3): a login can be renamed and taken. An admin
+/// adds it with Find installations, where the account is shown.
+#[tokio::test]
+async fn a_delivery_does_not_add_an_installation_on_another_account_named_like_the_org() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let secret = s.register(&app).await;
+    s.github.script(
+        "GET /app/installations/9",
+        200,
+        r#"{"id": 9, "account": {"login": "acme", "id": 99}}"#,
+    );
+    let body = installation_body(9, "created", "acme");
+    let resp = app
+        .clone()
+        .oneshot(delivery(
+            Some(APP),
+            "installation",
+            "m3",
+            &body,
+            secret.as_bytes(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(s
+        .db
+        .get_connection("github-install-9")
+        .await
+        .unwrap()
+        .is_none());
+
+    s.github.script(
+        "GET /app/installations",
+        200,
+        r#"[{"id": 9, "account": {"login": "acme", "id": 99}}]"#,
+    );
+    let sync = api("POST", "/v1/orgs/acme/github-apps/42/sync", None);
+    assert_eq!(status_of(&app, sync).await, StatusCode::OK);
+    let conn =
+        s.db.get_connection("github-install-9")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(conn.org.as_deref(), Some("acme"));
 }
 
 /// An App whose webhook posts elsewhere is not pointed here until the admin
@@ -643,7 +774,7 @@ async fn registered_apps_have_a_capped_share_of_delivery_slots() {
     let secret = s.register(&s.replica()).await;
     let app = router(
         s.state()
-            .with_registered_app_delivery_slots(0, std::time::Duration::ZERO),
+            .with_registered_app_delivery_slots(0, 4, std::time::Duration::ZERO),
     );
     let own = delivery(Some(APP), "ping", "s1", b"{}", secret.as_bytes());
     assert_eq!(status_of(&app, own).await, StatusCode::SERVICE_UNAVAILABLE);
@@ -734,4 +865,148 @@ async fn a_connection_moves_to_an_app_github_confirms() {
             .unwrap()
             .unwrap();
     assert_eq!(github_app_of(&conn), Some(APP));
+}
+
+/// A secret store that counts its reads.
+struct CountingSecrets {
+    inner: FakeSecrets,
+    gets: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingSecrets {
+    fn gets(&self) -> usize {
+        self.gets.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl SecretProvider for CountingSecrets {
+    async fn get(
+        &self,
+        scope: &SecretScope,
+        key: &str,
+    ) -> Result<scarab_secrets::Secret, scarab_secrets::SecretError> {
+        self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.get(scope, key).await
+    }
+    async fn put(
+        &self,
+        scope: &SecretScope,
+        secret: scarab_secrets::Secret,
+    ) -> Result<(), scarab_secrets::SecretError> {
+        self.inner.put(scope, secret).await
+    }
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: scarab_secrets::Secret,
+    ) -> Result<bool, scarab_secrets::SecretError> {
+        self.inner.put_if_absent(scope, secret).await
+    }
+    async fn list_scoped(
+        &self,
+        scope: &SecretScope,
+    ) -> Result<Vec<String>, scarab_secrets::SecretError> {
+        self.inner.list_scoped(scope).await
+    }
+    async fn delete(
+        &self,
+        scope: &SecretScope,
+        key: &str,
+    ) -> Result<(), scarab_secrets::SecretError> {
+        self.inner.delete(scope, key).await
+    }
+}
+
+fn seeded_app(app_id: u64) -> scarab_forge::RegisteredGithubApp {
+    scarab_forge::RegisteredGithubApp {
+        app_id,
+        org: "acme".into(),
+        slug: format!("app-{app_id}"),
+        name: format!("App {app_id}"),
+        owner_login: "acme".into(),
+        owner_id: 7,
+        html_url: format!("https://github.com/apps/app-{app_id}"),
+        key_version: 1,
+        previous_hook_secret_until: None,
+        hook_confirmed: true,
+        registered_by: "alice".into(),
+        registered_at: 1,
+        key_replaced_at: None,
+    }
+}
+
+/// Posts with a wrong signature read a registered App's secrets at most once
+/// per two seconds, and an App id found unregistered is answered from
+/// memory for thirty seconds (red team G2 M1). Paused tokio time.
+#[tokio::test(start_paused = true)]
+async fn bad_signatures_read_an_app_at_most_once_per_interval() {
+    let db = Arc::new(InMemoryDb::new());
+    db.insert_github_app(&seeded_app(APP)).await.unwrap();
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    let secrets = Arc::new(CountingSecrets {
+        inner: FakeSecrets::new().with_secret(&scope, "github-app-42-hook-hmac", b"right"),
+        gets: Default::default(),
+    });
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let app = router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_github_webhook_secret(SERVER_SECRET.to_vec())
+            .with_forge_connections(db.clone())
+            .with_github_apps(db.clone())
+            .with_secrets(secrets.clone())
+            .with_server_github_app_id(Some(SERVER_APP)),
+    );
+    let ping =
+        |app_id: u64, id: &str, secret: &[u8]| delivery(Some(app_id), "ping", id, b"{}", secret);
+
+    assert_eq!(
+        status_of(&app, ping(APP, "g0", b"right")).await,
+        StatusCode::OK
+    );
+    let read_once = secrets.gets();
+    for i in 0..20 {
+        let bad = ping(APP, &format!("b{i}"), b"wrong");
+        assert_eq!(status_of(&app, bad).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(secrets.gets(), read_once, "no read within two seconds");
+
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    for i in 0..5 {
+        let bad = ping(APP, &format!("c{i}"), b"wrong");
+        assert_eq!(status_of(&app, bad).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(secrets.gets(), 2 * read_once, "one read after two seconds");
+
+    // An unregistered id, then registered elsewhere: answered from memory
+    // until thirty seconds pass.
+    assert_eq!(
+        status_of(&app, ping(77, "u0", b"seventy-seven")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    db.insert_github_app(&seeded_app(77)).await.unwrap();
+    secrets
+        .put(
+            &scope,
+            scarab_secrets::Secret {
+                key: "github-app-77-hook-hmac".into(),
+                value: b"seventy-seven".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        status_of(&app, ping(77, "u1", b"seventy-seven")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    assert_eq!(
+        status_of(&app, ping(77, "u2", b"seventy-seven")).await,
+        StatusCode::OK
+    );
 }

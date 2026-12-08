@@ -1043,12 +1043,11 @@ pub(crate) async fn github_webhook(
             None
         }
         DeliveryApp::Unknown(id) => {
-            return Ok((
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({
-                    "error": format!("GitHub App {id} is not registered on this server"),
-                })),
-            ))
+            tracing::debug!(
+                app = id,
+                "a delivery named a GitHub App this server does not know"
+            );
+            return Err(bad_signature("/webhooks/github"));
         }
     };
 
@@ -1069,7 +1068,7 @@ pub(crate) async fn github_webhook(
     let (try_id, slot): (String, Box<dyn Send + Sync>) = match app {
         Some(id) => (
             app_try_id(id, &delivery.id),
-            Box::new(st.app_webhook_delivery_slot().await?),
+            Box::new(st.app_webhook_delivery_slot(id).await?),
         ),
         None => (
             delivery.id.clone(),
@@ -1202,6 +1201,15 @@ async fn delivery_app(
         }
         scarab_forge_github::HookApp::App(id) => id,
     };
+    // Every App id is answered alike until a secret verifies: a bad
+    // signature and an id this server does not know are both a bare 401,
+    // so a post cannot learn which App ids are registered.
+    if !scarab_forge_github::signature_shaped(sig) {
+        return Err(bad_signature("/webhooks/github"));
+    }
+    if header_str(headers, "x-github-delivery").is_empty() {
+        return Err(ApiError::BadRequest("missing delivery id".into()));
+    }
     let unknown = || {
         Ok(if st.server_github_app_id.is_some() {
             DeliveryApp::Unknown(id)
@@ -1212,34 +1220,29 @@ async fn delivery_app(
     let (Some(apps), Some(secrets)) = (st.github_apps.as_deref(), st.secrets.as_deref()) else {
         return unknown();
     };
-    if !scarab_forge_github::signature_shaped(sig) {
-        return Err(bad_signature("/webhooks/github"));
-    }
-    if header_str(headers, "x-github-delivery").is_empty() {
-        return Err(ApiError::BadRequest("missing delivery id".into()));
-    }
     let now = st.clock.now().await.0;
-    if let Some(cached) = st.app_hook_secrets.get(id) {
-        if cached.verify(body, sig, now) {
-            return Ok(DeliveryApp::Registered(id));
+    let verdict = st
+        .app_hook_secrets
+        .verify(id, body, sig, now, || async move {
+            let Some(app) = apps
+                .github_app(id)
+                .await
+                .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
+            else {
+                return Ok(None);
+            };
+            crate::base::forge::github_apps::read_hook_secrets(secrets, &app)
+                .await
+                .map(Some)
+                .map_err(crate::base::orgs::secret_err)
+        })
+        .await?;
+    match verdict {
+        crate::base::forge::github_apps::Verdict::Verified => Ok(DeliveryApp::Registered(id)),
+        crate::base::forge::github_apps::Verdict::BadSignature => {
+            Err(bad_signature("/webhooks/github"))
         }
-        st.app_hook_secrets.forget(id);
-    }
-    let Some(app) = apps
-        .github_app(id)
-        .await
-        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
-    else {
-        return unknown();
-    };
-    let read = crate::base::forge::github_apps::read_hook_secrets(secrets, &app)
-        .await
-        .map_err(crate::base::orgs::secret_err)?;
-    st.app_hook_secrets.put(id, read.clone());
-    if read.verify(body, sig, now) {
-        Ok(DeliveryApp::Registered(id))
-    } else {
-        Err(bad_signature("/webhooks/github"))
+        crate::base::forge::github_apps::Verdict::Unregistered => unknown(),
     }
 }
 
