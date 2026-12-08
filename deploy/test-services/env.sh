@@ -43,7 +43,7 @@ for db in $(docker compose -f deploy/test-services/compose.yaml exec -T postgres
   pid=${pid%%_*}
   # Dead only when the kernel says so (ESRCH). A live pid of another user
   # answers EPERM, and its database must stay.
-  if kill -0 "$pid" 2>&1 | grep -q 'No such process'; then
+  if LC_ALL=C kill -0 "$pid" 2>&1 | LC_ALL=C grep -qi 'no such process'; then
     docker compose -f deploy/test-services/compose.yaml exec -T postgres \
       psql -U scarab -d scarab -qc "drop database if exists \"$db\" with (force)" >/dev/null 2>&1 || true
   fi
