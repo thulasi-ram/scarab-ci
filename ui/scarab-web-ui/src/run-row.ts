@@ -305,10 +305,17 @@ function segmentParts(segs: readonly Segment[]): DetailPart[] {
 /** A failed Run that a gate stopped: `Rejected`, with `rejected by a.kim:
  *  not today`, when every failed step is a gate someone rejected; else
  *  `Failed`, with `approval expired after 30m`, or with the other failed step
- *  first (`failed at build · rejected by a.kim`). */
-function gateStopStatus(g: NonNullable<RunRowFields["failed_gate"]>): RowStatusView {
+ *  first (`failed at build +1 · rejected by a.kim` when a third step failed). */
+function gateStopStatus(g: NonNullable<RunRowFields["failed_gate"]>, failedSteps: number | null | undefined): RowStatusView {
+  // `failedSteps` counts every failed step: the gate that stopped the Run and
+  // `other_failed_step` are two of them, the rest follow as `+N`.
+  const more = (failedSteps ?? 0) - 2;
   const other: DetailPart[] = g.other_failed_step
-    ? [{ t: "text", text: "failed at " }, { t: "mono", text: stepDisplayName(g.other_failed_step) }, { t: "text", text: " · " }]
+    ? [
+        { t: "text", text: "failed at " },
+        { t: "mono", text: `${stepDisplayName(g.other_failed_step)}${more > 0 ? ` +${more}` : ""}` },
+        { t: "text", text: " · " },
+      ]
     : [];
   if (g.outcome === "rejected") {
     const who = segmentParts(rejecterSegments(g.by, g.via));
@@ -341,7 +348,7 @@ export function rowStatus(r: { status: string } & RunRowFields, replaced: Replac
     const d = r.waiting_for ? detail("waiting", { t: "text", text: `waiting for ${waitingWord(r.waiting_for.kind)}` }) : null;
     return { word: "Waiting", tone: r.status, detail: d };
   }
-  if (r.status === "failed" && r.failed_gate) return gateStopStatus(r.failed_gate);
+  if (r.status === "failed" && r.failed_gate) return gateStopStatus(r.failed_gate, r.failed_steps_count);
   const word = statusWord(r.status);
   if ((r.status === "failed" || r.status === "dead_lettered") && r.failed_step) {
     const more = (r.failed_steps_count ?? 1) - 1;

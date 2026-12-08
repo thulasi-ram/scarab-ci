@@ -235,6 +235,9 @@ describe("rowStatus", () => {
       const v = rowStatus({ status: "failed", failed_step: "approve", failed_steps_count: 1, failed_gate }, null);
       expect([v.word, v.tone, v.detail?.text], name).toEqual([word, word === "Rejected" ? "rejected" : "failed", text]);
     }
+    // A third failed step is counted, as on a plain failed Run.
+    const third = rowStatus({ status: "failed", failed_step: "approve", failed_steps_count: 3, failed_gate: cases[5]![1] }, null);
+    expect(third.detail?.text).toBe("failed at build +1 · rejected by a.kim");
     // Step names and the plugin's name are set in Mono.
     const mixed = rowStatus({ status: "failed", failed_gate: cases[5]![1] }, null);
     expect(mixed.detail?.parts[1]).toEqual({ t: "mono", text: "build" });

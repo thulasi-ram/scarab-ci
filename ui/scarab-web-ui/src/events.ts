@@ -2,6 +2,7 @@
 // `kind` is either a bare string (unit variant) or a single-key tagged object.
 import type { RunEvent } from "./api/client";
 import { duration } from "./fmt";
+import { agentForSegments, segmentsText, type DelegationTrailLike } from "./gates";
 
 /** A Run or Step status read from an event payload, in the form the UI
  * compares: the server writes the engine's names (`Running`, `DeadLettered`),
@@ -32,7 +33,7 @@ export function describeEvent(e: RunEvent): string {
         ? `${s(v.step)} — attempt failed (${s(v.failure)})`
         : `${s(v.step)} — attempt finished`;
     case "GateApproved":
-      return `${s(v.step)} — ${gateApprovedSummary(v)}`;
+      return `${s(v.step)} — approved by ${actorWords(v.by, v.via)}`;
     case "GateReleased":
       return `${s(v.step)} — gate released`;
     case "GateResolved":
@@ -83,24 +84,19 @@ export function describeEvent(e: RunEvent): string {
 
 /** Who acted, as an event names them: the person, or, when a token or a
  * plugin installation acted for them (the event's DelegationTrail), "an
- * agent for <person>" and through what. An event carries the trail's ids,
- * not its names, so the ids are shown. */
+ * agent for <person>" and through what, worded as the gates views word it.
+ * An event carries the trail's ids, not its names, so the ids stand in for
+ * the plugin's and the token's name. */
 function actorWords(by: unknown, via: unknown): string {
   const who = String(by ?? "");
   if (!via || typeof via !== "object") return who;
-  const t = via as Record<string, unknown>;
-  const agent = `an agent for ${who}`;
-  if (t.plugin_installation) return `${agent} through a plugin (${String(t.plugin_installation)})`;
-  if (t.token_kind === "oauth") {
-    return t.oauth_client ? `${agent} through the app ${String(t.oauth_client)}` : `${agent} through an app's token`;
-  }
-  return `${agent} with an API token (${String(t.token_id ?? "")})`;
-}
-
-/** The human line for a GateApproved payload, step omitted: one approval of
- * a manual gate's wait. */
-function gateApprovedSummary(v: Record<string, unknown>): string {
-  return `approved by ${actorWords(v.by, v.via)}`;
+  const t = via as DelegationTrailLike;
+  const trail: DelegationTrailLike = {
+    ...t,
+    plugin_name: t.plugin_installation,
+    token_name: t.token_id,
+  };
+  return segmentsText([{ text: "an agent " }, ...agentForSegments(who, trail)]);
 }
 
 /** The human line for a GateResolved payload, step omitted: the journalled
@@ -159,7 +155,7 @@ export function eventParts(e: RunEvent): { step: string | null; text: string } {
     case "AttemptFinished":
       return { step, text: v.failure ? `attempt failed (${s(v.failure)})` : "attempt finished" };
     case "GateApproved":
-      return { step, text: gateApprovedSummary(v) };
+      return { step, text: `approved by ${actorWords(v.by, v.via)}` };
     case "GateReleased":
       return { step, text: "gate released" };
     case "GateResolved":

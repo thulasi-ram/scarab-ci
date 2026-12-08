@@ -1040,7 +1040,6 @@ export default function RunDetail() {
           )
         : null,
     );
-  const shownStatus = (): string => badge().status;
 
   // The first allowed failure in the version in view, and opening a step from
   // the header or the tab row: select it and show the Pipeline tab.
@@ -1133,8 +1132,8 @@ export default function RunDetail() {
                       badge with a dashed copper edge, a button to the first
                       of them. The count is in the tab row. */}
                   <Show
-                    when={shownStatus() === "succeeded" && firstAllowedFailure()}
-                    fallback={<StatusBadge status={shownStatus()} title={badge().title ?? undefined} />}
+                    when={badge().status === "succeeded" && firstAllowedFailure()}
+                    fallback={<StatusBadge status={badge().status} title={badge().title ?? undefined} />}
                   >
                     {(sid) => (
                       <button
@@ -1143,7 +1142,7 @@ export default function RunDetail() {
                         title={`${allowedFailuresText(summary().allowed)}: show`}
                         onClick={() => openStep(sid())}
                       >
-                        <StatusBadge status={shownStatus()} allowedFailures />
+                        <StatusBadge status={badge().status} allowedFailures />
                       </button>
                     )}
                   </Show>
