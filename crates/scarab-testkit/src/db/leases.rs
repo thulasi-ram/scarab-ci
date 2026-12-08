@@ -9,6 +9,16 @@ use scarab_engine::{DbError, Timestamp};
 use super::{InMemoryDb, InMemoryState};
 
 impl InMemoryState {
+    fn claim_periodic(&mut self, name: &str, every_ms: i64, at: i64) -> bool {
+        match self.periodic_claims.get(name) {
+            Some(last) if *last > at - every_ms => false,
+            _ => {
+                self.periodic_claims.insert(name.to_string(), at);
+                true
+            }
+        }
+    }
+
     fn release_lease(&mut self, resource: &str, owner: &str) {
         if let Some((holder, expires, _)) = self.leases.get_mut(resource) {
             if holder == owner {
@@ -75,5 +85,9 @@ impl LeaseStore for InMemoryDb {
 
     async fn lease(&self, resource: &str, owner: &str, ttl_ms: i64) -> Result<Lease, DbError> {
         Ok(self.state().lease(resource, owner, ttl_ms))
+    }
+
+    async fn claim_periodic(&self, name: &str, every_ms: i64, at: i64) -> Result<bool, DbError> {
+        Ok(self.state().claim_periodic(name, every_ms, at))
     }
 }

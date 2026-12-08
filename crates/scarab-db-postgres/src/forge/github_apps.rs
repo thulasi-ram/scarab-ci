@@ -160,13 +160,35 @@ impl GithubAppStore for PostgresDb {
     async fn release_github_app_hook(
         &self,
         app_id: u64,
+        until: i64,
     ) -> Result<(), scarab_forge::RegistryError> {
-        sqlx::query("UPDATE github_apps SET hook_rotating_until = NULL WHERE app_id = $1")
-            .bind(app_id as i64)
-            .execute(self.pool())
-            .await
-            .map_err(reg_err)?;
+        sqlx::query(
+            "UPDATE github_apps SET hook_rotating_until = NULL
+             WHERE app_id = $1 AND hook_rotating_until = $2",
+        )
+        .bind(app_id as i64)
+        .bind(until)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?;
         Ok(())
+    }
+
+    async fn delete_unassigned_app_connection(
+        &self,
+        id: &str,
+        app_id: u64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        let deleted = sqlx::query(
+            "DELETE FROM forge_connections WHERE id = $1 AND org IS NULL AND github_app_id = $2",
+        )
+        .bind(id)
+        .bind(app_id as i64)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?
+        .rows_affected();
+        Ok(deleted == 1)
     }
 
     async fn insert_app_connection(

@@ -64,21 +64,30 @@ impl RepositoryRecreated {
     }
 }
 
-/// The kind name of [`DiagnosisFacts::RepositoryRecreated`].
-pub const REPOSITORY_RECREATED: &str = "repository_recreated";
-
-impl DiagnosisFacts {
+/// What a Diagnosis is about, as stored: one open Diagnosis per key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosisKey {
     /// The kind's name, as stored and as the API names it.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::RepositoryRecreated(_) => REPOSITORY_RECREATED,
+    pub kind: &'static str,
+    /// What the kind is about (for a repository, its `owner/name`).
+    pub subject: String,
+}
+
+impl DiagnosisKey {
+    /// The key of a Diagnosis of a repository created again, bound as `repo`.
+    pub fn repository_recreated(repo: &RepoRef) -> Self {
+        Self {
+            kind: "repository_recreated",
+            subject: format!("{}/{}", repo.owner, repo.name),
         }
     }
+}
 
-    /// What the Diagnosis is about; one open Diagnosis per kind and subject.
-    pub fn subject(&self) -> String {
+impl DiagnosisFacts {
+    /// What the Diagnosis is about.
+    pub fn key(&self) -> DiagnosisKey {
         match self {
-            Self::RepositoryRecreated(f) => repository_subject(&f.repo()),
+            Self::RepositoryRecreated(f) => DiagnosisKey::repository_recreated(&f.repo()),
         }
     }
 
@@ -86,7 +95,12 @@ impl DiagnosisFacts {
     /// detections with one fingerprint are the same Diagnosis.
     pub fn fingerprint(&self) -> String {
         match self {
-            Self::RepositoryRecreated(f) => format!("{}->{}", f.recorded_id, f.new_id),
+            // The new owner is part of the condition: the same new id under
+            // another owner is another problem to review.
+            Self::RepositoryRecreated(f) => match f.new_owner_id {
+                Some(owner) => format!("{}->{}@{owner}", f.recorded_id, f.new_id),
+                None => format!("{}->{}", f.recorded_id, f.new_id),
+            },
         }
     }
 
@@ -100,11 +114,6 @@ impl DiagnosisFacts {
             ),
         }
     }
-}
-
-/// The subject of a Diagnosis about the repository bound as `repo`.
-pub fn repository_subject(repo: &RepoRef) -> String {
-    format!("{}/{}", repo.owner, repo.name)
 }
 
 /// Where a Diagnosis stands.
@@ -218,6 +227,17 @@ pub enum Observation {
     RepositoryGone { repo: RepoRef },
 }
 
+impl Observation {
+    /// The key of the Diagnosis the observation is about.
+    pub fn key(&self) -> DiagnosisKey {
+        match self {
+            Self::RepositoryId { repo, .. } | Self::RepositoryGone { repo } => {
+                DiagnosisKey::repository_recreated(repo)
+            }
+        }
+    }
+}
+
 /// How a Repair is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepairHow {
@@ -229,6 +249,10 @@ pub struct RepairHow {
     /// connection's known account, does the new id count as read by an
     /// admin for the Forgejo account proof.
     pub confirmed_on_forge: bool,
+    /// Apply even when the new repository's owner cannot be compared with
+    /// the connection's account (either is unknown). The new id is then
+    /// marked unproven: no later read makes it proof of the account.
+    pub owner_unchecked: bool,
 }
 
 /// Why a Repair was refused. Nothing of the Project changed.
@@ -277,8 +301,9 @@ pub trait DiagnosisStore: Send + Sync {
     /// Returns the ids cleared, each with the reason.
     async fn sweep(&self, at: i64) -> Result<Vec<(String, ClearedBecause)>, RepairError>;
 
-    /// The open Diagnosis of `kind` about `subject`, if any.
-    async fn open_for(&self, kind: &str, subject: &str) -> Result<Option<Diagnosis>, RepairError>;
+    /// The open Diagnosis of the repository bound as `repo` (created
+    /// again), if any.
+    async fn open_for_repository(&self, repo: &RepoRef) -> Result<Option<Diagnosis>, RepairError>;
 
     async fn get(&self, id: &str) -> Result<Option<Diagnosis>, RepairError>;
 
@@ -300,10 +325,4 @@ pub trait DiagnosisStore: Send + Sync {
         event: &scarab_identity::SecurityEvent,
         at: i64,
     ) -> Result<Result<Diagnosis, RepairRefused>, RepairError>;
-
-    /// Claim the periodic check `name` when it last ran at least
-    /// `interval_ms` before `at` (or never): `true` for the one caller that
-    /// claimed it, across every replica.
-    async fn claim_check(&self, name: &str, interval_ms: i64, at: i64)
-        -> Result<bool, RepairError>;
 }

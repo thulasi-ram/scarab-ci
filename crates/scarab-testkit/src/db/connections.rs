@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use super::{DeliveryRow, InMemoryDb, InMemoryState};
 
 impl InMemoryState {
-    fn put_connection(
+    pub(super) fn put_connection(
         &mut self,
         conn: &scarab_forge::ForgeConnection,
     ) -> Result<(), scarab_forge::RegistryError> {
@@ -398,6 +398,8 @@ impl InMemoryState {
                             .forge_repo_ids
                             .get(&(repo.owner.clone(), repo.name.clone()))
                             .is_some_and(|(_, by_admin)| *by_admin),
+                        // No in-memory Repair sets the mark.
+                        forge_repo_id_unproven: false,
                     })
             }))
     }
@@ -649,6 +651,16 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         Ok(self
             .state()
             .record_repo_forge_id(connection_id, repo, forge_repo_id, read))
+    }
+
+    async fn prove_repo_forge_id(
+        &self,
+        _connection_id: &str,
+        _repo: &scarab_forge::RepoRef,
+        _forge_repo_id: u64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        // No in-memory Repair sets the mark, so none is cleared.
+        Ok(false)
     }
 
     async fn repos_with_forge_id(

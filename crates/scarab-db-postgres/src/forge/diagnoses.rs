@@ -9,12 +9,12 @@
 //! per subject even so.
 
 use async_trait::async_trait;
+use scarab_forge::RepoRef;
 use sqlx::{Postgres, Row, Transaction};
 
 use scarab_project::repair::{
-    repository_subject, ClearedBecause, Diagnosis, DiagnosisFacts, DiagnosisState, DiagnosisStore,
-    Noted, Observation, RepairError, RepairHow, RepairRefused, RepositoryRecreated,
-    REPOSITORY_RECREATED,
+    ClearedBecause, Diagnosis, DiagnosisFacts, DiagnosisState, DiagnosisStore, Noted, Observation,
+    RepairError, RepairHow, RepairRefused, RepositoryRecreated,
 };
 
 use crate::PostgresDb;
@@ -216,7 +216,8 @@ impl DiagnosisStore for PostgresDb {
             }
             (_, None) => return Ok(Noted::NotHeld),
         };
-        let (kind, subject, fingerprint) = (facts.kind(), facts.subject(), facts.fingerprint());
+        let (key, fingerprint) = (facts.key(), facts.fingerprint());
+        let (kind, subject) = (key.kind, key.subject);
         let open = sqlx::query(
             "SELECT id, fingerprint, org FROM diagnoses
              WHERE kind = $1 AND subject = $2 AND state = 'open' FOR UPDATE",
@@ -308,8 +309,8 @@ impl DiagnosisStore for PostgresDb {
                AND ($5::BIGINT IS NULL OR (facts->>'recorded_id')::BIGINT = $5)
              RETURNING id",
         )
-        .bind(REPOSITORY_RECREATED)
-        .bind(repository_subject(repo))
+        .bind(observation.key().kind)
+        .bind(observation.key().subject)
         .bind(why.as_str())
         .bind(at)
         .bind(answered.map(|id| id as i64))
@@ -348,12 +349,13 @@ impl DiagnosisStore for PostgresDb {
         Ok(cleared)
     }
 
-    async fn open_for(&self, kind: &str, subject: &str) -> Result<Option<Diagnosis>, RepairError> {
+    async fn open_for_repository(&self, repo: &RepoRef) -> Result<Option<Diagnosis>, RepairError> {
+        let key = scarab_project::repair::DiagnosisKey::repository_recreated(repo);
         sqlx::query(&format!(
             "SELECT {COLUMNS} FROM diagnoses WHERE kind = $1 AND subject = $2 AND state = 'open'"
         ))
-        .bind(kind)
-        .bind(subject)
+        .bind(key.kind)
+        .bind(&key.subject)
         .fetch_optional(self.pool())
         .await
         .map_err(err)?
@@ -436,6 +438,18 @@ impl DiagnosisStore for PostgresDb {
         if let Some(why) = blocked(&mut tx, f, account_id).await? {
             return Ok(Err(RepairRefused::Blocked(why)));
         }
+        let owner_compared = f.new_owner_id.is_some() && account_id.is_some();
+        if !owner_compared && !how.owner_unchecked {
+            return Ok(Err(RepairRefused::Blocked(format!(
+                "the owner of the new repository {}/{} cannot be compared with the account the                  connection serves ({}); nothing was changed",
+                f.owner,
+                f.name,
+                match (f.new_owner_id, account_id) {
+                    (None, _) => "the forge did not report the owner",
+                    _ => "the connection's account is not known yet",
+                }
+            ))));
+        }
         // Read while a person acted, and owned by the account the connection
         // is known to serve: only then does the new id prove that account
         // for the Forgejo account check (forge_account.rs).
@@ -443,7 +457,7 @@ impl DiagnosisStore for PostgresDb {
             && matches!((f.new_owner_id, account_id), (Some(o), Some(a)) if o as i64 == a);
         let moved = sqlx::query(
             "UPDATE forge_repos SET forge_repo_id = $5, forge_repo_id_by_admin = $6,
-                 hook = NULL, hook_moved_at = NULL
+                 forge_repo_id_unproven = NOT $6, hook = NULL, hook_moved_at = NULL
              WHERE owner = $1 AND name = $2 AND connection_id = $3 AND forge_repo_id = $4",
         )
         .bind(&f.owner)
@@ -477,6 +491,7 @@ impl DiagnosisStore for PostgresDb {
             "facts": serde_json::to_value(&d.facts).map_err(|e| RepairError(e.to_string()))?,
             "confirmed_on_forge": how.confirmed_on_forge,
             "counts_as_admin_read": counts_as_admin_read,
+            "owner_unchecked": !owner_compared,
         });
         if let (Some(extra), Some(out)) = (event.detail.as_object(), detail.as_object_mut()) {
             for (k, v) in extra {
@@ -495,26 +510,5 @@ impl DiagnosisStore for PostgresDb {
             closed_at: Some(at),
             ..d
         }))
-    }
-
-    async fn claim_check(
-        &self,
-        name: &str,
-        interval_ms: i64,
-        at: i64,
-    ) -> Result<bool, RepairError> {
-        let claimed: Option<String> = sqlx::query_scalar(
-            "INSERT INTO diagnosis_checks (name, last_pass_at) VALUES ($1, $3)
-             ON CONFLICT (name) DO UPDATE SET last_pass_at = $3
-                 WHERE diagnosis_checks.last_pass_at <= $3 - $2
-             RETURNING name",
-        )
-        .bind(name)
-        .bind(interval_ms)
-        .bind(at)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(err)?;
-        Ok(claimed.is_some())
     }
 }

@@ -11,7 +11,6 @@ pub mod conditional;
 mod error;
 mod event;
 mod forge_kind;
-mod github_apps;
 mod port;
 pub mod preflight;
 mod pull_request;
@@ -39,7 +38,7 @@ pub use changed_paths::{
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};
 pub use forge_kind::ForgeKind;
-pub use github_apps::{
+pub use registry::{
     github_app_credential_ref, github_app_of, github_app_of_credential_ref, GithubAppDelete,
     GithubAppStore, RegisteredGithubApp,
 };

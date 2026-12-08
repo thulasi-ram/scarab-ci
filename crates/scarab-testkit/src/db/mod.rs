@@ -352,6 +352,8 @@ struct InMemoryState {
     delivery_refusal_failure: bool,
     /// Lease table: resource → (owner, expiry instant, term).
     leases: HashMap<String, (String, std::time::Instant, i64)>,
+    /// Periodic claims: name → when it was last claimed (the caller's ms).
+    periodic_claims: HashMap<String, i64>,
     /// Artifact versions (ADR-0052, immutable per attempt by ADR-0056),
     /// keyed (run, name, step, attempt).
     artifacts: HashMap<(RunId, String, StepId, AttemptId), scarab_engine::ArtifactRecord>,

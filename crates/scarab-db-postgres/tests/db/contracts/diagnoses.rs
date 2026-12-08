@@ -64,6 +64,7 @@ fn admin() -> RepairHow {
     RepairHow {
         by: "p_admin".into(),
         confirmed_on_forge: true,
+        owner_unchecked: false,
     }
 }
 
@@ -220,22 +221,77 @@ async fn a_repair_applies_the_stored_facts_with_its_record() {
     tdb.cleanup().await;
 }
 
-/// An operator's Repair (the forge not read) and one whose new owner is not
-/// known never count as read by an admin: the Forgejo account check would
-/// otherwise accept an account nobody confirmed.
+/// A Repair whose new owner cannot be compared with the connection's
+/// account is refused unless the caller accepts that; then the new id is
+/// marked unproven, and a later read by an admin (a re-sync) does not make
+/// it proof of the account. A disable and enable clears the mark. Kills: a
+/// re-sync promoting an id nobody compared (red team B1).
 #[tokio::test]
-async fn a_repair_nobody_confirmed_on_the_forge_is_not_an_admin_read() {
+async fn a_repair_with_an_unknown_owner_never_becomes_account_proof() {
     let Some((tdb, db)) = seeded().await else {
         return;
     };
     let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
         panic!("opened");
     };
-    db.apply(&id, &admin(), &event(), 50)
+    assert!(matches!(
+        db.apply(&id, &admin(), &event(), 50).await.unwrap(),
+        Err(RepairRefused::Blocked(why)) if why.contains("cannot be compared")
+    ));
+    assert_eq!(recorded_id(&db).await, (Some(11), false));
+
+    let unchecked = RepairHow {
+        owner_unchecked: true,
+        ..admin()
+    };
+    db.apply(&id, &unchecked, &event(), 50)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(recorded_id(&db).await, (Some(12), false));
+    assert!(db.resolve(&app()).await.unwrap().unwrap().forge_repo_id_unproven);
+    assert_eq!(events(&tdb).await[0]["owner_unchecked"], true);
+
+    // A re-sync reads the same id while an admin acts: still not proof.
+    db.record_repo_forge_id("fj", &app(), 12, ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
+    assert!(db.admin_read_repo_ids("fj", 10).await.unwrap().is_empty());
+
+    // Proven by the account: the mark goes, and the next admin read counts.
+    assert!(db.prove_repo_forge_id("fj", &app(), 12).await.unwrap());
+    db.record_repo_forge_id("fj", &app(), 12, ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
+    assert_eq!(db.admin_read_repo_ids("fj", 10).await.unwrap(), vec![(app(), 12)]);
+    tdb.cleanup().await;
+}
+
+/// A disable and enable clears the unproven mark with the old row.
+#[tokio::test]
+async fn a_disable_and_enable_clears_the_unproven_mark() {
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
+    let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
+        panic!("opened");
+    };
+    let unchecked = RepairHow {
+        owner_unchecked: true,
+        ..admin()
+    };
+    db.apply(&id, &unchecked, &event(), 50)
+        .await
+        .unwrap()
+        .unwrap();
+    db.unbind_repo("fj", &app()).await.unwrap();
+    db.upsert_repo_binding("fj", &app(), "acme", "app").await.unwrap();
+    db.record_repo_forge_id("fj", &app(), 12, ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
+    let bound = db.resolve(&app()).await.unwrap().unwrap();
+    assert!(!bound.forge_repo_id_unproven);
+    assert_eq!(db.admin_read_repo_ids("fj", 10).await.unwrap(), vec![(app(), 12)]);
     tdb.cleanup().await;
 }
 
@@ -415,7 +471,7 @@ async fn two_repairs_at_once_apply_once() {
     let Some((tdb, db)) = seeded().await else {
         return;
     };
-    let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
+    let Noted::Opened(id) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
         panic!("opened");
     };
     let held = hold_subject(&tdb).await;
@@ -445,7 +501,7 @@ async fn a_detection_queued_behind_a_repair_reopens_nothing() {
     let Some((tdb, db)) = seeded().await else {
         return;
     };
-    let Noted::Opened(id) = db.note(&recreated(11, 12, None), 10).await.unwrap() else {
+    let Noted::Opened(id) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
         panic!("opened");
     };
     let held = hold_subject(&tdb).await;
@@ -453,7 +509,7 @@ async fn a_detection_queued_behind_a_repair_reopens_nothing() {
     let repair = tokio::spawn(async move { a.apply(&id, &admin(), &event(), 50).await.unwrap() });
     until_blocked(&tdb, 1).await;
     let detection =
-        tokio::spawn(async move { b.note(&recreated(11, 12, None), 60).await.unwrap() });
+        tokio::spawn(async move { b.note(&recreated(11, 12, Some(7)), 60).await.unwrap() });
     until_blocked(&tdb, 2).await;
     held.commit().await.unwrap();
     assert!(repair.await.unwrap().is_ok());
@@ -462,23 +518,14 @@ async fn a_detection_queued_behind_a_repair_reopens_nothing() {
     tdb.cleanup().await;
 }
 
-/// The hourly pass is claimed once per interval across every caller.
+/// Periodic work is claimed once per interval across every caller.
 #[tokio::test]
-async fn a_check_is_claimed_once_per_interval() {
-    let Some((tdb, db)) = seeded().await else {
-        return;
-    };
-    assert!(db
-        .claim_check("repository-check", 100, 1_000)
-        .await
-        .unwrap());
-    assert!(!db
-        .claim_check("repository-check", 100, 1_050)
-        .await
-        .unwrap());
-    assert!(db
-        .claim_check("repository-check", 100, 1_100)
-        .await
-        .unwrap());
+async fn periodic_work_is_claimed_once_per_interval() {
+    use scarab_engine::stores::LeaseStore;
+    let Some((tdb, db)) = seeded().await else { return };
+    assert!(db.claim_periodic("repository-check", 100, 1_000).await.unwrap());
+    assert!(!db.claim_periodic("repository-check", 100, 1_050).await.unwrap());
+    assert!(db.claim_periodic("other", 100, 1_050).await.unwrap());
+    assert!(db.claim_periodic("repository-check", 100, 1_100).await.unwrap());
     tdb.cleanup().await;
 }

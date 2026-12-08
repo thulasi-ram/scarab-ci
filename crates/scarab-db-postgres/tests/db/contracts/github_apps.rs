@@ -126,7 +126,11 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
     assert!(store.claim_github_app_hook(42, 3_000, 4_000).await.unwrap());
     assert!(!store.claim_github_app_hook(42, 3_500, 5_000).await.unwrap());
     assert!(store.claim_github_app_hook(42, 4_000, 5_000).await.unwrap());
-    store.release_github_app_hook(42).await.unwrap();
+    // A release by the rotation whose claim lapsed (until 4 000) leaves the
+    // newer claim (until 5 000) held.
+    store.release_github_app_hook(42, 4_000).await.unwrap();
+    assert!(!store.claim_github_app_hook(42, 4_100, 6_000).await.unwrap());
+    store.release_github_app_hook(42, 5_000).await.unwrap();
     assert!(store.claim_github_app_hook(42, 4_100, 5_000).await.unwrap());
     assert!(
         !store.claim_github_app_hook(43, 0, 1).await.unwrap(),
@@ -149,7 +153,25 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
             .org,
         None
     );
-    store.delete_connection("github-install-7").await.unwrap();
+    // Only an unassigned connection of that App is deleted this way.
+    assert!(!store
+        .delete_unassigned_app_connection("github-install-7", 43)
+        .await
+        .unwrap());
+    let mut assigned = installation(8, github_app_credential_ref(42));
+    assigned.org = Some("acme".into());
+    assert!(store.insert_app_connection(&assigned).await.unwrap());
+    assert!(!store
+        .delete_unassigned_app_connection("github-install-8", 42)
+        .await
+        .unwrap());
+    assert!(store.get_connection("github-install-8").await.unwrap().is_some());
+    store.delete_connection("github-install-8").await.unwrap();
+    assert!(store
+        .delete_unassigned_app_connection("github-install-7", 42)
+        .await
+        .unwrap());
+    assert!(store.get_connection("github-install-7").await.unwrap().is_none());
 
     // Only the dedicated write moves a connection between Apps.
     store
