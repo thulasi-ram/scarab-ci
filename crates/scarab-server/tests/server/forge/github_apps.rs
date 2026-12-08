@@ -70,8 +70,9 @@ struct Seen {
 struct StubState {
     /// `"METHOD /path"` → what was asked, in order.
     seen: HashMap<String, Vec<Seen>>,
-    /// `"METHOD /path"` → scripted replies, before the defaults.
-    replies: HashMap<String, VecDeque<(u16, String)>>,
+    /// `"METHOD /path"` → scripted replies (status, body, one header), before
+    /// the defaults.
+    replies: HashMap<String, VecDeque<(u16, String, Option<(&'static str, String)>)>>,
     /// `"METHOD /path"` → a request there signals the first, then waits for
     /// the second before it is answered.
     parked: HashMap<String, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -109,8 +110,14 @@ impl GitHub {
                     .to_string(),
                 body: String::from_utf8_lossy(&body).into_owned(),
             });
-            if let Some((status, body)) = st.replies.get_mut(&key).and_then(|q| q.pop_front()) {
-                return (StatusCode::from_u16(status).unwrap(), body).into_response();
+            if let Some((status, body, header)) =
+                st.replies.get_mut(&key).and_then(|q| q.pop_front())
+            {
+                let mut resp = (StatusCode::from_u16(status).unwrap(), body).into_response();
+                if let Some((name, value)) = header {
+                    resp.headers_mut().insert(name, value.parse().unwrap());
+                }
+                return resp;
             }
             let json = |v: serde_json::Value| (StatusCode::OK, v.to_string()).into_response();
             match key.as_str() {
@@ -149,13 +156,23 @@ impl GitHub {
     }
 
     fn script(&self, key: &str, status: u16, body: &str) {
+        self.script_with(key, status, body, None);
+    }
+
+    fn script_with(
+        &self,
+        key: &str,
+        status: u16,
+        body: &str,
+        header: Option<(&'static str, String)>,
+    ) {
         self.state
             .lock()
             .unwrap()
             .replies
             .entry(key.to_string())
             .or_default()
-            .push_back((status, body.to_string()));
+            .push_back((status, body.to_string(), header));
     }
 
     /// Hold requests to `key` until the second `Notify` is notified; the
@@ -1104,7 +1121,8 @@ async fn one_orgs_apps_share_its_delivery_turns() {
 /// A delete of an App id no registration has is 404 and removes nothing,
 /// whoever asks: another org's admin cannot remove secrets a registration
 /// is about to use (red team B6). The retention sweep removes the secrets
-/// of an id with no registration and keeps a registered App's.
+/// of an id that has had no registration for its grace, and keeps a
+/// registered App's.
 #[tokio::test]
 async fn orphaned_app_secrets_are_left_to_the_sweep() {
     let s = Stack::new().await;
@@ -1122,15 +1140,43 @@ async fn orphaned_app_secrets_are_left_to_the_sweep() {
         .await
         .is_ok());
 
-    let removed = scarab_server::retention::sweep_orphaned_github_app_secrets(
-        s.db.as_ref(),
-        s.db.as_ref(),
-        s.secrets.as_ref(),
-        "replica-a",
-    )
-    .await
-    .unwrap();
-    assert_eq!(removed, 1);
+    let clock: Arc<dyn scarab_engine::Clock> = s.clock.clone();
+    let mut seen = scarab_server::retention::OrphanedAppSecrets::default();
+    // Found with no registration: kept until it has had none for the
+    // grace (round-2 N6), then removed.
+    assert_eq!(
+        scarab_server::retention::sweep_orphaned_github_app_secrets(
+            s.db.as_ref(),
+            s.db.as_ref(),
+            s.secrets.as_ref(),
+            &clock,
+            "replica-a",
+            &mut seen,
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert!(s
+        .secrets
+        .get(&scope, "github-app-77-hook-hmac")
+        .await
+        .is_ok());
+    s.clock
+        .advance(scarab_server::retention::ORPHANED_APP_SECRET_GRACE_MS);
+    assert_eq!(
+        scarab_server::retention::sweep_orphaned_github_app_secrets(
+            s.db.as_ref(),
+            s.db.as_ref(),
+            s.secrets.as_ref(),
+            &clock,
+            "replica-a",
+            &mut seen,
+        )
+        .await
+        .unwrap(),
+        1
+    );
     assert!(s
         .secrets
         .get(&scope, "github-app-77-hook-hmac")
@@ -1315,4 +1361,62 @@ async fn find_installations_asks_before_registering_by_login() {
             .unwrap();
     assert_eq!(conn.org.as_deref(), Some("acme"));
     assert_eq!(conn.account_id, Some(99));
+}
+
+/// A rotation whose GitHub call is held back by rate limits stops before
+/// its two-minute claim lapses, so no PATCH of it lands after another
+/// rotation's (round-2 N3): GitHub answers 429 with `retry-after: 60`
+/// three times, which the client would wait out for two minutes. The
+/// rotation answers 502 at 90 seconds, sends nothing after, and the old
+/// secret still verifies.
+///
+/// Tokio time is paused once the App is registered, and the test moves it
+/// one second at a time: the stub answers over a real socket, and tokio
+/// would otherwise jump paused time to the next timer while a request is
+/// on the wire, firing the client's 30-second timeout. Tokio does not move
+/// paused time on its own while a blocking task runs, so one is held open
+/// for the length of the test.
+#[tokio::test]
+async fn a_rotation_held_back_by_rate_limits_ends_inside_its_claim() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let old = s.register(&app).await;
+    for _ in 0..3 {
+        s.github.script_with(
+            "PATCH /app/hook/config",
+            429,
+            "slow down",
+            Some(("retry-after", "60".into())),
+        );
+    }
+    tokio::time::pause();
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let inhibit = tokio::task::spawn_blocking(move || held.recv());
+    let patches = || s.github.seen("PATCH /app/hook/config").len();
+
+    let started = tokio::time::Instant::now();
+    let rotation = tokio::spawn({
+        let app = app.clone();
+        let req = api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
+        async move { (status_of(&app, req).await, started.elapsed()) }
+    });
+    for _ in 0..200 {
+        // Let the request on the wire, if any, reach the stub and come
+        // back before the clock moves.
+        for _ in 0..256 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    }
+    let (status, took) = rotation.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(took <= std::time::Duration::from_secs(91), "{took:?}");
+    // The registration's PATCH, then the rotation's at 0 and 60 seconds;
+    // the one due at 120 seconds is never sent.
+    assert_eq!(patches(), 3);
+
+    hold.send(()).unwrap();
+    inhibit.await.unwrap().unwrap();
+    let ping = delivery(Some(APP), "ping", "rl1", b"{}", old.as_bytes());
+    assert_eq!(status_of(&app, ping).await, StatusCode::OK);
 }

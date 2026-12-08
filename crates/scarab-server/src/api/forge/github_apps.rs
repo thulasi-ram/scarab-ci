@@ -781,7 +781,7 @@ pub(crate) async fn register_github_app(
             return Err(secret_err(e));
         }
     };
-    st.app_hook_secrets.forget(app_id);
+    st.app_hook_secrets.registered_here(app_id).await;
     // Then GitHub. A refusal leaves GitHub as it was: nothing is kept. No
     // answer may mean GitHub took the secret: the registration is kept, and
     // the admin rotates the secret.
@@ -923,7 +923,20 @@ pub(crate) async fn rotate_github_app_webhook_secret(
              a minute"
         )));
     }
-    let rotated = rotate_claimed(&st, &s, app_id, &client).await;
+    // The work stops before the claim lapses: the App client backs off on
+    // a rate limit for up to two minutes a call, and a PATCH of this
+    // rotation that landed after the next one's would leave GitHub signing
+    // with a secret the store no longer holds (round-2 N3).
+    let rotated =
+        match tokio::time::timeout(ROTATION_WORK, rotate_claimed(&st, &s, app_id, &client)).await {
+            Ok(rotated) => rotated,
+            Err(_) => Err(ApiError::BadGateway(format!(
+                "GitHub did not answer within {} seconds. If a new webhook secret was stored, the \
+             old and the new secret both verify deliveries for a day, or until a rotation \
+             GitHub confirms",
+                ROTATION_WORK.as_secs()
+            ))),
+        };
     // Only this rotation's claim: one that outlived it may have been taken
     // by the next rotation since (red team B9).
     if let Err(e) = s.apps.release_github_app_hook(app_id, until).await {
@@ -936,6 +949,10 @@ pub(crate) async fn rotate_github_app_webhook_secret(
 /// How long a rotation holds its claim at most: two calls to GitHub and a
 /// few store writes.
 const ROTATION_CLAIM_MS: i64 = 2 * 60 * 1000;
+
+/// How long a rotation's work runs at most, inside its claim: the claim
+/// less a margin for a request GitHub got just before the work stopped.
+const ROTATION_WORK: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// A rotation, under the claim [`rotate_github_app_webhook_secret`] took.
 async fn rotate_claimed(

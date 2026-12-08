@@ -1225,19 +1225,30 @@ async fn delivery_app(
     let now = st.clock.now().await.0;
     let verdict = st
         .app_hook_secrets
-        .verify(id, body, sig, now, || async move {
-            let Some(app) = apps
-                .github_app(id)
-                .await
-                .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
-            else {
-                return Ok(None);
-            };
-            crate::state::AppHookSecrets::read(secrets, &app)
-                .await
-                .map(Some)
-                .map_err(crate::base::orgs::secret_err)
-        })
+        .verify(
+            id,
+            body,
+            sig,
+            now,
+            || async move {
+                crate::base::forge::github_apps::app_ids_with_secrets(secrets)
+                    .await
+                    .map_err(crate::base::orgs::secret_err)
+            },
+            || async move {
+                let Some(app) = apps
+                    .github_app(id)
+                    .await
+                    .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
+                else {
+                    return Ok(None);
+                };
+                crate::state::AppHookSecrets::read(secrets, &app)
+                    .await
+                    .map(Some)
+                    .map_err(crate::base::orgs::secret_err)
+            },
+        )
         .await?;
     match verdict {
         crate::state::Verdict::Verified { org } => Ok(DeliveryApp::Registered { id, org }),

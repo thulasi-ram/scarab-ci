@@ -150,10 +150,14 @@ const CACHE_CAP: usize = 256;
 /// registered ones: posts naming made-up ids push out only each other.
 const UNKNOWN_CAP: usize = 1024;
 
-/// Reads of the store, at once, for App ids this replica has not seen
-/// registered. A post that finds none free is answered as for an unknown
-/// App, without a read.
+/// Reads of the store, at once, for App ids that are neither cached as
+/// registered nor in the list of ids with secrets. A post that finds none
+/// free is answered as for an unknown App, without a read.
 const UNKNOWN_READS: usize = 4;
+
+/// How long the list of App ids with secrets answers whether an id may be
+/// registered, before a post naming an id not in it lists them again.
+const LISTED_TTL: Duration = Duration::from_secs(30);
 
 /// The secrets a delivery that names a registered App is verified with,
 /// and the Org the App serves.
@@ -226,14 +230,21 @@ pub(crate) enum Verdict {
 /// than [`REREAD_AFTER`], and one read runs per App at a time: the posts
 /// that wait for it are answered from what it read. So a rotation or a
 /// registration on another replica is seen within [`REREAD_AFTER`], and a
-/// flood of bad signatures reads each App at most once in that time. Ids
-/// not seen registered are read at most [`UNKNOWN_READS`] at a time.
+/// flood of bad signatures reads each App at most once in that time.
+///
+/// Ids not cached as registered and not among the ids the store holds
+/// secrets of (listed at most once per [`LISTED_TTL`]) are read at most
+/// [`UNKNOWN_READS`] at a time, so posts naming made-up ids cannot keep the
+/// store busy; a registered App's id is in that list, and its first
+/// delivery after a restart does not wait for them (round-2 N4).
 #[derive(Clone)]
 pub(crate) struct AppHookSecretCache {
     registered: TtlMap<u64, AppHookSecrets>,
     unregistered: TtlMap<u64, ()>,
     reads: Arc<Mutex<HashMap<u64, Arc<tokio::sync::Mutex<()>>>>>,
     unknown_reads: Arc<tokio::sync::Semaphore>,
+    /// The App ids the store held secrets of when last listed, and when.
+    listed: Arc<tokio::sync::Mutex<Option<(std::collections::BTreeSet<u64>, Instant)>>>,
     reread_after: Duration,
 }
 
@@ -250,14 +261,43 @@ impl AppHookSecretCache {
             unregistered: TtlMap::new(UNKNOWN_TTL, UNKNOWN_CAP),
             reads: Default::default(),
             unknown_reads: Arc::new(tokio::sync::Semaphore::new(UNKNOWN_READS)),
+            listed: Default::default(),
             reread_after,
         }
     }
 
-    /// Forget App `app_id`: registered, rotated or removed on this replica.
+    /// Forget App `app_id`: rotated or removed on this replica.
     pub(crate) fn forget(&self, app_id: u64) {
         self.registered.remove(&app_id);
         self.unregistered.remove(&app_id);
+    }
+
+    /// App `app_id` was registered on this replica: forgotten, and listed
+    /// at once, so its deliveries here never wait for the reads of unknown
+    /// ids.
+    pub(crate) async fn registered_here(&self, app_id: u64) {
+        self.forget(app_id);
+        if let Some((ids, _)) = self.listed.lock().await.as_mut() {
+            ids.insert(app_id);
+        }
+    }
+
+    /// Whether App `app_id` is among the ids the store holds secrets of,
+    /// listed with `list` when the last list is older than [`LISTED_TTL`];
+    /// one list runs at a time.
+    async fn listed<L, LFut, E>(&self, app_id: u64, list: L) -> Result<bool, E>
+    where
+        L: FnOnce() -> LFut,
+        LFut: std::future::Future<Output = Result<std::collections::BTreeSet<u64>, E>>,
+    {
+        let mut listed = self.listed.lock().await;
+        if let Some((ids, _)) = listed.as_ref().filter(|(_, at)| at.elapsed() < LISTED_TTL) {
+            return Ok(ids.contains(&app_id));
+        }
+        let ids = list().await?;
+        let known = ids.contains(&app_id);
+        *listed = Some((ids, Instant::now()));
+        Ok(known)
     }
 
     /// The lock one read of App `app_id` holds. Past the cap the idle locks
@@ -273,16 +313,21 @@ impl AppHookSecretCache {
     /// The verdict on `body` signed `signature`, naming App `app_id`, at
     /// `now` (unix ms). The caller has checked the signature's shape. `load`
     /// reads the App's secrets from the stores (`None`: not registered); it
-    /// runs only when the cache cannot answer.
-    pub(crate) async fn verify<F, Fut, E>(
+    /// runs only when the cache cannot answer. `list` lists the App ids the
+    /// store holds secrets of ([`LISTED_TTL`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn verify<L, LFut, F, Fut, E>(
         &self,
         app_id: u64,
         body: &[u8],
         signature: Option<&str>,
         now: i64,
+        list: L,
         load: F,
     ) -> Result<Verdict, E>
     where
+        L: FnOnce() -> LFut,
+        LFut: std::future::Future<Output = Result<std::collections::BTreeSet<u64>, E>>,
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Option<AppHookSecrets>, E>>,
     {
@@ -298,14 +343,15 @@ impl AppHookSecretCache {
                 return Ok(Verdict::Unregistered);
             }
         }
-        let _unknown_read = if self.registered.contains(&app_id) {
-            None
-        } else {
-            match self.unknown_reads.clone().try_acquire_owned() {
-                Ok(permit) => Some(permit),
-                Err(_) => return Ok(Verdict::Unregistered),
-            }
-        };
+        let _unknown_read =
+            if self.registered.contains(&app_id) || self.listed(app_id, list).await? {
+                None
+            } else {
+                match self.unknown_reads.clone().try_acquire_owned() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => return Ok(Verdict::Unregistered),
+                }
+            };
         let lock = self.read_lock(app_id);
         let _one_read = lock.lock().await;
         // Another post read the App while this one waited: its read answers.
@@ -337,6 +383,7 @@ impl AppHookSecretCache {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -348,6 +395,12 @@ mod tests {
             previous: None,
             previous_until: None,
         }
+    }
+
+    /// The store holds secrets of the App ids `ids`.
+    fn listing(ids: &[u64]) -> impl FnOnce() -> std::future::Ready<Result<BTreeSet<u64>, ()>> {
+        let ids: BTreeSet<u64> = ids.iter().copied().collect();
+        move || std::future::ready(Ok(ids))
     }
 
     /// Posts naming more made-up App ids than the cache keeps of them do
@@ -365,37 +418,43 @@ mod tests {
         };
 
         let first = cache
-            .verify(1, body, Some(&signed), 0, || load(Some(secrets(b"right"))))
+            .verify(1, body, Some(&signed), 0, listing(&[1]), || {
+                load(Some(secrets(b"right")))
+            })
             .await;
         assert_eq!(first, Ok(Verdict::Verified { org: "acme".into() }));
         for id in 1000..1000 + UNKNOWN_CAP as u64 + 10 {
             let unknown = cache
-                .verify(id, body, Some(&signed), 0, || load(None))
+                .verify(id, body, Some(&signed), 0, listing(&[1]), || load(None))
                 .await;
             assert_eq!(unknown, Ok(Verdict::Unregistered));
         }
         let read = reads.load(Ordering::SeqCst);
         let again = cache
-            .verify(1, body, Some(&signed), 0, || load(Some(secrets(b"right"))))
+            .verify(1, body, Some(&signed), 0, listing(&[1]), || {
+                load(Some(secrets(b"right")))
+            })
             .await;
         assert_eq!(again, Ok(Verdict::Verified { org: "acme".into() }));
         assert_eq!(reads.load(Ordering::SeqCst), read, "no read for App 1");
     }
 
-    /// While every read for an id not seen registered is running, a post
-    /// naming another such id is answered as for an unknown App without a
-    /// read (red team B5).
-    #[tokio::test]
-    async fn reads_of_unknown_ids_are_bounded() {
-        let cache = AppHookSecretCache::default();
+    /// Hold every read an id the store holds no secrets of may take: one
+    /// parked load per permit. Returns the tasks and what releases them.
+    async fn hold_unknown_reads(
+        cache: &AppHookSecretCache,
+    ) -> (
+        Vec<tokio::task::JoinHandle<Result<Verdict, ()>>>,
+        Arc<tokio::sync::Semaphore>,
+    ) {
         let started = Arc::new(tokio::sync::Semaphore::new(0));
         let release = Arc::new(tokio::sync::Semaphore::new(0));
         let mut held = Vec::new();
-        for id in 0..UNKNOWN_READS as u64 {
+        for id in 1000..1000 + UNKNOWN_READS as u64 {
             let (cache, started, release) = (cache.clone(), started.clone(), release.clone());
             held.push(tokio::spawn(async move {
                 cache
-                    .verify(id, b"{}", None, 0, || async move {
+                    .verify(id, b"{}", None, 0, listing(&[1]), || async move {
                         started.add_permits(1);
                         release.acquire().await.unwrap().forget();
                         Ok::<_, ()>(None)
@@ -403,10 +462,24 @@ mod tests {
                     .await
             }));
         }
-        let _all = started.acquire_many(UNKNOWN_READS as u32).await.unwrap();
+        started
+            .acquire_many(UNKNOWN_READS as u32)
+            .await
+            .unwrap()
+            .forget();
+        (held, release)
+    }
+
+    /// While every read for an id the store holds no secrets of is running,
+    /// a post naming another such id is answered as for an unknown App
+    /// without a read (red team B5).
+    #[tokio::test]
+    async fn reads_of_unknown_ids_are_bounded() {
+        let cache = AppHookSecretCache::default();
+        let (held, release) = hold_unknown_reads(&cache).await;
         let read = AtomicUsize::new(0);
         let refused = cache
-            .verify(99, b"{}", None, 0, || {
+            .verify(99, b"{}", None, 0, listing(&[1]), || {
                 read.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, ()>(None) }
             })
@@ -416,6 +489,26 @@ mod tests {
         release.add_permits(UNKNOWN_READS);
         for task in held {
             assert_eq!(task.await.unwrap(), Ok(Verdict::Unregistered));
+        }
+    }
+
+    /// A registered App not cached yet (the first delivery after a restart)
+    /// is read even while made-up ids hold every limited read: its id is
+    /// among those the store holds secrets of (round-2 N4).
+    #[tokio::test]
+    async fn a_registered_app_does_not_wait_for_unknown_ids() {
+        let cache = AppHookSecretCache::default();
+        let (held, release) = hold_unknown_reads(&cache).await;
+        let signed = scarab_forge_github::sign_hex(b"right", b"{}");
+        let verdict = cache
+            .verify(1, b"{}", Some(&signed), 0, listing(&[1]), || async {
+                Ok::<_, ()>(Some(secrets(b"right")))
+            })
+            .await;
+        assert_eq!(verdict, Ok(Verdict::Verified { org: "acme".into() }));
+        release.add_permits(UNKNOWN_READS);
+        for task in held {
+            task.await.unwrap().unwrap();
         }
     }
 }

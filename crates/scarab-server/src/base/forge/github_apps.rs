@@ -165,45 +165,61 @@ fn app_of_handle(key: &str) -> Option<u64> {
         .flatten()
 }
 
-/// Remove the secrets of every App id no registration has (red team B6): a
-/// remove, or a failed registration, whose secret delete failed after the
-/// row was gone leaves them behind. An id's secrets are removed only when
-/// it has no row when the pass lists them and again just before they are
-/// removed: a registration writes its row before its secrets, so a
-/// registration that lands between the two is kept, and the window left is
-/// the one store call between the second check and the delete. Returns how
-/// many Apps' secrets were removed.
+/// The App ids the forge scope holds secrets of: the registered Apps, and
+/// any an earlier remove left secrets of.
+pub(crate) async fn app_ids_with_secrets(
+    secrets: &dyn SecretProvider,
+) -> Result<std::collections::BTreeSet<u64>, SecretError> {
+    let keys = ForgeSecrets::new(secrets).keys().await?;
+    Ok(keys.iter().filter_map(|k| app_of_handle(k)).collect())
+}
+
+/// Remove the secrets of App ids no registration has (red team B6, round-2
+/// N6): a remove, or a failed registration, whose secret delete failed after
+/// the row was gone leaves them behind. `first_seen` keeps, from one pass to
+/// the next, when (unix ms) each such id was first found with no row; its
+/// secrets are removed only once it has had no row on every pass for
+/// `grace_ms`, and again just before they are removed. A registration writes
+/// its row before its secrets, so one that lands in that time is kept.
+/// Returns how many Apps' secrets were removed.
 pub(crate) async fn delete_orphaned_app_secrets(
     secrets: &dyn SecretProvider,
     apps: &dyn scarab_forge::GithubAppStore,
+    first_seen: &mut std::collections::HashMap<u64, i64>,
+    now: i64,
+    grace_ms: i64,
 ) -> Result<u64, String> {
-    let keys = ForgeSecrets::new(secrets)
-        .keys()
+    let ids = app_ids_with_secrets(secrets)
         .await
         .map_err(|e| e.to_string())?;
-    let ids: std::collections::BTreeSet<u64> =
-        keys.iter().filter_map(|k| app_of_handle(k)).collect();
     let registered = |id| async move {
         apps.github_app(id)
             .await
             .map(|a| a.is_some())
             .map_err(|e| e.to_string())
     };
-    let mut orphans = Vec::new();
+    let mut orphans = std::collections::BTreeSet::new();
     for id in ids {
         if !registered(id).await? {
-            orphans.push(id);
+            orphans.insert(id);
         }
     }
+    first_seen.retain(|id, _| orphans.contains(id));
     let mut deleted = 0;
     for id in orphans {
+        let first = *first_seen.entry(id).or_insert(now);
+        if now - first < grace_ms {
+            continue;
+        }
         if registered(id).await? {
+            first_seen.remove(&id);
             continue;
         }
         AppSecrets::of(secrets, id)
             .delete()
             .await
             .map_err(|e| e.to_string())?;
+        first_seen.remove(&id);
         deleted += 1;
     }
     Ok(deleted)

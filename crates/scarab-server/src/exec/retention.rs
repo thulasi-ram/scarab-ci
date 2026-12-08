@@ -290,27 +290,54 @@ pub async fn sweep_orphaned_connection_secrets(
     Ok(deleted)
 }
 
+/// How long a GitHub App id must have secrets and no registration before
+/// [`sweep_orphaned_github_app_secrets`] removes them: as for plugin
+/// connection credentials, far longer than a registration takes between
+/// its row and its secrets.
+pub const ORPHANED_APP_SECRET_GRACE_MS: i64 = ORPHANED_CONNECTION_SECRET_GRACE_MS;
+
+/// The GitHub App ids a sweep found with secrets and no registration, each
+/// with when it was first found so. Kept by the sweeper loop from one pass
+/// to the next.
+#[derive(Debug, Default)]
+pub struct OrphanedAppSecrets {
+    first_seen: std::collections::HashMap<u64, i64>,
+}
+
 /// Remove the secrets of GitHub App ids no registration has (red team B6),
 /// under the same leader lease as the log sweep: a removed App's secrets
-/// whose delete failed, or a failed registration's. An id is checked for a
-/// registration when its secrets are listed and again just before they are
-/// removed
+/// whose delete failed, or a failed registration's. An id's secrets go only
+/// once it has had no registration on every pass for
+/// [`ORPHANED_APP_SECRET_GRACE_MS`], and none just before they are removed
 /// ([`delete_orphaned_app_secrets`](crate::base::forge::github_apps::delete_orphaned_app_secrets)).
 /// Returns how many Apps' secrets it removed.
 pub async fn sweep_orphaned_github_app_secrets(
     db: &dyn LeaseStore,
     apps: &dyn scarab_forge::GithubAppStore,
     secrets: &dyn scarab_secrets::SecretProvider,
+    clock: &Arc<dyn Clock>,
     owner: &str,
+    seen: &mut OrphanedAppSecrets,
 ) -> Result<u64, String> {
     let lease = db
         .lease(RETENTION_LEASE, owner, RETENTION_LEASE_TTL_MS)
         .await
         .map_err(|e| e.to_string())?;
     if lease.owner != owner {
+        // Another replica sweeps; what this one saw may be stale by the
+        // time it leads again.
+        seen.first_seen.clear();
         return Ok(0);
     }
-    crate::base::forge::github_apps::delete_orphaned_app_secrets(secrets, apps).await
+    let now = clock.now().await.0;
+    crate::base::forge::github_apps::delete_orphaned_app_secrets(
+        secrets,
+        apps,
+        &mut seen.first_seen,
+        now,
+        ORPHANED_APP_SECRET_GRACE_MS,
+    )
+    .await
 }
 
 /// How long a settled — or expired — StepUpConfirmationRequest row is kept
@@ -971,6 +998,7 @@ pub fn spawn_sweeper(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut orphans = OrphanedConnectionSecrets::default();
+        let mut app_orphans = OrphanedAppSecrets::default();
         loop {
             match sweep_retention(db.as_ref(), &store, &clock, &owner, cfg).await {
                 Ok(0) => {}
@@ -1046,7 +1074,9 @@ pub fn spawn_sweeper(
                     db.as_ref(),
                     apps.as_ref(),
                     secrets.as_ref(),
+                    &clock,
                     &owner,
+                    &mut app_orphans,
                 )
                 .await
                 {
