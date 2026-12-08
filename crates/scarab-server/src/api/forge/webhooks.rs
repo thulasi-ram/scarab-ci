@@ -599,15 +599,18 @@ async fn ingest_event(
                      repository was deleted and created again on the forge; refused, nothing \
                      started. Disable and enable it to make the new repository this Project"
                 );
-                return (
-                    Ok((
-                        StatusCode::OK,
-                        Json(serde_json::json!({
-                            "ignored": "repository created again on the forge"
-                        })),
-                    )),
-                    true,
-                );
+                // The open Diagnosis of this repository, which an admin
+                // repairs (git-bug 38f1443); with none, the forge is read in
+                // the background to open one.
+                let diagnosis =
+                    repo_identity::after_refused_delivery(st, &r, repo, delivered_id).await;
+                let mut body = serde_json::json!({
+                    "ignored": "repository created again on the forge"
+                });
+                if let Some(id) = diagnosis {
+                    body["diagnosis"] = id.into();
+                }
+                return (Ok((StatusCode::OK, Json(body))), true);
             }
             Some(r) => connection_id = Some(r.connection.id),
         }

@@ -641,9 +641,66 @@ impl ForgePort for GithubForge {
     }
 
     async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        Ok(self.repository_identity(repo).await?.id)
+    }
+
+    async fn repository_identity(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoIdentityRead, ForgeError> {
         let token = self.auth_token_for(repo).await?;
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
-        scarab_forge::repository_id_from(repo, &self.get_json_conditional(&url, &token).await?)
+        let (status, body) = self
+            .get_conditional(&url, "application/vnd.github+json", &token)
+            .await?;
+        // No repository has the name for this credential (GitHub answers a
+        // private one it may not read the same way): told apart from a forge
+        // that did not answer, which says nothing about the name.
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(ForgeError::NotFound(format!(
+                "repository {}/{}",
+                repo.owner, repo.name
+            )));
+        }
+        if !status.is_success() {
+            return Err(ForgeError::Api(format!(
+                "{status}: {}",
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        let answer: Value =
+            serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))?;
+        scarab_forge::repository_identity_from(repo, &answer)
+    }
+
+    async fn repository_named_by_id(&self, via: &RepoRef, id: u64) -> Result<RepoRef, ForgeError> {
+        let token = self.auth_token_for(via).await?;
+        let url = self.url(&format!("/repositories/{id}"));
+        let (status, body) = self
+            .get_conditional(&url, "application/vnd.github+json", &token)
+            .await?;
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(ForgeError::NotFound(format!("repository id {id}")));
+        }
+        if !status.is_success() {
+            return Err(ForgeError::Api(format!(
+                "{status}: {}",
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        let answer: Value =
+            serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))?;
+        let full = answer
+            .get("full_name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ForgeError::Api("the repository's full_name is missing".into()))?;
+        let (owner, name) = full
+            .split_once('/')
+            .ok_or_else(|| ForgeError::Api(format!("`{full}` is not owner/name")))?;
+        Ok(RepoRef {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        })
     }
 
     async fn default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
