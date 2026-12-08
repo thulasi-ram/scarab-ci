@@ -61,9 +61,12 @@ release.yml uses that version's section as the GitHub Release text. See
   under Organization settings › Connections › GitHub Apps; its connections mint tokens with that
   App's key, and its webhook deliveries are verified with that App's own secret and reach only its
   connections. On a server with its own App, a delivery that names another App the server does
-  not know is refused before its body is read. Registration asks before it moves an App's webhook from another URL; rotating the
-  webhook secret keeps the old one valid until GitHub confirms the new one. Every change needs a
-  passkey. Rolling back needs `rollback/0134_revert.sql`, which refuses while an App is
+  not know is refused before its body is parsed, with the answer a bad signature gets.
+  Registration asks before it moves an App's webhook from another URL. Rotating the webhook
+  secret keeps the old one valid for ten minutes after GitHub confirms the new one, or for a day
+  when GitHub does not answer. An installation delivery is believed only for an installation on
+  the account that owns the App or that the organization's connections serve. Every change needs
+  a passkey. Rolling back needs `rollback/0134_revert.sql`, which refuses while an App is
   registered. See [An organization's own GitHub App](https://thulasi-ram.github.io/scarab-ci/usage/github-apps/).
 
 ### Bug Fixes

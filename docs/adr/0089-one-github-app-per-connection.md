@@ -44,22 +44,29 @@ GitHub sends `X-GitHub-Hook-Installation-Target-Type: integration` and
 |---|---|
 | no App, or the server's App | the server's secret, as before |
 | a registered App | that App's secret, or its previous one for ten minutes after a rotation GitHub confirmed |
-| an App this server does not know, on a server with its own App | refused with 401 before the body is read |
+| an App this server does not know, on a server with its own App | refused with 401 before the body is parsed or verified, with the answer a bad signature gets |
 | an App this server does not know, on a token-mode server | the server's secret, as before |
 
 A registered App's delivery reaches only that App's connections, and the server's deliveries do
 not reach them. Its delivery ids are recorded as `github-app-<id>:<delivery>`, so two Apps cannot
-collide. Registered Apps share 16 of the server's 64 delivery slots, so one Org's App cannot take
-every slot.
+collide. Registered Apps share 16 of the server's 64 delivery slots, and one App holds at most 4
+of them, so one Org's App can keep neither the server's deliveries nor another Org's App out.
 
-A replica caches each App's secrets for a minute. A delivery that does not verify against the
-cache reads the App again before it is refused, so a rotation on another replica is seen at once.
+A replica caches each App's secrets for a minute, and an App id it found unregistered for 30
+seconds. A delivery that does not verify against the cache reads the App again when the cached
+read is more than 2 seconds old, one read per App at a time; the posts that wait for it are
+answered from it. So a rotation on another replica is seen within 2 seconds, and a flood of bad
+signatures reads each App at most once in that time.
 
 **An installation delivery of a registered App is believed only after GitHub confirms it.** The
 server asks `GET /app/installations/{id}` with that App's JWT, and takes the account from GitHub's
-answer, not from the payload. The new connection is written unassigned and then assigned to the
-App's Org under the Org lock, with the same account checks as an assignment by hand; a refusal
-deletes it. An uninstall or suspension of an installation with no connection changes nothing, and
+answer, not from the payload. The new connection is inserted unassigned (only when no
+connection has its id) and then assigned to the App's Org under the Org lock; a refusal deletes
+it. When a connection serving the Org records a GitHub account id, the installation must be on
+that account. When none does, a delivery is believed only for an installation on the account that
+owns the App (its id, recorded at registration): a login can be renamed and taken by another
+account. An org admin can add an installation on the account named like the Org with Find
+installations, where the account is shown. An uninstall or suspension of an installation with no connection changes nothing, and
 a connection of another App is never touched.
 
 **Registration and rotation store first and tell GitHub second.**
@@ -70,9 +77,15 @@ a connection of another App is never touched.
 2. It stores the row, the key and a new webhook secret, then sets the App's webhook URL and
    secret on GitHub. A refusal removes everything. When GitHub's answer is not known (no answer,
    a 5xx), the registration is kept with the webhook marked unconfirmed, and the admin rotates.
-3. A rotation stores the new secret and keeps the old one with no expiry, then tells GitHub. Only
-   when GitHub confirms does the old one get its ten minutes. A second rotation GitHub does not
-   confirm keeps the secret GitHub last confirmed.
+3. Rotations of one App run one at a time across replicas (a claim on the App's row; a second is
+   answered 409). After a rotation whose outcome is not known, the next one first sends GitHub
+   the stored secret again and changes nothing until GitHub confirms it.
+4. A rotation records that both secrets verify for a day, then stores the new secret with the old
+   one as the previous one, then tells GitHub. Confirmed: the old one verifies ten minutes more.
+   Refused: GitHub applied nothing, and the old secrets are put back. No answer: both verify for
+   a day, or until a rotation GitHub confirms.
+5. Replacing the key stores the new key and then raises the key version; when the version cannot
+   be raised, the old key is put back and the admin is told it failed.
 
 Every write is a crown jewel: passkey each time, and the private key is redacted from step-up
 summaries and security events. Registering and replacing a key are refused to API tokens.

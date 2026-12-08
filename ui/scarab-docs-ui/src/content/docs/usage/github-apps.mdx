@@ -21,7 +21,10 @@ GitHub Apps › New GitHub App):
 - **Permissions and events**: the same as the server's App. See
   [the App settings in Deploy with Helm](/scarab-ci/get-started/deploy-helm/). A connection's page
   checks the App against them.
-- **Where can this GitHub App be installed?** Only on this account.
+- **Where can this GitHub App be installed?** Only on this account. Scarab adds an installation
+  from GitHub's delivery only when it is on the account that owns the App, or on the account the
+  organization's connections already serve; any other is added only by an admin with **Find
+  installations**.
 
 Then generate a private key. GitHub downloads a `.pem` file.
 
@@ -46,8 +49,9 @@ Choose **Install** on the App's row, and install the App on your organization's 
 adds the installation when GitHub's delivery arrives, after asking GitHub whether the
 installation is this App's. If the delivery never arrived, choose **Find installations**.
 
-An installation on another account is not added: a registered App serves only the account
-named like the organization, or the account its connections already serve.
+An installation on another account is not added from the delivery. With **Find
+installations**, an admin also adds one on the account named like the organization; the result
+names the account of each installation.
 
 ## Moving a connection
 
@@ -64,8 +68,10 @@ are kept by name.
 ## Rotating and replacing
 
 - **Rotate webhook secret** stores a new secret and sends it to GitHub. The old one keeps
-  verifying deliveries for ten minutes after GitHub confirms. If GitHub does not confirm, both
-  keep verifying until a rotation it confirms.
+  verifying deliveries for ten minutes after GitHub confirms. If GitHub refuses it, the old one is
+  kept. If GitHub does not answer, both verify for a day or until a rotation GitHub confirms, and
+  the next rotation first sends GitHub the stored secret again. One rotation of an App runs at a
+  time.
 - **Replace key** takes a new private key, once GitHub accepts it as the App's. Every replica
   uses it from its next call. Delete the old key on GitHub afterwards.
 - **Remove** deletes the App's key and secrets from Scarab. It is refused while a connection

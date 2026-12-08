@@ -27,7 +27,7 @@ export function githubAppChips(app: GithubAppLike): Chip[] {
       label: "webhook not confirmed",
       tone: "danger",
       title:
-        "GitHub did not confirm the webhook URL and secret. Deliveries may be refused until you rotate the webhook secret.",
+        "GitHub did not confirm the webhook URL and secret. The old and the new secret both verify deliveries for a day; rotate the webhook secret again to have GitHub confirm one.",
     });
   }
   if (app.connections.length === 0) {
