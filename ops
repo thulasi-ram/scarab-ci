@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796749500,"nonce":"SMzBvnmSvq8FQwlp0QL/u1frmR0=","message":"Fixed in v0.15.0 (PR #288, merge 21f4a5cdb). Part 1: attempt watch + settling re-poll remove the claim-window waits. Part 2: node stickiness (prefer_upstream_node, on by default).","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796749500,"nonce":"K7WYzVblpfqunoAf/JLq1Eaaa2w=","status":2}]}
