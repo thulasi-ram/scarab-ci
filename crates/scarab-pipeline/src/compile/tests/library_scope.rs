@@ -774,6 +774,63 @@ fn a_fork_run_approval_gate_decodes_and_is_never_an_environment_approval_gate() 
     );
 }
 
+/// GH 286: an invoke's resources carry axis by axis, request and limit
+/// together. A library Step that sets its CPU request keeps no limit rather
+/// than the invoke's (which would be a limit below the request it set), and
+/// an axis the library Step leaves alone takes the invoke's pair.
+#[test]
+fn an_invoke_carries_each_resource_axis_with_its_limit() {
+    let lib = r#"
+            steps:
+              - { id: own, image: busybox, resources: { cpu_millis: 4000 } }
+              - { id: bare, image: busybox }
+        "#;
+    let ir = compile_with(
+        r#"
+            steps:
+              - id: d
+                invoke: file:.scarab/lib/a.yaml
+                resources:
+                  cpu_millis: 1000
+                  cpu_limit_millis: 2000
+                  memory_mib: 256
+                  memory_limit_mib: 512
+            "#,
+        &libs(&[(".scarab/lib/a.yaml", lib)]),
+    );
+    let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(
+        step("d/own").resources,
+        Resources {
+            cpu_millis: Some(4000),
+            memory_mib: Some(256),
+            cpu_limit_millis: None,
+            memory_limit_mib: Some(512),
+        }
+    );
+    assert_eq!(
+        step("d/bare").resources,
+        Resources {
+            cpu_millis: Some(1000),
+            memory_mib: Some(256),
+            cpu_limit_millis: Some(2000),
+            memory_limit_mib: Some(512),
+        }
+    );
+
+    // A limit the invoke cannot carry whole is refused on the invoke step,
+    // not dropped at the library Step that sets its own CPU.
+    let errs = errors_with(
+        "steps: [{ id: d, invoke: file:.scarab/lib/a.yaml, resources: { cpu_limit_millis: 2000 } }]",
+        &libs(&[(".scarab/lib/a.yaml", lib)]),
+    );
+    assert!(
+        errs.iter().any(|e| e
+            == "step `d`: `cpu_limit_millis` is set without `cpu_millis`; set the request too"),
+        "{errs:?}"
+    );
+}
+
 #[test]
 fn an_invoke_step_carries_when_timeout_resources_and_placement() {
     let lib = r#"
@@ -810,7 +867,8 @@ fn an_invoke_step_carries_when_timeout_resources_and_placement() {
         x.resources,
         Resources {
             cpu_millis: Some(1000),
-            memory_mib: Some(256)
+            memory_mib: Some(256),
+            ..Default::default()
         }
     );
     assert_eq!(x.placement_profiles, vec!["big"]);
@@ -823,15 +881,16 @@ fn an_invoke_step_carries_when_timeout_resources_and_placement() {
     assert_eq!(x.when, None);
     assert_eq!(x.guards, vec![outer.clone()]);
 
-    // Set on the library Step: the library wins, field by field; each
-    // `when` is its own guard.
+    // Set on the library Step: the library wins, axis by axis; each `when`
+    // is its own guard.
     let y = step("d/y");
     assert_eq!(y.timeout, Some(60));
     assert_eq!(
         y.resources,
         Resources {
             cpu_millis: Some(500),
-            memory_mib: Some(256)
+            memory_mib: Some(256),
+            ..Default::default()
         }
     );
     assert_eq!(y.placement_profiles, vec!["gpu"]);

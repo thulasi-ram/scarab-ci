@@ -107,7 +107,7 @@ impl DebugLauncher for K8sExecutor {
             &self.namespace,
             step,
             image,
-            step_container_resources(resources, &self.placement.default_resources),
+            step_container_resources(resources, &self.placement),
             ttl_secs,
             init_containers,
             volumes,

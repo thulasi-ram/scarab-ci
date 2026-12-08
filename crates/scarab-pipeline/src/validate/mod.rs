@@ -595,6 +595,10 @@ pub(crate) fn validate_with(
                         step.id
                     ));
                 }
+                // A limit without its request, below it, or zero (GH 286).
+                for problem in step.resources.problems() {
+                    diagnostics.push(format!("step `{}`: {problem}", step.id));
+                }
                 // A zero deadline would kill every step instantly (ADR-0047).
                 if step.timeout == Some(0) {
                     diagnostics.push(format!(

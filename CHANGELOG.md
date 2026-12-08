@@ -47,6 +47,15 @@ release.yml uses that version's section as the GitHub Release text. See
   a rejected gate beside another failed step reads `failed at build · rejected by a.kim`. The runs
   list API has `failed_gate` and the Run has `rejection`; the Failed filter still lists these Runs
   ([Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#statuses-and-the-hover-card)).
+- **A step can request less CPU or memory than its limit.** `resources` takes `cpu_limit_millis`
+  and `memory_limit_mib` beside `cpu_millis` and `memory_mib`; an unset limit is the request, as
+  before (GH #286). A limit without its request, below it, or zero is refused in the pipeline, the
+  inline run API and the operator's `default_resources`. Each axis a step does not mention comes
+  from `default_resources`, request and limit together. The operator's placement config takes
+  `omit_step_cpu_limit: true` to set no CPU limit on any step container; pipelines cannot change
+  it. If you roll back to an older server, a Run whose stored steps carry a limit fails to launch:
+  the older server refuses the unknown keys
+  ([Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources)).
 
 ### Enhancement
 

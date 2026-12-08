@@ -28,7 +28,7 @@ a field borrowed from another CI system, a knob from a newer version) is a compi
 the key and the ones that were expected. It is never silently ignored:
 
 ```
-unknown field `cpu_milis`, expected `cpu_millis` or `memory_mib`
+unknown field `cpu_milis`, expected one of `cpu_millis`, `memory_mib`, `cpu_limit_millis`, `memory_limit_mib`
 ```
 
 Ignoring unknown keys would be worse: `resources: { cpu_milis: 500 }` would parse cleanly, report
@@ -1016,7 +1016,9 @@ the caller's scope when the library step launches, then checked against the inpu
 **What the invoke step carries.** An invoke step may set `needs`, `with`, `matrix`, `when`,
 `deploy`, `timeout`, `resources` and `placement_profiles`. Its `timeout`, `resources` and
 `placement_profiles` apply to each inlined step that leaves them unset (the library's own value
-wins), and never to a gate. `placement_profiles` never applies to a step with `forge_token`.
+wins), and never to a gate. `resources` applies per axis: an inlined step that sets its CPU request
+or limit keeps its own CPU request and limit, and one that sets neither gets the invoke step's
+pair; memory works the same way. `placement_profiles` never applies to a step with `forge_token`.
 `placement_profiles` may be a list, which applies to every inlined step, or a map from a step id
 of the library to a list, which applies to that step only
 (`placement_profiles: { build: [arm64], push: [ecr-push] }`). A map key that is not a step of the
@@ -1441,6 +1443,73 @@ instead. An author targets scheduling by **naming profiles** (never raw Kubernet
   placement_profiles: [arm64, critical]
   resources: { cpu_millis: 8000, memory_mib: 16384 }
 ```
+
+`resources` has a request and an optional limit for each axis:
+
+| Key | Unit | What it sets |
+|---|---|---|
+| `cpu_millis` | millicpu | `requests.cpu` |
+| `cpu_limit_millis` | millicpu | `limits.cpu`; unset, `cpu_millis` |
+| `memory_mib` | MiB | `requests.memory` |
+| `memory_limit_mib` | MiB | `limits.memory`; unset, `memory_mib` |
+
+The scheduler places the Pod by its requests; the limit is the most the step may use. A step that
+idles most of the time and needs more for a short burst (a linker, a test run's peak) can ask for
+less than its peak and still have room:
+
+```yaml
+- id: test
+  image: builder
+  resources: { cpu_millis: 1000, cpu_limit_millis: 4000, memory_mib: 2048, memory_limit_mib: 6144 }
+```
+
+A limit needs its request, and may not be below it or zero; Scarab refuses the pipeline and names
+the step. A limit equal to its request is the same as no limit.
+
+What a request below its limit costs:
+
+- **Memory.** When the node runs short of memory, the kubelet evicts Pods using more than their
+  requests first. At its memory limit the container is OOM-killed.
+- **CPU.** CPU above the request is used only when the node has it free. At its CPU limit the
+  container is throttled, not killed.
+- **QoS class.** A step Pod with Scarab's helper containers (the workspace and results sidecars)
+  is Burstable whatever the step asks for: those containers set no CPU limit. The kubelet's static
+  CPU manager gives dedicated cores only to Guaranteed Pods, so a step Pod does not get them.
+
+The operator's `default_resources` fill each axis the step does not mention, request and limit
+together: a step that sets `cpu_millis` alone gets that as its CPU limit too, not the default's
+CPU limit. An operator can also set `omit_step_cpu_limit: true` in the placement config: every
+step container then has its CPU request and no CPU limit, whatever the pipeline says. Operators
+use it where CPU throttling slows builds more than a CPU limit protects the node. A pipeline
+cannot turn it on or off.
+
+Scarab does not cap how far a limit may sit above its request. An operator who wants a cap sets a
+`LimitRange` with `maxLimitRequestRatio` on the namespace step Pods run in. Kubernetes then refuses
+a Pod with a container over the ratio, and the step fails to launch with the API server's reason:
+
+```yaml
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: step-limit-ratio
+  namespace: scarab-steps   # the namespace your step Pods run in
+spec:
+  limits:
+    - type: Container
+      maxLimitRequestRatio:
+        memory: "4"   # a memory limit at most 4x its request
+```
+
+The ratio applies to every container in the namespace, Scarab's own included:
+
+- The workspace helpers request 64 MiB of memory with a 4 GiB limit by default. Set
+  `workspace.helperMemoryMib` in the chart, which makes their request equal their limit, or a
+  memory ratio below 64 refuses them.
+- The results sidecar requests 16 MiB with a 64 MiB limit, which is not configurable, so a memory
+  ratio below 4 refuses a step Pod that has one.
+- A `cpu` ratio refuses any container without a CPU limit. Scarab's helpers set none, nor does a
+  step under `omit_step_cpu_limit`, so a `cpu` ratio needs a `default` CPU limit in the same
+  `LimitRange`, which Kubernetes then gives those containers.
 
 With the k8s executor, Scarab checks each name against the operator's profile registry when the
 Run is created. A name the registry does not hold refuses the Run, and the error names the step

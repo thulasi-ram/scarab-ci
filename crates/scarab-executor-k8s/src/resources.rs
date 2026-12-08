@@ -4,34 +4,58 @@
 use k8s_openapi::api::core::v1::ResourceRequirements;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 
-/// k8s `ResourceRequirements` with requests == limits (Guaranteed QoS) from
-/// optional millicpu / MiB. Absent axes are simply not set.
-fn resource_requirements(cpu_millis: Option<u32>, memory_mib: Option<u32>) -> ResourceRequirements {
-    let mut map = std::collections::BTreeMap::new();
-    if let Some(c) = cpu_millis {
-        map.insert("cpu".to_string(), Quantity(format!("{c}m")));
-    }
-    if let Some(m) = memory_mib {
-        map.insert("memory".to_string(), Quantity(format!("{m}Mi")));
-    }
+/// k8s `ResourceRequirements` from resolved step resources: the requests
+/// as set, and each axis's limit, which is the request when the step sets no
+/// limit ([`Resources::cpu_limit_or_request`]). An axis with neither is not
+/// set. With `omit_cpu_limit` the container gets no CPU limit at all.
+///
+/// [`Resources::cpu_limit_or_request`]: scarab_pipeline::Resources::cpu_limit_or_request
+fn resource_requirements(
+    res: &scarab_pipeline::Resources,
+    omit_cpu_limit: bool,
+) -> ResourceRequirements {
+    let quantities = |cpu: Option<u32>, memory: Option<u32>| {
+        let mut map = std::collections::BTreeMap::new();
+        if let Some(c) = cpu {
+            map.insert("cpu".to_string(), Quantity(format!("{c}m")));
+        }
+        if let Some(m) = memory {
+            map.insert("memory".to_string(), Quantity(format!("{m}Mi")));
+        }
+        map
+    };
+    let cpu_limit = if omit_cpu_limit {
+        None
+    } else {
+        res.cpu_limit_or_request()
+    };
+    let limits = quantities(cpu_limit, res.memory_limit_or_request());
     ResourceRequirements {
-        requests: Some(map.clone()),
-        limits: Some(map),
+        requests: Some(quantities(res.cpu_millis, res.memory_mib)),
+        limits: (!limits.is_empty()).then_some(limits),
         ..Default::default()
     }
 }
 
-/// The step container's resources: the step's own `resources`, each axis
-/// falling back to the operator's `default_resources` (ADR-0055). `None` when
-/// neither sets an axis, and the container then carries no resources. Used for
-/// the step container of a step Pod and the shell of a debug Pod.
+/// The step container's resources: the step's own `resources`, each axis it
+/// does not mention taken from the operator's `default_resources`, request
+/// and limit together (ADR-0055, GH 286). Without the operator's
+/// `omit_step_cpu_limit` each axis's limit is its limit or its request; with
+/// it, the CPU request stays and no CPU limit is set. `None` when neither the
+/// step nor the defaults set an axis, and the container then carries no
+/// resources. Used for the step container of a step Pod and the shell of a
+/// debug Pod.
+///
+/// A request below its limit makes the Pod Burstable, not Guaranteed; a step
+/// Pod with Scarab's helper containers is Burstable in any case, because
+/// they set no CPU limit (see [`helper_resource_requirements`]).
 pub(crate) fn step_container_resources(
     step: &scarab_pipeline::Resources,
-    defaults: &scarab_pipeline::Resources,
+    placement: &crate::PlacementConfig,
 ) -> Option<ResourceRequirements> {
-    let cpu = step.cpu_millis.or(defaults.cpu_millis);
-    let mem = step.memory_mib.or(defaults.memory_mib);
-    (cpu.is_some() || mem.is_some()).then(|| resource_requirements(cpu, mem))
+    let res = step.or_defaults(&placement.default_resources);
+    (res.cpu_millis.is_some() || res.memory_mib.is_some())
+        .then(|| resource_requirements(&res, placement.omit_step_cpu_limit))
 }
 
 /// A shared service's `service` container resources (git-bug a61acc9): the
@@ -42,10 +66,8 @@ pub(crate) fn step_container_resources(
 pub(crate) fn service_container_resources(
     defaults: &scarab_pipeline::Resources,
 ) -> Option<ResourceRequirements> {
-    let ResourceRequirements { requests, .. } =
-        step_container_resources(&scarab_pipeline::Resources::default(), defaults)?;
-    Some(ResourceRequirements {
-        requests,
+    (defaults.cpu_millis.is_some() || defaults.memory_mib.is_some()).then(|| ResourceRequirements {
+        requests: resource_requirements(defaults, true).requests,
         ..Default::default()
     })
 }
@@ -116,7 +138,8 @@ const HELPER_DEFAULT_MEMORY_LIMIT_MIB: u32 = 4096;
 /// Resources for the wsfetch helper containers (the fetch init container and
 /// the egress hold/drain sidecar), from the operator's
 /// [`WorkspaceFetch::helper_resources`]. A configured axis is applied
-/// requests==limits (ticket 16a7768); an empty axis gets the defaults above,
+/// requests==limits (ticket 16a7768), and the limit fields a step may set are
+/// not read; an empty axis gets the defaults above,
 /// so the container always has a CPU request, a memory request and a memory
 /// limit (git-bug e8b5967).
 pub(crate) fn helper_resource_requirements(

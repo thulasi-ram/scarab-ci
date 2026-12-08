@@ -206,8 +206,9 @@ scarab:
   # `nodeSelector` and `workspace.tolerations` / `workspace.nodeSelector`.
   #
   # Rendered verbatim into a mounted ConfigMap, so these keys are the SERVER's
-  # schema (snake_case). Only `baseline`, `default_resources`, `profiles` and
-  # `author_overlay` are accepted; any other top-level key fails the render (the
+  # schema (snake_case). Only `baseline`, `default_resources`,
+  # `omit_step_cpu_limit`, `profiles` and `author_overlay` are accepted; any
+  # other top-level key fails the render (the
   # server itself would silently ignore it, leaving every step Pod Pending).
   #
   # `baseline` and each profile's `k8s` are POD fragments, strategic-merged onto
@@ -224,9 +225,15 @@ scarab:
   #           effect: NoSchedule
   #       nodeSelector:
   #         pool: ci
-  #   default_resources:     # applied when a step requests none; a step's own
-  #     cpu_millis: 500      # `resources` wins per field. A shared service Pod
-  #     memory_mib: 1024     # gets them as requests only, with no limits
+  #   default_resources:     # each axis (cpu, memory) a step's `resources`
+  #     cpu_millis: 500      # does not mention comes from here, request and
+  #     memory_mib: 1024     # limit together. An unset limit is the request;
+  #     memory_limit_mib: 2048  # a limit below its request fails the boot.
+  #                          # A shared service Pod gets the requests only
+  #   omit_step_cpu_limit: false  # true: no CPU limit on any step container,
+  #                          # whatever the step says; the CPU request stays.
+  #                          # A CPU limit throttles a step at the limit even
+  #                          # on an idle node, which slows compiles and tests
   #   profiles:              # named; a step selects with `placement_profiles: [big]`
   #     - name: base         # `default: true`: a step that names no profile,
   #       default: true      # and a shared service Pod, get this one
@@ -648,7 +655,8 @@ workspace:
   # results sidecar). The step container and a debug Pod's shell pass a
   # require-resource-limits policy only when the step's `resources` or
   # `scarab.placement`'s default_resources set both cpu_millis and
-  # memory_mib (each becomes the request and the limit). Service containers
+  # memory_mib (each is the request, and the limit unless a limit is set).
+  # Helper containers read only cpu_millis and memory_mib. Service containers
   # carry no resources yet, so such a policy refuses a step with services.
   helperMemoryMib: ""
   # Millicpu for the same two containers, requests==limits. "" = a 50m request

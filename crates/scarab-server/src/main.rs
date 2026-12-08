@@ -959,6 +959,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             helper_resources: scarab_pipeline::Resources {
                                 cpu_millis: ws.helper_cpu_millis,
                                 memory_mib: ws.helper_memory_mib,
+                                ..Default::default()
                             },
                             // Each Cache's home Depot replica (git-bug 12e2f6b).
                             cache_home: ws.cache_home.clone(),
@@ -1285,6 +1286,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         helper_resources: scarab_pipeline::Resources {
                             cpu_millis: ws.helper_cpu_millis,
                             memory_mib: ws.helper_memory_mib,
+                            ..Default::default()
                         },
                         // A debug Pod restores no Cache.
                         cache_home: None,
