@@ -159,6 +159,36 @@ async fn a_settling_poll_is_polled_again_without_a_wake(db: Arc<dyn Db>) {
     assert_eq!(status(&*db).await, StepStatus::Succeeded);
 }
 
+/// After work was dropped mid-poll, a wake frees nothing until one claim
+/// window has passed on the injected clock; the wake is kept and applies
+/// then.
+async fn a_wake_after_dropped_work_waits_out_one_window(db: Arc<dyn Db>) {
+    seed(&*db).await;
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let wakes = AttemptWakes::new();
+    let a = Scheduler::new(&*db, &clock, &exec, "replica-a")
+        .with_outbox_visibility_ms(HOUR_MS)
+        .with_attempt_wakes(wakes.clone());
+    a.tick(&run_id()).await.unwrap();
+    assert_eq!(exec.polls_started(), 1);
+    exec.script_outcome(ExecState::Succeeded);
+
+    wakes.work_dropped();
+    wakes.wake(&run_id(), &step_id(), &attempt(&*db).await);
+    a.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 1, "withheld: the claim is not freed");
+
+    clock.advance(HOUR_MS - 1);
+    a.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 1, "still inside the window");
+
+    clock.advance(1);
+    a.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 2, "the kept wake applies after it");
+    assert_eq!(status(&*db).await, StepStatus::Succeeded);
+}
+
 async fn pg() -> Option<(Arc<dyn Db>, crate::common::TestDb)> {
     let tdb = fresh_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
@@ -185,6 +215,18 @@ async fn pg_a_settling_poll_is_polled_again_without_a_wake() {
     let Some((db, tdb)) = pg().await else { return };
     a_settling_poll_is_polled_again_without_a_wake(db).await;
     tdb.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_a_wake_after_dropped_work_waits_out_one_window() {
+    let Some((db, tdb)) = pg().await else { return };
+    a_wake_after_dropped_work_waits_out_one_window(db).await;
+    tdb.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inmemory_a_wake_after_dropped_work_waits_out_one_window() {
+    a_wake_after_dropped_work_waits_out_one_window(Arc::new(InMemoryDb::new())).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -344,8 +344,9 @@ pub fn spawn_driver(
             },
             // The cut-off cycle's poll was dropped mid-work, perhaps mid-drain
             // with the in-Pod helper still running: its claim is left to lapse
-            // rather than freed for another replica at the next reconcile.
-            || wakes.clear(),
+            // rather than freed for another replica. The next reconcile hands
+            // out no wake for one claim window.
+            || wakes.work_dropped(),
         )
         .await
     });

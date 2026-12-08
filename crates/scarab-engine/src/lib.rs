@@ -84,8 +84,8 @@ pub use scheduler::{
     unpin_run_snapshots, wait_began_at, waiting_gates, AttemptTeardown, AttemptWakes,
     CurrentGateWait, EnvironmentApproval, ExpiredInput, GateWaitState, LeaderPulse, PlanReason,
     PlannedStep, PluginGateError, PluginGateVerdict, RerunError, RerunPlan, Scheduler,
-    SchedulerError, Supervision, TeardownAttempt, TickHealth, ATTEMPT_WAKES_CAP, CANCEL_ATTEMPT,
-    CANCEL_RUN, CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN,
+    CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
     PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS,
     SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };

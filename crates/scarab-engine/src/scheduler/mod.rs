@@ -368,7 +368,7 @@ struct Config {
 /// The most launch keys an [`AttemptWakes`] holds between two reconciles.
 /// Past it a wake is dropped, and its attempt is polled when its claim
 /// lapses, as without wakes.
-pub const ATTEMPT_WAKES_CAP: usize = 4_096;
+const ATTEMPT_WAKES_CAP: usize = 4_096;
 
 /// The attempts whose unit changed since the last reconcile (GH 287), as
 /// reported by an executor's watch: on k8s, a step Pod whose step container
@@ -387,8 +387,26 @@ pub const ATTEMPT_WAKES_CAP: usize = 4_096;
 ///
 /// Losing every wake changes nothing but latency: each claim lapses after
 /// its window, as before.
+///
+/// Work dropped mid-poll (the converged driver cut a stalled cycle off, or a
+/// claim renewal failed) leaves its claim to lapse. [`work_dropped`] makes
+/// the next [`take`] withhold every wake for one claim window, so no wake
+/// frees that claim for another replica while the dropped poll's in-Pod
+/// helper may still be running. Wakes that arrive meanwhile are kept.
+///
+/// [`work_dropped`]: AttemptWakes::work_dropped
+/// [`take`]: AttemptWakes::take
 #[derive(Clone, Default)]
-pub struct AttemptWakes(std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>);
+pub struct AttemptWakes(std::sync::Arc<std::sync::Mutex<WakeState>>);
+
+#[derive(Default)]
+struct WakeState {
+    keys: std::collections::BTreeSet<String>,
+    /// Work was dropped since the last `take`; its window starts there.
+    dropped: bool,
+    /// No wake is handed out before this time (clock milliseconds).
+    withheld_until: i64,
+}
 
 impl AttemptWakes {
     pub fn new() -> Self {
@@ -398,24 +416,29 @@ impl AttemptWakes {
     /// Record that `attempt` of `step` in `run` changed. Dropped when the
     /// set already holds [`ATTEMPT_WAKES_CAP`] attempts.
     pub fn wake(&self, run: &RunId, step: &StepId, attempt: &AttemptId) {
-        let mut set = self.0.lock().expect("attempt wakes poisoned");
-        if set.len() < ATTEMPT_WAKES_CAP {
-            set.insert(launch_key(run, step, attempt));
+        let mut state = self.0.lock().expect("attempt wakes poisoned");
+        if state.keys.len() < ATTEMPT_WAKES_CAP {
+            state.keys.insert(launch_key(run, step, attempt));
         }
     }
 
-    /// Forget every recorded wake. The converged driver calls it when it cuts
-    /// off a stalled cycle: that cycle's poll was dropped mid-work, and its
-    /// claim is left to lapse rather than handed to another replica at once.
-    pub fn clear(&self) {
-        self.0.lock().expect("attempt wakes poisoned").clear();
+    /// Record that a poll was dropped before it finished. The converged
+    /// driver calls it when it cuts off a stalled cycle.
+    pub fn work_dropped(&self) {
+        self.0.lock().expect("attempt wakes poisoned").dropped = true;
     }
 
-    /// The launch keys woken since the last call, removed from the set.
-    fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().expect("attempt wakes poisoned"))
-            .into_iter()
-            .collect()
+    /// The launch keys woken since the last call, removed from the set;
+    /// none while a dropped poll's `window_ms` has not passed at `now_ms`.
+    fn take(&self, now_ms: i64, window_ms: i64) -> Vec<String> {
+        let mut state = self.0.lock().expect("attempt wakes poisoned");
+        if std::mem::take(&mut state.dropped) {
+            state.withheld_until = now_ms.saturating_add(window_ms.max(0));
+        }
+        if now_ms < state.withheld_until {
+            return Vec::new();
+        }
+        std::mem::take(&mut state.keys).into_iter().collect()
     }
 }
 

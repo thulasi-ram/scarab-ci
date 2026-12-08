@@ -26,7 +26,9 @@ impl<'a> Scheduler<'a> {
         // window. Only here, at the start: this task drives none of its
         // claims at this point (see `AttemptWakes`). Best-effort; a failed
         // expedite leaves the claims to lapse, as without wakes.
-        let woken = self.wakes.take();
+        let woken = self
+            .wakes
+            .take(self.clock.now().await.0, self.cfg.outbox_visibility_ms);
         if !woken.is_empty() {
             let _ = self
                 .db
@@ -163,7 +165,11 @@ impl<'a> Scheduler<'a> {
         };
         Ok(match first_of(work, renew).await {
             First::Left(out) => Some(out),
-            First::Right(()) => None,
+            First::Right(()) => {
+                // `work` was dropped mid-poll; its claim lapses on its own.
+                self.wakes.work_dropped();
+                None
+            }
         })
     }
 
