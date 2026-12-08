@@ -24,8 +24,9 @@ release.yml uses that version's section as the GitHub Release text. See
   offboard through it.** After the upgrade the server records the Forgejo account that a
   config-declared connection's `org` names, at its start and then hourly, once the connection
   reaches a bound repository that account owns (or has no bound repository yet). A connection
-  whose repositories are bound but none has a recorded id waits. From then on, a person who signs in and is no longer a member of that Forgejo org loses
-  their roles in the Scarab org, as with a connection added in the UI. Check the org's Forgejo
+  whose repositories are bound but none has a recorded id waits. From then on, a person who signs
+  in and is no longer a member of that Forgejo org loses their roles in the Scarab org, as with a
+  connection added in the UI. Check the org's Forgejo
   membership before you upgrade. The server logs the account id and login it records.
 - **BuildKit's process sandbox is on by default.** The chart value
   `scarab.build.processSandbox` (`SCARAB_BUILDKIT_PROCESS_SANDBOX`) now defaults to `"on"`: each
@@ -34,8 +35,11 @@ release.yml uses that version's section as the GitHub Release text. See
   (dfa1b5f). It needs user namespaces for Pods on the nodes that run build steps: Kubernetes 1.33
   or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on),
   containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On an older cluster every
-  build step fails with a message naming the setting, at once when the server can read the node's events, otherwise after the step's start deadline; Scarab never builds
-  without the sandbox unless you set it off. Before you upgrade such a cluster, set
+  build step fails with a message naming the setting, at once when the server can read the node's
+  events, otherwise after the step's start deadline; Scarab never builds
+  without the sandbox unless you set it off. A build step's Pod made before the upgrade without
+  the sandbox, and not yet started, is deleted and made again with it; a started one keeps
+  running and a warning is logged. Before you upgrade such a cluster, set
   `scarab.build.processSandbox: "off"` (quoted; YAML reads a bare `off` as `false`, which means the
   same). The server checks at start with a dry-run create and, when the API server would not keep
   the Pod's fields, logs a warning and shows org admins a notice; the check changes nothing.
@@ -53,9 +57,10 @@ release.yml uses that version's section as the GitHub Release text. See
   the server stores a Diagnosis, and the refusal names it. An org admin reviews it under
   Organization settings › Repairs and repairs it with a passkey: the new repository takes over the
   Project, with its secrets, grants, role bindings and history. An operator can run
-  `scarab-server admin repair list` and `apply <id>` against the database. Before, the only fix
-  was to disable and enable the repository, which a connection declared in configuration
-  refuses. See [Repairs](https://thulasi-ram.github.io/scarab-ci/usage/repairs/).
+  `scarab-server admin repair list` and `apply <id>` against the database; `apply` refuses when
+  it cannot compare the repository's owner with the connection's account, unless you pass
+  `--owner-unchecked`, which the event records. Before, the only fix was to disable and enable
+  the repository, which a connection declared in configuration refuses. See [Repairs](https://thulasi-ram.github.io/scarab-ci/usage/repairs/).
 
 - **An organization's own GitHub App.** An org admin registers the organization's GitHub App
   under Organization settings › Connections › GitHub Apps; its connections mint tokens with that
@@ -67,16 +72,12 @@ release.yml uses that version's section as the GitHub Release text. See
   when GitHub does not answer. An installation delivery is believed only for an installation on
   the account that owns the App or that the organization's connections serve. Every change needs
   a passkey. Rolling back needs `rollback/0134_revert.sql`, which refuses while an App is
-  registered. See [An organization's own GitHub App](https://thulasi-ram.github.io/scarab-ci/usage/github-apps/).
+  registered. Find installations registers an installation known only by its login after you
+  confirm that installation, not before. See
+  [An organization's own GitHub App](https://thulasi-ram.github.io/scarab-ci/usage/github-apps/).
 
 ### Bug Fixes
 
-- A build step's Pod made before the upgrade without the sandbox, and not yet started, is deleted
-  and made again with it; a started one keeps running and a warning is logged.
-- `scarab-server admin repair apply` refuses when it cannot compare the repository's owner with the
-  connection's account, unless you pass `--owner-unchecked`; the flag is recorded in the event.
-- Find installations on an organization's GitHub App no longer registers an installation known only
-  by its login: it asks you to confirm that installation, and nothing is registered until you do.
 - A config-declared Forgejo connection never recorded its account id, so nobody who left the
   Forgejo org was offboarded through it (git-bug b8000e9).
 - A webhook registration or re-sync of a repository created again on the forge refused it
