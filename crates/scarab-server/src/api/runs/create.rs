@@ -117,7 +117,9 @@ pub struct StepDto {
     /// k8s overlays merge onto the Pod in listed order. Empty = the default profile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placement_profiles: Vec<String>,
-    /// Requested compute resources: exact `cpu_millis`/`memory_mib`.
+    /// Compute resources: the requests `cpu_millis`/`memory_mib` and the
+    /// optional limits `cpu_limit_millis`/`memory_limit_mib`. An unset limit
+    /// is the request; a limit needs its request and may not be below it.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub resources: scarab_pipeline::Resources,
@@ -263,6 +265,13 @@ pub(crate) async fn create_run(
                     step.id, retry.max
                 )));
             }
+        }
+        // The resource limits the YAML compiler checks (GH 286).
+        if let Some(problem) = step.resources.problems().into_iter().next() {
+            return Err(ApiError::BadRequest(format!(
+                "step `{}`: {problem}",
+                step.id
+            )));
         }
     }
 

@@ -334,6 +334,70 @@ fn placement_fields_parse_and_round_trip() {
     assert!(!json.contains("k8s_overlay"));
 }
 
+/// GH 286: a step's limits land in the IR; a pipeline without them stores
+/// no limit key, so a spec stored before limits existed is unchanged.
+#[test]
+fn resource_limits_parse_and_are_left_out_when_unset() {
+    let ir = compile(
+        r#"
+            steps:
+              - id: heavy
+                image: busybox
+                resources:
+                  cpu_millis: 700
+                  cpu_limit_millis: 2000
+                  memory_mib: 512
+                  memory_limit_mib: 512
+            "#,
+    );
+    let r = &ir.steps[0].resources;
+    assert_eq!(
+        (
+            r.cpu_millis,
+            r.cpu_limit_millis,
+            r.memory_mib,
+            r.memory_limit_mib
+        ),
+        (Some(700), Some(2000), Some(512), Some(512))
+    );
+
+    let bare = compile("steps: [{ id: a, image: busybox, resources: { cpu_millis: 500 } }]");
+    let json = serde_json::to_string(&bare).unwrap();
+    assert!(!json.contains("_limit_"), "{json}");
+}
+
+/// GH 286: a limit without its request, below it, or zero is refused,
+/// naming the step and the fields.
+#[test]
+fn a_resource_limit_must_have_its_request_and_be_at_least_it() {
+    for (resources, expected) in [
+        (
+            "{ cpu_millis: 1000, cpu_limit_millis: 500 }",
+            "step `a`: `cpu_limit_millis` (500) is below `cpu_millis` (1000)",
+        ),
+        (
+            "{ memory_limit_mib: 512 }",
+            "step `a`: `memory_limit_mib` is set without `memory_mib`; set the request too",
+        ),
+        (
+            "{ cpu_millis: 500, cpu_limit_millis: 0 }",
+            "step `a`: `cpu_limit_millis` must be greater than zero",
+        ),
+        (
+            "{ memory_mib: 0, memory_limit_mib: 0 }",
+            "step `a`: `memory_limit_mib` must be greater than zero",
+        ),
+    ] {
+        let errs = errors(&format!(
+            "steps: [{{ id: a, image: busybox, resources: {resources} }}]"
+        ));
+        assert!(errs.iter().any(|e| e == expected), "{resources}: {errs:?}");
+    }
+    compile(
+        "steps: [{ id: a, image: busybox, resources: { cpu_millis: 500, cpu_limit_millis: 500 } }]",
+    );
+}
+
 #[test]
 fn k8s_overlay_must_be_a_mapping() {
     let errs = errors("steps: [{ id: a, image: busybox, k8s_overlay: [1, 2] }]");

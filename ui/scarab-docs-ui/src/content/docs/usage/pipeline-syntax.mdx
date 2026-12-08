@@ -28,7 +28,7 @@ a field borrowed from another CI system, a knob from a newer version) is a compi
 the key and the ones that were expected. It is never silently ignored:
 
 ```
-unknown field `cpu_milis`, expected `cpu_millis` or `memory_mib`
+unknown field `cpu_milis`, expected one of `cpu_millis`, `memory_mib`, `cpu_limit_millis`, `memory_limit_mib`
 ```
 
 Ignoring unknown keys would be worse: `resources: { cpu_milis: 500 }` would parse cleanly, report
@@ -85,6 +85,14 @@ it, and when it is edited to target another base branch. Closing or merging it, 
 assignee, a review request, marking it ready for review, or an edit of its title or description
 starts no Run and posts no status; the webhook answers 200 with `{"ignored": "<reason>"}`. This
 holds on GitHub and Forgejo.
+
+A `tag` trigger fires when a tag is pushed, and a `release` trigger when a release is published.
+Scarab asks the forge which commit the tag names (an annotated tag is read through to its commit)
+once per delivery, and the Run builds that commit: its `.scarab/` files, `event.sha`, the commit
+the Runs list shows and the commit its status is posted on. A push that deletes a tag starts
+nothing. A tag the forge does not have when Scarab asks starts nothing, and the webhook answers
+200. When the forge cannot be read, the webhook answers 502 and the forge's redelivery tries
+again. A release that is created as a draft, edited, unpublished or deleted starts nothing.
 
 ```yaml
 on:
@@ -306,9 +314,18 @@ refused runs. Only pipelines in the same repository can be followed.
 Each pipeline posts its own commit status to the forge, named `scarab/<pipeline>` (its `name:`,
 or its file name), so two pipelines on one commit do not overwrite each other. Two pipelines with
 the same `name:` share one status. A branch protection rule requires `scarab/<pipeline>` for each
-pipeline it waits for. A deploy pipeline whose Environment does not exist or does not admit the
+pipeline it waits for. A Run started by a tag or a release, and every follow-up in its chain, posts
+under `scarab/<pipeline> (tag)` or `scarab/<pipeline> (release)` instead: anyone who can push a tag
+can point it at any commit, a pull request's head included, and such a Run must not set the status
+the rule requires of that pipeline. A deploy pipeline whose Environment does not exist or does not admit the
 Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
+
+A Run that failed because someone rejected a gate, and failed no other step, posts its `failure`
+with who rejected it and why as the description: `Rejected by a.kim: the change window is closed`
+(an agent's rejection names the person it acted for; an external gate's token reads `an external
+check`). The description is one line, cut at 140 characters. A gate that expired, or a rejection
+beside another failed step, posts no description.
 
 A Pipeline that a push or pull request does not start because it was refused also posts a
 `failure` under its usual status name, with the reason as the description and a link to the
@@ -1005,7 +1022,9 @@ the caller's scope when the library step launches, then checked against the inpu
 **What the invoke step carries.** An invoke step may set `needs`, `with`, `matrix`, `when`,
 `deploy`, `timeout`, `resources` and `placement_profiles`. Its `timeout`, `resources` and
 `placement_profiles` apply to each inlined step that leaves them unset (the library's own value
-wins), and never to a gate. `placement_profiles` never applies to a step with `forge_token`.
+wins), and never to a gate. `resources` applies per axis: an inlined step that sets its CPU request
+or limit keeps its own CPU request and limit, and one that sets neither gets the invoke step's
+pair; memory works the same way. `placement_profiles` never applies to a step with `forge_token`.
 `placement_profiles` may be a list, which applies to every inlined step, or a map from a step id
 of the library to a list, which applies to that step only
 (`placement_profiles: { build: [arm64], push: [ecr-push] }`). A map key that is not a step of the
@@ -1206,7 +1225,7 @@ a library. Only fields whose values Scarab can check are readable:
 | Field | Value | In a `command` |
 |---|---|---|
 | `kind` | the trigger kind | yes |
-| `sha` | the commit, 40 or 64 hex characters, where the trigger has one; for a tag or a release, the commit the tag pointed at when the delivery arrived, which the trigger's `when:` reads too | yes, lower-case hex only |
+| `sha` | the commit, 40 or 64 hex characters, where the trigger has one; for a tag or a release, the commit the forge said the tag named when the delivery arrived, which the trigger's `when:` reads too | yes, lower-case hex only |
 | `number`, `issue` | a pull request or issue number | yes |
 | `fork` | `true` for a pull request from a fork | yes |
 | `run` | the upstream Run's id | no, `env:` only |
@@ -1431,6 +1450,85 @@ instead. An author targets scheduling by **naming profiles** (never raw Kubernet
   resources: { cpu_millis: 8000, memory_mib: 16384 }
 ```
 
+`resources` has a request and an optional limit for each axis:
+
+| Key | Unit | What it sets |
+|---|---|---|
+| `cpu_millis` | millicpu | `requests.cpu` |
+| `cpu_limit_millis` | millicpu | `limits.cpu`; unset, `cpu_millis` |
+| `memory_mib` | MiB | `requests.memory` |
+| `memory_limit_mib` | MiB | `limits.memory`; unset, `memory_mib` |
+
+The scheduler places the Pod by its requests; the limit is the most the step may use. A step that
+idles most of the time and needs more for a short burst (a linker, a test run's peak) can ask for
+less than its peak and still have room:
+
+```yaml
+- id: test
+  image: builder
+  resources: { cpu_millis: 1000, cpu_limit_millis: 4000, memory_mib: 2048, memory_limit_mib: 6144 }
+```
+
+A limit needs its request, and may not be below it or zero; Scarab refuses the pipeline and names
+the step. A limit equal to its request is the same as no limit.
+
+What a request below its limit costs:
+
+- **Memory.** When the node runs short of memory, the kubelet evicts Pods using more than their
+  requests first. At its memory limit the container is OOM-killed.
+- **CPU.** CPU above the request is used only when the node has it free. At its CPU limit the
+  container is throttled, not killed.
+- **QoS class.** A step Pod with Scarab's helper containers (the workspace and results sidecars)
+  is Burstable whatever the step asks for: those containers set no CPU limit. The kubelet's static
+  CPU manager gives dedicated cores only to Guaranteed Pods, so a step Pod does not get them.
+
+The operator's `default_resources` fill each axis the step does not mention, request and limit
+together: a step that sets `cpu_millis` alone gets that as its CPU limit too, not the default's
+CPU limit. An operator can also set `omit_step_cpu_limit: true` in the placement config: every
+step container then has its CPU request and no CPU limit, whatever the pipeline says. Operators
+use it where CPU throttling slows builds more than a CPU limit protects the node. A pipeline
+cannot turn it on or off.
+
+Scarab sets no ceiling on a step's limits. A step can request 100m of CPU and 64 MiB of memory and
+limit itself to far more, and the scheduler places the Pod by its requests, so many such Pods can
+land on one node and use the difference. The cluster sets the ceiling. An operator sets a
+`LimitRange` on the namespace step Pods run in, with `max` (the most any container may limit) and
+`maxLimitRequestRatio` (how far a limit may sit above its request) for both CPU and memory.
+Kubernetes then refuses a Pod with a container over either, and the step fails to launch with the
+API server's reason:
+
+```yaml
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: step-limits
+  namespace: scarab-steps   # the namespace your step Pods run in
+spec:
+  limits:
+    - type: Container
+      max:
+        cpu: "4"        # no container limits more than 4 CPUs
+        memory: 8Gi     # or more than 8 GiB
+      maxLimitRequestRatio:
+        cpu: "4"        # a CPU limit at most 4x its request
+        memory: "4"     # a memory limit at most 4x its request
+      default:
+        cpu: "2"        # the CPU limit of a container that sets none (see below)
+```
+
+The `max` and the ratio apply to every container in the namespace, Scarab's own included:
+
+- The workspace helpers request 64 MiB of memory with a 4 GiB limit by default. Set
+  `workspace.helperMemoryMib` in the chart, which makes their request equal their limit, or a
+  memory ratio below 64 refuses them.
+- The results sidecar requests 16 MiB with a 64 MiB limit, which is not configurable, so a memory
+  ratio below 4 refuses a step Pod that has one.
+- The workspace helpers limit memory to 4 GiB by default, so a memory `max` below 4Gi refuses
+  them unless `workspace.helperMemoryMib` is lowered to fit.
+- A `cpu` ratio refuses any container without a CPU limit. Scarab's helpers set none, nor does a
+  step under `omit_step_cpu_limit`, so a `cpu` ratio needs a `default` CPU limit in the same
+  `LimitRange`, which Kubernetes then gives those containers.
+
 With the k8s executor, Scarab checks each name against the operator's profile registry when the
 Run is created. A name the registry does not hold refuses the Run, and the error names the step
 and the profile. It does not list the profiles the registry holds; ask the operator for those.
@@ -1636,6 +1734,22 @@ as a configuration error if such a Run reaches launch. It is left out on a `regi
 launch did not find eligible, and on a library step whose `registry_auth` input was `false`. A
 marked profile cannot be the `default` ([Building an image](#building-an-image) shows the map form
 that routes one to the push step).
+
+### Node stickiness
+
+A step with exactly one upstream step (one entry in `needs`) prefers the node its upstream ran on.
+Scarab adds a soft node affinity to the step's Pod: `preferredDuringSchedulingIgnoredDuringExecution`,
+weight 50, matching the node by name (`matchFields` on `metadata.name`) that the upstream's latest
+successful Pod ran on. The node may already hold the images the upstream pulled. The workspace is not node-local: a
+step fetches it from the Depot. The scheduler still places the Pod elsewhere when that node is
+full or fails the Pod's other constraints.
+
+- A step with no upstream, or two or more, gets no preference. Neither does a step whose only
+  upstream is a gate, or whose upstream Pod is gone, because the node is read from that Pod.
+- The preference is added to the affinity a placement baseline, profile or `k8s_overlay` sets. It
+  never replaces one.
+- An operator turns it off with `prefer_upstream_node: false` in the placement config. It is on by
+  default. A pipeline cannot change it.
 
 ## Retries, timeouts & reruns
 

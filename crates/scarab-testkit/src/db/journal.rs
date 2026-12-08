@@ -51,7 +51,27 @@ impl InMemoryState {
         // reclaimable — how tests drive crash/restart re-polls of in-flight
         // work (ADR-0047).
         let now = std::time::Instant::now();
-        for entry in self.outbox.iter_mut() {
+        // Two classes share the batch (mirrors the postgres claim): never-
+        // claimed messages and lapsed re-claims alternate, each in id order,
+        // and a class with fewer rows leaves its slots to the other.
+        let eligible = |e: &crate::db::OutboxEntry| {
+            !e.dispatched
+                && !e.dead_lettered
+                && e.claimed_until.is_none_or(|until| now >= until)
+                && kind.is_none_or(|k| e.msg.kind == k)
+        };
+        let (fresh, mut lapsed): (Vec<usize>, Vec<usize>) = (0..self.outbox.len())
+            .filter(|&i| eligible(&self.outbox[i]))
+            .partition(|&i| self.outbox[i].claimed_by.is_none());
+        // Re-claims go oldest lapse first, as the postgres claim orders them.
+        lapsed.sort_by_key(|&i| (self.outbox[i].claimed_until, i));
+        let mut order = Vec::new();
+        for n in 0..fresh.len().max(lapsed.len()) {
+            order.extend(fresh.get(n).copied());
+            order.extend(lapsed.get(n).copied());
+        }
+        for i in order {
+            let entry = &mut self.outbox[i];
             if out.len() as u32 >= limit {
                 break;
             }
@@ -64,6 +84,8 @@ impl InMemoryState {
                 out.push(entry.msg.clone());
             }
         }
+        // Id order, as the postgres claim returns it.
+        out.sort_by_key(|m| m.id.0);
         Ok(out)
     }
 
@@ -84,6 +106,25 @@ impl InMemoryState {
                 + std::time::Duration::from_millis(visibility_ms.max(0) as u64),
         );
         Ok(true)
+    }
+
+    fn expedite_outbox_claims(&mut self, owner: &str, kind: &str, keys: &[String]) -> u64 {
+        let now = std::time::Instant::now();
+        let mut changed = 0;
+        for e in self.outbox.iter_mut() {
+            if !e.dispatched
+                && !e.dead_lettered
+                && e.msg.kind == kind
+                && e.claimed_by.as_deref() == Some(owner)
+                && e.delivery_attempts == 0
+                && e.claimed_until.is_some_and(|until| until > now)
+                && keys.contains(&e.msg.idempotency_key)
+            {
+                e.claimed_until = Some(now);
+                changed += 1;
+            }
+        }
+        changed
     }
 
     fn mark_dispatched(&mut self, id: OutboxId) -> Result<(), DbError> {
@@ -110,6 +151,13 @@ impl InMemoryState {
                 e.delivery_attempts
             })
             .unwrap_or(0))
+    }
+
+    fn clear_outbox_failures(&mut self, id: OutboxId) -> Result<(), DbError> {
+        if let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) {
+            e.delivery_attempts = 0;
+        }
+        Ok(())
     }
 
     fn dead_letter_outbox(&mut self, id: OutboxId) -> Result<(), DbError> {
@@ -167,6 +215,15 @@ impl JournalStore for InMemoryDb {
         self.state().renew_outbox_claim(id, owner, visibility_ms)
     }
 
+    async fn expedite_outbox_claims(
+        &self,
+        owner: &str,
+        kind: &str,
+        keys: &[String],
+    ) -> Result<u64, DbError> {
+        Ok(self.state().expedite_outbox_claims(owner, kind, keys))
+    }
+
     async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError> {
         self.state().mark_dispatched(id)
     }
@@ -177,6 +234,10 @@ impl JournalStore for InMemoryDb {
 
     async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError> {
         self.state().record_outbox_failure(id)
+    }
+
+    async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError> {
+        self.state().clear_outbox_failures(id)
     }
 
     async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError> {

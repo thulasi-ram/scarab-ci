@@ -52,6 +52,7 @@ import {
   Info,
   Minus,
   Pause,
+  OctagonX,
   Download,
   ExternalLink,
   ListFilter,
@@ -121,6 +122,8 @@ const ICONS: Record<string, IconNode> = {
   // The Runs list's status marks.
   minus: Minus as IconNode,
   pause: Pause as IconNode,
+  // A Run a person stopped at a gate.
+  "octagon-x": OctagonX as IconNode,
   // The Run page's Manifest tab: download the file, open it on the forge.
   download: Download as IconNode,
   "external-link": ExternalLink as IconNode,

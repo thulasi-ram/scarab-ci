@@ -46,7 +46,8 @@ scarab-storage-s3 = { workspace = true }
 scarab-testkit = { workspace = true }
 axum = { workspace = true }
 # `io-util`: the live debug-Pod case types into an attached shell.
-tokio = { workspace = true, features = ["io-util"] }
+# `test-util`: the attempt watch's read bound is tested on paused time.
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 # The cluster tier builds a kube client (rustls) in a test graph that links more
 # than one rustls CryptoProvider, so rustls cannot pick one and panics on the
 # first handshake; tests/cluster/ installs `ring` (git-bug 2852828), as

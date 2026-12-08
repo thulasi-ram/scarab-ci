@@ -53,8 +53,7 @@ pub(crate) fn apply_placement(
     placement: &PlacementConfig,
 ) -> Result<Pod, PlacementError> {
     // 1. Container resources (typed) onto the step container, baseline-defaulted.
-    if let Some(resources) = step_container_resources(&spec.resources, &placement.default_resources)
-    {
+    if let Some(resources) = step_container_resources(&spec.resources, placement) {
         if let Some(pod_spec) = pod.spec.as_mut() {
             if let Some(c) = pod_spec
                 .containers

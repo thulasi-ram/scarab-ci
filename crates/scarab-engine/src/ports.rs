@@ -1376,6 +1376,20 @@ pub trait JournalStore: Send + Sync {
         visibility_ms: i64,
     ) -> Result<bool, DbError>;
 
+    /// Make `owner`'s own unexpired claims on the pending `kind` messages
+    /// whose idempotency keys are in `keys` claimable now, and return how
+    /// many it changed (GH 287). Another drainer's claim is never changed:
+    /// it may be driving that message at this moment. The caller must not
+    /// be driving any of these messages itself either; the scheduler calls
+    /// it only at the start of its sequential reconcile (see
+    /// [`AttemptWakes`](crate::AttemptWakes)).
+    async fn expedite_outbox_claims(
+        &self,
+        owner: &str,
+        kind: &str,
+        keys: &[String],
+    ) -> Result<u64, DbError>;
+
     /// Mark a claimed outbox message dispatched, so it is never redelivered.
     async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError>;
 
@@ -1390,6 +1404,11 @@ pub trait JournalStore: Send + Sync {
     /// handling) and return the total failures so far. Benign redeliveries of
     /// in-flight work never call this — only a processing *error* counts.
     async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError>;
+
+    /// Forget the failed deliveries of `id` after a delivery succeeded, so the
+    /// poison bound counts consecutive failures and an attempt wake may free
+    /// the message's claim again.
+    async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError>;
 
     /// Permanently stop redelivering a poison message (ADR-0047): it is never
     /// claimed again but retained for diagnosis.

@@ -374,6 +374,14 @@ fn inline_level(
         if step.deployment_requests.is_some() || step.deployment.is_some() {
             diagnostics.push(format!("step `{}`: {RETIRED_DEPLOYMENTS}", step.id));
         }
+        // Checked here, before they carry: a library Step that sets an axis
+        // keeps it whole, so a bad limit on the invoke would otherwise be
+        // dropped without a word.
+        if !plugin {
+            for problem in step.resources.problems() {
+                diagnostics.push(format!("step `{}`: {problem}", step.id));
+            }
+        }
 
         let target = match parse_invoke_target(raw_target) {
             Ok(t) => t,
@@ -627,10 +635,7 @@ fn inline_level(
         if resolved.iter().all(StepSpec::is_gate) {
             for (field, set) in [
                 ("timeout", step.timeout.is_some()),
-                (
-                    "resources",
-                    step.resources.cpu_millis.is_some() || step.resources.memory_mib.is_some(),
-                ),
+                ("resources", step.resources.is_declared()),
                 ("placement_profiles", !step.placement_profiles.is_empty()),
             ] {
                 if set {

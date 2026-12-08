@@ -64,9 +64,17 @@ pub(super) async fn statuses_on_push(
     forge: &FakeForge,
     db: &InMemoryDb,
 ) -> Vec<scarab_forge::Status> {
-    scarab_server::drain_forge_statuses(forge, db, "test", 100, 0, "https://scarab.example/")
-        .await
-        .expect("drain");
+    scarab_server::drain_forge_statuses(
+        forge,
+        &scarab_testkit::InMemoryIdentities::new(),
+        db,
+        "test",
+        100,
+        0,
+        "https://scarab.example/",
+    )
+    .await
+    .expect("drain");
     forge.statuses_on("abc123")
 }
 

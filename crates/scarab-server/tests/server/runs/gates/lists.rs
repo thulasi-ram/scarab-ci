@@ -78,15 +78,15 @@ steps:
   - { id: ship, image: busybox, command: ["true"], needs: [approve] }
 "#;
 
-struct World {
-    h: Harness,
+pub(super) struct World {
+    pub(super) h: Harness,
     governance: Arc<InMemoryEnvironmentGovernance>,
 }
 
 /// bob a Member of `acme/web` and `acme/api` and a Viewer of `acme/docs`,
 /// dan a Member of `acme/api`; `prod` in both orgs, admitting every
 /// Project, with amy and dan its approvers for `acme/api`.
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let governance = Arc::new(
         InMemoryEnvironmentGovernance::new()
             .with_environment("acme", "prod", EnvironmentProjectEligibility::AllProjects)
@@ -138,7 +138,13 @@ async fn world() -> World {
 
 /// Dispatch `pipeline` in `org/repo` with the Headline `title`, and drive it
 /// to its `approve` gate.
-async fn at_gate(w: &World, org: &str, repo: &str, pipeline: &str, title: &str) -> RunId {
+pub(super) async fn at_gate(
+    w: &World,
+    org: &str,
+    repo: &str,
+    pipeline: &str,
+    title: &str,
+) -> RunId {
     at_gate_after(w, org, repo, pipeline, title, ExecState::Succeeded).await
 }
 
@@ -202,7 +208,7 @@ async fn at_gate_after(
 }
 
 /// An API token of amy's at `acme`, named `ci-bot`. Returns its plaintext.
-async fn amys_token(h: &Harness) -> String {
+pub(super) async fn amys_token(h: &Harness) -> String {
     let plaintext = "scarab_pat_ci_0123456789abcdef0123456789abcdef".to_string();
     let now = h.now().await;
     let record = PrincipalToken {
@@ -229,7 +235,7 @@ async fn amys_token(h: &Harness) -> String {
     plaintext
 }
 
-fn reject_uri(run: &RunId) -> String {
+pub(super) fn reject_uri(run: &RunId) -> String {
     format!("/v1/runs/{}/gates/approve/reject", run.0)
 }
 

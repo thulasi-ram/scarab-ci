@@ -421,7 +421,16 @@ async fn record_pipeline_refusal(
         refused_run_row(event, r.path, r.reason_kind, message, &errors, now)
     });
     let status = r.status.as_ref().and_then(|(name, description, target)| {
-        refusal_status_message(event, r.path, name, description, target, now)
+        // A webhook event is never a follow-up: its own kind is its chain's.
+        refusal_status_message(
+            event,
+            event.trigger_kind().as_str(),
+            r.path,
+            name,
+            description,
+            target,
+            now,
+        )
     });
     db.record_delivery_refusal(
         &d.key(r.path),
@@ -544,21 +553,6 @@ pub(crate) async fn trigger_runs_from_files(
     // reads them; a push payload may already have decided them (a new
     // branch, a forced push, ...).
     let mut ctx = event.when_context();
-    // A tag or release names no commit: its `event.sha` is the commit read
-    // for the delivery, as the stored template facts have it
-    // ([`event_facts`](crate::exec::forge_token::event_facts)), so a `when:`
-    // and `${{ event.sha }}` read the same value (pre-release review 0.14.0
-    // A4).
-    if let (
-        scarab_forge::Event::Tag { .. } | scarab_forge::Event::Release { .. },
-        Some(sha),
-        Some(fields),
-    ) = (event, read_sha.as_deref(), ctx["event"].as_object_mut())
-    {
-        fields
-            .entry("sha")
-            .or_insert_with(|| serde_json::Value::String(sha.to_string()));
-    }
     let mut paths = event.changed_paths();
     let kind = event.trigger_kind();
     let mut outcome = TriggerOutcome::default();

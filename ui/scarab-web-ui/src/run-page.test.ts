@@ -30,6 +30,7 @@ import {
   statusWord,
   tryStatusWords,
   versionStatus,
+  runBadge,
 } from "./run-page";
 
 describe("parseMatrixId", () => {
@@ -585,5 +586,19 @@ describe("allowedTryOf", () => {
     expect(allowedTryOf({ status: "running", allowed_failure: true, lastTry: "a2" })).toBeNull();
     expect(allowedTryOf({ status: "failed", allowed_failure: false, lastTry: "a1" })).toBeNull();
     expect(allowedTryOf({ status: "failed", allowed_failure: true })).toBeNull();
+  });
+});
+
+describe("runBadge", () => {
+  const rejection = { step: "approve", outcome: "rejected" as const, by: "a.kim", reason: "not today" };
+  it("a failed Run a person stopped at a gate reads rejected, with who and why", () => {
+    expect(runBadge({ status: "failed", rejection }, null)).toEqual({ status: "rejected", title: "rejected by a.kim: not today" });
+    expect(runBadge({ status: "failed", rejection: { ...rejection, reason: null } }, null).title).toBe("rejected by a.kim");
+  });
+  it("any other Run, and an older version in view, keep their status", () => {
+    expect(runBadge({ status: "failed" }, null)).toEqual({ status: "failed", title: null });
+    expect(runBadge({ status: "running", rejection }, null).status).toBe("running");
+    expect(runBadge({ status: "failed", rejection }, "succeeded")).toEqual({ status: "succeeded", title: null });
+    expect(runBadge(null, null)).toEqual({ status: "", title: null });
   });
 });

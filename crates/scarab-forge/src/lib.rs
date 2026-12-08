@@ -32,8 +32,8 @@ pub use caps::{
     STATUS_DESCRIPTION_MAX, TRIGGER_TITLE_MAX,
 };
 pub use changed_paths::{
-    is_full_commit_id, is_zero_sha, push_ids_answer, push_payload_paths, ChangedPaths,
-    PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
+    is_full_commit_id, is_zero_sha, push_deletes_ref, push_ids_answer, push_payload_paths,
+    release_action_starts_runs, ChangedPaths, PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
 };
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};

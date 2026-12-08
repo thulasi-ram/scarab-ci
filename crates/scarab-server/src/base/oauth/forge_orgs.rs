@@ -95,6 +95,12 @@ const FORGEJO_PAGE: usize = 50;
 /// The longest a sign-in waits for the forge's answers.
 const DEADLINE: Duration = Duration::from_secs(15);
 
+/// How long a connection whose account could not be proved is not tried
+/// again at sign-ins: a sign-in with an unreadable or unprovable connection
+/// otherwise repeats the proof's reads every time. An admin's re-sync does
+/// not go through it.
+const UNPROVEN_FOR_MS: i64 = 60_000;
+
 /// GitHub orgs checked at once.
 const CONCURRENT_CHECKS: usize = 8;
 
@@ -133,6 +139,10 @@ pub(crate) struct ForgeOrgMemberships {
     adapters: Arc<dyn ForgeAdapters>,
     /// Asks Forgejo with the person's own token.
     http: reqwest::Client,
+    /// Connections whose account was just tried and not proved, until when
+    /// (unix ms), with why. Keyed by what the proof depends on, so a
+    /// connection pointed at another org is tried at once.
+    unproven: std::sync::Mutex<BTreeMap<(String, Option<String>, Option<String>), (i64, String)>>,
 }
 
 impl ForgeOrgMemberships {
@@ -148,6 +158,7 @@ impl ForgeOrgMemberships {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("build the forge org HTTP client"),
+            unproven: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -197,7 +208,7 @@ impl ForgeOrgMemberships {
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let (github, forgejo) = tokio::join!(
             self.github(&github, account, deadline),
-            self.forgejo(&forgejo, forge_url, account, token, deadline),
+            self.forgejo(&forgejo, forge_url, account, token, deadline, now_ms),
         );
         let mut verdicts = Verdicts::default();
         for (org, answer) in github.into_iter().chain(forgejo) {
@@ -364,6 +375,7 @@ impl ForgeOrgMemberships {
         account: &ProviderIdentity,
         token: Option<&str>,
         deadline: tokio::time::Instant,
+        now_ms: i64,
     ) -> Vec<Answer> {
         if served.is_empty() {
             return Vec::new();
@@ -387,7 +399,8 @@ impl ForgeOrgMemberships {
                 }
             }
         };
-        let (listed, served) = tokio::join!(listing, self.forgejo_accounts(served, deadline));
+        let (listed, served) =
+            tokio::join!(listing, self.forgejo_accounts(served, deadline, now_ms));
         served
             .into_iter()
             .filter_map(|(c, unread)| {
@@ -409,10 +422,21 @@ impl ForgeOrgMemberships {
         &self,
         served: &[ForgeConnection],
         deadline: tokio::time::Instant,
+        now_ms: i64,
     ) -> Vec<(ForgeConnection, Option<String>)> {
         let reads = served.iter().map(|c| async move {
             if c.account_id.is_some() || c.org.is_none() {
                 return (c.clone(), None);
+            }
+            let key = (c.id.clone(), c.org.clone(), c.account_login.clone());
+            if let Some((_, why)) = self
+                .unproven
+                .lock()
+                .unwrap()
+                .get(&key)
+                .filter(|(until, _)| now_ms < *until)
+            {
+                return (c.clone(), Some(why.clone()));
             }
             let read = async {
                 let adapter = self
@@ -432,6 +456,17 @@ impl ForgeOrgMemberships {
                 Ok(read) => read,
                 Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
             };
+            {
+                let mut unproven = self.unproven.lock().unwrap();
+                match &read {
+                    Err(why) => {
+                        unproven.insert(key, (now_ms + UNPROVEN_FOR_MS, why.clone()));
+                    }
+                    Ok(_) => {
+                        unproven.remove(&key);
+                    }
+                }
+            }
             match read {
                 Ok(Some(id)) => (
                     ForgeConnection {

@@ -35,6 +35,9 @@ export const MATRIX_RUN_ID = "0190f8a2000071fb8c00f00d4a7b1c33";
 // earlier tries, two matrix cells waiting for a node right now, and artifacts
 // that earlier tries also wrote. /acme/scarab/runs/<id>.
 export const RETRIES_RUN_ID = "0190f8a2000071fb8c00a11c3e5d7f34";
+// The REJECTED run: a.kim rejected its `approve` gate, its only failed step,
+// so it reads Rejected. The first failed row of /acme/orders-api.
+export const REJECTED_RUN_ID = "0190f8a2000071fb8c00d3e9107a2727";
 
 // ── Run pipeline launcher ─────────────────────────────────────────────────
 // The manual catalog at any ref: `release` takes a spread of typed inputs,
@@ -348,9 +351,41 @@ scarabRuns.runs.unshift(
     failed_steps_count: 2,
   }),
 );
+// Three of orders-api's failed Runs were stopped at a gate: a.kim rejected
+// one (it reads Rejected and opens the REJECTED run), an agent acting for
+// m.diaz rejected one, and nobody answered the third within 30 minutes.
+const ordersRuns = strip("oxooxooxooooo");
+const gateStops: [number, Partial<RunSummaryDto>][] = [
+  [
+    1,
+    {
+      id: REJECTED_RUN_ID,
+      failed_gate: { step: "approve", outcome: "rejected", by: "a.kim", reason: "the change window is closed" },
+    },
+  ],
+  [
+    4,
+    {
+      failed_gate: {
+        step: "approve",
+        outcome: "rejected",
+        by: "m.diaz",
+        reason: "error budget spent this week",
+        via: { token_kind: "oauth", token_id: "tok_90ff31", plugin_installation: "inst_8f3a91c2", plugin_name: "deploy-guard" },
+      },
+    },
+  ],
+  [
+    7,
+    {
+      failed_gate: { step: "approve", outcome: "expired", reason: "not released within 1800s of its needs finishing" },
+    },
+  ],
+];
+for (const [i, o] of gateStops) Object.assign(ordersRuns.runs[i]!, { failed_step: "approve", ...o });
 export const repoRuns: Record<string, ReturnType<typeof strip>> = {
   scarab: scarabRuns, // ~64% pass window near the older tail
-  "orders-api": strip("oxooxooxooooo"),
+  "orders-api": ordersRuns,
   "inventory-svc": strip("oxoxooxxooxoo"), // ~50%
   "edge-gateway": strip("ooooooooxoooo"), // ~93%
   // matches its last_run_at: null above — the empty-state repo (ponder scene)
@@ -564,6 +599,19 @@ export const gatesRunStatus: RunStatusDto = {
       },
     },
     { id: "smoke", status: "pending", attempts: 0, needs: ["live"], attempt_list: [] },
+    // A manual gate two people approved, one of them through a plugin: its
+    // node and its Activity rows name them.
+    {
+      id: "sign-off",
+      status: "succeeded",
+      attempts: 1,
+      needs: ["bump"],
+      gate: "manual",
+      attempt_list: [
+        { id: "a1", started_at: ago(4 * min), finished_at: ago(3 * min + 30_000), failed: false, outcome: "succeeded" },
+      ],
+      gate_resolution: { passed: true, reason: "released", at: ago(3 * min + 30_000), attempt: "a1" },
+    },
   ],
 };
 const gev = sse(GATES_RUN_ID);
@@ -590,6 +638,21 @@ export const gatesEventsBody = [
   ...["live", "live-canary", "live-eu"].map((s) =>
     gev(ago(4 * min), { AttemptStarted: { step: s, attempt: "a1" } }),
   ),
+  gev(ago(4 * min), { AttemptStarted: { step: "sign-off", attempt: "a1" } }),
+  gev(ago(3 * min + 40_000), { GateApproved: { step: "sign-off", by: "a.kim" } }),
+  gev(ago(3 * min + 30_000), {
+    GateApproved: {
+      step: "sign-off",
+      by: "m.diaz",
+      via: { token_kind: "oauth", token_id: "tok_90ff31", plugin_installation: "inst_8f3a91c2" },
+    },
+  }),
+  gev(ago(3 * min + 30_000), { GateReleased: { step: "sign-off" } }),
+  gev(ago(3 * min + 30_000), { AttemptFinished: { step: "sign-off", attempt: "a1" } }),
+  gev(ago(3 * min + 30_000), {
+    GateResolved: { step: "sign-off", attempt: "a1", passed: true, reason: "released" },
+  }),
+  gev(ago(3 * min + 30_000), { StepTransitioned: { step: "sign-off", from: "Pending", to: "Succeeded" } }),
   gev(ago(3 * min), { AttemptFinished: { step: "live-canary", attempt: "a1" } }),
   gev(ago(3 * min), {
     GateResolved: {
@@ -608,6 +671,69 @@ export const gatesEventsBody = [
       reason: "ImagePullBackOff: sha-a1b2c3d not found in registry",
     },
   }),
+].join("");
+
+// ── the REJECTED run ─────────────────────────────────────────────────────────
+//   build ✓ → approve (manual gate, rejected by a.kim) → ship (skipped)
+export const rejectedRunStatus: RunStatusDto = {
+  id: REJECTED_RUN_ID,
+  status: "failed",
+  run_number: 119,
+  pipeline: "ci",
+  trigger_title: "Bump tokio to 1.41",
+  origin_pr_base: null,
+  params: {},
+  snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  rejection: { step: "approve", outcome: "rejected", by: "a.kim", reason: "the change window is closed" },
+  steps: [
+    {
+      id: "build",
+      status: "succeeded",
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        { id: "a1", started_at: ago(32 * min), finished_at: ago(30 * min), failed: false, outcome: "succeeded" },
+      ],
+    },
+    {
+      id: "approve",
+      status: "failed",
+      attempts: 1,
+      needs: ["build"],
+      gate: "manual",
+      attempt_list: [{ id: "a1", started_at: ago(30 * min), finished_at: ago(28 * min), failed: true, outcome: "failed" }],
+      gate_resolution: { passed: false, reason: "the change window is closed", by: "a.kim", at: ago(28 * min), attempt: "a1" },
+    },
+    { id: "ship", status: "skipped", attempts: 0, needs: ["approve"], attempt_list: [] },
+  ],
+};
+const rjv = sse(REJECTED_RUN_ID);
+export const rejectedEventsBody = [
+  rjv(ago(32 * min + 5000), {
+    Raw: {
+      trigger: {
+        event: {
+          kind: "push",
+          actor: "m.diaz",
+          branch: "main",
+          ref: "refs/heads/main",
+          sha: "4f1c2a9e0d7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f",
+          repo: { owner: "acme", name: "orders-api" },
+        },
+      },
+    },
+  }),
+  rjv(ago(32 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),
+  rjv(ago(30 * min), { AttemptFinished: { step: "build", attempt: "a1" } }),
+  rjv(ago(30 * min), { StepTransitioned: { step: "build", from: "Running", to: "Succeeded" } }),
+  rjv(ago(30 * min), { AttemptStarted: { step: "approve", attempt: "a1" } }),
+  rjv(ago(28 * min), { AttemptFinished: { step: "approve", attempt: "a1", failure: "gate" } }),
+  rjv(ago(28 * min), {
+    GateResolved: { step: "approve", attempt: "a1", passed: false, reason: "the change window is closed", by: "a.kim" },
+  }),
+  rjv(ago(28 * min), { StepTransitioned: { step: "approve", from: "Pending", to: "Failed" } }),
+  rjv(ago(28 * min), { StepTransitioned: { step: "ship", from: "Pending", to: "Skipped" } }),
+  rjv(ago(28 * min), { RunTransitioned: { from: "Running", to: "Failed" } }),
 ].join("");
 
 // ── the ENVIRONMENT GATE run ────────────────────────────────────────────────

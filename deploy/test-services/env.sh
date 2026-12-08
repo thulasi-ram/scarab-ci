@@ -30,3 +30,21 @@ export SCARAB_TEST_S3_ENDPOINT=http://127.0.0.1:9000
 export SCARAB_TEST_S3_BUCKET=scarab-test
 export SCARAB_TEST_S3_ACCESS_KEY=scarab
 export SCARAB_TEST_S3_SECRET_KEY=scarabsecret
+
+# Drop test databases earlier runs left behind (a panicking test skips its
+# cleanup, and a fixture Drop that blocks stalls every DROP DATABASE for 60 s,
+# so the suite does not drop on Drop). Names are scarab_<kind>_test_<pid>_<n>,
+# <pid> being the test process on this host. Only a database whose <pid> no
+# longer exists is dropped, so a concurrent run in another worktree is safe, and
+# nothing without the scarab_*test_<digits>_<digits> shape is ever touched.
+for db in $(docker compose -f deploy/test-services/compose.yaml exec -T postgres \
+  psql -U scarab -d scarab -Atc "select datname from pg_database where datname ~ '^scarab_([a-z]+_)?test_[0-9]+_[0-9]+\$'" 2>/dev/null); do
+  pid=${db#*test_}
+  pid=${pid%%_*}
+  # Dead only when the kernel says so (ESRCH). A live pid of another user
+  # answers EPERM, and its database must stay.
+  if LC_ALL=C kill -0 "$pid" 2>&1 | LC_ALL=C grep -qi 'no such process'; then
+    docker compose -f deploy/test-services/compose.yaml exec -T postgres \
+      psql -U scarab -d scarab -qc "drop database if exists \"$db\" with (force)" >/dev/null 2>&1 || true
+  fi
+done

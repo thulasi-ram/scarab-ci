@@ -4,13 +4,16 @@
 use crate::author_overlay::AuthorOverlayConfig;
 use scarab_engine::StepSpec;
 
+mod upstream_node;
+pub(crate) use upstream_node::UpstreamNodes;
+
 /// Operator-owned placement config (ADR-0055): the cluster **baseline** stamped
 /// onto every step Pod plus the named **PlacementProfile** registry a step selects
 /// from. Owned by the operator (server/executor config), never by a pipeline.
 /// Default (empty) = no placement mutation, preserving the pre-0055 behavior.
 /// Deserializable so an operator supplies it as one gitops-managed file
 /// (`SCARAB_PLACEMENT_CONFIG_FILE`), never in a pipeline.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlacementConfig {
     /// A raw **Pod** fragment (`{"spec": {"tolerations": …}}`, not a bare
     /// pod-spec) merge-patched onto **every** step Pod first — the pain-killer
@@ -19,10 +22,33 @@ pub struct PlacementConfig {
     /// `None` = no baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<serde_json::Value>,
-    /// Default container resources applied when a step requests none. A step's own
-    /// `resources` wins per-field.
+    /// Default step container resources. Each axis (CPU, memory) a step's own
+    /// `resources` does not mention is taken from here, request and limit
+    /// together (GH 286). A limit must have its request and be at least it
+    /// ([`PlacementConfig::validate`]).
     #[serde(default)]
     pub default_resources: scarab_pipeline::Resources,
+    /// Set no CPU limit on any step container (a step Pod's or a debug Pod's
+    /// shell), whatever the step or `default_resources` says; the CPU request
+    /// stays. Operator-only: a pipeline cannot ask for it. Operators turn it
+    /// on where a CPU limit costs more than it protects: the kernel throttles
+    /// a container at its limit even when the node has idle CPU, which slows
+    /// compiles and test runs and can time out what waits on them. Memory
+    /// limits are kept, and a require-resource-limits admission policy that
+    /// checks `requests.cpu`, `requests.memory` and `limits.memory` still
+    /// admits the Pods.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_step_cpu_limit: bool,
+    /// Prefer the node the upstream ran on (GH 287). A step with exactly one
+    /// upstream step gets a soft node affinity (`preferredDuringScheduling`,
+    /// weight 50) for the node its upstream's latest successful Pod ran on,
+    /// so the images the upstream pulled may already be in that node's cache.
+    /// The workspace is not node-local: Pods fetch it from the Depot. A gate
+    /// as the sole upstream has no Pod, so the step gets no preference. Added
+    /// to whatever affinity the baseline or a profile sets, never in place of
+    /// it. On by default; an operator turns it off with `false`.
+    #[serde(default = "default_prefer_upstream_node")]
+    pub prefer_upstream_node: bool,
     /// The named profile registry. A step's `placement_profiles` are resolved
     /// against this by name; an unknown name fails the launch (fail-closed).
     #[serde(default)]
@@ -35,12 +61,38 @@ pub struct PlacementConfig {
     pub author_overlay: AuthorOverlayConfig,
 }
 
+fn default_prefer_upstream_node() -> bool {
+    true
+}
+
+impl Default for PlacementConfig {
+    fn default() -> Self {
+        Self {
+            baseline: None,
+            default_resources: Default::default(),
+            omit_step_cpu_limit: false,
+            prefer_upstream_node: true,
+            profiles: Vec::new(),
+            author_overlay: Default::default(),
+        }
+    }
+}
+
 impl PlacementConfig {
-    /// The checks the server makes when it loads the config: a profile that
-    /// carries a registry credential (`registry_auth_only`) cannot be the
-    /// `default`, which a Step gets without naming any; and each
-    /// `author_overlay` entry is a key, `prefix/*` or `*`.
+    /// The checks the server makes when it loads the config:
+    /// `default_resources` has no limit without its request, below it, or
+    /// zero; a profile that carries a registry credential
+    /// (`registry_auth_only`) cannot be the `default`, which a Step gets
+    /// without naming any; and each `author_overlay` entry is a key,
+    /// `prefix/*` or `*`.
     pub fn validate(&self) -> Result<(), String> {
+        let problems = self.default_resources.problems();
+        if !problems.is_empty() {
+            return Err(format!(
+                "placement config: default_resources: {}",
+                problems.join("; ")
+            ));
+        }
         self.author_overlay.validate()?;
         for p in &self.profiles {
             if p.default && p.registry_auth_only {
@@ -113,8 +165,8 @@ impl PlacementConfig {
         })
     }
 
-    /// `memory_mib` becomes both the memory request and the memory limit, so
-    /// the fields a step container can miss are `requests.memory` +
+    /// An axis's request is its limit too when no limit is set, so the
+    /// fields a step container can miss are `requests.memory` +
     /// `limits.memory` (cpu set alone) or `requests.cpu` (memory set alone).
     /// Both set, or neither, is no warning.
     fn resource_warnings(&self) -> Vec<String> {
@@ -197,7 +249,7 @@ impl PlacementConfig {
     /// what the Pipeline names: "the placement baseline", "the operator's
     /// default placement profile", "placement profile `gpu`".
     pub fn layers_replacing_resources(&self, spec: &StepSpec) -> Vec<String> {
-        let declared = spec.resources.cpu_millis.is_some() || spec.resources.memory_mib.is_some();
+        let declared = spec.resources.is_declared();
         if !declared {
             return Vec::new();
         }
@@ -315,7 +367,9 @@ mod tests {
         step_container, with_push_profile,
     };
     use k8s_openapi::api::core::v1::{Pod, VolumeMount};
+    use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
     use scarab_engine::StepSpec;
+    use std::collections::BTreeMap;
 
     fn service_account(pod: Pod) -> Option<String> {
         pod.spec.unwrap().service_account_name
@@ -454,6 +508,7 @@ mod tests {
             default_resources: scarab_pipeline::Resources {
                 cpu_millis,
                 memory_mib,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -578,7 +633,7 @@ mod tests {
     /// The "Pushing images to Amazon ECR" docs page, read whole: the tests
     /// below prove the page's own `ecr-push` profile (git-bug ace8135).
     const ECR_PAGE: &str =
-        include_str!("../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
+        include_str!("../../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
 
     /// The page's chart values (the one `yaml` block whose top-level
     /// `scarab:` key holds the `ecr-push` profile), with `scarab.placement` parsed as the server parses
@@ -914,12 +969,14 @@ mod tests {
         );
     }
 
+    /// A step that sets requests only gets each as its limit too.
     #[test]
-    fn placement_resources_go_on_step_container_as_guaranteed_qos() {
+    fn a_step_without_limits_gets_its_requests_as_its_limits() {
         let mut spec = busybox();
         spec.resources = scarab_pipeline::Resources {
             cpu_millis: Some(8000),
             memory_mib: Some(16384),
+            ..Default::default()
         };
         let ps = apply_placement(pod_for(&spec), "s", &spec, &PlacementConfig::default())
             .unwrap()
@@ -932,7 +989,201 @@ mod tests {
             .unwrap();
         let r = c.resources.unwrap();
         assert_eq!(r.requests.as_ref().unwrap()["cpu"].0, "8000m");
+        assert_eq!(r.limits.as_ref().unwrap()["cpu"].0, "8000m");
+        assert_eq!(r.requests.as_ref().unwrap()["memory"].0, "16384Mi");
         assert_eq!(r.limits.as_ref().unwrap()["memory"].0, "16384Mi");
+    }
+
+    /// The step container's (requests, limits) as "cpu"/"memory" strings,
+    /// for `spec` under `placement`.
+    fn step_quantities(
+        spec: &StepSpec,
+        placement: &PlacementConfig,
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+        let c = apply_placement(pod_for(spec), "s", spec, placement)
+            .unwrap()
+            .spec
+            .unwrap()
+            .containers
+            .into_iter()
+            .find(|c| c.name == STEP_CONTAINER)
+            .unwrap();
+        let r = c.resources.unwrap();
+        let strings = |m: Option<BTreeMap<String, Quantity>>| {
+            m.unwrap_or_default()
+                .into_iter()
+                .map(|(k, v)| (k, v.0))
+                .collect::<BTreeMap<_, _>>()
+        };
+        (strings(r.requests), strings(r.limits))
+    }
+
+    fn quantities(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// GH 286: a step's limit above its request lands as the limit.
+    #[test]
+    fn a_step_limit_above_its_request_is_rendered_as_the_limit() {
+        let mut spec = busybox();
+        spec.resources = scarab_pipeline::Resources {
+            cpu_millis: Some(700),
+            cpu_limit_millis: Some(2000),
+            memory_mib: Some(512),
+            memory_limit_mib: Some(1024),
+        };
+        let (requests, limits) = step_quantities(&spec, &PlacementConfig::default());
+        assert_eq!(
+            requests,
+            quantities(&[("cpu", "700m"), ("memory", "512Mi")])
+        );
+        assert_eq!(
+            limits,
+            quantities(&[("cpu", "2000m"), ("memory", "1024Mi")])
+        );
+    }
+
+    /// GH 286: a step's CPU request is never paired with the default's CPU
+    /// limit. Taken field by field, `cpu_millis: 4000` would meet the
+    /// default's 2000m limit: a limit below the request, which Kubernetes
+    /// refuses.
+    #[test]
+    fn a_step_cpu_request_is_not_paired_with_the_default_cpu_limit() {
+        let placement = PlacementConfig {
+            default_resources: scarab_pipeline::Resources {
+                cpu_millis: Some(500),
+                cpu_limit_millis: Some(2000),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut spec = busybox();
+        spec.resources.cpu_millis = Some(4000);
+        let (requests, limits) = step_quantities(&spec, &placement);
+        assert_eq!(requests, quantities(&[("cpu", "4000m")]));
+        assert_eq!(limits, quantities(&[("cpu", "4000m")]));
+    }
+
+    /// GH 286: each axis comes whole from the step when it mentions it, and
+    /// whole from the defaults when it does not.
+    #[test]
+    fn each_axis_comes_whole_from_the_step_or_from_the_defaults() {
+        let placement = PlacementConfig {
+            default_resources: scarab_pipeline::Resources {
+                cpu_millis: Some(500),
+                cpu_limit_millis: Some(2000),
+                memory_mib: Some(256),
+                memory_limit_mib: Some(4096),
+            },
+            ..Default::default()
+        };
+        let mut spec = busybox();
+        spec.resources.memory_mib = Some(1024);
+        spec.resources.memory_limit_mib = Some(2048);
+        let (requests, limits) = step_quantities(&spec, &placement);
+        assert_eq!(
+            requests,
+            quantities(&[("cpu", "500m"), ("memory", "1024Mi")])
+        );
+        assert_eq!(
+            limits,
+            quantities(&[("cpu", "2000m"), ("memory", "2048Mi")])
+        );
+    }
+
+    /// GH 286: `omit_step_cpu_limit` drops the CPU limit the step and the
+    /// defaults set and keeps the CPU request and the memory limit.
+    #[test]
+    fn omit_step_cpu_limit_keeps_the_cpu_request_and_sets_no_cpu_limit() {
+        let placement = PlacementConfig {
+            default_resources: scarab_pipeline::Resources {
+                cpu_millis: Some(500),
+                cpu_limit_millis: Some(2000),
+                memory_mib: Some(256),
+                ..Default::default()
+            },
+            omit_step_cpu_limit: true,
+            ..Default::default()
+        };
+        let (requests, limits) = step_quantities(&busybox(), &placement);
+        assert_eq!(
+            requests,
+            quantities(&[("cpu", "500m"), ("memory", "256Mi")])
+        );
+        assert_eq!(limits, quantities(&[("memory", "256Mi")]));
+
+        let mut spec = busybox();
+        spec.resources.cpu_millis = Some(1000);
+        spec.resources.cpu_limit_millis = Some(3000);
+        let (requests, limits) = step_quantities(&spec, &placement);
+        assert_eq!(
+            requests,
+            quantities(&[("cpu", "1000m"), ("memory", "256Mi")])
+        );
+        assert_eq!(limits, quantities(&[("memory", "256Mi")]));
+    }
+
+    /// GH 286: the server refuses to start on `default_resources` it could
+    /// not apply.
+    #[test]
+    fn default_resources_with_a_bad_limit_are_refused() {
+        let with = |r: scarab_pipeline::Resources| PlacementConfig {
+            default_resources: r,
+            ..Default::default()
+        };
+        for (r, needle) in [
+            (
+                scarab_pipeline::Resources {
+                    cpu_millis: Some(500),
+                    cpu_limit_millis: Some(200),
+                    ..Default::default()
+                },
+                "`cpu_limit_millis` (200) is below `cpu_millis` (500)",
+            ),
+            (
+                scarab_pipeline::Resources {
+                    memory_limit_mib: Some(1024),
+                    ..Default::default()
+                },
+                "`memory_limit_mib` is set without `memory_mib`",
+            ),
+            (
+                scarab_pipeline::Resources {
+                    cpu_millis: Some(500),
+                    cpu_limit_millis: Some(0),
+                    ..Default::default()
+                },
+                "`cpu_limit_millis` must be greater than zero",
+            ),
+        ] {
+            let err = with(r).validate().unwrap_err();
+            assert!(err.contains(needle), "{err}");
+        }
+        with(scarab_pipeline::Resources {
+            cpu_millis: Some(500),
+            cpu_limit_millis: Some(500),
+            ..Default::default()
+        })
+        .validate()
+        .expect("a limit equal to its request is valid");
+    }
+
+    /// `omit_step_cpu_limit` is read from the operator's file and left out
+    /// of the serialized form when off.
+    #[test]
+    fn omit_step_cpu_limit_is_read_from_the_placement_file() {
+        let on: PlacementConfig =
+            serde_json::from_value(serde_json::json!({ "omit_step_cpu_limit": true })).unwrap();
+        assert!(on.omit_step_cpu_limit);
+        let off: PlacementConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!off.omit_step_cpu_limit);
+        assert!(serde_json::to_value(&off)
+            .unwrap()
+            .get("omit_step_cpu_limit")
+            .is_none());
     }
 
     #[test]
@@ -942,6 +1193,7 @@ mod tests {
             default_resources: scarab_pipeline::Resources {
                 cpu_millis: Some(1000),
                 memory_mib: Some(2048),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1032,6 +1284,7 @@ mod tests {
         spec.resources = scarab_pipeline::Resources {
             cpu_millis: Some(2000),
             memory_mib: None,
+            ..Default::default()
         };
         spec.placement_profiles = vec!["gpu".into(), "small".into()];
         let pod = apply_placement(pod_for(&spec), "build", &spec, &placement).unwrap();

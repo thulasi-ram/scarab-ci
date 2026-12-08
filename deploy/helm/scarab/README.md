@@ -22,7 +22,7 @@ so a released chart's default `image.tag` (its `appVersion`) always exists:
 
 ```sh
 helm upgrade --install scarab oci://ghcr.io/thulasi-ram/charts/scarab \
-  --version 0.14.0 --namespace scarab --create-namespace -f values.yaml
+  --version 0.15.0 --namespace scarab --create-namespace -f values.yaml
 ```
 
 From a checkout, point at the directory instead (and pin `image.tag`, because the
@@ -516,11 +516,55 @@ full rules.
 
 The block is rendered verbatim into a mounted ConfigMap and
 `SCARAB_PLACEMENT_CONFIG_FILE` points at it, so the keys are the **server's**
-schema (`baseline`, `default_resources`, `profiles`, `author_overlay`). The server silently accepts
+schema (`baseline`, `default_resources`, `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles`, `author_overlay`).
+The server silently accepts
 two mistakes: an unknown top-level key, and a fragment key other than
 `metadata`/`spec` (dropped when the merged Pod is decoded). Either one leaves
 every step Pod `Pending` with no error. The chart **fails the render** on both
 instead. A change rolls the server (it is read once at boot).
+
+### Step resources (`default_resources`, `omit_step_cpu_limit`)
+
+```yaml
+scarab:
+  placement:
+    default_resources:
+      cpu_millis: 500          # requests
+      memory_mib: 1024
+      memory_limit_mib: 2048   # optional limits; unset, a limit is the request
+    omit_step_cpu_limit: true  # no CPU limit on any step container
+```
+
+Each axis (CPU, memory) a step's own `resources` does not mention is taken from
+`default_resources`, request and limit together. A limit without its request,
+below it, or zero stops the server at boot.
+
+`omit_step_cpu_limit` drops the CPU limit from every step container (and a
+debug Pod's shell), whatever the step or `default_resources` says. The CPU
+request stays. A pipeline cannot turn it on or off. Turn it on when CPU limits
+slow your builds: the kernel throttles a container at its CPU limit even when
+the node has idle CPU. Memory limits are kept, so a require-resource-limits
+policy that checks `requests.cpu`, `requests.memory` and `limits.memory` still
+admits the Pods.
+
+Scarab does not cap how far a limit may sit above its request. To cap it, give
+the steps namespace a `LimitRange` with `maxLimitRequestRatio`; the pipeline
+syntax page shows one.
+
+### Node stickiness (`prefer_upstream_node`)
+
+```yaml
+scarab:
+  placement:
+    prefer_upstream_node: false  # default true
+```
+
+A step with exactly one upstream step gets a soft node affinity (`preferredDuringScheduling`,
+weight 50) for the node its upstream's latest successful Pod ran on, where the images the upstream
+pulled may already be cached. The workspace is not node-local: a step fetches it from the Depot.
+A step with no upstream or several gets none, and neither does one whose upstream is a gate or
+whose upstream Pod is gone. The term is added to any affinity the
+baseline or a profile sets; it never replaces one. Set `false` to turn it off.
 
 ### Keys a step's own overlay may set (`author_overlay`)
 

@@ -295,12 +295,14 @@ fn test_event(
             actor_id: actor_id.clone(),
             repo,
             tag: tag_of()?,
+            sha,
         },
         TriggerKind::Release => Event::Release {
             actor,
             actor_id: actor_id.clone(),
             repo,
             tag: tag_of()?,
+            sha,
         },
         TriggerKind::Manual => Event::Manual {
             actor,
@@ -486,8 +488,7 @@ async fn pipeline_input(
     // supplying no values of its own
     // (RT-R2-5).
     let refusal = refusal.or_else(|| {
-        let facts =
-            crate::exec::forge_token::event_facts(&event, None, None, &ir).unwrap_or_default();
+        let facts = crate::exec::forge_token::event_facts(&event, None, &ir).unwrap_or_default();
         let params = scarab_pipeline::params::default_params(&ir.interface);
         let refused = crate::launch::governance::step_privilege_refusals(
             &ir,

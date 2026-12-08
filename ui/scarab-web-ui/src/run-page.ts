@@ -2,7 +2,7 @@
 // which step opens first, the URL query state, the graph node's meta line,
 // the graph band's fit, and the step header's status words and status line.
 // No DOM, so the vitest suite covers them (run-page.test.ts).
-import { isGateOpen } from "./gates";
+import { isGateOpen, rejecterSegments, segmentsText, type DelegationTrailLike } from "./gates";
 import { duration } from "./fmt";
 
 // ── Matrix step ids ─────────────────────────────────────────────────────────
@@ -304,6 +304,29 @@ export function versionStatus(steps: StepLike[], fallback: string): string {
   if (steps.length > 0 && steps.every((s) => ["succeeded", "skipped"].includes(s.status) || isAllowedFailure(s)))
     return "succeeded";
   return fallback;
+}
+
+/** The header badge: the status it shows, and its hover text. */
+export type RunBadge = { status: string; title: string | null };
+
+/** The header badge of the Run, or of the older version in view (`older`,
+ *  its `versionStatus`, null for the latest). A failed Run whose every failed
+ *  step is a gate someone rejected (`rejection`, which the server sends only
+ *  then) reads `rejected`, with who and why in its hover text; an older
+ *  version keeps how it ended. */
+export function runBadge(
+  run: { status: string; rejection?: { by?: string | null; via?: DelegationTrailLike | null; reason?: string | null } | null } | null | undefined,
+  older: string | null,
+): RunBadge {
+  if (older != null) return { status: older, title: null };
+  const status = run?.status ?? "";
+  const rej = status === "failed" ? run?.rejection : null;
+  if (!rej) return { status, title: null };
+  const reason = rej.reason?.trim();
+  return {
+    status: "rejected",
+    title: `rejected by ${segmentsText(rejecterSegments(rej.by, rej.via))}${reason ? `: ${reason}` : ""}`,
+  };
 }
 
 // ── Default selection ───────────────────────────────────────────────────────

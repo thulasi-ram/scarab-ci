@@ -678,9 +678,17 @@ async fn a_redelivered_stale_post_does_not_end_the_forge_on_the_old_verdict(w: W
             .await
             .unwrap();
     assert!(posts.len() >= 2, "{posts:?}");
-    drain_forge_statuses(&flaky, &*w.db, "d", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &flaky,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "d",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
 
     rerun_step(&*w.db, &w.clock, &rid("rp"), &id("build"), None)
         .await
@@ -689,13 +697,29 @@ async fn a_redelivered_stale_post_does_not_end_the_forge_on_the_old_verdict(w: W
     w.exec.script_outcome(ExecState::Succeeded);
     w.ticks(2).await;
     assert_eq!(w.run_status("rp").await, RunStatus::Succeeded);
-    drain_forge_statuses(&healthy, &*w.db, "d", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &healthy,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "d",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(lease as u64 + 300)).await;
-    drain_forge_statuses(&healthy, &*w.db, "d", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &healthy,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "d",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     let states: Vec<StatusState> = healthy.statuses().iter().map(|s| s.state).collect();
     assert_eq!(
         states.last(),

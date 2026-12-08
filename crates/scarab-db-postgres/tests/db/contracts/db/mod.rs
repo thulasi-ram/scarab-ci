@@ -26,7 +26,6 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::scheduler::MAX_DELIVERY_ATTEMPTS;
 use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Db, DbError, FailureKind, LogAppendError, LogBody,
@@ -66,6 +65,8 @@ macro_rules! contract_test {
 mod gate_lists;
 mod intervention;
 mod logs;
+mod outbox;
+mod run_gate_stop;
 
 fn attempt(id: &str, started_at: i64) -> Attempt {
     Attempt {
@@ -592,98 +593,6 @@ async fn a_released_lease_is_taken_over_at_once(db: &dyn Db) {
 }
 
 contract_test!(lease_release, a_released_lease_is_taken_over_at_once);
-
-// ---------------------------------------------------------------------------
-// 5. Outbox: exactly-once enqueue on the idempotency key; a claim hides the
-//    message from other drainers for its visibility window (and an expired
-//    claim is redeliverable); kind-scoped claims don't steal foreign work;
-//    the failure counter is monotonic and a dead-lettered message is never
-//    claimed again (the Db half of the ADR-0047 poison bound).
-// ---------------------------------------------------------------------------
-
-async fn outbox_claim_and_poison_semantics(db: &dyn Db) {
-    let run = RunId("outbox-run".into());
-    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
-
-    // Exactly-once enqueue: a duplicate idempotency key collapses.
-    db.enqueue_outbox(&msg(&run, "launch_step", "m1"))
-        .await
-        .unwrap();
-    db.enqueue_outbox(&msg(&run, "launch_step", "m1"))
-        .await
-        .unwrap();
-    assert_eq!(db.outbox_depth().await.unwrap(), 1);
-
-    // Claim hides the message from other drainers for the visibility window.
-    let claimed = db.claim_outbox("a", None, 16, 60_000).await.unwrap();
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].idempotency_key, "m1");
-    let m1_id = claimed[0].id;
-    let stolen = db.claim_outbox("b", None, 16, 60_000).await.unwrap();
-    assert!(
-        stolen.is_empty(),
-        "an unexpired claim must hide the message from other drainers"
-    );
-
-    // Dispatched: never redelivered, gone from the backlog gauge.
-    db.mark_dispatched(m1_id).await.unwrap();
-    assert!(db.claim_outbox("b", None, 16, 0).await.unwrap().is_empty());
-    assert_eq!(db.outbox_depth().await.unwrap(), 0);
-
-    // An EXPIRED claim is redeliverable (the crashed-drainer case): claiming
-    // with a zero visibility window writes an already-expired claim, so any
-    // later drainer — including one with a positive window — picks it up.
-    db.enqueue_outbox(&msg(&run, "launch_step", "m2"))
-        .await
-        .unwrap();
-    let first = db.claim_outbox("a", None, 16, 0).await.unwrap();
-    assert_eq!(first.len(), 1);
-    let redelivered = db.claim_outbox("b", None, 16, 60_000).await.unwrap();
-    assert_eq!(
-        redelivered.len(),
-        1,
-        "an expired claim must be redelivered to the next drainer"
-    );
-    let m2_id = redelivered[0].id;
-
-    // Kind-scoped claims never steal foreign work. (m2 is still claimed by
-    // "b" for 60s, so it cannot leak into these claims either.)
-    db.enqueue_outbox(&msg(&run, "post_status", "m3"))
-        .await
-        .unwrap();
-    let wrong_kind = db
-        .claim_outbox("c", Some("launch_step"), 16, 0)
-        .await
-        .unwrap();
-    assert!(
-        wrong_kind.is_empty(),
-        "a kind-scoped claim must not return other kinds: {wrong_kind:?}"
-    );
-    let right_kind = db
-        .claim_outbox("c", Some("post_status"), 16, 0)
-        .await
-        .unwrap();
-    assert_eq!(right_kind.len(), 1);
-    assert_eq!(right_kind[0].idempotency_key, "m3");
-    db.mark_dispatched(right_kind[0].id).await.unwrap();
-
-    // Poison: each failed delivery bumps a monotonic counter; at the
-    // scheduler's bound the message is dead-lettered and NEVER claimed again
-    // (but retained — it only leaves the backlog gauge, not the table).
-    for i in 1..=MAX_DELIVERY_ATTEMPTS {
-        let n = db.record_outbox_failure(m2_id).await.unwrap();
-        assert_eq!(n, i, "the failure counter must be monotonic");
-    }
-    db.dead_letter_outbox(m2_id).await.unwrap();
-    let after = db.claim_outbox("d", None, 16, 0).await.unwrap();
-    assert!(
-        after.is_empty(),
-        "a dead-lettered message must never be claimed again: {after:?}"
-    );
-    assert_eq!(db.outbox_depth().await.unwrap(), 0);
-}
-
-contract_test!(outbox_poison, outbox_claim_and_poison_semantics);
 
 // ---------------------------------------------------------------------------
 // 6. Attempt-ordering determinism: attempts list back ordered by the

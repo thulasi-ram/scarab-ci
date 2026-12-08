@@ -47,10 +47,7 @@ pub(super) fn plugin_gate_nodes(
     // gate is a gate, and a gate runs nothing.
     for (field, set) in [
         ("timeout", step.timeout.is_some()),
-        (
-            "resources",
-            step.resources.cpu_millis.is_some() || step.resources.memory_mib.is_some(),
-        ),
+        ("resources", step.resources.is_declared()),
         ("placement_profiles", !step.placement_profiles.is_empty()),
         ("deploy", step.deploy),
     ] {
@@ -833,8 +830,9 @@ pub(crate) fn invoke_output_scope(
 /// What an invoke step carries onto each Step and gate it inlines
 /// (ADR-0076 §1). Its `timeout`, `resources` and `placement_profiles` apply to
 /// a Step that is not a gate, only where the library Step leaves the field
-/// unset: the library's own value wins (`resources` per field, `cpu_millis`
-/// and `memory_mib`). Its `when` becomes a [`Guard`] of each, read in the
+/// unset: the library's own value wins (`resources` per axis: a library Step
+/// that sets the CPU or the memory request or limit keeps that axis whole, see
+/// [`Resources::or_defaults`](crate::Resources::or_defaults)). Its `when` becomes a [`Guard`] of each, read in the
 /// invoke Step's own scope. `env` never carries, and `placement_profiles`
 /// never carries onto a Step with `forge_token` (ADR-0076 §1): a placement
 /// profile is an arbitrary Pod patch, so a caller could otherwise place a
@@ -856,12 +854,7 @@ pub(crate) fn carry_invoke_fields(invoke: &StepSpec, lib_step: &str, inst: &mut 
         if inst.timeout.is_none() {
             inst.timeout = invoke.timeout;
         }
-        if inst.resources.cpu_millis.is_none() {
-            inst.resources.cpu_millis = invoke.resources.cpu_millis;
-        }
-        if inst.resources.memory_mib.is_none() {
-            inst.resources.memory_mib = invoke.resources.memory_mib;
-        }
+        inst.resources = inst.resources.or_defaults(&invoke.resources);
         // A matrix Step an inner invoke placed by coordinate keys gets this
         // list too: when its matrix expands, an instance a coordinate key
         // names takes that key's profiles instead.

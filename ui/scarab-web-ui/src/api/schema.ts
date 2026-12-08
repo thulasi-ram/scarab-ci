@@ -4525,7 +4525,13 @@ export interface components {
             via?: null | components["schemas"]["DelegationTrailDto"];
         };
         /**
-         * @description How a listed failed gate ended: `rejected` by a person, or `expired`.
+         * @description How a failed gate ended: `rejected` or `expired`.
+         *
+         *     In `GET /v1/gates/failed`, `rejected` is a person's rejection, directly or
+         *     through a token or a plugin acting for them. In a Run's `failed_gate` and
+         *     `rejection`, it is also an external gate's token saying no (`by`
+         *     `external:<step>`): the Run reads Rejected, while the failed list leaves
+         *     that gate out as no person's.
          * @enum {string}
          */
         GateFailureOutcome: "rejected" | "expired";
@@ -4644,6 +4650,25 @@ export interface components {
          * @enum {string}
          */
         GateStateDto: "not_reached" | "open" | "passed" | "failed" | "expired" | "cancelled" | "skipped";
+        /** @description The gate verdict that stopped a failed Run: a rejection, or an expiry. */
+        GateVerdictDto: {
+            /**
+             * @description Who rejected it, by handle; `external:<step>` for an external gate's
+             *     token. Absent for an expiry.
+             */
+            by?: string | null;
+            /**
+             * @description `rejected`: a person, an agent acting for one (`via`), or an external
+             *     gate's token (`by` `external:<step>`) said no. `expired`: nobody
+             *     answered within the gate's `gate_expires_after`.
+             */
+            outcome: components["schemas"]["GateFailureOutcome"];
+            /** @description The rejection's reason, or the expiry's. */
+            reason?: string | null;
+            /** @description The gate step's id. */
+            step: string;
+            via?: null | components["schemas"]["DelegationTrailDto"];
+        };
         /** @description One gate waiting on the caller's approval. */
         GateWaitDto: components["schemas"]["GateRunDto"] & {
             /** @description The approvals so far, and how many release the gate. */
@@ -6918,6 +6943,18 @@ export interface components {
             /** @description The name the pipeline's `environment:` uses. */
             name: string;
         };
+        /**
+         * @description A runs list row's gate stop: the verdict, and whether another step of the
+         *     Run failed too.
+         */
+        RunFailedGateDto: components["schemas"]["GateVerdictDto"] & {
+            /**
+             * @description The first other failed step, in the order the Run's steps failed,
+             *     that is not a gate someone rejected. Absent when every failed step is
+             *     a rejected gate: the Run reads Rejected.
+             */
+            other_failed_step?: string | null;
+        };
         /** @description `GET /v1/runs` body: the most recent runs, newest first. */
         RunListResponse: {
             runs: components["schemas"]["RunSummaryDto"][];
@@ -6986,6 +7023,7 @@ export interface components {
              *     where no frame can be minted (no sign-in).
              */
             plugin_frames?: components["schemas"]["PluginFrameDto"][];
+            rejection?: null | components["schemas"]["GateVerdictDto"];
             /**
              * Format: int64
              * @description The **run number** — the per-repo sequential `#N`,
@@ -7062,6 +7100,7 @@ export interface components {
              *     deploy run, whose pipeline declared `environment:`.
              */
             environment?: string | null;
+            failed_gate?: null | components["schemas"]["RunFailedGateDto"];
             /**
              * @description For a `failed` or `dead_lettered` Run, the id of the step that failed
              *     first. Absent for any other status, and for a dead-lettered Run that
@@ -7543,7 +7582,11 @@ export interface components {
              *     k8s overlays merge onto the Pod in listed order. Empty = the default profile.
              */
             placement_profiles?: string[];
-            /** @description Requested compute resources: exact `cpu_millis`/`memory_mib`. */
+            /**
+             * @description Compute resources: the requests `cpu_millis`/`memory_mib` and the
+             *     optional limits `cpu_limit_millis`/`memory_limit_mib`. An unset limit
+             *     is the request; a limit needs its request and may not be below it.
+             */
             resources?: Record<string, never>;
             /**
              * @description Opt-in retry policy `{on, max}`. ⚠ At-least-once: retry

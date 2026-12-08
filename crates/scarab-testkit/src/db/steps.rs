@@ -158,7 +158,7 @@ impl InMemoryState {
         Ok(())
     }
 
-    fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
+    pub(super) fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
         if self.poisoned_runs.contains(run) {
             return Err(DbError::Other(format!(
                 "injected: run {} is poisoned (advance leg)",
@@ -402,7 +402,7 @@ impl InMemoryState {
     ) -> Result<bool, DbError> {
         if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) {
             let (_, at) = self.gate_resolve_race.take().unwrap();
-            self.resolve_gate_wait(run, step, &super::runs::released_at(at));
+            self.resolve_gate_wait(run, step, &released_at(at));
         }
         let Some(a) = self
             .steps
@@ -607,5 +607,23 @@ impl StepStore for InMemoryDb {
     ) -> Result<bool, DbError> {
         self.state()
             .close_running_attempt(run, step, attempt, outcome, event)
+    }
+}
+
+/// The release the [`InMemoryDb::arm_gate_resolve_race`] seam lands at `at`:
+/// a pass, unfenced.
+///
+/// [`InMemoryDb::arm_gate_resolve_race`]: super::InMemoryDb::arm_gate_resolve_race
+pub(super) fn released_at(at: Timestamp) -> scarab_engine::GateResolution {
+    scarab_engine::GateResolution {
+        passed: true,
+        reason: "released".to_string(),
+        expired: false,
+        by: None,
+        via: None,
+        fence: None,
+        legacy_started_at: at,
+        at,
+        outputs: None,
     }
 }

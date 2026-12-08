@@ -28,7 +28,7 @@ use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
 use crate::state::AppState;
-use gate_view::{GateNoteDto, GateResolutionDto};
+use gate_view::{GateNoteDto, GateResolutionDto, GateVerdictDto, RunFailedGateDto};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunStatusResponse {
@@ -104,6 +104,11 @@ pub struct RunStatusResponse {
     /// Step's `withheld`. Empty when nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withheld: Vec<withheld::RunWithheldDto>,
+    /// For a `failed` Run whose every failed step is a gate someone rejected
+    /// (a person, an agent acting for one, or an external gate's token):
+    /// the rejection. The Run reads Rejected. Absent for any other Run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<GateVerdictDto>,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -290,6 +295,12 @@ pub struct RunSummaryDto {
     /// this is absent only for a Run that is not suspended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<WaitingForDto>,
+    /// For a `failed` Run that a gate's rejection or expiry failed, that
+    /// verdict, and the first other step that failed. Absent for any other
+    /// Run, and for a Run whose failed gates failed some other way (a
+    /// plugin's own verdict).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_gate: Option<RunFailedGateDto>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -339,13 +350,28 @@ async fn run_summaries(
     } else {
         st.db.steps_of_runs(&active).await?
     };
+    // Who rejected each failed Run's gate, by handle: one lookup for the page.
+    let people = st
+        .people(
+            runs.iter()
+                .filter_map(|r| r.gate_stop.as_ref()?.verdict.by.as_deref()),
+        )
+        .await;
+    let mut trails = gate_view::TrailNames::default();
     let mut out = Vec::with_capacity(runs.len());
-    for r in runs {
+    for mut r in runs {
+        let gate_stop = r.gate_stop.take();
         let active = matches!(r.status, RunStatus::Running | RunStatus::Suspended);
         let suspended = r.status == RunStatus::Suspended;
         let run = r.run.clone();
         let approval_gates = r.environment_approval_gates.clone();
         let mut dto = RunSummaryDto::from(r);
+        if let Some(stop) = &gate_stop {
+            dto.failed_gate = Some(RunFailedGateDto {
+                verdict: gate_view::gate_verdict_dto(st, &mut trails, &people, stop).await,
+                other_failed_step: stop.other_failed_step.as_ref().map(|s| s.0.clone()),
+            });
+        }
         if active {
             let steps = steps_by_run.remove(&run).unwrap_or_default();
             dto.waiting_gates = scarab_engine::waiting_gates(&steps)
@@ -409,6 +435,7 @@ impl From<scarab_engine::RunSummary> for RunSummaryDto {
             failed_step: s.failed_step.map(|f| f.0),
             allowed_failures: s.allowed_failures,
             waiting_for: None,
+            failed_gate: None,
         }
     }
 }
@@ -853,6 +880,21 @@ pub(crate) async fn get_run(
     // both come from it.
     let events = st.db.events(&run).await?;
     let mut gate_views = gate_view::step_gate_views(&st, &steps, &events).await;
+    // A failed Run every failed step of which is a rejected gate reads
+    // Rejected.
+    let rejection = match status {
+        scarab_engine::RunStatus::Failed => {
+            match scarab_engine::gate_stop_of(&steps, &events).filter(|s| s.rejected_run()) {
+                Some(stop) => {
+                    let people = st.people(stop.verdict.by.as_deref()).await;
+                    let mut trails = gate_view::TrailNames::default();
+                    Some(gate_view::gate_verdict_dto(&st, &mut trails, &people, &stop).await)
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
     // Only frames a viewer can mint: without login sessions (the
     // dev-insecure posture) or frame sessions, none would load.
     let plugin_frames = match (st.plugins.as_deref(), scope.as_ref()) {
@@ -1054,6 +1096,7 @@ pub(crate) async fn get_run(
         plugin_frames,
         secrets_withheld,
         withheld,
+        rejection,
     }))
 }
 

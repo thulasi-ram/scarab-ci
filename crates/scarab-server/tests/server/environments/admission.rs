@@ -198,9 +198,17 @@ const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 /// Post every queued commit status the way the server's tick does, and return
 /// the ones on the pushed commit under the deploy pipeline's context.
 async fn deploy_statuses(forge: &FakeForge, db: &InMemoryDb) -> Vec<scarab_forge::Status> {
-    scarab_server::drain_forge_statuses(forge, db, "test", 100, 0, "https://scarab.example/")
-        .await
-        .expect("drain");
+    scarab_server::drain_forge_statuses(
+        forge,
+        &scarab_testkit::InMemoryIdentities::new(),
+        db,
+        "test",
+        100,
+        0,
+        "https://scarab.example/",
+    )
+    .await
+    .expect("drain");
     forge
         .statuses_on(SHA)
         .into_iter()

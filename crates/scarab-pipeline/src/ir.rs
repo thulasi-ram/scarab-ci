@@ -286,10 +286,15 @@ pub fn retired_build(step: &RetiredBuild<'_>) -> String {
         let _ = writeln!(out, "      timeout: {timeout}");
     }
     if let Some(r) = step.resources {
-        let fields: Vec<String> = [("cpu_millis", r.cpu_millis), ("memory_mib", r.memory_mib)]
-            .into_iter()
-            .filter_map(|(k, v)| v.map(|v| format!("{k}: {v}")))
-            .collect();
+        let fields: Vec<String> = [
+            ("cpu_millis", r.cpu_millis),
+            ("cpu_limit_millis", r.cpu_limit_millis),
+            ("memory_mib", r.memory_mib),
+            ("memory_limit_mib", r.memory_limit_mib),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k}: {v}")))
+        .collect();
         if !fields.is_empty() {
             let _ = writeln!(out, "      resources: {{ {} }}", fields.join(", "));
         }

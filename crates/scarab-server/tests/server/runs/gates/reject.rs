@@ -464,7 +464,43 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     drive(&pg, &run).await;
     assert_eq!(pg.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 
+    // An external gate's no reads Rejected (ticket dfafd96), though the
+    // failed gates list leaves it out as no person's: on the Run page, and
+    // in the runs list through the Postgres list query.
+    let page = get_json(&app, "/v1/runs/r-ext").await;
+    assert_eq!(page["rejection"]["outcome"], "rejected", "{page}");
+    assert_eq!(page["rejection"]["by"], "external:gate", "{page}");
+    assert_eq!(
+        page["rejection"]["reason"], "change CHG-42 rejected",
+        "{page}"
+    );
+    assert!(page["rejection"].get("via").is_none(), "{page}");
+    let list = get_json(&app, "/v1/runs").await;
+    let row = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "r-ext")
+        .cloned()
+        .unwrap_or_else(|| panic!("r-ext not listed: {list}"));
+    assert_eq!(row["failed_gate"]["outcome"], "rejected", "{row}");
+    assert_eq!(row["failed_gate"]["by"], "external:gate", "{row}");
+    assert!(
+        row["failed_gate"].get("other_failed_step").is_none(),
+        "{row}"
+    );
+
     tdb.cleanup().await;
+}
+
+async fn get_json(app: &axum::Router, uri: &str) -> serde_json::Value {
+    let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 /// An external gate's verdict body names `passed`, and nothing else but

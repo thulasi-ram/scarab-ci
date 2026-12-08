@@ -2,6 +2,7 @@
 // `kind` is either a bare string (unit variant) or a single-key tagged object.
 import type { RunEvent } from "./api/client";
 import { duration } from "./fmt";
+import { agentForSegments, segmentsText, type DelegationTrailLike } from "./gates";
 
 /** A Run or Step status read from an event payload, in the form the UI
  * compares: the server writes the engine's names (`Running`, `DeadLettered`),
@@ -31,6 +32,8 @@ export function describeEvent(e: RunEvent): string {
       return v.failure
         ? `${s(v.step)} — attempt failed (${s(v.failure)})`
         : `${s(v.step)} — attempt finished`;
+    case "GateApproved":
+      return `${s(v.step)} — approved by ${actorWords(v.by, v.via)}`;
     case "GateReleased":
       return `${s(v.step)} — gate released`;
     case "GateResolved":
@@ -79,13 +82,30 @@ export function describeEvent(e: RunEvent): string {
   }
 }
 
+/** Who acted, as an event names them: the person, or, when a token or a
+ * plugin installation acted for them (the event's DelegationTrail), "an
+ * agent for <person>" and through what, worded as the gates views word it.
+ * An event carries the trail's ids, not its names, so the ids stand in for
+ * the plugin's and the token's name. */
+function actorWords(by: unknown, via: unknown): string {
+  const who = String(by ?? "");
+  if (!via || typeof via !== "object") return who;
+  const t = via as DelegationTrailLike;
+  const trail: DelegationTrailLike = {
+    ...t,
+    plugin_name: t.plugin_installation,
+    token_name: t.token_id,
+  };
+  return segmentsText([{ text: "an agent " }, ...agentForSegments(who, trail)]);
+}
+
 /** The human line for a GateResolved payload, step omitted: the journalled
  * verdict of one gate wait — passed or failed, with its reason, and who
  * rejected it when a human (or an external gate's token) did. */
 function gateResolvedSummary(v: Record<string, unknown>): string {
   const reason = v.reason ? ` — ${String(v.reason)}` : "";
   if (v.passed) return `gate passed${reason}`;
-  return `gate ${v.by ? `rejected by ${String(v.by)}` : "failed"}${reason}`;
+  return `gate ${v.by ? `rejected by ${actorWords(v.by, v.via)}` : "failed"}${reason}`;
 }
 
 /** The human line for a WorkspaceInputCollisions payload, step omitted:
@@ -134,6 +154,8 @@ export function eventParts(e: RunEvent): { step: string | null; text: string } {
       return { step, text: "attempt started" };
     case "AttemptFinished":
       return { step, text: v.failure ? `attempt failed (${s(v.failure)})` : "attempt finished" };
+    case "GateApproved":
+      return { step, text: `approved by ${actorWords(v.by, v.via)}` };
     case "GateReleased":
       return { step, text: "gate released" };
     case "GateResolved":
@@ -177,6 +199,7 @@ export function eventCategory(e: RunEvent): EventCat {
       return "run";
     case "AttemptFinished":
       return v.failure ? "err" : "ok";
+    case "GateApproved":
     case "GateReleased":
       return "gate";
     case "GateResolved":

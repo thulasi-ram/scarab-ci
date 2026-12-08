@@ -40,6 +40,7 @@ pub use author_overlay::{
     RESERVED_METADATA_PREFIXES,
 };
 pub use executor::attach::{AttachIo, StepAttacher};
+pub use executor::attempt_watch::AttemptFence;
 pub use executor::debug::{DebugLauncher, DebugPod};
 pub use executor::logs::has_value_ledger_label;
 pub use executor::managed::{

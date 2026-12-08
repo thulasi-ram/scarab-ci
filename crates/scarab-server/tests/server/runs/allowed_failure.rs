@@ -140,6 +140,7 @@ async fn an_allowed_failure_reads_back_failed_and_marked_in_a_succeeded_run() {
     // The commit status is success, with the count.
     drain_forge_statuses(
         &forge,
+        &scarab_testkit::InMemoryIdentities::new(),
         db.as_ref(),
         "drainer",
         32,

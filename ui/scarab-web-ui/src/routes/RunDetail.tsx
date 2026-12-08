@@ -96,6 +96,7 @@ import {
   allowedTryOf,
   failedSteps,
   isAllowedFailure,
+  runBadge,
   versionStatus,
 } from "../run-page";
 import {
@@ -413,6 +414,11 @@ export default function RunDetail() {
 
   // Graph nodes: the graph shape + status. Live: the run object. An older
   // version: the replayed statuses and try counts as of its boundary.
+  // Who approved the wait a passed gate's latest verdict closed: the gate's
+  // status line names them.
+  const gateApprovers = (s: { id: string; gate?: string | null; gate_resolution?: { passed: boolean; attempt: string } | null }) =>
+    s.gate === "manual" && s.gate_resolution?.passed ? waitApprovers(visibleEvents(), s.id, s.gate_resolution.attempt) : [];
+
   const dagSteps = (): DagStep[] => {
     const timing = timingOf();
     const tv = takeView();
@@ -452,7 +458,7 @@ export default function RunDetail() {
                   since: h.since,
                 }
               : null) ??
-            gateStatus(s) ??
+            gateStatus(s, gateApprovers(s)) ??
             (s.attempt_list?.[s.attempt_list.length - 1]?.failure === "config" &&
             isYankRefusal(s.attempt_list[s.attempt_list.length - 1]!.failure_detail)
               ? { tone: "failed" as const, text: "refused · yanked" }
@@ -1021,16 +1027,19 @@ export default function RunDetail() {
       stepList().map((s) => ({ id: s.id, status: s.status })),
     );
 
-  // The header badge: the run's status, or how the older version in view
-  // ended (see `versionStatus`).
-  const shownStatus = (): string => {
-    const now = run()?.status ?? "";
-    if (!timeTraveling()) return now;
-    return versionStatus(
-      dagSteps().map((s) => ({ id: s.id, status: s.status, allowed_failure: s.allowedFailure })),
-      now,
+  // The header badge: the run's status (`rejected` for a Run a person
+  // stopped at a gate), or how the older version in view ended (see
+  // `versionStatus`).
+  const badge = () =>
+    runBadge(
+      run(),
+      timeTraveling()
+        ? versionStatus(
+            dagSteps().map((s) => ({ id: s.id, status: s.status, allowed_failure: s.allowedFailure })),
+            run()?.status ?? "",
+          )
+        : null,
     );
-  };
 
   // The first allowed failure in the version in view, and opening a step from
   // the header or the tab row: select it and show the Pipeline tab.
@@ -1123,8 +1132,8 @@ export default function RunDetail() {
                       badge with a dashed copper edge, a button to the first
                       of them. The count is in the tab row. */}
                   <Show
-                    when={shownStatus() === "succeeded" && firstAllowedFailure()}
-                    fallback={<StatusBadge status={shownStatus()} />}
+                    when={badge().status === "succeeded" && firstAllowedFailure()}
+                    fallback={<StatusBadge status={badge().status} title={badge().title ?? undefined} />}
                   >
                     {(sid) => (
                       <button
@@ -1133,7 +1142,7 @@ export default function RunDetail() {
                         title={`${allowedFailuresText(summary().allowed)}: show`}
                         onClick={() => openStep(sid())}
                       >
-                        <StatusBadge status={shownStatus()} allowedFailures />
+                        <StatusBadge status={badge().status} allowedFailures />
                       </button>
                     )}
                   </Show>
@@ -1536,7 +1545,9 @@ export default function RunDetail() {
                     canDebug={canShell() && !olderTrySelected() && !unscheduled()}
                     onDebugPod={() => setShellOpen(true)}
                     focusSidecar={focusSidecar()}
-                    gateStatus={!timeTraveling() && selectedStep() ? gateStatus(selectedStep()!) : null}
+                    gateStatus={
+                      !timeTraveling() && selectedStep() ? gateStatus(selectedStep()!, gateApprovers(selectedStep()!)) : null
+                    }
                     pipeline={r().pipeline ?? null}
                     now={nowTick()}
                     gateLabel={

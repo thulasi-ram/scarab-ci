@@ -201,6 +201,79 @@ impl TrailNames {
     }
 }
 
+/// How a failed gate ended: `rejected` or `expired`.
+///
+/// In `GET /v1/gates/failed`, `rejected` is a person's rejection, directly or
+/// through a token or a plugin acting for them. In a Run's `failed_gate` and
+/// `rejection`, it is also an external gate's token saying no (`by`
+/// `external:<step>`): the Run reads Rejected, while the failed list leaves
+/// that gate out as no person's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateFailureOutcome {
+    Rejected,
+    Expired,
+}
+
+/// The gate verdict that stopped a failed Run: a rejection, or an expiry.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GateVerdictDto {
+    /// The gate step's id.
+    pub step: String,
+    /// `rejected`: a person, an agent acting for one (`via`), or an external
+    /// gate's token (`by` `external:<step>`) said no. `expired`: nobody
+    /// answered within the gate's `gate_expires_after`.
+    pub outcome: GateFailureOutcome,
+    /// Who rejected it, by handle; `external:<step>` for an external gate's
+    /// token. Absent for an expiry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// When a token or a plugin installation rejected it for `by`, which.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<DelegationTrailDto>,
+    /// The rejection's reason, or the expiry's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A runs list row's gate stop: the verdict, and whether another step of the
+/// Run failed too.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RunFailedGateDto {
+    #[serde(flatten)]
+    pub verdict: GateVerdictDto,
+    /// The first other failed step, in the order the Run's steps failed,
+    /// that is not a gate someone rejected. Absent when every failed step is
+    /// a rejected gate: the Run reads Rejected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_failed_step: Option<String>,
+}
+
+/// `stop`'s verdict as the API shows it: `by` by handle from `people`,
+/// `via` with its names.
+pub(crate) async fn gate_verdict_dto(
+    st: &AppState,
+    trails: &mut TrailNames,
+    people: &crate::base::people::People,
+    stop: &scarab_engine::GateStop,
+) -> GateVerdictDto {
+    let v = &stop.verdict;
+    let via = match &v.via {
+        Some(trail) => Some(trails.dto(st, trail).await),
+        None => None,
+    };
+    GateVerdictDto {
+        step: v.step.0.clone(),
+        outcome: match stop.outcome {
+            scarab_engine::GateStopOutcome::Rejected => GateFailureOutcome::Rejected,
+            scarab_engine::GateStopOutcome::Expired => GateFailureOutcome::Expired,
+        },
+        by: people.handle_opt(v.by.as_deref()),
+        via,
+        reason: v.reason.clone(),
+    }
+}
+
 /// A plugin's latest note on its gate's open wait.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GateNoteDto {

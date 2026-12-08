@@ -96,6 +96,7 @@ impl RedactionLedgerExecutor {
         matches!(
             state,
             ExecState::Running
+                | ExecState::Settling
                 | ExecState::Succeeded
                 | ExecState::Failed {
                     exit_code: Some(_),

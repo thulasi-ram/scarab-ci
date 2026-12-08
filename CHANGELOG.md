@@ -18,6 +18,112 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-08
+
+### Breaking changes
+
+- **Only a published release starts `on: release` pipelines.** GitHub sends `created`, `published`
+  and `released` (or `prereleased`) for one release, and each started the pipeline, so one release
+  ran it up to three times; editing or deleting a release ran it again. Now only `published`
+  starts Runs, on GitHub and Forgejo. Other release actions are answered 200
+  `{"ignored": "<reason>"}`. Promoting a prerelease to a full release sends no `published`, so it
+  starts nothing.
+- **A tag whose commit the forge cannot name starts nothing.** Scarab asks the forge which commit
+  a pushed tag or a published release's tag names. When the forge cannot be read, the webhook now
+  answers 502 and records nothing; no forge redelivers by itself, so an operator can redeliver from
+  the forge's webhook page. 0.14.0 read the pipeline files at the tag instead, which may have
+  moved. A tag the forge keeps answering 404 for, after the same retries, is answered 200
+  `{"ignored": "tag not found"}` with a warning in the server log. Nothing starts and the delivery
+  stays open, so redelivering it once the tag exists starts the Run. A push that deletes a tag
+  starts nothing.
+- **Tag and release Runs post their commit status as `scarab/<pipeline> (tag)` and
+  `scarab/<pipeline> (release)`.** Their follow-ups post under the same name. Anyone who can push a
+  tag can point it at a pull request's head, and the Run of a tag must not set or overwrite the
+  `scarab/<pipeline>` status a branch protection rule requires. To require a tag pipeline's status,
+  name the new context in the rule.
+- **Tag and release Runs start their `on: upstream` follow-ups and have a `trigger.sha`.** They
+  started none before. A deploy pipeline chained after a build with `on: upstream` and also
+  triggered by `on: tag` now runs a second time for each tag: once from the tag, once as the
+  build's follow-up. `run.create` policies see `trigger.sha` for these Runs, so a policy that
+  treated a missing `trigger.sha` as "not a push" now sees a value.
+- **Upgrade notes for a rolling update.** Finish the rollout before you use the new resource
+  limit fields: a replica still on 0.14.0 cannot decode a stored step that carries them. If you
+  roll back during or after a tag Run, a replica on the older version posts that Run's status
+  under the push context `scarab/<pipeline>`, not the `(tag)` one.
+
+### Features
+
+- **A step with one upstream prefers the upstream's node.** After you upgrade, the Pod of a step
+  that has exactly one upstream step carries a soft node affinity (weight 50) for the node that
+  upstream's latest successful Pod ran on. Steps with no upstream or several get none, and an
+  affinity from your placement baseline or profile is kept. To turn it off, set
+  `prefer_upstream_node: false` in the placement config
+  ([Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#node-stickiness)).
+
+- **A Run a person stopped at a gate reads Rejected.** When every step that failed is a gate
+  someone rejected (a person, an agent acting for one, or an external gate's token), the Runs list
+  shows Rejected with a copper mark, and its card names who rejected it and why:
+  `rejected by a.kim: the change window is closed`. The Run page's badge reads rejected. A gate
+  nobody answered in time keeps the Run Failed, with `approval expired after 30m` in its card, and
+  a rejected gate beside another failed step reads `failed at build · rejected by a.kim`. The runs
+  list API has `failed_gate` and the Run has `rejection`; the Failed filter still lists these Runs.
+  The Run's `failure` commit status says `Rejected by a.kim: the change window is closed`
+  ([Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#statuses-and-the-hover-card)).
+- **A step can request less CPU or memory than its limit.** `resources` takes `cpu_limit_millis`
+  and `memory_limit_mib` beside `cpu_millis` and `memory_mib`; an unset limit is the request, as
+  before (GH #286). A limit without its request, below it, or zero is refused in the pipeline, the
+  inline run API and the operator's `default_resources`. Each axis a step does not mention comes
+  from `default_resources`, request and limit together. The operator's placement config takes
+  `omit_step_cpu_limit: true` to set no CPU limit on any step container; pipelines cannot change
+  it. If you roll back to an older server, a Run whose stored steps carry a limit fails to launch:
+  the older server refuses the unknown keys
+  ([Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources)).
+
+### Enhancement
+
+- **On Kubernetes, the next step starts seconds after a step ends, not about a minute later.** The
+  server noticed a step's end only when its 30 s claim on the step lapsed, and the poll after the
+  workspace drain kept the claim for another 30 s while the drain's sidecars stopped (GH #287). The
+  server now watches step Pods and polls a step as soon as its step container exits, then polls
+  again within a second while the sidecars stop. When the watch is down, steps are polled every
+  30 s as before. The chart's Role already allows `watch` on Pods; with a Role that does not, the
+  server logs a warning and keeps the 30 s pace.
+
+### Bug Fixes
+
+- **A Run whose forge deliveries fail now and then no longer dead-letters.** The limit on failed
+  outbox deliveries (a commit status, a plugin call) counted every failure a message ever had, so
+  ten scattered failures over a long Run dead-lettered it. It now counts failures in a row and
+  starts over after any delivery that succeeds. For a running step this applies to its polls: a
+  poll that succeeds starts the count over. New launches and re-claimed ones now share each
+  claim batch, so a backlog of re-claims no longer holds back new launches.
+- **A tag or release Run records the commit it builds, posts its status and starts its
+  follow-ups (GH #285).** The Run's commit was known to `${{ event.sha }}` and `when:` only. The
+  Runs list showed no commit for it, it posted no commit status, its `on: upstream` follow-ups never
+  started, and a `run.create` policy saw no `trigger.sha`. The commit is the one the forge said the
+  tag named when the delivery arrived, an annotated tag read through to its commit, never the tag
+  object the push names. A release Run now has `event.ref` (`refs/tags/<tag>`) like a tag Run, and
+  a cron Run's `run.create` policy input has its `trigger.sha`.
+- **A push that deletes a branch reads no pipeline files.** It is still recorded, so a later
+  redelivery of an older push to that branch starts nothing, and is answered 200
+  `{"ignored": "the push deleted the branch"}`.
+- **A Forgejo connection records its account when its first repositories are gone from the
+  forge.** The check that the org name still means the connection's account read only the first
+  five repositories enabled through the connection; five deleted or recreated ones meant the
+  account id was never recorded and nobody leaving the org was offboarded through it. It now reads
+  up to 50 and counts a repository Forgejo answers 404 for without marking it unreachable, and
+  its warning names the connection, how many it read and why none matched, including when the forge
+  is slow. A connection whose account could not be proved is not tried again at sign-ins for a
+  minute; an admin's re-sync is not held back by that.
+- **The Runs list's status card stays open on a click, and its text can be copied.** The card
+  under a word such as Refused closed as soon as the pointer left the word, so a refusal's reason
+  could not be selected. A click, a tap or Enter on the word now keeps the card open until Escape,
+  a click elsewhere or a scroll. Hover and keyboard focus still show it as before.
+- **A released manual gate names who approved it.** The gate's line in the graph and in the step
+  pane read "passed: released"; it now reads "approved by a.kim, b.lee". The Activity tab showed an
+  approval as `GateApproved`; it now reads "approved by a.kim", or "approved by an agent for a.kim
+  through a plugin (inst_…)" when a token or a plugin approved for the person.
+
 ## [0.14.0] - 2026-12-07
 
 ### Breaking changes
@@ -4005,7 +4111,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.2...v0.14.0
 [0.13.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.0...v0.13.1

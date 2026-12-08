@@ -1,4 +1,5 @@
 mod contract;
+mod failed_gate;
 mod lists;
 mod reject;
 mod release;

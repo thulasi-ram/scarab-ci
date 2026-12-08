@@ -75,7 +75,10 @@ async fn create_run_preserves_every_step_spec_field_to_the_executor() {
                     "security": { "run_as_root": true },
                     "timeout": 900,
                     "placement_profiles": ["gpu", "spot"],
-                    "resources": { "cpu_millis": 1500, "memory_mib": 2048 },
+                    "resources": {
+                        "cpu_millis": 1500, "cpu_limit_millis": 3000,
+                        "memory_mib": 2048, "memory_limit_mib": 4096
+                    },
                     // Sidecar service (ADR-0058) co-located in the step's Pod.
                     "services": [{
                         "image": "postgres:16",
@@ -172,6 +175,16 @@ async fn create_run_preserves_every_step_spec_field_to_the_executor() {
             "resources.memory_mib",
             spec.resources.memory_mib == Some(2048),
             format!("{:?}", spec.resources.memory_mib),
+        ),
+        (
+            "resources.cpu_limit_millis",
+            spec.resources.cpu_limit_millis == Some(3000),
+            format!("{:?}", spec.resources.cpu_limit_millis),
+        ),
+        (
+            "resources.memory_limit_mib",
+            spec.resources.memory_limit_mib == Some(4096),
+            format!("{:?}", spec.resources.memory_limit_mib),
         ),
         (
             "services (sidecars)",
@@ -297,6 +310,48 @@ async fn inline_secrets_are_refused_and_create_no_run() {
         body.contains("step `work`") && body.contains("names no Environment"),
         "{body}"
     );
+    assert!(
+        db.list_runs(100).await.unwrap().is_empty(),
+        "no run is created"
+    );
+}
+
+/// GH 286: an inline run's resource limit is checked as the YAML compiler
+/// checks it: a limit without its request, or below it, is a 400 naming the
+/// step, and no Run is created.
+#[tokio::test]
+async fn an_inline_resource_limit_without_or_below_its_request_is_refused() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let clock: Arc<FakeClock> = Arc::new(FakeClock::new(1_000));
+    let app = app(db.clone(), clock.clone());
+
+    for (resources, expected) in [
+        (
+            json!({ "cpu_limit_millis": 2000 }),
+            "step `work`: `cpu_limit_millis` is set without `cpu_millis`",
+        ),
+        (
+            json!({ "memory_mib": 1024, "memory_limit_mib": 512 }),
+            "step `work`: `memory_limit_mib` (512) is below `memory_mib` (1024)",
+        ),
+    ] {
+        let resp = post_run(
+            &app,
+            json!({ "pipeline": { "ir_version": 1, "steps": [
+                { "id": "work", "image": "busybox", "command": ["true"], "resources": resources }
+            ] } }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{expected}");
+        let body = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains(expected), "{body}");
+    }
     assert!(
         db.list_runs(100).await.unwrap().is_empty(),
         "no run is created"

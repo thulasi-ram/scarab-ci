@@ -620,10 +620,15 @@ fn every_container_scarab_adds_sets_requests_and_a_memory_limit() {
         &scarab_pipeline::Resources {
             cpu_millis: Some(500),
             memory_mib: None,
+            ..Default::default()
         },
-        &scarab_pipeline::Resources {
-            cpu_millis: Some(250),
-            memory_mib: Some(1024),
+        &crate::PlacementConfig {
+            default_resources: scarab_pipeline::Resources {
+                cpu_millis: Some(250),
+                memory_mib: Some(1024),
+                ..Default::default()
+            },
+            ..Default::default()
         },
     );
     let debug_pod = build_debug_pod(
@@ -716,7 +721,7 @@ fn every_container_scarab_adds_sets_requests_and_a_memory_limit() {
     assert_eq!(requests.get("memory"), Some(&Quantity("1024Mi".into())));
     let unset = step_container_resources(
         &scarab_pipeline::Resources::default(),
-        &scarab_pipeline::Resources::default(),
+        &crate::PlacementConfig::default(),
     );
     assert_eq!(
         shell(unset),

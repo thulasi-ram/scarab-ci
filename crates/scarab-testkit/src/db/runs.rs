@@ -297,7 +297,7 @@ impl InMemoryState {
                 InterventionWrite::CloseWait { step, .. } if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) =>
                 {
                     let (_, at) = self.gate_resolve_race.take().expect("matched above");
-                    self.resolve_gate_wait(run, step, &released_at(at));
+                    self.resolve_gate_wait(run, step, &super::steps::released_at(at));
                 }
                 _ => {}
             }
@@ -627,6 +627,21 @@ impl InMemoryState {
                 .collect(),
             _ => Vec::new(),
         };
+        // The gate verdict that stopped a failed run, from the run's failed
+        // steps in the order above, as Postgres decides it.
+        let gate_stop = if status == RunStatus::Failed && !failed.is_empty() {
+            let events: Vec<EventKind> = self
+                .events
+                .iter()
+                .filter(|e| &e.run == run)
+                .cloned()
+                .collect();
+            let steps = self.steps_of_run(run).unwrap_or_default();
+            let ids: Vec<StepId> = failed.iter().map(|(_, step)| step.clone()).collect();
+            scarab_engine::gate_stop(&ids, &scarab_engine::failed_gate_verdicts(&steps, &events))
+        } else {
+            None
+        };
         let origin = self.run_origin.get(run);
         RunSummary {
             run: run.clone(),
@@ -657,24 +672,7 @@ impl InMemoryState {
                 .filter(|((r, _), rec)| r == run && rec.is_allowed_failure())
                 .count() as u32,
             environment_approval_gates,
+            gate_stop,
         }
-    }
-}
-
-/// The release the [`InMemoryDb::arm_gate_resolve_race`] seam lands at `at`:
-/// a pass, unfenced.
-///
-/// [`InMemoryDb::arm_gate_resolve_race`]: super::InMemoryDb::arm_gate_resolve_race
-pub(super) fn released_at(at: Timestamp) -> scarab_engine::GateResolution {
-    scarab_engine::GateResolution {
-        passed: true,
-        reason: "released".to_string(),
-        expired: false,
-        by: None,
-        via: None,
-        fence: None,
-        legacy_started_at: at,
-        at,
-        outputs: None,
     }
 }

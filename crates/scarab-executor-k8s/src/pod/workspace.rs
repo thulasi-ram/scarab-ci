@@ -661,6 +661,7 @@ mod tests {
         fetch.helper_resources = scarab_pipeline::Resources {
             cpu_millis: Some(500),
             memory_mib: Some(512),
+            ..Default::default()
         };
         let mut spec = busybox();
         // An input, so the FETCH init container exists too.
@@ -786,6 +787,7 @@ mod tests {
         let partial = helper_resource_requirements(&scarab_pipeline::Resources {
             cpu_millis: None,
             memory_mib: Some(512),
+            ..Default::default()
         });
         let requests = partial.requests.as_ref().unwrap();
         let limits = partial.limits.as_ref().unwrap();

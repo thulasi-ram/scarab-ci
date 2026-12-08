@@ -315,6 +315,35 @@ impl InMemoryState {
         Ok(out)
     }
 
+    fn admin_read_repo_ids(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Vec<(scarab_forge::RepoRef, u64)> {
+        let mut out: Vec<_> = self
+            .forge_repos
+            .iter()
+            .filter(|(key, (c, _, _))| {
+                c == connection_id && !self.forge_repo_unreachable.contains_key(*key)
+            })
+            .filter_map(|(key, _)| {
+                let (id, by_admin) = self.forge_repo_ids.get(key)?;
+                by_admin.then(|| {
+                    (
+                        scarab_forge::RepoRef {
+                            owner: key.0.clone(),
+                            name: key.1.clone(),
+                        },
+                        *id,
+                    )
+                })
+            })
+            .collect();
+        out.sort_by(|(a, _), (b, _)| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
+        out.truncate(limit);
+        out
+    }
+
     fn resolve(
         &self,
         repo: &scarab_forge::RepoRef,
@@ -555,6 +584,14 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         connection_id: &str,
     ) -> Result<Vec<scarab_forge::RepoRef>, scarab_forge::RegistryError> {
         self.state().repos_of(connection_id)
+    }
+
+    async fn admin_read_repo_ids(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(scarab_forge::RepoRef, u64)>, scarab_forge::RegistryError> {
+        Ok(self.state().admin_read_repo_ids(connection_id, limit))
     }
 
     async fn set_repo_hook(

@@ -929,6 +929,8 @@ async fn reading_event_sha_on_a_trigger_without_one_refuses_the_run() {
         actor_id: String::new(),
         repo: repo(),
         tag: "v1".into(),
+        // Not resolved: the server has no commit for the tag.
+        sha: String::new(),
     };
     let out = trigger(
         &db,

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::caps::{CHANGED_PATHS_MAX, COMPARE_BODY_MAX_BYTES, PUSH_COMPARE_COMMITS_MAX};
+use crate::ForgeError;
 
 /// The repository paths a trigger changed, as a `when:` reads them through
 /// `event.changed_paths` (git-bug 418f55e), or the reason they are unknown.
@@ -210,7 +211,7 @@ pub fn push_payload_paths(payload: &serde_json::Value, commits_max: Option<u64>)
     let flag = |k: &str| payload.get(k).and_then(Value::as_bool) == Some(true);
     let sha = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or_default();
     let unknown = ChangedPaths::Unknown;
-    if flag("deleted") || is_zero_sha(sha("after")) {
+    if push_deletes_ref(payload) {
         return unknown(PathsUnknown::Deleted);
     }
     if flag("created") || is_zero_sha(sha("before")) {
@@ -234,6 +235,41 @@ pub fn push_payload_paths(payload: &serde_json::Value, commits_max: Option<u64>)
         .unwrap_or(ChangedPaths::Unknown(PathsUnknown::NotFetched))
 }
 
+/// Whether a GitHub or Forgejo push payload deletes its ref: `deleted` is
+/// set or `after` is all zeros. A push that deletes a tag starts nothing;
+/// one that deletes a branch is still pinned for the head rule (ADR-0083
+/// §5) before the server answers it.
+pub fn push_deletes_ref(payload: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    payload.get("deleted").and_then(Value::as_bool) == Some(true)
+        || is_zero_sha(
+            payload
+                .get("after")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
+}
+
+/// Whether a `release` webhook delivery with this `action` starts Runs.
+/// The one place that decides it for every forge adapter.
+///
+/// Only `published` does: GitHub sends it once for a release, a prerelease
+/// and a draft when it is published, beside `created`, `released` or
+/// `prereleased` for the same release; Forgejo sends it when a release is
+/// published. An edit of the notes, an unpublish or a deletion starts
+/// nothing, and a delivery with no action is ignored too. Without this one
+/// release started every `on: release` Pipeline up to three times, and
+/// again at each edit and at its deletion.
+pub fn release_action_starts_runs(action: &str) -> Result<(), ForgeError> {
+    match action {
+        "published" => Ok(()),
+        "" => Err(ForgeError::Ignored("release delivery has no action".into())),
+        other => Err(ForgeError::Ignored(format!(
+            "release action `{other}` does not publish a release"
+        ))),
+    }
+}
+
 /// Whether `sha` is all zeros: the `before` of a push that created its ref,
 /// or the `after` of one that deleted it.
 pub fn is_zero_sha(sha: &str) -> bool {
@@ -250,6 +286,31 @@ pub fn is_full_commit_id(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Only a published release starts Runs; every other action GitHub or
+    /// Forgejo sends for the same release, and a missing one, is ignored.
+    #[test]
+    fn only_a_published_release_starts_runs() {
+        assert!(super::release_action_starts_runs("published").is_ok());
+        for action in [
+            "created",
+            "released",
+            "prereleased",
+            "edited",
+            "updated",
+            "unpublished",
+            "deleted",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    super::release_action_starts_runs(action),
+                    Err(crate::ForgeError::Ignored(_))
+                ),
+                "{action}"
+            );
+        }
+    }
+
     use super::*;
 
     /// 3000 paths is unknown, never a list cut at the cap, and the reason

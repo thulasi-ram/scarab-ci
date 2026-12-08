@@ -208,9 +208,12 @@ mod tests {
                     "containers": [{"name": "step", "env": [{"name": "X", "value": "1"}]}]
                 }
             })),
+            // With limits, which a service never gets (GH 286).
             default_resources: scarab_pipeline::Resources {
                 cpu_millis: Some(500),
                 memory_mib: Some(1024),
+                cpu_limit_millis: Some(1000),
+                memory_limit_mib: Some(2048),
             },
             profiles: vec![
                 scarab_pipeline::PlacementProfile {

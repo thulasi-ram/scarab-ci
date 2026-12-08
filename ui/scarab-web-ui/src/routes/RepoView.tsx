@@ -1422,7 +1422,9 @@ function RunListRow(props: {
       classList={{ ok: ok(), child: props.child }}
       onClick={() => nav(props.href)}
     >
-      <StatusMark status={r().status} />
+      {/* The status word's tone: a Run a person stopped at a gate gets the
+          Rejected mark. */}
+      <StatusMark status={st().tone} />
       <div class="rr-num">
         <RunNumber n={r().run_number} id={r().id} />
       </div>

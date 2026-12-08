@@ -879,9 +879,17 @@ async fn two_replicas_cannot_leave_a_settled_runs_check_pending(w: World) {
     w.running_on("rp", "build", "a1").await;
     let lease = 1_500;
     let flaky = FakeForge::new().failing_status();
-    drain_forge_statuses(&flaky, &*w.db, "x", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &flaky,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "x",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     w.exec.script_outcome(ExecState::Succeeded);
     w.ticks(2).await;
     assert_eq!(w.run_status("rp").await, RunStatus::Succeeded);
@@ -920,9 +928,17 @@ async fn two_replicas_cannot_leave_a_settled_runs_check_pending(w: World) {
         .unwrap();
     // Replica B, once the Running post's lease lapsed.
     tokio::time::sleep(std::time::Duration::from_millis(lease as u64 + 300)).await;
-    drain_forge_statuses(&healthy, &*w.db, "replica-b", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &healthy,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "replica-b",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     // Replica A finishes.
     w.db.mark_dispatched(a[0].id).await.unwrap();
     let states: Vec<StatusState> = healthy.statuses().iter().map(|s| s.state).collect();
@@ -946,20 +962,44 @@ async fn a_redelivered_start_post_after_a_cancel_is_retired(w: World) {
     w.running_on("rp", "build", "a1").await;
     let lease = 1_500;
     let flaky = FakeForge::new().failing_status();
-    drain_forge_statuses(&flaky, &*w.db, "x", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &flaky,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "x",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     assert!(cancel_run_request(&*w.db, &w.clock, &rid("rp"), None, None)
         .await
         .unwrap());
     let healthy = FakeForge::new();
-    drain_forge_statuses(&healthy, &*w.db, "d", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &healthy,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "d",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(lease as u64 + 300)).await;
-    drain_forge_statuses(&healthy, &*w.db, "d", 100, lease, "http://s")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &healthy,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &*w.db,
+        "d",
+        100,
+        lease,
+        "http://s",
+    )
+    .await
+    .unwrap();
     let states: Vec<StatusState> = healthy.statuses().iter().map(|s| s.state).collect();
     assert!(
         !states.is_empty() && states.last() != Some(&StatusState::Pending),

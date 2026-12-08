@@ -23,6 +23,7 @@
 pub mod delivery;
 mod event;
 mod executor;
+mod gate_stop;
 mod inputs;
 mod intervention;
 pub mod lease;
@@ -53,6 +54,9 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
+pub use gate_stop::{
+    failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
+};
 pub use inputs::{
     cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
     PassThrough,
@@ -77,13 +81,13 @@ pub use scheduler::{
     note_plugin_gate, pin_run_snapshots, plan_rerun, record_gate_approval,
     record_gate_approval_again, reject_gate, release_gate, releases_plugin_gate, rerun_step,
     rerun_step_widened, resolve_plugin_gate, retry_step, retry_step_widened, run_status_post_key,
-    unpin_run_snapshots, wait_began_at, waiting_gates, AttemptTeardown, CurrentGateWait,
-    EnvironmentApproval, ExpiredInput, GateWaitState, LeaderPulse, PlanReason, PlannedStep,
-    PluginGateError, PluginGateVerdict, RerunError, RerunPlan, Scheduler, SchedulerError,
-    Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN, CANCEL_SERVICES,
-    GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS, PROVISIONING_DEADLINE_SECS,
-    RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS, SUPERSEDE_TEARDOWN,
-    UNRECORDED_HANDLE_WAIT_MS,
+    unpin_run_snapshots, wait_began_at, waiting_gates, AttemptTeardown, AttemptWakes,
+    CurrentGateWait, EnvironmentApproval, ExpiredInput, GateWaitState, LeaderPulse, PlanReason,
+    PlannedStep, PluginGateError, PluginGateVerdict, RerunError, RerunPlan, Scheduler,
+    SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN,
+    CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS,
+    SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
@@ -267,6 +271,11 @@ pub struct RunSummary {
     /// Empty for any other run.
     #[serde(default)]
     pub environment_approval_gates: Vec<StepId>,
+    /// For a `Failed` run, the gate verdict that stopped it, when a gate's
+    /// rejection or expiry failed it ([`gate_stop`]). `None` for any other
+    /// status.
+    #[serde(default)]
+    pub gate_stop: Option<GateStop>,
 }
 
 /// Filters for a Project's runs list (`GET /v1/repos/{org}/{repo}/runs`),

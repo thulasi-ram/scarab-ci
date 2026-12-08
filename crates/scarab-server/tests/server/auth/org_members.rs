@@ -78,6 +78,8 @@ pub(super) struct Forge {
     checks: Arc<AtomicUsize>,
     /// Calls to `/orgs/{org}/members`.
     lists: Arc<AtomicUsize>,
+    /// Calls to Forgejo's `/api/v1/repos/{owner}/{name}`.
+    pub(super) repo_reads: Arc<AtomicUsize>,
 }
 
 /// A host that says "member" (204) to every membership check, asked by
@@ -182,6 +184,7 @@ pub(super) async fn forge() -> Forge {
         accounts: Arc::new(Mutex::new(HashMap::new())),
         checks: Arc::new(AtomicUsize::new(0)),
         lists: Arc::new(AtomicUsize::new(0)),
+        repo_reads: Arc::new(AtomicUsize::new(0)),
     };
     let (user, members, user_orgs) = (f.user.clone(), f.members.clone(), f.user_orgs.clone());
     let installations = f.installations.clone();
@@ -193,6 +196,7 @@ pub(super) async fn forge() -> Forge {
     let accounts = f.accounts.clone();
     let forgejo_orgs = f.forgejo_orgs.clone();
     let forgejo_repos = f.forgejo_repos.clone();
+    let repo_reads = f.repo_reads.clone();
     let forgejo_page_cap = f.forgejo_page_cap.clone();
     let (org_installations, org_accounts) = (f.installations.clone(), f.accounts.clone());
     let (checks, lists, base) = (f.checks.clone(), f.lists.clone(), f.base.clone());
@@ -400,6 +404,7 @@ pub(super) async fn forge() -> Forge {
             get(
                 move |Path((owner, name)): Path<(String, String)>, headers: HeaderMap| {
                     let forgejo_repos = forgejo_repos.clone();
+                    repo_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     async move {
                         let token = format!("token {FORGEJO_TOKEN}");
                         if headers.get("authorization").and_then(|v| v.to_str().ok())

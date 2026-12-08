@@ -2,6 +2,7 @@
 //! port over it.
 
 pub(crate) mod attach;
+pub(crate) mod attempt_watch;
 pub(crate) mod debug;
 pub(crate) mod exec;
 pub(crate) mod launch;
@@ -10,7 +11,7 @@ pub(crate) mod managed;
 pub(crate) mod port;
 pub(crate) mod workspace;
 
-use crate::placement::PlacementConfig;
+use crate::placement::{PlacementConfig, UpstreamNodes};
 use crate::pod::workspace::DEFAULT_STEP_TIMEOUT_SECS;
 use crate::pod::{ResultsEgress, WorkspaceFetch};
 use crate::status::DEFAULT_UNSCHEDULABLE_GRACE_SECS;
@@ -109,6 +110,8 @@ pub struct K8sExecutor {
     /// both failures at once, which is what the annotation already is —
     /// everywhere except under the RBAC outage itself.
     ws_drain_fallback_anchors: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// The nodes steps' upstreams ran on (GH 287), read once per upstream.
+    upstream_nodes: UpstreamNodes,
 }
 
 impl K8sExecutor {
@@ -128,6 +131,7 @@ impl K8sExecutor {
             artifact_store: None,
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            upstream_nodes: UpstreamNodes::default(),
         }
     }
 
@@ -147,6 +151,7 @@ impl K8sExecutor {
             artifact_store: None,
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            upstream_nodes: UpstreamNodes::default(),
         }
     }
 
@@ -279,6 +284,20 @@ impl K8sExecutor {
     /// stream client.
     fn stream_pods_or(&self, pods: &Api<Pod>) -> Api<Pod> {
         self.stream_pods().unwrap_or_else(|_| pods.clone())
+    }
+
+    /// Start the attempt watch ([`attempt_watch`], GH 287): `wake` is told
+    /// each Attempt whose step Pod's step container exited, whose phase
+    /// ended, or that was deleted. `None` without a client. The task runs
+    /// until aborted.
+    pub fn spawn_attempt_watch(
+        &self,
+        wake: impl FnMut(attempt_watch::AttemptFence) + Send + 'static,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        // The stream client has no read timeout; the watch bounds its own
+        // reads (`WATCH_READ_BOUND`).
+        let pods = self.stream_pods().ok()?;
+        Some(tokio::spawn(attempt_watch::watch_attempts(pods, wake)))
     }
 
     /// Pods through the client for followed log reads

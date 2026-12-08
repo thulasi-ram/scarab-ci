@@ -18,11 +18,18 @@ pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
             let r#ref = string_at(p, "ref")?;
             let after = string_at(p, "after")?;
             if let Some(tag) = r#ref.strip_prefix("refs/tags/") {
+                // A deleted tag has no commit to build. `after` is not kept:
+                // for an annotated tag it is the tag object, and the server
+                // resolves the tag to its commit (GH 285).
+                if scarab_forge::push_deletes_ref(p) {
+                    return Err(ForgeError::Ignored(format!("the push deleted tag `{tag}`")));
+                }
                 Ok(Event::Tag {
                     actor,
                     actor_id,
                     repo,
                     tag: tag.to_string(),
+                    sha: String::new(),
                 })
             } else {
                 // The head commit message — source of the run Headline (its first
@@ -112,6 +119,8 @@ pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
             })
         }
         "release" => {
+            let action = p.get("action").and_then(Value::as_str).unwrap_or_default();
+            scarab_forge::release_action_starts_runs(action)?;
             let repo = repo_of(p)?;
             let tag = p
                 .pointer("/release/tag_name")
@@ -123,6 +132,7 @@ pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
                 actor_id,
                 repo,
                 tag,
+                sha: String::new(),
             })
         }
         "issue_comment" => {
@@ -264,9 +274,13 @@ mod tests {
                 ),
             }
         );
-        // A push to a tag ref normalizes to Tag.
+        // A push to a tag ref normalizes to Tag. `after` here is a tag
+        // object id (an annotated tag), and the event does not take it: the
+        // server resolves the tag to its commit (GH 285).
+        let mut annotated = base("refs/tags/v1.2.3");
+        annotated["after"] = json!("7a9".repeat(13) + "7");
         assert_eq!(
-            normalize(&delivery("push", base("refs/tags/v1.2.3"))).unwrap(),
+            normalize(&delivery("push", annotated)).unwrap(),
             Event::Tag {
                 actor: "octocat".into(),
                 actor_id: String::new(),
@@ -275,8 +289,73 @@ mod tests {
                     name: "app".into()
                 },
                 tag: "v1.2.3".into(),
+                sha: String::new(),
             }
         );
+    }
+
+    /// A push that deletes a tag starts nothing: GitHub sends `deleted` and
+    /// an all-zero `after`.
+    #[test]
+    fn a_push_that_deletes_a_tag_is_ignored() {
+        let deleted = |flag: bool, after: &str| {
+            json!({
+                "ref": "refs/tags/v1",
+                "after": after,
+                "deleted": flag,
+                "repository": { "name": "app", "owner": { "login": "acme" } },
+                "sender": { "login": "octocat" }
+            })
+        };
+        for payload in [
+            deleted(true, &"0".repeat(40)),
+            deleted(false, &"0".repeat(40)),
+            deleted(true, &"a".repeat(40)),
+        ] {
+            assert!(
+                matches!(
+                    normalize(&delivery("push", payload.clone())),
+                    Err(ForgeError::Ignored(_))
+                ),
+                "{payload}"
+            );
+        }
+    }
+
+    /// Only `published` of a release starts Runs; GitHub's `created`,
+    /// `released`, `edited` and `deleted` for the same release do not.
+    #[test]
+    fn only_a_published_release_normalizes() {
+        let release = |action: &str| {
+            json!({
+                "action": action,
+                "release": { "tag_name": "v1" },
+                "repository": { "name": "app", "owner": { "login": "acme" } },
+                "sender": { "login": "octocat" }
+            })
+        };
+        assert_eq!(
+            normalize(&delivery("release", release("published"))).unwrap(),
+            Event::Release {
+                actor: "octocat".into(),
+                actor_id: String::new(),
+                repo: RepoRef {
+                    owner: "acme".into(),
+                    name: "app".into()
+                },
+                tag: "v1".into(),
+                sha: String::new(),
+            }
+        );
+        for action in ["created", "released", "prereleased", "edited", "deleted"] {
+            assert!(
+                matches!(
+                    normalize(&delivery("release", release(action))),
+                    Err(ForgeError::Ignored(_))
+                ),
+                "{action}"
+            );
+        }
     }
 
     #[test]

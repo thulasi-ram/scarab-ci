@@ -82,8 +82,8 @@ fn duplicate_delivery() -> (StatusCode, Json<serde_json::Value>) {
 }
 
 /// A try that read nothing because the forge could not be read: the
-/// delivery stays unfinished, so the forge's redelivery is processed, and
-/// the answer is 502.
+/// delivery stays unfinished, so a redelivery (an operator's, from the
+/// forge's webhook page) is processed, and the answer is 502.
 fn refuse_unread_delivery(
     forge: scarab_forge::ForgeKind,
     delivery_id: &str,
@@ -192,9 +192,11 @@ async fn end_delivery_try(st: &AppState, try_: Option<&DeliveryTryState>, finish
 /// request or a comment on a pull request, the ref or pull request and its
 /// commit then.
 ///
-/// `None` when a comment's, tag's or release's commit cannot be resolved:
-/// this try reads `.scarab/` at the symbolic ref, as 0.7.1 did, nothing is
-/// pinned, and the next try resolves again. A pull request whose head cannot
+/// `None` when a comment's commit cannot be resolved: this try reads
+/// `.scarab/` at the symbolic ref, as 0.7.1 did, nothing is pinned, and the
+/// next try resolves again. A tag's or release's commit that cannot be
+/// resolved is an `Err` ([`resolve_tag`]): nothing is read at the tag. A
+/// pull request whose head cannot
 /// be read is pinned with no head: the comment then runs on a later try as a
 /// comment not on a pull request does. A comment on a pull request that a
 /// later try (`first` false) pins gets no head either: the pull request's
@@ -203,9 +205,11 @@ async fn resolve_delivery_pins(
     forge: &dyn scarab_forge::ForgePort,
     event: &scarab_forge::Event,
     first: bool,
-) -> Option<scarab_forge::DeliveryPins> {
+) -> Result<Option<scarab_forge::DeliveryPins>, TagUnresolved> {
     use scarab_forge::Event;
-    let repo = event.repo()?;
+    let Some(repo) = event.repo() else {
+        return Ok(None);
+    };
     let scope_key = |scope: scarab_engine::HeadScope| Some(scope.key(&repo.owner, &repo.name));
     let resolve = |r: String| async move {
         match forge_read_retried(|| forge.latest_commit(repo, &r)).await {
@@ -225,7 +229,7 @@ async fn resolve_delivery_pins(
         head_scope: None,
         head_sha: None,
     };
-    Some(match event {
+    Ok(Some(match event {
         Event::Push { r#ref, after, .. } => scarab_forge::DeliveryPins {
             config_sha: after.clone(),
             head_scope: scope_key(scarab_engine::HeadScope::Ref(r#ref.clone())),
@@ -241,9 +245,11 @@ async fn resolve_delivery_pins(
             pull_request,
             ..
         } => {
-            let config_sha = resolve(config_ref(event)).await?;
+            let Some(config_sha) = resolve(config_ref(event)).await else {
+                return Ok(None);
+            };
             if !*pull_request || !first {
-                return Some(unpinned(config_sha));
+                return Ok(Some(unpinned(config_sha)));
             }
             match forge_read_retried(|| forge.pull_request_head(repo, *issue)).await {
                 Ok(head) => scarab_forge::DeliveryPins {
@@ -262,9 +268,98 @@ async fn resolve_delivery_pins(
                 }
             }
         }
-        Event::Tag { .. } | Event::Release { .. } => unpinned(resolve(config_ref(event)).await?),
+        Event::Tag { tag, .. } | Event::Release { tag, .. } => {
+            unpinned(resolve_tag(forge, repo, tag).await?)
+        }
         _ => unpinned(config_ref(event)),
+    }))
+}
+
+/// Why a tag's or release's commit is not known (GH 285).
+#[derive(Debug)]
+enum TagUnresolved {
+    /// The forge kept saying the repository has no such tag through the
+    /// read's retries (deleted since the push, a release of a tag never
+    /// made, or a forge that has not caught up): the delivery answers 200
+    /// and starts nothing, and stays unfinished so a redelivery looks again.
+    NotFound(String),
+    /// The forge could not be read after its retries: the delivery answers
+    /// 502 and records nothing, so an operator can redeliver it.
+    Unread(scarab_forge::ForgeError),
+}
+
+impl TagUnresolved {
+    /// The delivery's answer, and whether the delivery is finished.
+    fn answer(
+        self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+    ) -> (
+        Result<(StatusCode, Json<serde_json::Value>), ApiError>,
+        bool,
+    ) {
+        match self {
+            TagUnresolved::NotFound(tag) => {
+                tracing::warn!(
+                    delivery = %delivery_id,
+                    tag = %tag,
+                    "a tag or release delivery names a tag the repository does not have; \
+                     nothing started, left unfinished for a redelivery"
+                );
+                (
+                    Ok((
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ignored": "tag not found" })),
+                    )),
+                    false,
+                )
+            }
+            TagUnresolved::Unread(e) => (
+                refuse_unread_delivery(forge, delivery_id, &format!("reading the tag: {e}")),
+                false,
+            ),
+        }
+    }
+}
+
+/// The commit tag `tag` of `repo` names, an annotated tag read through to
+/// its commit (GH 285): asked by the tag's name in the tag namespace only,
+/// never by a commit id, since GitHub answers a commit id with commits from
+/// any fork of the repository. Tried as the `.scarab/` read is
+/// ([`forge_read_retried`]).
+async fn resolve_tag(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    tag: &str,
+) -> Result<String, TagUnresolved> {
+    // A 404 is retried like a transient failure: a forge can answer it for
+    // a tag it has just been given. `missing` tells the two apart once the
+    // retries are spent.
+    let missing = std::sync::atomic::AtomicBool::new(false);
+    let found = forge_read_retried(|| async {
+        missing.store(false, std::sync::atomic::Ordering::SeqCst);
+        match forge
+            .ref_commit(repo, scarab_forge::RefKind::Tag, tag)
+            .await?
+        {
+            Some(sha) => Ok(sha),
+            None => {
+                missing.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(scarab_forge::ForgeError::Api(format!("no tag `{tag}` yet")))
+            }
+        }
     })
+    .await;
+    match found {
+        Ok(sha) if scarab_forge::is_full_commit_id(&sha) => Ok(sha),
+        Ok(sha) => Err(TagUnresolved::Unread(scarab_forge::ForgeError::Malformed(
+            format!("tag `{tag}` names `{sha}`, which is not a commit id"),
+        ))),
+        Err(_) if missing.load(std::sync::atomic::Ordering::SeqCst) => {
+            Err(TagUnresolved::NotFound(tag.to_string()))
+        }
+        Err(e) => Err(TagUnresolved::Unread(e)),
+    }
 }
 
 /// The head a later try of a delivery checks (ADR-0083 §5), from what its
@@ -398,7 +493,7 @@ impl Binding {
 /// refused and finished (flow audit B11).
 async fn ingest_event(
     st: &AppState,
-    event: scarab_forge::Event,
+    mut event: scarab_forge::Event,
     endpoint: &Endpoint,
     binding: Binding,
     delivered_id: Option<u64>,
@@ -529,12 +624,15 @@ async fn ingest_event(
         let pins = match &t.pins {
             Some(pins) => Some(pins.clone()),
             None => match resolve_delivery_pins(forge.as_ref(), &event, t.first).await {
-                Some(resolved) => match connections.pin_delivery(t.forge, &t.id, &resolved).await {
-                    Ok(pins) => Some(pins),
-                    Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
-                },
+                Ok(Some(resolved)) => {
+                    match connections.pin_delivery(t.forge, &t.id, &resolved).await {
+                        Ok(pins) => Some(pins),
+                        Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
+                    }
+                }
                 // Not pinned: this try reads at the symbolic ref.
-                None => None,
+                Ok(None) => None,
+                Err(unresolved) => return unresolved.answer(kind, delivery_id),
             },
         };
         delivery = Some(DeliveryRun {
@@ -548,6 +646,41 @@ async fn ingest_event(
             read_ref: pins.map_or_else(|| config_ref(&event), |p| p.config_sha),
             unread: Vec::new(),
         });
+    }
+    // A tag or release runs at the one commit its tag named when the
+    // delivery was pinned (GH 285): `.scarab/`, `event.sha`, the Run's
+    // origin commit and its commit status all read it from the event.
+    // Without a try (no registry wired) the tag is resolved here, the same
+    // way.
+    match delivery.as_ref().and_then(|d| d.read_sha.as_deref()) {
+        Some(sha) => event.pin_tag_commit(sha),
+        None => {
+            if let (
+                scarab_forge::Event::Tag { tag, repo, .. }
+                | scarab_forge::Event::Release { tag, repo, .. },
+                None,
+            ) = (&event, &delivery)
+            {
+                match resolve_tag(forge.as_ref(), repo, tag).await {
+                    Ok(sha) => event.pin_tag_commit(&sha),
+                    Err(unresolved) => return unresolved.answer(kind, delivery_id),
+                }
+            }
+        }
+    }
+    // A push that deleted its branch builds nothing. It is answered only
+    // here, after its pin: the head rule (ADR-0083 §5) reads that pin, so a
+    // later try of an older push to the deleted branch is not run.
+    if let scarab_forge::Event::Push { after, .. } = &event {
+        if scarab_forge::is_zero_sha(after) {
+            return (
+                Ok((
+                    StatusCode::OK,
+                    Json(serde_json::json!({ "ignored": "the push deleted the branch" })),
+                )),
+                true,
+            );
+        }
     }
     let read_ref = delivery
         .as_ref()
