@@ -279,6 +279,11 @@ pub struct AppState {
     /// reads. `None` (a hand-built state): every org has the default,
     /// `agent_started`, and the setting cannot be changed (PUT 404).
     pub fork_run_approval: Option<Arc<dyn scarab_identity::ForkRunApprovalStore>>,
+    /// Diagnoses and their Repairs (git-bug 38f1443,
+    /// `/v1/orgs/{org}/diagnoses`). `None` (a hand-built state): a
+    /// repository created again on the forge is still refused, but no
+    /// Diagnosis is stored and none can be repaired.
+    pub diagnoses: Option<Arc<dyn scarab_project::repair::DiagnosisStore>>,
     /// The label, annotation and toleration keys a step author's
     /// `k8s_overlay` may set, from the operator's placement config
     /// (`author_overlay`). Run admission checks an overlay against them, as
@@ -297,6 +302,37 @@ pub struct AppState {
     /// The Forgejo connections' webhook secrets this replica read lately,
     /// so a burst of posts with a wrong signature reads the store once.
     pub(crate) hook_secrets: HookSecretCache,
+    /// The GitHub Apps Orgs registered (git-bug 0765b19). `None`: none can
+    /// be registered, and `/webhooks/github` knows only the server's App.
+    pub github_apps: Option<Arc<dyn scarab_forge::GithubAppStore>>,
+    /// The server's own GitHub App id (`SCARAB_GITHUB_APP_ID`): a delivery
+    /// that names it, or names no App, is verified with
+    /// `SCARAB_GITHUB_WEBHOOK_SECRET`. With one set, a delivery that names an
+    /// App neither it nor a registration is, is refused.
+    pub server_github_app_id: Option<u64>,
+    /// The GitHub API a registered App and its connections are called at:
+    /// `https://api.github.com`. Set by the deployment (tests point it at a
+    /// stub), never by an Org admin.
+    pub github_api_base: String,
+    /// The registered Apps' webhook secrets this replica read lately.
+    pub(crate) app_hook_secrets: crate::base::forge::github_apps::AppHookSecretCache,
+    /// The turns registered Apps' deliveries take, on top of a turn of
+    /// [`delivery_slots`](Self::delivery_slots): whoever holds a registered
+    /// App's key can sign deliveries for it, so together they hold at most
+    /// [`REGISTERED_APP_DELIVERY_SLOTS`] of the server's turns, and the
+    /// server App's and Forgejo's deliveries keep the rest.
+    app_delivery_slots: DeliverySlots,
+}
+
+/// How many of the [`WEBHOOK_DELIVERY_SLOTS`] deliveries of registered
+/// GitHub Apps may hold at once.
+pub const REGISTERED_APP_DELIVERY_SLOTS: u32 = 16;
+
+/// The two turns a registered App's delivery holds: its share's and the
+/// server's. Dropped together when the delivery's task ends.
+pub(crate) struct AppDeliverySlot {
+    _share: tokio::sync::OwnedSemaphorePermit,
+    _server: tokio::sync::OwnedSemaphorePermit,
 }
 
 /// How many webhook deliveries run at once (git-bug 23e3a09): each one holds
@@ -402,11 +438,72 @@ impl AppState {
             security_events: None,
             leak_check_limits: None,
             fork_run_approval: None,
+            diagnoses: None,
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
             placement: None,
             delivery_slots: DeliverySlots::new(WEBHOOK_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOT_WAIT),
             hook_secrets: Default::default(),
+            github_apps: None,
+            server_github_app_id: None,
+            github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
+            app_hook_secrets: Default::default(),
+            app_delivery_slots: DeliverySlots::new(
+                REGISTERED_APP_DELIVERY_SLOTS,
+                WEBHOOK_DELIVERY_SLOT_WAIT,
+            ),
         }
+    }
+
+    /// The registry of GitHub Apps Orgs registered (git-bug 0765b19).
+    pub fn with_github_apps(mut self, store: Arc<dyn scarab_forge::GithubAppStore>) -> Self {
+        self.github_apps = Some(store);
+        self
+    }
+
+    /// The server's own GitHub App id (`SCARAB_GITHUB_APP_ID`).
+    pub fn with_server_github_app_id(mut self, app_id: Option<u64>) -> Self {
+        self.server_github_app_id = app_id;
+        self
+    }
+
+    /// The GitHub API registered Apps are called at (tests: a stub).
+    pub fn with_github_api_base(mut self, base: impl Into<String>) -> Self {
+        self.github_api_base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Let registered Apps' deliveries hold at most `count` turns at once,
+    /// each waiting at most `wait` for one.
+    pub fn with_registered_app_delivery_slots(
+        mut self,
+        count: u32,
+        wait: std::time::Duration,
+    ) -> Self {
+        self.app_delivery_slots = DeliverySlots::new(count, wait);
+        self
+    }
+
+    /// A turn for a registered App's delivery: one of the registered Apps'
+    /// share, then one of the server's ([`webhook_delivery_slot`](Self::webhook_delivery_slot)).
+    /// 503 when either cannot be had in time, with nothing recorded.
+    pub(crate) async fn app_webhook_delivery_slot(&self) -> Result<AppDeliverySlot, ApiError> {
+        let slots = &self.app_delivery_slots;
+        let share = match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned())
+            .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) | Err(_) => {
+                return Err(ApiError::Unavailable(
+                    "too many deliveries of registered GitHub Apps are running; redeliver later"
+                        .into(),
+                ))
+            }
+        };
+        let server = self.webhook_delivery_slot().await?;
+        Ok(AppDeliverySlot {
+            _share: share,
+            _server: server,
+        })
     }
 
     /// A turn for one delivery ([`DeliverySlots`]), taken before its id is
@@ -489,6 +586,15 @@ impl AppState {
         store: Arc<dyn scarab_identity::ForkRunApprovalStore>,
     ) -> Self {
         self.fork_run_approval = Some(store);
+        self
+    }
+
+    /// Keep Diagnoses in `store` ([`AppState::diagnoses`]).
+    pub fn with_diagnoses(
+        mut self,
+        store: Arc<dyn scarab_project::repair::DiagnosisStore>,
+    ) -> Self {
+        self.diagnoses = Some(store);
         self
     }
 
@@ -609,6 +715,7 @@ impl AppState {
             author_overlay: self.author_overlay.clone(),
             placement: self.placement.clone(),
             fork_run_approval: self.fork_run_approval.clone(),
+            diagnoses: self.diagnoses.clone(),
         }
     }
 

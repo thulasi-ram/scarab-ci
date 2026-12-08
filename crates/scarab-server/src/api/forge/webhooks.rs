@@ -402,8 +402,11 @@ fn delivery_head(
 /// secret can sign any body, so a body naming a repository is believed only
 /// for a repository whose hook posts there.
 pub(crate) enum Endpoint {
-    /// `/webhooks/github`: a repository bound through a GitHub connection.
-    GitHub,
+    /// `/webhooks/github`: a repository bound through a GitHub connection of
+    /// the App the delivery is verified for: a registered App's id, or
+    /// `None` for the server's App (git-bug 0765b19). Whoever holds one
+    /// App's secret reaches no other App's connections.
+    GitHub(Option<u64>),
     /// `/webhooks/forgejo`, verified with the server-wide secret: only a
     /// repository whose hook has not moved to its connection's own endpoint
     /// ([`RepoHook::Shared`](scarab_forge::RepoHook::Shared)).
@@ -416,7 +419,7 @@ pub(crate) enum Endpoint {
 impl Endpoint {
     fn kind(&self) -> scarab_forge::ForgeKind {
         match self {
-            Endpoint::GitHub => scarab_forge::ForgeKind::GitHub,
+            Endpoint::GitHub(_) => scarab_forge::ForgeKind::GitHub,
             Endpoint::ForgejoShared | Endpoint::ForgejoConnection(_) => {
                 scarab_forge::ForgeKind::Forgejo
             }
@@ -425,7 +428,10 @@ impl Endpoint {
 
     fn reaches(&self, bound: &scarab_forge::ResolvedRepo) -> bool {
         match self {
-            Endpoint::GitHub => bound.connection.kind == scarab_forge::ForgeKind::GitHub,
+            Endpoint::GitHub(app) => {
+                bound.connection.kind == scarab_forge::ForgeKind::GitHub
+                    && scarab_forge::github_app_of(&bound.connection) == *app
+            }
             Endpoint::ForgejoShared => {
                 bound.connection.kind == scarab_forge::ForgeKind::Forgejo
                     && bound.hook == Some(scarab_forge::RepoHook::Shared)
@@ -436,7 +442,7 @@ impl Endpoint {
 
     fn name(&self) -> &str {
         match self {
-            Endpoint::GitHub => "/webhooks/github",
+            Endpoint::GitHub(_) => "/webhooks/github",
             Endpoint::ForgejoShared => "/webhooks/forgejo",
             Endpoint::ForgejoConnection(id) => id,
         }
@@ -912,6 +918,24 @@ async fn register_installation(
         .get_connection(&conn_id)
         .await
         .map_err(registry)?;
+    // A connection of a GitHub App an Org registered is that App's: the
+    // server App's deliveries never change it (git-bug 0765b19).
+    if existing
+        .as_ref()
+        .is_some_and(|c| scarab_forge::github_app_of(c).is_some())
+    {
+        tracing::warn!(
+            connection = %conn_id,
+            "an installation delivery of the server's GitHub App named an installation whose \
+             connection mints with a registered App; ignored"
+        );
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ignored": "the installation's connection mints with another App"
+            })),
+        ));
+    }
     let mut org = match &existing {
         Some(conn) => {
             connections
@@ -982,31 +1006,48 @@ async fn register_installation(
 }
 
 /// Inbound GitHub webhook ingest (ADR-0010, 0032, 0046): verify the HMAC
-/// signature with the GitHub secret, guard against replays by delivery id,
+/// signature with the secret of the App the delivery names
+/// ([`delivery_app`]), guard against replays by delivery id,
 /// register installation events' connections in the ForgeConnection registry
 /// (their repos are only made available, see [`register_installation`]),
 /// normalize the payload to a canonical [`Event`](scarab_forge::Event), and
 /// durably create the triggered Runs. Unverified deliveries are rejected;
 /// administrative events (e.g. `ping`) and events of a repo that is not
 /// enabled are acknowledged and ignored.
-#[utoipa::path(post, path = "/webhooks/github", summary = "GitHub webhook ingest (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
+#[utoipa::path(post, path = "/webhooks/github", summary = "GitHub webhook ingest (HMAC-verified with the secret of the App it names)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, no delivery id, or an App id that is not a number"), (status = 401, description = "bad signature, or an App this server does not know"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
 pub(crate) async fn github_webhook(
     State(st): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    // Verify HMAC-SHA256 over the raw body (ADR-0032). No secret configured =>
-    // the endpoint is closed.
-    let secret = st
-        .github_webhook_secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or(ApiError::Unauthorized)?;
     let sig = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok());
-    scarab_forge_github::verify_signature(secret, body.as_ref(), sig)
-        .map_err(|_| bad_signature("/webhooks/github"))?;
+    // The secret is chosen by the App the delivery names, before the body
+    // is parsed (git-bug 0765b19).
+    let app = match delivery_app(&st, &headers, sig, &body).await? {
+        DeliveryApp::Registered(id) => Some(id),
+        DeliveryApp::Server => {
+            // Verify HMAC-SHA256 over the raw body (ADR-0032). No secret
+            // configured => the endpoint is closed.
+            let secret = st
+                .github_webhook_secret
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or(ApiError::Unauthorized)?;
+            scarab_forge_github::verify_signature(secret, body.as_ref(), sig)
+                .map_err(|_| bad_signature("/webhooks/github"))?;
+            None
+        }
+        DeliveryApp::Unknown(id) => {
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": format!("GitHub App {id} is not registered on this server"),
+                })),
+            ))
+        }
+    };
 
     let payload: serde_json::Value = serde_json::from_slice(body.as_ref())
         .map_err(|e| ApiError::BadRequest(format!("invalid JSON: {e}")))?;
@@ -1018,16 +1059,29 @@ pub(crate) async fn github_webhook(
     };
 
     require_delivery_id(&st, &delivery.id)?;
-    let slot = st.webhook_delivery_slot().await?;
+    // A registered App's delivery is recorded under an id of its own, so a
+    // sender holding one App's secret cannot record, ahead of it, the id
+    // of another App's delivery; and it takes a turn of the registered
+    // Apps' share first, so their deliveries never hold every turn.
+    let (try_id, slot): (String, Box<dyn Send + Sync>) = match app {
+        Some(id) => (
+            app_try_id(id, &delivery.id),
+            Box::new(st.app_webhook_delivery_slot().await?),
+        ),
+        None => (
+            delivery.id.clone(),
+            Box::new(st.webhook_delivery_slot().await?),
+        ),
+    };
     finish_delivery(slot, async move {
         let kind = scarab_forge::ForgeKind::GitHub;
         // Replay guard and try lease — only verified deliveries are
         // recorded (ADR-0046, ADR-0083 §7).
-        let try_ = match start_delivery_try(&st, kind, &delivery.id).await? {
+        let try_ = match start_delivery_try(&st, kind, &try_id).await? {
             TryStart::Duplicate => return Ok(duplicate_delivery()),
             TryStart::Run(t) => t,
         };
-        let (answer, finished) = github_delivery(&st, &delivery, try_.as_ref()).await;
+        let (answer, finished) = github_delivery(&st, app, &delivery, try_.as_ref()).await;
         end_delivery_try(&st, try_.as_ref(), finished).await;
         answer
     })
@@ -1038,6 +1092,7 @@ pub(crate) async fn github_webhook(
 /// ([`ingest_event`]).
 async fn github_delivery(
     st: &AppState,
+    app: Option<u64>,
     delivery: &scarab_forge::WebhookDelivery,
     try_: Option<&DeliveryTryState>,
 ) -> (
@@ -1046,9 +1101,14 @@ async fn github_delivery(
 ) {
     // Installation lifecycle → the connection's registration (ADR-0046).
     if let Some(sync) = scarab_forge_github::installation_sync(delivery) {
-        let answer = match st.connections.as_ref() {
-            Some(connections) => register_installation(st, connections.as_ref(), &sync).await,
-            None => Ok((
+        let answer = match (app, st.connections.as_ref()) {
+            (Some(app), _) => {
+                crate::api::forge::github_apps::app_installation_delivery(st, app, &sync).await
+            }
+            (None, Some(connections)) => {
+                register_installation(st, connections.as_ref(), &sync).await
+            }
+            (None, None) => Ok((
                 StatusCode::OK,
                 Json(serde_json::json!({ "ignored": "no registry configured" })),
             )),
@@ -1081,7 +1141,102 @@ async fn github_delivery(
         Err(e) => return (Err(e), false),
     };
     let delivered_id = repo_identity::delivered_repo_id(&delivery.payload);
-    ingest_event(st, event, &Endpoint::GitHub, binding, delivered_id, try_).await
+    ingest_event(st, event, &Endpoint::GitHub(app), binding, delivered_id, try_).await
+}
+
+/// Which secret a GitHub delivery is verified with ([`delivery_app`]).
+enum DeliveryApp {
+    /// The server's secret (`SCARAB_GITHUB_WEBHOOK_SECRET`): the delivery
+    /// names no App, names the server's own, or names an App this server
+    /// does not know while the server runs no App of its own (a token-mode
+    /// server, as before Apps could be registered).
+    Server,
+    /// A registered App, whose secret the delivery is verified with.
+    Registered(u64),
+    /// An App neither the server's nor registered, on a server that runs an
+    /// App of its own: refused without parsing the body.
+    Unknown(u64),
+}
+
+/// The App a GitHub delivery names in `X-GitHub-Hook-Installation-Target-ID`
+/// (git-bug 0765b19), and, for a registered App, the delivery verified
+/// with that App's secret and with no other. Before any read of the store
+/// a delivery naming an App must carry a signature of the right shape and
+/// a delivery id. A delivery that does not verify against the secrets this
+/// replica read reads them again once before it is refused: another
+/// replica may have rotated them since.
+async fn delivery_app(
+    st: &AppState,
+    headers: &HeaderMap,
+    sig: Option<&str>,
+    body: &[u8],
+) -> Result<DeliveryApp, ApiError> {
+    let named = scarab_forge_github::hook_app(
+        headers
+            .get("x-github-hook-installation-target-type")
+            .and_then(|v| v.to_str().ok()),
+        headers
+            .get("x-github-hook-installation-target-id")
+            .and_then(|v| v.to_str().ok()),
+    );
+    let id = match named {
+        scarab_forge_github::HookApp::Absent => return Ok(DeliveryApp::Server),
+        scarab_forge_github::HookApp::Malformed => {
+            return Err(ApiError::BadRequest(
+                "X-GitHub-Hook-Installation-Target-ID does not name a GitHub App".into(),
+            ))
+        }
+        scarab_forge_github::HookApp::App(id) if st.server_github_app_id == Some(id) => {
+            return Ok(DeliveryApp::Server)
+        }
+        scarab_forge_github::HookApp::App(id) => id,
+    };
+    let unknown = || {
+        Ok(if st.server_github_app_id.is_some() {
+            DeliveryApp::Unknown(id)
+        } else {
+            DeliveryApp::Server
+        })
+    };
+    let (Some(apps), Some(secrets)) = (st.github_apps.as_deref(), st.secrets.as_deref()) else {
+        return unknown();
+    };
+    if !scarab_forge_github::signature_shaped(sig) {
+        return Err(bad_signature("/webhooks/github"));
+    }
+    if header_str(headers, "x-github-delivery").is_empty() {
+        return Err(ApiError::BadRequest("missing delivery id".into()));
+    }
+    let now = st.clock.now().await.0;
+    if let Some(cached) = st.app_hook_secrets.get(id) {
+        if cached.verify(body, sig, now) {
+            return Ok(DeliveryApp::Registered(id));
+        }
+        st.app_hook_secrets.forget(id);
+    }
+    let Some(app) = apps
+        .github_app(id)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
+    else {
+        return unknown();
+    };
+    let read = crate::base::forge::github_apps::read_hook_secrets(secrets, &app)
+        .await
+        .map_err(crate::base::orgs::secret_err)?;
+    st.app_hook_secrets.put(id, read.clone());
+    if read.verify(body, sig, now) {
+        Ok(DeliveryApp::Registered(id))
+    } else {
+        Err(bad_signature("/webhooks/github"))
+    }
+}
+
+/// The id a registered App's delivery is recorded under: `github-app-<id>:`
+/// and the delivery's id, which holds no `:` ([`require_delivery_id`]), so
+/// it names one App and one delivery and is never another endpoint's id.
+fn app_try_id(app_id: u64, delivery_id: &str) -> String {
+    format!("github-app-{app_id}:{delivery_id}")
 }
 
 /// Do a verified delivery's work in its own task and wait for it (ADR-0081
@@ -1103,7 +1258,7 @@ async fn github_delivery(
 /// ([`AppState::webhook_delivery_slot`]). On shutdown, [`drain_webhook_deliveries`] waits a
 /// bounded time for every permit, so the running deliveries finish.
 async fn finish_delivery(
-    slot: tokio::sync::OwnedSemaphorePermit,
+    slot: impl Send + 'static,
     work: impl std::future::Future<Output = Result<(StatusCode, Json<serde_json::Value>), ApiError>>
         + Send
         + 'static,

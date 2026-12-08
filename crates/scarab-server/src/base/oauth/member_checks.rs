@@ -56,7 +56,10 @@ pub(super) async fn members_unchecked(adapters: &dyn ForgeAdapters, c: &ForgeCon
         && c.installation_id
             .or_else(|| installation_id_of(&c.id))
             .is_none()
-        // `Ok(None)` only in token mode: an `Err` (the App's key not
-        // readable) is still App mode, and the org still cannot be checked.
-        && !matches!(adapters.github_app().await, Ok(None))
+        // A registered App's connection is in App mode whatever the
+        // server runs (git-bug 0765b19). Otherwise `Ok(None)` only in token
+        // mode: an `Err` (the App's key not readable) is still App mode,
+        // and the org still cannot be checked.
+        && (scarab_forge::github_app_of(c).is_some()
+            || !matches!(adapters.github_app().await, Ok(None)))
 }

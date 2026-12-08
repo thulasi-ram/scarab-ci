@@ -922,7 +922,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.github_app_id.clone(),
             github_app_pem.clone(),
         )
-        .with_credential_overrides(credential_overrides.clone()),
+        .with_credential_overrides(credential_overrides.clone())
+        .with_github_apps(pg.clone()),
     );
     let forge: Arc<dyn scarab_forge::ForgePort> = registry_forge.clone();
     // Startup validation (ADR-0046): every registered connection's credential
@@ -1369,6 +1370,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    // The GitHub Apps Orgs register (git-bug 0765b19), and the server's own
+    // App id their deliveries are told apart from.
+    let server_github_app_id = config
+        .github_app_id
+        .as_deref()
+        .and_then(|id| id.trim().parse::<u64>().ok());
+    if let Some(id) = server_github_app_id {
+        use scarab_forge::GithubAppStore;
+        if let Ok(Some(app)) = pg.github_app(id).await {
+            tracing::warn!(
+                app = id,
+                org = %app.org,
+                "startup: DEGRADED — SCARAB_GITHUB_APP_ID names a GitHub App org `{}` \
+                 registered; its deliveries are verified with SCARAB_GITHUB_WEBHOOK_SECRET, not \
+                 with the registration's secret",
+                app.org
+            );
+        }
+    }
+    state = state
+        .with_github_apps(pg.clone())
+        .with_server_github_app_id(server_github_app_id);
     if let Some(secret) = config.github_webhook_secret.clone() {
         state = state.with_github_webhook_secret(secret);
     }

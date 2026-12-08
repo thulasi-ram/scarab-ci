@@ -1281,6 +1281,17 @@ pub(crate) async fn assign_connection_org(
     deny_if_config_owned(connections, &id, "the org it serves").await?;
     let org = req.org.trim().to_string();
     validate_org_name(&org)?;
+    // A connection of a GitHub App an Org registered serves that Org only
+    // (git-bug 0765b19).
+    if let Some(app) = scarab_forge::github_app_of(&conn) {
+        if conn.org.as_deref() != Some(org.as_str()) {
+            return Err(ApiError::Conflict(format!(
+                "connection `{id}` mints with GitHub App {app}, which org `{}` registered; it \
+                 serves that org only",
+                conn.org.as_deref().unwrap_or("")
+            )));
+        }
+    }
     if conn.org.as_deref() != Some(org.as_str()) {
         // Decided and written under the store's hold on the connection and
         // the Org, so a concurrent assign or bind cannot slip in between.
