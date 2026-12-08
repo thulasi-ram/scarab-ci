@@ -18,6 +18,8 @@
 -- (the migrator finds a migration it does not know); see
 -- rollback/0134_revert.sql.
 
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS github_apps (
     app_id BIGINT PRIMARY KEY,
     org TEXT NOT NULL,
@@ -40,6 +42,26 @@ CREATE TABLE IF NOT EXISTS github_apps (
 );
 
 CREATE INDEX IF NOT EXISTS github_apps_org_idx ON github_apps (org);
+
+-- Before 0134 a credential reference `github-app:<id>` meant nothing to
+-- the server; a connection holding one would fail the foreign key below
+-- with a bare constraint error. Name them instead.
+DO $$
+DECLARE
+    unregistered TEXT;
+BEGIN
+    SELECT string_agg(format('%s (%s)', c.id, c.credential_ref), ', ' ORDER BY c.id)
+      INTO unregistered
+      FROM forge_connections c
+     WHERE c.credential_ref ~ '^github-app:[0-9]{1,18}$'
+       AND NOT EXISTS (
+           SELECT 1 FROM github_apps a WHERE a.app_id = substr(c.credential_ref, 12)::BIGINT
+       );
+    IF unregistered IS NOT NULL THEN
+        RAISE EXCEPTION 'connections name a GitHub App nobody registered: %. Set each one''s credential reference to the server''s App (github-app) or delete it, then start the server again', unregistered;
+    END IF;
+END
+$$;
 
 ALTER TABLE forge_connections
     ADD COLUMN IF NOT EXISTS github_app_id BIGINT
