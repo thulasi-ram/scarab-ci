@@ -18,6 +18,25 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Only a published release starts `on: release` pipelines.** GitHub sends `created`, `published`
+  and `released` (or `prereleased`) for one release, and each started the pipeline, so one release
+  ran it up to three times; editing or deleting a release ran it again. Now only `published`
+  starts Runs, on GitHub and Forgejo. Other release actions are answered 200
+  `{"ignored": "<reason>"}`.
+- **A tag whose commit the forge cannot name starts nothing.** Scarab asks the forge which commit
+  a pushed tag or a published release's tag names. When the forge cannot be read, the webhook now
+  answers 502 and records nothing, so the forge's redelivery tries again; 0.14.0 read the pipeline
+  files at the tag instead, which may have moved. A tag the forge does not have (deleted since the
+  push) is answered 200 `{"ignored": "tag not found"}` and starts nothing. A push that deletes a tag
+  starts nothing.
+- **Tag and release Runs post their commit status as `scarab/<pipeline> (tag)` and
+  `scarab/<pipeline> (release)`.** Their follow-ups post under the same name. Anyone who can push a
+  tag can point it at a pull request's head, and the Run of a tag must not set or overwrite the
+  `scarab/<pipeline>` status a branch protection rule requires. To require a tag pipeline's status,
+  name the new context in the rule.
+
 ### Enhancement
 
 - **On Kubernetes, the next step starts seconds after a step ends, not about a minute later.** The
@@ -30,6 +49,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A tag or release Run records the commit it builds, posts its status and starts its
+  follow-ups (GH #285).** The Run's commit was known to `${{ event.sha }}` and `when:` only. The
+  Runs list showed no commit for it, it posted no commit status, its `on: upstream` follow-ups never
+  started, and a `run.create` policy saw no `trigger.sha`. The commit is the one the forge said the
+  tag named when the delivery arrived, an annotated tag read through to its commit, never the tag
+  object the push names. A release Run now has `event.ref` (`refs/tags/<tag>`) like a tag Run, and
+  a cron Run's `run.create` policy input has its `trigger.sha`.
+- **A push that deletes a branch reads no pipeline files.** It is still recorded, so a later
+  redelivery of an older push to that branch starts nothing, and is answered 200
+  `{"ignored": "the push deleted the branch"}`.
+- **A Forgejo connection records its account when its first repositories are gone from the
+  forge.** The check that the org name still means the connection's account read only the first
+  five repositories enabled through the connection; five deleted or recreated ones meant the
+  account id was never recorded and nobody leaving the org was offboarded through it. It now reads
+  up to 25, skips repositories the connection no longer reaches, and its warning names the
+  connection, how many it read and why none matched.
 - **The Runs list's status card stays open on a click, and its text can be copied.** The card
   under a word such as Refused closed as soon as the pointer left the word, so a refusal's reason
   could not be selected. A click, a tap or Enter on the word now keeps the card open until Escape,
