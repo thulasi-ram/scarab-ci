@@ -3,7 +3,6 @@
 //! a refused delivery does. The check itself is
 //! [`crate::launch::repo_identity`].
 
-use scarab_engine::stores::LeaseStore;
 use scarab_forge::RepoRef;
 
 use crate::launch::repo_identity::{compare_repo_identity, IdentityPorts};
