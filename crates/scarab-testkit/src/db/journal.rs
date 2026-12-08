@@ -60,9 +60,11 @@ impl InMemoryState {
                 && e.claimed_until.is_none_or(|until| now >= until)
                 && kind.is_none_or(|k| e.msg.kind == k)
         };
-        let (fresh, lapsed): (Vec<usize>, Vec<usize>) = (0..self.outbox.len())
+        let (fresh, mut lapsed): (Vec<usize>, Vec<usize>) = (0..self.outbox.len())
             .filter(|&i| eligible(&self.outbox[i]))
             .partition(|&i| self.outbox[i].claimed_by.is_none());
+        // Re-claims go oldest lapse first, as the postgres claim orders them.
+        lapsed.sort_by_key(|&i| (self.outbox[i].claimed_until, i));
         let mut order = Vec::new();
         for n in 0..fresh.len().max(lapsed.len()) {
             order.extend(fresh.get(n).copied());

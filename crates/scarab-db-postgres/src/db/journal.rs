@@ -73,21 +73,22 @@ impl JournalStore for PostgresDb {
         // re-claims (polls of running work). Each takes alternate slots, so
         // neither starves the other, and a class with fewer rows leaves its
         // slots to the other. The extra rows locked while picking are
-        // released when the statement ends.
+        // released when the statement ends. Fresh messages go by id, re-claims
+        // by the time their claim lapsed: the longest-unpolled work goes first.
         let sql = format!(
             "WITH fresh AS (
                  SELECT id FROM outbox
                  WHERE {claimable} AND claimed_by IS NULL
                  ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $2),
              lapsed AS (
-                 SELECT id FROM outbox
+                 SELECT id, claimed_until FROM outbox
                  WHERE {claimable} AND claimed_by IS NOT NULL
-                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $2),
+                 ORDER BY claimed_until, id FOR UPDATE SKIP LOCKED LIMIT $2),
              picked AS (
                  SELECT id FROM (
                      SELECT id, row_number() OVER (ORDER BY id) AS rn, 0 AS class FROM fresh
                      UNION ALL
-                     SELECT id, row_number() OVER (ORDER BY id) AS rn, 1 AS class FROM lapsed
+                     SELECT id, row_number() OVER (ORDER BY claimed_until, id) AS rn, 1 AS class FROM lapsed
                  ) u
                  ORDER BY rn, class LIMIT $2)
              UPDATE outbox

@@ -265,3 +265,79 @@ contract_test!(
     outbox_claim_fair,
     outbox_claim_batch_is_shared_between_new_and_lapsed
 );
+
+// A delivery that succeeds ends a failure streak: the failed-delivery count
+// starts over, so a wake may free the claim again (a claim after a failed
+// delivery is the pause before its retry, and a wake leaves it alone).
+async fn outbox_clear_failures_resets_the_count_and_frees_wakes(db: &dyn Db) {
+    let run = RunId("clear-failures-run".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    db.enqueue_outbox(&msg(&run, "launch_step", "k1"))
+        .await
+        .unwrap();
+    let id = db.claim_outbox("a", None, 1, 60_000).await.unwrap()[0].id;
+    let keys = vec!["k1".to_string()];
+
+    assert_eq!(db.record_outbox_failure(id).await.unwrap(), 1);
+    assert_eq!(
+        db.expedite_outbox_claims("a", "launch_step", &keys)
+            .await
+            .unwrap(),
+        0,
+        "a failed delivery holds the claim"
+    );
+
+    db.clear_outbox_failures(id).await.unwrap();
+    assert_eq!(
+        db.expedite_outbox_claims("a", "launch_step", &keys)
+            .await
+            .unwrap(),
+        1,
+        "the streak is over: the wake frees the claim"
+    );
+    assert_eq!(
+        db.record_outbox_failure(id).await.unwrap(),
+        1,
+        "the count started over from zero"
+    );
+}
+
+contract_test!(
+    outbox_clear_failures,
+    outbox_clear_failures_resets_the_count_and_frees_wakes
+);
+
+// Re-claims go by the time their claim lapsed, not by id: when a backlog of
+// fresh intents leaves the lapsed class a few slots, the running work that
+// has waited longest gets them.
+async fn outbox_lapsed_claims_go_oldest_lapse_first(db: &dyn Db) {
+    let run = RunId("claim-lapse-order-run".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    for i in 0..3 {
+        db.enqueue_outbox(&msg(&run, "launch_step", &format!("l{i}")))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<_> = db
+        .claim_outbox("a", None, 16, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    // l2 lapsed first, then l1, then l0 (a negative window lapses in the past).
+    db.renew_outbox_claim(ids[2], "a", -2_000).await.unwrap();
+    db.renew_outbox_claim(ids[1], "a", -1_000).await.unwrap();
+    db.renew_outbox_claim(ids[0], "a", 0).await.unwrap();
+
+    let batch = db.claim_outbox("b", None, 2, 60_000).await.unwrap();
+    let mut keys: Vec<_> = batch.iter().map(|m| m.idempotency_key.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, vec!["l1", "l2"], "l0 lapsed last, so it waits");
+}
+
+contract_test!(
+    outbox_lapsed_claim_order,
+    outbox_lapsed_claims_go_oldest_lapse_first
+);

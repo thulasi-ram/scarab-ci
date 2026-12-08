@@ -94,7 +94,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A Run whose forge deliveries fail now and then no longer dead-letters.** The limit on failed
   outbox deliveries (a commit status, a plugin call) counted every failure a message ever had, so
   ten scattered failures over a long Run dead-lettered it. It now counts failures in a row and
-  starts over after any delivery that succeeds. New launches and re-claimed ones now share each
+  starts over after any delivery that succeeds. For a running step this applies to its polls: a
+  poll that succeeds starts the count over. New launches and re-claimed ones now share each
   claim batch, so a backlog of re-claims no longer holds back new launches.
 - **A tag or release Run records the commit it builds, posts its status and starts its
   follow-ups (GH #285).** The Run's commit was known to `${{ event.sha }}` and `when:` only. The

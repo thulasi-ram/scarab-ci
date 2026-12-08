@@ -189,6 +189,52 @@ async fn a_wake_after_dropped_work_waits_out_one_window(db: Arc<dyn Db>) {
     assert_eq!(status(&*db).await, StepStatus::Succeeded);
 }
 
+/// A failed delivery holds the claim (a wake must not turn the retry pause
+/// into a hot loop); a successful poll afterwards ends the streak, so a wake
+/// frees the claim again. In-memory only: the failure is injected through the
+/// store's event-append seam.
+async fn a_good_poll_after_a_failed_one_lets_wakes_work_again(db: Arc<InMemoryDb>) {
+    seed(&*db).await;
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let wakes = AttemptWakes::new();
+    let a = Scheduler::new(&*db, &clock, &exec, "replica-a")
+        .with_outbox_visibility_ms(HOUR_MS)
+        .with_attempt_wakes(wakes.clone());
+    a.tick(&run_id()).await.unwrap();
+    assert_eq!(exec.polls_started(), 1);
+
+    // A restarted process (same owner, nothing supervised yet) records an
+    // adoption before it polls; that write fails, so the delivery fails.
+    db.fail_next_event_append(|p| {
+        matches!(p, scarab_engine::EventPayload::AttemptReadopted { .. })
+    });
+    wakes.wake(&run_id(), &step_id(), &attempt(&*db).await);
+    let restarted = Scheduler::new(&*db, &clock, &exec, "replica-a")
+        .with_outbox_visibility_ms(0)
+        .with_attempt_wakes(wakes.clone());
+    restarted.reconcile().await.unwrap();
+    assert!(!db.event_append_failure_armed(), "the delivery failed once");
+    assert_eq!(exec.polls_started(), 1, "it failed before polling");
+
+    // The next delivery succeeds (Running) and holds the claim for the hour.
+    let after = Scheduler::new(&*db, &clock, &exec, "replica-a")
+        .with_outbox_visibility_ms(HOUR_MS)
+        .with_attempt_wakes(wakes.clone());
+    after.reconcile().await.unwrap();
+    assert_eq!(exec.polls_started(), 2);
+
+    exec.script_outcome(ExecState::Succeeded);
+    wakes.wake(&run_id(), &step_id(), &attempt(&*db).await);
+    after.reconcile().await.unwrap();
+    assert_eq!(
+        exec.polls_started(),
+        3,
+        "the good poll cleared the failure, so the wake freed the claim"
+    );
+    assert_eq!(status(&*db).await, StepStatus::Succeeded);
+}
+
 async fn pg() -> Option<(Arc<dyn Db>, crate::common::TestDb)> {
     let tdb = fresh_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
@@ -242,4 +288,9 @@ async fn inmemory_a_wake_during_a_poll_never_frees_the_claim_being_driven() {
 #[tokio::test(flavor = "multi_thread")]
 async fn inmemory_a_settling_poll_is_polled_again_without_a_wake() {
     a_settling_poll_is_polled_again_without_a_wake(Arc::new(InMemoryDb::new())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inmemory_a_good_poll_after_a_failed_one_lets_wakes_work_again() {
+    a_good_poll_after_a_failed_one_lets_wakes_work_again(Arc::new(InMemoryDb::new())).await;
 }
