@@ -24,18 +24,30 @@ release.yml uses that version's section as the GitHub Release text. See
   and `released` (or `prereleased`) for one release, and each started the pipeline, so one release
   ran it up to three times; editing or deleting a release ran it again. Now only `published`
   starts Runs, on GitHub and Forgejo. Other release actions are answered 200
-  `{"ignored": "<reason>"}`.
+  `{"ignored": "<reason>"}`. Promoting a prerelease to a full release sends no `published`, so it
+  starts nothing.
 - **A tag whose commit the forge cannot name starts nothing.** Scarab asks the forge which commit
   a pushed tag or a published release's tag names. When the forge cannot be read, the webhook now
-  answers 502 and records nothing, so the forge's redelivery tries again; 0.14.0 read the pipeline
-  files at the tag instead, which may have moved. A tag the forge does not have (deleted since the
-  push) is answered 200 `{"ignored": "tag not found"}` and starts nothing. A push that deletes a tag
+  answers 502 and records nothing; no forge redelivers by itself, so an operator can redeliver from
+  the forge's webhook page. 0.14.0 read the pipeline files at the tag instead, which may have
+  moved. A tag the forge keeps answering 404 for, after the same retries, is answered 200
+  `{"ignored": "tag not found"}` with a warning in the server log. Nothing starts and the delivery
+  stays open, so redelivering it once the tag exists starts the Run. A push that deletes a tag
   starts nothing.
 - **Tag and release Runs post their commit status as `scarab/<pipeline> (tag)` and
   `scarab/<pipeline> (release)`.** Their follow-ups post under the same name. Anyone who can push a
   tag can point it at a pull request's head, and the Run of a tag must not set or overwrite the
   `scarab/<pipeline>` status a branch protection rule requires. To require a tag pipeline's status,
   name the new context in the rule.
+- **Tag and release Runs start their `on: upstream` follow-ups and have a `trigger.sha`.** They
+  started none before. A deploy pipeline chained after a build with `on: upstream` and also
+  triggered by `on: tag` now runs a second time for each tag: once from the tag, once as the
+  build's follow-up. `run.create` policies see `trigger.sha` for these Runs, so a policy that
+  treated a missing `trigger.sha` as "not a push" now sees a value.
+- **Upgrade notes for a rolling update.** Finish the rollout before you use the new resource
+  limit fields: a replica still on 0.14.0 cannot decode a stored step that carries them. If you
+  roll back during or after a tag Run, a replica on the older version posts that Run's status
+  under the push context `scarab/<pipeline>`, not the `(tag)` one.
 
 ### Features
 
@@ -84,13 +96,14 @@ release.yml uses that version's section as the GitHub Release text. See
   forge.** The check that the org name still means the connection's account read only the first
   five repositories enabled through the connection; five deleted or recreated ones meant the
   account id was never recorded and nobody leaving the org was offboarded through it. It now reads
-  up to 25, skips repositories the connection no longer reaches, and its warning names the
-  connection, how many it read and why none matched.
+  up to 50, marks a repository Forgejo answers 404 for as unreachable so later checks skip it, and
+  its warning names the connection, how many it read and why none matched, including when the forge
+  is slow. A connection whose account could not be proved is not tried again at sign-ins for a
+  minute; an admin's re-sync is not held back by that.
 - **The Runs list's status card stays open on a click, and its text can be copied.** The card
   under a word such as Refused closed as soon as the pointer left the word, so a refusal's reason
   could not be selected. A click, a tap or Enter on the word now keeps the card open until Escape,
   a click elsewhere or a scroll. Hover and keyboard focus still show it as before.
-
 - **A released manual gate names who approved it.** The gate's line in the graph and in the step
   pane read "passed: released"; it now reads "approved by a.kim, b.lee". The Activity tab showed an
   approval as `GateApproved`; it now reads "approved by a.kim", or "approved by an agent for a.kim
