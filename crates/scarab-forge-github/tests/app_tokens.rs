@@ -1,7 +1,8 @@
 //! GitHub App tokens for `forge_token` (ADR-0076 §9), over real HTTP against a
 //! stub GitHub: a write mint asks for `contents: write` on one repository, a
 //! revocation ends the token with the token itself, and a fixed-token
-//! connection neither mints a write token nor revokes its token.
+//! connection neither mints a write token nor revokes its token. The App
+//! client's own calls back off on a rate limit as the adapter's do.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,7 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use scarab_forge::{ForgePort, RepoRef};
-use scarab_forge_github::{GithubApp, GithubForge};
+use scarab_forge_github::{GithubApp, GithubAppClient, GithubForge};
 
 // ---------------------------------------------------------------- stub GitHub
 
@@ -322,4 +323,27 @@ async fn an_unpinned_adapter_serving_an_owner_lists_only_that_owners_repositorie
         .unwrap();
     assert_eq!(repos, vec![repo()]);
     assert_eq!(stub.seen()[0].path, "/app/installations", "the walk ran");
+}
+
+/// An App call GitHub answers with a rate limit is made again, as the
+/// adapter's calls are (`retry-after: 0` keeps the backoff instant).
+#[tokio::test]
+async fn an_app_call_answered_429_is_made_again() {
+    let stub = Stub::start(vec![
+        Reply {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            headers: vec![("retry-after", "0".into())],
+            body: "slow down".into(),
+        },
+        Reply::ok(
+            r#"{"id": 4323648, "slug": "acme-ci", "name": "Acme CI",
+                "owner": {"login": "acme", "id": 7},
+                "html_url": "https://github.com/apps/acme-ci"}"#,
+        ),
+    ])
+    .await;
+    let client = GithubAppClient::new(&stub.base_url, app_key().app.clone());
+    let app = client.app().await.expect("the second answer is the App");
+    assert_eq!((app.id, app.owner_id), (4323648, 7));
+    assert_eq!(stub.seen().len(), 2, "one call, made twice");
 }

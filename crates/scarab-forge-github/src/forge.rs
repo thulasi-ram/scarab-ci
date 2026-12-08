@@ -12,9 +12,10 @@ use serde_json::Value;
 use crate::app_jwt::{sign_app_jwt, GithubApp};
 use crate::changed_paths::{compare_changed_paths, pr_file_paths};
 use crate::event::normalize;
+use crate::request::{github_request, http_client, now_unix_secs};
 use crate::responses::{
-    capabilities_from_app, collaborator_from, error_text, next_link, ok_json, permissions_from_str,
-    read_body, read_capped,
+    capabilities_from_app, collaborator_from, error_text, installation_account_of, next_link,
+    ok_json, permissions_from_str, read_body, read_capped,
 };
 
 /// Installation tokens last ~1h; refresh with this much slack remaining.
@@ -22,11 +23,6 @@ const TOKEN_REFRESH_SLACK_SECS: i64 = 300;
 /// The lifetime we advertise on minted checkout credentials (tokens last 1h;
 /// stay conservative rather than parsing the response timestamp).
 const CHECKOUT_CRED_TTL_SECS: i64 = 55 * 60;
-/// Max attempts per request under secondary-rate-limit backoff.
-const MAX_HTTP_ATTEMPTS: u32 = 3;
-/// Cap a server-suggested Retry-After sleep (never wedge the driver).
-const MAX_BACKOFF_SECS: u64 = 60;
-
 /// How the adapter authenticates.
 enum Auth {
     /// A fixed token (PAT / pre-minted installation token) — dev and tests.
@@ -66,25 +62,6 @@ pub struct GithubForge {
     /// The last `ETag` and body per GET URL, sent back as `If-None-Match`
     /// (git-bug 5d5fc8a): a `304` does not count against GitHub's rate limit.
     etags: scarab_forge::conditional::EtagCache,
-}
-
-fn now_unix_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// The HTTP client for forge API calls: a request that hangs fails instead
-/// of holding the scheduler driver (git-bug afa9f07). The calls read small
-/// JSON documents and files, so a total cap is safe.
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        // `Client::new()` panics on the same failure (no TLS backend).
-        .expect("build the forge HTTP client")
 }
 
 /// The account an App installation is on, as GitHub names it now.
@@ -166,9 +143,6 @@ impl GithubForge {
         format!("{}{path}", self.base_url)
     }
 
-    /// Issue `req` with standard headers + `token`, honoring secondary rate
-    /// limits: on 403/429 with `Retry-After` (or an exhausted rate-limit
-    /// window) back off and retry, bounded by [`MAX_HTTP_ATTEMPTS`].
     /// App mode: a fresh installation token for `repo`'s installation,
     /// downscoped to that one repository with `permissions`.
     async fn repo_installation_token(
@@ -223,63 +197,39 @@ impl GithubForge {
             .to_string())
     }
 
+    /// [`github_request`] with this adapter's `token`.
     async fn send(
         &self,
         build: impl Fn() -> reqwest::RequestBuilder,
         token: &str,
     ) -> Result<reqwest::Response, ForgeError> {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let resp = build()
-                .header("authorization", format!("Bearer {token}"))
-                .header("accept", "application/vnd.github+json")
-                .header("x-github-api-version", "2022-11-28")
-                .header("user-agent", "scarab")
-                .send()
-                .await
-                .map_err(|e| ForgeError::Api(e.to_string()))?;
+        github_request(build, token).await
+    }
 
-            let status = resp.status();
-            let rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || (status == reqwest::StatusCode::FORBIDDEN
-                    && resp
-                        .headers()
-                        .get("x-ratelimit-remaining")
-                        .and_then(|v| v.to_str().ok())
-                        == Some("0"))
-                || (status == reqwest::StatusCode::FORBIDDEN
-                    && resp.headers().contains_key("retry-after"));
-            let retry_after = resp
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok());
-            if rate_limited && attempt < MAX_HTTP_ATTEMPTS {
-                let wait = retry_after
-                    .unwrap_or(2 * attempt as u64)
-                    .min(MAX_BACKOFF_SECS);
-                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                continue;
-            }
-            if rate_limited {
-                // Out of retries: say so as a rate limit, so no caller reads it
-                // as a missing file. An exhausted primary window says when it
-                // resets; `retry-after` wins when both are sent.
-                let reset_in = resp
-                    .headers()
-                    .get("x-ratelimit-reset")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .map(|reset| (reset - now_unix_secs()).max(1) as u64);
-                let body = error_text(resp).await;
-                return Err(ForgeError::RateLimited {
-                    retry_after_secs: retry_after.or(reset_in),
-                    detail: format!("{status} after {attempt} attempts: {body}"),
-                });
-            }
-            return Ok(resp);
+    /// A conditional GET of the JSON at `url`: a 404 is
+    /// [`ForgeError::NotFound`] naming `what` (no such thing for this
+    /// credential; GitHub answers a private one it may not read the same
+    /// way), told apart from a forge that did not answer, which says nothing
+    /// about it.
+    async fn get_json_or_not_found(
+        &self,
+        url: &str,
+        token: &str,
+        what: impl FnOnce() -> String,
+    ) -> Result<Value, ForgeError> {
+        let (status, body) = self
+            .get_conditional(url, "application/vnd.github+json", token)
+            .await?;
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(ForgeError::NotFound(what()));
         }
+        if !status.is_success() {
+            return Err(ForgeError::Api(format!(
+                "{status}: {}",
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
     }
 
     /// A GET through the [`EtagCache`](scarab_forge::conditional::EtagCache):
@@ -411,12 +361,7 @@ impl GithubForge {
         let url = self.url(&format!("/app/installations/{installation}"));
         let resp = self.send(|| self.client.get(&url), &jwt).await?;
         let granted = ok_json(resp).await?;
-        let login = granted
-            .pointer("/account/login")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let id = granted.pointer("/account/id").and_then(Value::as_u64);
+        let (login, id) = installation_account_of(&granted);
         match account_id {
             Some(want) if id == Some(want) && !login.is_empty() => {}
             Some(want) => {
@@ -650,46 +595,20 @@ impl ForgePort for GithubForge {
     ) -> Result<scarab_forge::RepoIdentityRead, ForgeError> {
         let token = self.auth_token_for(repo).await?;
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
-        let (status, body) = self
-            .get_conditional(&url, "application/vnd.github+json", &token)
+        let answer = self
+            .get_json_or_not_found(&url, &token, || {
+                format!("repository {}/{}", repo.owner, repo.name)
+            })
             .await?;
-        // No repository has the name for this credential (GitHub answers a
-        // private one it may not read the same way): told apart from a forge
-        // that did not answer, which says nothing about the name.
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(ForgeError::NotFound(format!(
-                "repository {}/{}",
-                repo.owner, repo.name
-            )));
-        }
-        if !status.is_success() {
-            return Err(ForgeError::Api(format!(
-                "{status}: {}",
-                String::from_utf8_lossy(&body)
-            )));
-        }
-        let answer: Value =
-            serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))?;
         scarab_forge::repository_identity_from(repo, &answer)
     }
 
     async fn repository_named_by_id(&self, via: &RepoRef, id: u64) -> Result<RepoRef, ForgeError> {
         let token = self.auth_token_for(via).await?;
         let url = self.url(&format!("/repositories/{id}"));
-        let (status, body) = self
-            .get_conditional(&url, "application/vnd.github+json", &token)
+        let answer = self
+            .get_json_or_not_found(&url, &token, || format!("repository id {id}"))
             .await?;
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(ForgeError::NotFound(format!("repository id {id}")));
-        }
-        if !status.is_success() {
-            return Err(ForgeError::Api(format!(
-                "{status}: {}",
-                String::from_utf8_lossy(&body)
-            )));
-        }
-        let answer: Value =
-            serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))?;
         let full = answer
             .get("full_name")
             .and_then(Value::as_str)

@@ -11,7 +11,8 @@ use scarab_forge::ForgeError;
 use serde_json::Value;
 
 use crate::app_jwt::{sign_app_jwt, GithubApp};
-use crate::responses::read_body;
+use crate::request::{github_request, http_client, now_unix_secs};
+use crate::responses::{installation_account_of, read_body};
 
 /// What GitHub says an App is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,11 +74,7 @@ impl GithubAppClient {
     /// `base_url` is the API root (`https://api.github.com`).
     pub fn new(base_url: impl Into<String>, app: GithubApp) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("build the forge HTTP client"),
+            client: http_client(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             app,
         }
@@ -89,28 +86,30 @@ impl GithubAppClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, AppCallError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         // The key's parse error is not echoed: it can quote the key.
-        let jwt = sign_app_jwt(&self.app, now).map_err(|_| {
+        let jwt = sign_app_jwt(&self.app, now_unix_secs()).map_err(|_| {
             AppCallError::Key("the private key is not a valid RSA private key in PEM form".into())
         })?;
-        let mut req = self
-            .client
-            .request(method, format!("{}{path}", self.base_url))
-            .header("authorization", format!("Bearer {jwt}"))
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .header("user-agent", "scarab");
-        if let Some(body) = body {
-            req = req.json(&body);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| AppCallError::Unknown(e.to_string()))?;
+        let url = format!("{}{path}", self.base_url);
+        let resp = github_request(
+            || {
+                let req = self.client.request(method.clone(), &url);
+                match &body {
+                    Some(body) => req.json(body),
+                    None => req,
+                }
+            },
+            &jwt,
+        )
+        .await
+        .map_err(|e| match e {
+            // GitHub refused the request for now: nothing was applied.
+            ForgeError::RateLimited { detail, .. } => AppCallError::Refused {
+                status: 429,
+                body: detail,
+            },
+            e => AppCallError::Unknown(e.to_string()),
+        })?;
         let status = resp.status();
         let bytes = read_body(resp)
             .await
@@ -227,13 +226,10 @@ impl GithubAppClient {
 }
 
 fn installation_from(body: &Value) -> Option<AppInstallation> {
+    let (login, account_id) = installation_account_of(body);
     Some(AppInstallation {
         id: body.get("id").and_then(Value::as_u64)?,
-        account_login: body
-            .pointer("/account/login")
-            .and_then(Value::as_str)
-            .filter(|l| !l.is_empty())?
-            .to_string(),
-        account_id: body.pointer("/account/id").and_then(Value::as_u64)?,
+        account_login: Some(login).filter(|l| !l.is_empty())?,
+        account_id: account_id?,
     })
 }

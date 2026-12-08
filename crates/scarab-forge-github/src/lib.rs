@@ -12,6 +12,7 @@ mod changed_paths;
 mod event;
 mod forge;
 mod installation;
+mod request;
 mod responses;
 mod signature;
 
