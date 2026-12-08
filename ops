@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":5,"timestamp":1796639946,"nonce":"ZR0rsiiSDTJJ1XE0cIWITmhJ+ko=","added":["type:bug","area:ui"],"removed":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796749500,"nonce":"Nkv6Q5EdyO9QJWWsnnkzvIgWHqQ=","message":"Fixed in v0.15.0 (PR #288, merge 21f4a5cdb). A released manual gate names who approved it.","files":null}]}
