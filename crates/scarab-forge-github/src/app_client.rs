@@ -20,6 +20,8 @@ pub struct AppRecord {
     pub slug: String,
     pub name: String,
     pub owner_login: String,
+    /// GitHub's id of the account that owns the App.
+    pub owner_id: u64,
     pub html_url: String,
 }
 
@@ -144,8 +146,13 @@ impl GithubAppClient {
             .get("id")
             .and_then(Value::as_u64)
             .ok_or_else(|| AppCallError::Unknown("GitHub's App record has no id".into()))?;
+        let owner_id = body
+            .pointer("/owner/id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| AppCallError::Unknown("GitHub's App record has no owner id".into()))?;
         Ok(AppRecord {
             id,
+            owner_id,
             slug: text("/slug"),
             name: text("/name"),
             owner_login: text("/owner/login"),

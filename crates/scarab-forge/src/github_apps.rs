@@ -59,15 +59,20 @@ pub struct RegisteredGithubApp {
     pub name: String,
     /// The login of the account that owns the App.
     pub owner_login: String,
+    /// GitHub's id of that account. While the Org has no connection that
+    /// records an account id, an installation delivery is believed only for
+    /// an installation on this account: a login can be renamed and taken by
+    /// another account, an id cannot.
+    pub owner_id: u64,
     /// The App's page on GitHub.
     pub html_url: String,
     /// Raised each time the key is replaced, so an adapter built with the
     /// previous key is built again on every replica.
     pub key_version: i64,
     /// Until when (unix ms) the previous webhook secret still verifies, after
-    /// a rotation. `None` = no previous secret is accepted; `i64::MAX` = the
-    /// rotation was not confirmed on GitHub, so both are accepted until the
-    /// next confirmed one.
+    /// a rotation: ten minutes after GitHub confirmed it, or a day after a
+    /// rotation whose outcome is not known. `None` = no previous secret is
+    /// accepted.
     pub previous_hook_secret_until: Option<i64>,
     /// GitHub confirmed the App's webhook URL and secret (the last
     /// `PATCH /app/hook/config` succeeded).
@@ -115,6 +120,24 @@ pub trait GithubAppStore: Send + Sync {
         previous_hook_secret_until: Option<i64>,
         hook_confirmed: bool,
     ) -> Result<(), RegistryError>;
+
+    /// Claim the right to rotate App `app_id`'s webhook secret until
+    /// `until` (unix ms), unless another claim is held past `now`: rotations
+    /// on any replica run one at a time. `false` when another holds it or
+    /// there is no such App.
+    async fn claim_github_app_hook(
+        &self,
+        app_id: u64,
+        now: i64,
+        until: i64,
+    ) -> Result<bool, RegistryError>;
+
+    /// Give up the claim [`claim_github_app_hook`](Self::claim_github_app_hook) took.
+    async fn release_github_app_hook(&self, app_id: u64) -> Result<(), RegistryError>;
+
+    /// Insert `conn`, a connection of a registered App, unless a connection
+    /// with its id exists. `Ok(false)` when one does: nothing changes.
+    async fn insert_app_connection(&self, conn: &ForgeConnection) -> Result<bool, RegistryError>;
 
     /// Delete the App unless a connection names it.
     async fn delete_github_app(&self, app_id: u64) -> Result<GithubAppDelete, RegistryError>;

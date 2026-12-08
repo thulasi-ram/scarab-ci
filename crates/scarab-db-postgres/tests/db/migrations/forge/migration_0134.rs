@@ -72,6 +72,7 @@ async fn the_0134_revert_refuses_registered_apps_runs_twice_and_0134_runs_again(
         slug: "acme-ci".into(),
         name: "Acme CI".into(),
         owner_login: "acme".into(),
+        owner_id: 7,
         html_url: "https://github.com/apps/acme-ci".into(),
         key_version: 1,
         previous_hook_secret_until: None,

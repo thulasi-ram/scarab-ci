@@ -324,6 +324,9 @@ struct InMemoryState {
     /// The GitHub Apps Orgs registered (git-bug 0765b19; the Postgres
     /// `github_apps`), by App id.
     github_apps: std::collections::BTreeMap<u64, scarab_forge::RegisteredGithubApp>,
+    /// App id -> until when (unix ms) a rotation of its webhook secret is
+    /// claimed.
+    hook_rotations: std::collections::BTreeMap<u64, i64>,
     /// Orgs recorded by `record_org` (the Postgres `orgs` table), beside the
     /// ones the registry names.
     orgs: std::collections::BTreeSet<String>,

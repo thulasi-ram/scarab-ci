@@ -24,13 +24,19 @@ CREATE TABLE IF NOT EXISTS github_apps (
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
     owner_login TEXT NOT NULL,
+    -- GitHub's id of the account that owns the App: the account an
+    -- installation delivery is believed for while the Org records none.
+    owner_id BIGINT NOT NULL,
     html_url TEXT NOT NULL,
     key_version BIGINT NOT NULL DEFAULT 1,
     previous_hook_secret_until BIGINT,
     hook_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
     registered_by TEXT NOT NULL,
     registered_at BIGINT NOT NULL,
-    key_replaced_at BIGINT
+    key_replaced_at BIGINT,
+    -- Until when (unix ms) one replica holds the right to rotate the
+    -- webhook secret: rotations run one at a time.
+    hook_rotating_until BIGINT
 );
 
 CREATE INDEX IF NOT EXISTS github_apps_org_idx ON github_apps (org);

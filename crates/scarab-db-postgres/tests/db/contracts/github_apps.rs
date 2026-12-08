@@ -22,6 +22,7 @@ fn app(app_id: u64, org: &str) -> RegisteredGithubApp {
         slug: format!("app-{app_id}"),
         name: format!("App {app_id}"),
         owner_login: org.into(),
+        owner_id: 7,
         html_url: format!("https://github.com/apps/app-{app_id}"),
         key_version: 1,
         previous_hook_secret_until: None,
@@ -119,6 +120,36 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
         (hook.previous_hook_secret_until, hook.hook_confirmed),
         (Some(i64::MAX), false)
     );
+
+    // One rotation at a time: a claim held past `now` refuses another; a
+    // released or lapsed one does not.
+    assert!(store.claim_github_app_hook(42, 3_000, 4_000).await.unwrap());
+    assert!(!store.claim_github_app_hook(42, 3_500, 5_000).await.unwrap());
+    assert!(store.claim_github_app_hook(42, 4_000, 5_000).await.unwrap());
+    store.release_github_app_hook(42).await.unwrap();
+    assert!(store.claim_github_app_hook(42, 4_100, 5_000).await.unwrap());
+    assert!(
+        !store.claim_github_app_hook(43, 0, 1).await.unwrap(),
+        "no such App"
+    );
+
+    // An App's connection is inserted only when its id is free.
+    let mut fresh = installation(7, github_app_credential_ref(42));
+    fresh.org = None;
+    assert!(store.insert_app_connection(&fresh).await.unwrap());
+    let mut again = fresh.clone();
+    again.org = Some("globex".into());
+    assert!(!store.insert_app_connection(&again).await.unwrap());
+    assert_eq!(
+        store
+            .get_connection("github-install-7")
+            .await
+            .unwrap()
+            .unwrap()
+            .org,
+        None
+    );
+    store.delete_connection("github-install-7").await.unwrap();
 
     // Only the dedicated write moves a connection between Apps.
     store

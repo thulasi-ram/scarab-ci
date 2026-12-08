@@ -11,7 +11,7 @@ use sqlx::Row;
 
 use crate::{reg_err, PostgresDb};
 
-const COLUMNS: &str = "app_id, org, slug, name, owner_login, html_url, key_version, \
+const COLUMNS: &str = "app_id, org, slug, name, owner_login, owner_id, html_url, key_version, \
                        previous_hook_secret_until, hook_confirmed, registered_by, registered_at, \
                        key_replaced_at";
 
@@ -24,6 +24,7 @@ fn app_from_row(
         slug: row.try_get("slug").map_err(reg_err)?,
         name: row.try_get("name").map_err(reg_err)?,
         owner_login: row.try_get("owner_login").map_err(reg_err)?,
+        owner_id: row.try_get::<i64, _>("owner_id").map_err(reg_err)? as u64,
         html_url: row.try_get("html_url").map_err(reg_err)?,
         key_version: row.try_get("key_version").map_err(reg_err)?,
         previous_hook_secret_until: row.try_get("previous_hook_secret_until").map_err(reg_err)?,
@@ -42,10 +43,10 @@ impl GithubAppStore for PostgresDb {
     ) -> Result<bool, scarab_forge::RegistryError> {
         let inserted = sqlx::query(
             "INSERT INTO github_apps
-                 (app_id, org, slug, name, owner_login, html_url, key_version,
+                 (app_id, org, slug, name, owner_login, owner_id, html_url, key_version,
                   previous_hook_secret_until, hook_confirmed, registered_by, registered_at,
                   key_replaced_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
              ON CONFLICT (app_id) DO NOTHING",
         )
         .bind(app.app_id as i64)
@@ -53,6 +54,7 @@ impl GithubAppStore for PostgresDb {
         .bind(&app.slug)
         .bind(&app.name)
         .bind(&app.owner_login)
+        .bind(app.owner_id as i64)
         .bind(&app.html_url)
         .bind(app.key_version)
         .bind(app.previous_hook_secret_until)
@@ -133,6 +135,64 @@ impl GithubAppStore for PostgresDb {
         .await
         .map_err(reg_err)?;
         Ok(())
+    }
+
+    async fn claim_github_app_hook(
+        &self,
+        app_id: u64,
+        now: i64,
+        until: i64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        let claimed = sqlx::query(
+            "UPDATE github_apps SET hook_rotating_until = $3
+             WHERE app_id = $1 AND (hook_rotating_until IS NULL OR hook_rotating_until <= $2)",
+        )
+        .bind(app_id as i64)
+        .bind(now)
+        .bind(until)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?
+        .rows_affected();
+        Ok(claimed == 1)
+    }
+
+    async fn release_github_app_hook(
+        &self,
+        app_id: u64,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        sqlx::query("UPDATE github_apps SET hook_rotating_until = NULL WHERE app_id = $1")
+            .bind(app_id as i64)
+            .execute(self.pool())
+            .await
+            .map_err(reg_err)?;
+        Ok(())
+    }
+
+    async fn insert_app_connection(
+        &self,
+        conn: &scarab_forge::ForgeConnection,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        let inserted = sqlx::query(
+            "INSERT INTO forge_connections
+                 (id, kind, base_url, credential_ref, org, installation_id, account_id,
+                  account_login)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&conn.id)
+        .bind(conn.kind.as_str())
+        .bind(&conn.base_url)
+        .bind(&conn.credential_ref)
+        .bind(&conn.org)
+        .bind(conn.installation_id.map(|i| i as i64))
+        .bind(conn.account_id.map(|i| i as i64))
+        .bind(&conn.account_login)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?
+        .rows_affected();
+        Ok(inserted == 1)
     }
 
     async fn delete_github_app(

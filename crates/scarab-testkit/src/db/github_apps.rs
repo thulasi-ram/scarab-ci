@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use scarab_forge::{
-    github_app_credential_ref, github_app_of, GithubAppDelete, GithubAppStore, RegisteredGithubApp,
-    RegistryError,
+    github_app_credential_ref, github_app_of, ForgeConnection, GithubAppDelete, GithubAppStore,
+    RegisteredGithubApp, RegistryError,
 };
 
 use super::{InMemoryDb, InMemoryState};
@@ -70,6 +70,40 @@ impl GithubAppStore for InMemoryDb {
         Ok(())
     }
 
+    async fn claim_github_app_hook(
+        &self,
+        app_id: u64,
+        now: i64,
+        until: i64,
+    ) -> Result<bool, RegistryError> {
+        let mut state = self.state();
+        if !state.github_apps.contains_key(&app_id) {
+            return Ok(false);
+        }
+        let held = state
+            .hook_rotations
+            .get(&app_id)
+            .is_some_and(|held_until| *held_until > now);
+        if held {
+            return Ok(false);
+        }
+        state.hook_rotations.insert(app_id, until);
+        Ok(true)
+    }
+
+    async fn release_github_app_hook(&self, app_id: u64) -> Result<(), RegistryError> {
+        self.state().hook_rotations.remove(&app_id);
+        Ok(())
+    }
+
+    async fn insert_app_connection(&self, conn: &ForgeConnection) -> Result<bool, RegistryError> {
+        if self.state().forge_connections.contains_key(&conn.id) {
+            return Ok(false);
+        }
+        scarab_forge::ForgeConnectionStore::put_connection(self, conn).await?;
+        Ok(true)
+    }
+
     async fn delete_github_app(&self, app_id: u64) -> Result<GithubAppDelete, RegistryError> {
         let mut state = self.state();
         if !state.github_apps.contains_key(&app_id) {
@@ -80,6 +114,7 @@ impl GithubAppStore for InMemoryDb {
             return Ok(GithubAppDelete::InUse(using));
         }
         state.github_apps.remove(&app_id);
+        state.hook_rotations.remove(&app_id);
         Ok(GithubAppDelete::Deleted)
     }
 
