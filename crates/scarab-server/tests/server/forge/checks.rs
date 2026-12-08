@@ -445,13 +445,15 @@ steps:
   - { id: approve, gate: manual }
 "#;
 
-/// A push Run of `yaml` at its `approve` gate, rejected by `by` with
-/// `reason` (through `via` when an agent acted), driven to its end.
+/// A push Run at its `approve` gate, its one other step ended in `other`,
+/// rejected by `by` with `reason` (through `via` when an agent acted), and
+/// driven to its end. Unscripted, the fake executor reports a step Running,
+/// and the Run never reaches its gate.
 async fn rejected_run(
     forge: &FakeForge,
     db: &InMemoryDb,
     clock: &FakeClock,
-    exec: &FakeExecutor,
+    other: ExecState,
     by: &str,
     reason: &str,
     via: Option<scarab_engine::DelegationTrail>,
@@ -467,7 +469,9 @@ async fn rejected_run(
     .unwrap()
     .pop()
     .expect("push starts a run");
-    let sched = Scheduler::new(db, clock, exec, "sched-1");
+    let exec = FakeExecutor::new();
+    exec.script_outcome(other);
+    let sched = Scheduler::new(db, clock, &exec, "sched-1");
     for _ in 0..10 {
         sched.tick(&run).await.expect("tick");
         if db.run_status(&run).await.unwrap() == Some(RunStatus::Suspended) {
@@ -491,7 +495,7 @@ async fn rejected_run(
     )
     .await
     .unwrap();
-    drive(db, clock, exec, &run).await;
+    drive(db, clock, &exec, &run).await;
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
     run
 }
@@ -517,7 +521,6 @@ async fn last_description(
 #[tokio::test]
 async fn a_rejected_runs_failure_status_names_who_rejected_it() {
     let clock = FakeClock::new(1_000);
-    let exec = FakeExecutor::new();
     let ids = InMemoryIdentities::new();
     let amy = ids.seed_placeholder("amy");
 
@@ -527,7 +530,7 @@ async fn a_rejected_runs_failure_status_names_who_rejected_it() {
         &forge,
         &db,
         &clock,
-        &exec,
+        ExecState::Succeeded,
         &amy,
         "the change window is closed",
         None,
@@ -548,7 +551,16 @@ async fn a_rejected_runs_failure_status_names_who_rejected_it() {
         plugin_installation: Some("inst-1".into()),
     };
     let long = format!("line one\n\n  line two\t{}", "x".repeat(200));
-    rejected_run(&forge, &db, &clock, &exec, &amy, &long, Some(via)).await;
+    rejected_run(
+        &forge,
+        &db,
+        &clock,
+        ExecState::Succeeded,
+        &amy,
+        &long,
+        Some(via),
+    )
+    .await;
     let d = last_description(&forge, &db, &ids)
         .await
         .expect("a description");
@@ -563,12 +575,11 @@ async fn a_rejected_runs_failure_status_names_who_rejected_it() {
     // The gate rejected beside a step that failed on its own.
     let forge = FakeForge::new().with_file(".scarab/ci.yaml", GATED_AND_LINT_YAML);
     let db = InMemoryDb::new();
-    let failing = FakeExecutor::new();
-    failing.script_outcome(ExecState::Failed {
+    let failed = ExecState::Failed {
         exit_code: Some(1),
         class: scarab_engine::ports::FailureClass::Step,
         cause: None,
-    });
-    rejected_run(&forge, &db, &clock, &failing, &amy, "not today", None).await;
+    };
+    rejected_run(&forge, &db, &clock, failed, &amy, "not today", None).await;
     assert_eq!(last_description(&forge, &db, &ids).await, None);
 }
