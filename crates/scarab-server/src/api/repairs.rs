@@ -114,8 +114,8 @@ impl From<&Diagnosis> for DiagnosisDto {
             id: d.id.clone(),
             org: d.org.clone(),
             summary: d.facts.summary(),
-            state: d.state.as_str().to_string(),
-            cleared_because: d.cleared_because.map(|c| c.as_str().to_string()),
+            state: d.state.to_string(),
+            cleared_because: d.cleared_because.map(|c| c.to_string()),
             repaired_by: d.repaired_by.clone(),
             superseded_by: d.superseded_by.clone(),
             opened_at: d.opened_at,
@@ -320,14 +320,7 @@ impl LiveCheck {
                     ),
                 ))
             }
-            // Created again once more, or the same new repository under
-        // another owner: the new facts replace the Diagnosis.
-        Ok(a)
-            if a.id != f.new_id
-                || (a.owner_id.is_some()
-                    && f.new_owner_id.is_some()
-                    && a.owner_id != f.new_owner_id) =>
-        {
+            Ok(a) if a.id != f.new_id => {
                 return Some((
                     "diagnosis_stale",
                     format!(
@@ -337,10 +330,13 @@ impl LiveCheck {
                     ),
                 ))
             }
-            Ok(a) if a.owner_id.is_some() && f.new_owner_id.is_some() && a.owner_id != f.new_owner_id => {
+            Ok(a) if owner_changed(f, a.owner_id) => {
                 return Some((
                     "diagnosis_stale",
-                    format!("{label} changed owner on the forge since it was diagnosed; review it again"),
+                    format!(
+                        "the new {label} has another owner on the forge since it was \
+                         diagnosed; review the new Diagnosis"
+                    ),
                 ))
             }
             Ok(_) => {}
@@ -463,7 +459,7 @@ pub(crate) async fn repair_diagnosis(
         settle_stale(store.as_ref(), f, &live, now).await;
         return Err(conflict(code, message));
     }
-    let owner_unchecked = owner_check(&st, f).await?;
+    let owner_unchecked = owner_check(&st, &id, f).await?;
     let mut ev = crate::step_up::event(
         kind::REPAIR_APPLIED,
         &caller.principal.subject,
@@ -507,6 +503,12 @@ pub(crate) async fn repair_diagnosis(
 
 /// After a live check refused the Repair, bring the Diagnosis in line with
 /// what the forge said: close it, or open the one that replaces it.
+/// Whether the forge names another owner for the diagnosed new repository
+/// than the Diagnosis recorded (both known).
+fn owner_changed(f: &RepositoryRecreated, now: Option<u64>) -> bool {
+    now.is_some() && f.new_owner_id.is_some() && now != f.new_owner_id
+}
+
 async fn settle_stale(
     store: &dyn DiagnosisStore,
     f: &RepositoryRecreated,
@@ -523,7 +525,9 @@ async fn settle_stale(
             .observe(&Observation::RepositoryId { repo, id: a.id }, at)
             .await
             .map(|_| ()),
-        Ok(a) if a.id != f.new_id => {
+        // Created again once more, or the same new repository under
+        // another owner: the new facts replace the Diagnosis.
+        Ok(a) if a.id != f.new_id || owner_changed(f, a.owner_id) => {
             let facts = DiagnosisFacts::RepositoryRecreated(RepositoryRecreated {
                 new_id: a.id,
                 new_owner_id: a.owner_id,
@@ -549,10 +553,12 @@ async fn settle_stale(
 /// connection whose account is unknown tries to record it first. When the
 /// owner still cannot be compared and the connection has other
 /// repositories an admin's read ties to its account, the Repair is
-/// refused: the new id would otherwise stand beside them unchecked, and a
-/// re-sync is the way to record the account. Otherwise it goes ahead, and
-/// the store marks the new id unproven.
-async fn owner_check(st: &AppState, f: &RepositoryRecreated) -> Result<bool, ApiError> {
+/// refused: the new id would otherwise stand beside them unchecked. The
+/// refusal names what helps: a re-sync records a Forgejo account, GitHub
+/// reports its own with a delivery, and an owner the forge did not report
+/// leaves only the operator's `--owner-unchecked`. Otherwise it goes ahead,
+/// and the store marks the new id unproven.
+async fn owner_check(st: &AppState, id: &str, f: &RepositoryRecreated) -> Result<bool, ApiError> {
     let Some(connections) = st.connections.as_deref() else {
         return Ok(true);
     };
@@ -590,12 +596,33 @@ async fn owner_check(st: &AppState, f: &RepositoryRecreated) -> Result<bool, Api
         .filter(|(r, _)| r.owner != f.owner || r.name != f.name)
         .count();
     if others > 0 {
-        return Err(conflict(
-            "repair_blocked",
-            format!(
-                "the owner of the new {}/{} cannot be compared with the account connection `{}`                  serves, which is not known yet. Re-sync the connection first so its account is                  recorded, then repair again; nothing was changed",
+        let operator = format!(
+            "an operator can apply it with `scarab-server admin repair apply {id} \
+             --owner-unchecked`"
+        );
+        let why = match (f.new_owner_id, conn.kind) {
+            (None, _) => format!(
+                "the forge did not report who owns the new {}/{}, so it cannot be compared with \
+                 the account connection `{}` serves, and reading again will not change that; \
+                 {operator}",
                 f.owner, f.name, conn.id
             ),
+            (Some(_), scarab_forge::ForgeKind::Forgejo) => format!(
+                "the account connection `{}` serves is not known, so the owner of the new {}/{} \
+                 cannot be compared with it. Re-sync the connection so its account is \
+                 recorded, then repair again",
+                conn.id, f.owner, f.name
+            ),
+            (Some(_), _) => format!(
+                "the account connection `{}` serves is not known yet (GitHub reports it with the \
+                 installation's next delivery), so the owner of the new {}/{} cannot be \
+                 compared with it. Repair again once it is recorded, or {operator}",
+                conn.id, f.owner, f.name
+            ),
+        };
+        return Err(conflict(
+            "repair_blocked",
+            format!("{why}; nothing was changed"),
         ));
     }
     Ok(true)
@@ -640,7 +667,7 @@ fn closed(d: &Diagnosis) -> ApiError {
             "it was replaced by Diagnosis {}",
             d.superseded_by.as_deref().unwrap_or("(unknown)")
         ),
-        (_, Some(why)) => format!("it was closed ({})", why.as_str()),
+        (_, Some(why)) => format!("it was closed ({why})"),
         _ => "it is closed".to_string(),
     };
     conflict(
@@ -656,9 +683,8 @@ fn refusal(refused: RepairRefused) -> ApiError {
         RepairRefused::NoLongerHolds(why) => conflict(
             "diagnosis_stale",
             format!(
-                "the Project no longer matches the Diagnosis ({}); it was closed and nothing \
-                 was changed",
-                why.as_str()
+                "the Project no longer matches the Diagnosis ({why}); it was closed and \
+                 nothing was changed"
             ),
         ),
         RepairRefused::Blocked(why) => conflict("repair_blocked", why),

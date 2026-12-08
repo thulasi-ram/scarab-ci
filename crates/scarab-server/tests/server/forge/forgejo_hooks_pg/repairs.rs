@@ -405,7 +405,7 @@ async fn a_repair_beside_proven_repositories_needs_the_account_first() {
         refused["message"]
             .as_str()
             .unwrap()
-            .contains("Re-sync the connection first"),
+            .contains("Re-sync the connection so its account is recorded"),
         "{refused}"
     );
     assert_eq!(
@@ -525,5 +525,47 @@ async fn a_config_connection_bound_to_unconfirmed_repositories_records_no_accoun
     s.pg.unbind_repo("forgejo-cfg", &app()).await.unwrap();
     let report = check.pass(true).await;
     assert_eq!(report.accounts_recorded, vec!["forgejo-cfg".to_string()]);
+    s.tdb.cleanup().await;
+}
+
+/// An id a Repair left unproven is proven by the hourly check once the
+/// connection's account is known and the forge says that account owns the
+/// repository. Before, only recording the account proved ids, which a
+/// connection whose account is known never does again; and a sign-in did
+/// it inside its deadline.
+#[tokio::test]
+async fn the_check_proves_an_unchecked_repair_once_the_account_is_known() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[("acme", "app")]).await;
+    let (conn, id, facts) = diagnosed(&s, &stub, &base).await;
+    let (st, done) = repair(&s, &id, &facts).await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert!(
+        s.pg.resolve(&app())
+            .await
+            .unwrap()
+            .unwrap()
+            .forge_repo_id_unproven
+    );
+
+    s.pg.set_connection_account(&conn, Some(OWNER_ID), "acme")
+        .await
+        .unwrap();
+    let check = RepositoryCheck {
+        connections: s.pg.clone(),
+        diagnoses: s.pg.clone(),
+        leases: s.pg.clone(),
+        adapters: s.registry.clone(),
+        clock: Arc::new(FakeClock::new(10_000_000)),
+    };
+    check.pass(false).await;
+    assert!(
+        !s.pg
+            .resolve(&app())
+            .await
+            .unwrap()
+            .unwrap()
+            .forge_repo_id_unproven
+    );
     s.tdb.cleanup().await;
 }

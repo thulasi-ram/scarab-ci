@@ -16,7 +16,9 @@
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::security_event_kind as kind;
-use scarab_project::repair::{Diagnosis, DiagnosisFacts, DiagnosisStore, RepairHow, RepairRefused};
+use scarab_project::repair::{
+    Diagnosis, DiagnosisFacts, DiagnosisState, DiagnosisStore, RepairHow, RepairRefused,
+};
 
 use super::{require_schema, OperatorInfo};
 use crate::config::RepairCommand;
@@ -117,11 +119,11 @@ pub async fn list(db: &PostgresDb, org: Option<&str>, all: bool) -> Result<Vec<D
         .map_err(|e| e.to_string())
 }
 
-/// One line of `list`: id, org, kind, state, what was found, and the new
+/// One line of `list`: id, org, state, what was found, and the new
 /// repository's owner and creation time as the forge reported them.
 pub fn line(d: &Diagnosis) -> String {
-    let state = match (d.state.as_str(), d.cleared_because) {
-        ("cleared", Some(why)) => format!("cleared ({})", why.as_str()),
+    let state = match (d.state, d.cleared_because) {
+        (DiagnosisState::Cleared, Some(why)) => format!("cleared ({why})"),
         (s, _) => s.to_string(),
     };
     let DiagnosisFacts::RepositoryRecreated(f) = &d.facts;
@@ -132,10 +134,9 @@ pub fn line(d: &Diagnosis) -> String {
         (None, None) => "unknown".to_string(),
     };
     format!(
-        "{}  {}  {}  {}  {}  owner {}  created {}",
+        "{}  {}  {}  {}  owner {}  created {}",
         d.id,
         d.org,
-        d.facts.key().kind,
         state,
         d.facts.summary(),
         owner,
@@ -195,11 +196,10 @@ pub async fn apply(
         ))),
         Err(RepairRefused::NotOpen(d)) => Ok(OperatorRepair::Refused(format!(
             "Diagnosis `{id}` is {} already",
-            d.state.as_str()
+            d.state
         ))),
         Err(RepairRefused::NoLongerHolds(why)) => Ok(OperatorRepair::Refused(format!(
-            "the Project no longer matches Diagnosis `{id}` ({}); it was closed",
-            why.as_str()
+            "the Project no longer matches Diagnosis `{id}` ({why}); it was closed"
         ))),
         Err(RepairRefused::Blocked(why)) if why.contains("cannot be compared") => {
             Ok(OperatorRepair::Refused(format!(

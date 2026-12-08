@@ -55,7 +55,7 @@ scarab-server admin repair list [--org acme] [--all]
 scarab-server admin repair apply dg_7f3a91c2 --reason "repository migrated" [--owner-unchecked]
 ```
 
-`list` prints one line per Diagnosis: its id, org, kind, state, what was found, the new
+`list` prints one line per Diagnosis: its id, org, state, what was found, the new
 repository's owner (login and id) and when it was created, as the forge reported them.
 
 The command does not read the forge. It applies the stored facts with the same database checks,

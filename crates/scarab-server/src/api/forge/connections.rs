@@ -23,7 +23,7 @@ use crate::base::forge::connections_config::{
     connection_adapter, remove_connection_secrets, resolve_connection_credential,
 };
 use crate::base::forge::webhook_secrets;
-use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
+use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
 use crate::launch::repo_identity::pin_repo_identity;
 use crate::state::AppState;
@@ -979,10 +979,14 @@ async fn record_account_or_warn(
         tracing::warn!(connection = %conn.id, "no forge adapter to read the connection's Forgejo account with; a sign-in reads it later");
         return;
     };
-    if let Err(why) =
-        record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn, proof).await
-    {
-        tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
+    match record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn, proof).await {
+        Ok(Some(account)) => {
+            prove_unproven_ids(connections.as_ref(), adapter.as_ref(), &conn.id, account).await
+        }
+        Ok(None) => {}
+        Err(why) => {
+            tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
+        }
     }
 }
 

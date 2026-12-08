@@ -12,9 +12,12 @@
 //! handle an admin or operator repairs it by.
 //!
 //! A kind is a [`DiagnosisFacts`] variant. The store keeps one open Diagnosis
-//! per `(kind, subject)`: seeing the same condition again (the same
+//! per kind and subject (for a repository, its `owner/name`): seeing the same condition again (the same
 //! [`fingerprint`](DiagnosisFacts::fingerprint)) refreshes it, another
 //! condition for the subject replaces it.
+
+use std::fmt;
+use std::str::FromStr;
 
 use async_trait::async_trait;
 use scarab_forge::RepoRef;
@@ -64,33 +67,7 @@ impl RepositoryRecreated {
     }
 }
 
-/// What a Diagnosis is about, as stored: one open Diagnosis per key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiagnosisKey {
-    /// The kind's name, as stored and as the API names it.
-    pub kind: &'static str,
-    /// What the kind is about (for a repository, its `owner/name`).
-    pub subject: String,
-}
-
-impl DiagnosisKey {
-    /// The key of a Diagnosis of a repository created again, bound as `repo`.
-    pub fn repository_recreated(repo: &RepoRef) -> Self {
-        Self {
-            kind: "repository_recreated",
-            subject: format!("{}/{}", repo.owner, repo.name),
-        }
-    }
-}
-
 impl DiagnosisFacts {
-    /// What the Diagnosis is about.
-    pub fn key(&self) -> DiagnosisKey {
-        match self {
-            Self::RepositoryRecreated(f) => DiagnosisKey::repository_recreated(&f.repo()),
-        }
-    }
-
     /// The condition seen, without the details that describe it: two
     /// detections with one fingerprint are the same Diagnosis.
     pub fn fingerprint(&self) -> String {
@@ -124,21 +101,29 @@ pub enum DiagnosisState {
     Cleared,
 }
 
-impl DiagnosisState {
-    pub fn as_str(self) -> &'static str {
-        match self {
+/// A stored or API name that names no state (or reason).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownName(pub String);
+
+impl fmt::Display for DiagnosisState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
             Self::Open => "open",
             Self::Repaired => "repaired",
             Self::Cleared => "cleared",
-        }
+        })
     }
+}
 
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
+impl FromStr for DiagnosisState {
+    type Err = UnknownName;
+
+    fn from_str(s: &str) -> Result<Self, UnknownName> {
+        Ok(match s {
             "open" => Self::Open,
             "repaired" => Self::Repaired,
             "cleared" => Self::Cleared,
-            _ => return None,
+            _ => return Err(UnknownName(s.to_string())),
         })
     }
 }
@@ -160,25 +145,29 @@ pub enum ClearedBecause {
     RepositoryGone,
 }
 
-impl ClearedBecause {
-    pub fn as_str(self) -> &'static str {
-        match self {
+impl fmt::Display for ClearedBecause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
             Self::ConditionGone => "condition_gone",
             Self::Superseded => "superseded",
             Self::ProjectDisabled => "project_disabled",
             Self::ProjectMoved => "project_moved",
             Self::RepositoryGone => "repository_gone",
-        }
+        })
     }
+}
 
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
+impl FromStr for ClearedBecause {
+    type Err = UnknownName;
+
+    fn from_str(s: &str) -> Result<Self, UnknownName> {
+        Ok(match s {
             "condition_gone" => Self::ConditionGone,
             "superseded" => Self::Superseded,
             "project_disabled" => Self::ProjectDisabled,
             "project_moved" => Self::ProjectMoved,
             "repository_gone" => Self::RepositoryGone,
-            _ => return None,
+            _ => return Err(UnknownName(s.to_string())),
         })
     }
 }
@@ -225,17 +214,6 @@ pub enum Observation {
     RepositoryId { repo: RepoRef, id: u64 },
     /// The forge has no repository of that name for the connection.
     RepositoryGone { repo: RepoRef },
-}
-
-impl Observation {
-    /// The key of the Diagnosis the observation is about.
-    pub fn key(&self) -> DiagnosisKey {
-        match self {
-            Self::RepositoryId { repo, .. } | Self::RepositoryGone { repo } => {
-                DiagnosisKey::repository_recreated(repo)
-            }
-        }
-    }
 }
 
 /// How a Repair is applied.

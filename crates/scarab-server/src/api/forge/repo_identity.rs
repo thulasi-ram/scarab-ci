@@ -38,7 +38,7 @@ pub(crate) async fn sweep_diagnoses(st: &AppState) {
     match store.sweep(st.clock.now().await.0).await {
         Ok(cleared) => {
             for (id, why) in cleared {
-                tracing::info!(diagnosis = %id, why = why.as_str(), "a Diagnosis was closed: its Project changed");
+                tracing::info!(diagnosis = %id, why = %why, "a Diagnosis was closed: its Project changed");
             }
         }
         Err(e) => tracing::warn!(error = %e, "the open Diagnoses could not be checked"),

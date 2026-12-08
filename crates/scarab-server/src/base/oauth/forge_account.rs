@@ -173,15 +173,17 @@ pub(crate) async fn record_forgejo_account(
              their roles in the Scarab org"
         );
     }
-    prove_unproven_ids(connections, adapter, &conn.id, account.id).await;
     Ok(Some(account.id))
 }
 
-/// The account `account_id` the connection serves is known now: clear the
+/// The account `account_id` the connection serves is known: clear the
 /// unproven mark of each binding a Repair set without comparing owners
 /// whose repository that account owns (the forge confirms id and owner).
-/// A failure leaves the mark: the id stays out of account proof.
-async fn prove_unproven_ids(
+/// A failure leaves the mark: the id stays out of account proof. One read
+/// per bound repository and one forge read per marked one, so a sign-in,
+/// which has a deadline, never runs it: the hourly repository check and a
+/// re-sync do.
+pub(crate) async fn prove_unproven_ids(
     connections: &dyn ForgeConnectionStore,
     adapter: &dyn ForgePort,
     connection_id: &str,

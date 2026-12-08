@@ -35,13 +35,14 @@ fn diagnosis(r: &sqlx::postgres::PgRow) -> Result<Diagnosis, RepairError> {
     Ok(Diagnosis {
         facts: serde_json::from_value(facts)
             .map_err(|e| RepairError(format!("diagnosis {id}: facts: {e}")))?,
-        state: DiagnosisState::parse(&state)
-            .ok_or_else(|| RepairError(format!("diagnosis {id}: state `{state}`")))?,
+        state: state
+            .parse::<DiagnosisState>()
+            .map_err(|e| RepairError(format!("diagnosis {id}: state `{}`", e.0)))?,
         cleared_because: r
             .get::<Option<String>, _>("cleared_because")
             .map(|c| {
-                ClearedBecause::parse(&c)
-                    .ok_or_else(|| RepairError(format!("diagnosis {id}: reason `{c}`")))
+                c.parse::<ClearedBecause>()
+                    .map_err(|e| RepairError(format!("diagnosis {id}: reason `{}`", e.0)))
             })
             .transpose()?,
         repaired_by: r.get("repaired_by"),
@@ -52,6 +53,34 @@ fn diagnosis(r: &sqlx::postgres::PgRow) -> Result<Diagnosis, RepairError> {
         closed_at: r.get("closed_at"),
         id,
     })
+}
+
+/// The kind a repository created again is stored under, as the API names
+/// it (the facts' serde tag).
+const REPOSITORY_RECREATED: &str = "repository_recreated";
+
+/// The subject of a Diagnosis of repository `repo`.
+fn repository_subject(repo: &RepoRef) -> String {
+    format!("{}/{}", repo.owner, repo.name)
+}
+
+/// The kind and subject the facts are stored under: one open Diagnosis per
+/// pair.
+fn key_of(facts: &DiagnosisFacts) -> (&'static str, String) {
+    match facts {
+        DiagnosisFacts::RepositoryRecreated(f) => {
+            (REPOSITORY_RECREATED, repository_subject(&f.repo()))
+        }
+    }
+}
+
+/// The kind and subject of the Diagnosis an observation is about.
+fn observed_key(observation: &Observation) -> (&'static str, String) {
+    match observation {
+        Observation::RepositoryId { repo, .. } | Observation::RepositoryGone { repo } => {
+            (REPOSITORY_RECREATED, repository_subject(repo))
+        }
+    }
 }
 
 /// The binding a `repository_recreated` Diagnosis is about, as it stands.
@@ -141,7 +170,7 @@ async fn clear(
          WHERE id = $1 AND state = 'open'",
     )
     .bind(id)
-    .bind(why.as_str())
+    .bind(why.to_string())
     .bind(at)
     .execute(&mut **tx)
     .await
@@ -216,8 +245,7 @@ impl DiagnosisStore for PostgresDb {
             }
             (_, None) => return Ok(Noted::NotHeld),
         };
-        let (key, fingerprint) = (facts.key(), facts.fingerprint());
-        let (kind, subject) = (key.kind, key.subject);
+        let ((kind, subject), fingerprint) = (key_of(facts), facts.fingerprint());
         let open = sqlx::query(
             "SELECT id, fingerprint, org FROM diagnoses
              WHERE kind = $1 AND subject = $2 AND state = 'open' FOR UPDATE",
@@ -309,9 +337,9 @@ impl DiagnosisStore for PostgresDb {
                AND ($5::BIGINT IS NULL OR (facts->>'recorded_id')::BIGINT = $5)
              RETURNING id",
         )
-        .bind(observation.key().kind)
-        .bind(observation.key().subject)
-        .bind(why.as_str())
+        .bind(observed_key(observation).0)
+        .bind(observed_key(observation).1)
+        .bind(why.to_string())
         .bind(at)
         .bind(answered.map(|id| id as i64))
         .fetch_optional(&mut *tx)
@@ -350,12 +378,11 @@ impl DiagnosisStore for PostgresDb {
     }
 
     async fn open_for_repository(&self, repo: &RepoRef) -> Result<Option<Diagnosis>, RepairError> {
-        let key = scarab_project::repair::DiagnosisKey::repository_recreated(repo);
         sqlx::query(&format!(
             "SELECT {COLUMNS} FROM diagnoses WHERE kind = $1 AND subject = $2 AND state = 'open'"
         ))
-        .bind(key.kind)
-        .bind(&key.subject)
+        .bind(REPOSITORY_RECREATED)
+        .bind(repository_subject(repo))
         .fetch_optional(self.pool())
         .await
         .map_err(err)?
@@ -441,7 +468,8 @@ impl DiagnosisStore for PostgresDb {
         let owner_compared = f.new_owner_id.is_some() && account_id.is_some();
         if !owner_compared && !how.owner_unchecked {
             return Ok(Err(RepairRefused::Blocked(format!(
-                "the owner of the new repository {}/{} cannot be compared with the account the                  connection serves ({}); nothing was changed",
+                "the owner of the new repository {}/{} cannot be compared with the account the \
+                 connection serves ({}); nothing was changed",
                 f.owner,
                 f.name,
                 match (f.new_owner_id, account_id) {
@@ -452,12 +480,15 @@ impl DiagnosisStore for PostgresDb {
         }
         // Read while a person acted, and owned by the account the connection
         // is known to serve: only then does the new id prove that account
-        // for the Forgejo account check (forge_account.rs).
+        // for the Forgejo account check (forge_account.rs). The id is marked
+        // unproven only when its owner went unchecked: an operator's Repair
+        // whose owner matched is no admin read, but nothing about it is in
+        // doubt.
         let counts_as_admin_read = how.confirmed_on_forge
             && matches!((f.new_owner_id, account_id), (Some(o), Some(a)) if o as i64 == a);
         let moved = sqlx::query(
             "UPDATE forge_repos SET forge_repo_id = $5, forge_repo_id_by_admin = $6,
-                 forge_repo_id_unproven = NOT $6, hook = NULL, hook_moved_at = NULL
+                 forge_repo_id_unproven = $7, hook = NULL, hook_moved_at = NULL
              WHERE owner = $1 AND name = $2 AND connection_id = $3 AND forge_repo_id = $4",
         )
         .bind(&f.owner)
@@ -466,6 +497,7 @@ impl DiagnosisStore for PostgresDb {
         .bind(f.recorded_id as i64)
         .bind(f.new_id as i64)
         .bind(counts_as_admin_read)
+        .bind(!owner_compared)
         .execute(&mut *tx)
         .await
         .map_err(err)?

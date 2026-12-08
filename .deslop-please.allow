@@ -10,6 +10,11 @@
 shallow-module scarab_identity
 shallow-module scarab_identity::step_up
 shallow-module scarab_forge
+# scarab_project is the same kind of port crate (the Environment governance
+# and Diagnosis stores). Its kind and subject strings live in the Postgres
+# store, and its names are Display/FromStr; what it still shows is the
+# DiagnosisStore and EnvironmentGovernanceStore methods, which the server
+# calls and scarab-db-postgres implements.
 shallow-module scarab_project
 
 # The forge registry's Postgres stores (connections, GitHub Apps,

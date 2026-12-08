@@ -554,3 +554,34 @@ async fn periodic_work_is_claimed_once_per_interval() {
         .unwrap());
     tdb.cleanup().await;
 }
+
+/// An operator's Repair (not read on the forge) whose new owner matched the
+/// connection's account is no admin read, but is not unproven either, and
+/// its record says the owner was checked. Before, every Repair that was not
+/// an admin read marked the id unproven for good, while the record said the
+/// owner was checked.
+#[tokio::test]
+async fn an_operator_repair_with_a_matching_owner_is_not_unproven() {
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
+    let Noted::Opened(id) = db.note(&recreated(11, 12, Some(7)), 10).await.unwrap() else {
+        panic!("opened");
+    };
+    let operator = RepairHow {
+        by: "operator:repair".into(),
+        confirmed_on_forge: false,
+        owner_unchecked: false,
+    };
+    db.apply(&id, &operator, &event(), 50)
+        .await
+        .unwrap()
+        .unwrap();
+    let bound = db.resolve(&app()).await.unwrap().unwrap();
+    assert!(!bound.forge_repo_id_unproven);
+    assert_eq!(recorded_id(&db).await, (Some(12), false));
+    let record = &events(&tdb).await[0];
+    assert_eq!(record["owner_unchecked"], false);
+    assert_eq!(record["counts_as_admin_read"], false);
+    tdb.cleanup().await;
+}

@@ -27,7 +27,7 @@ use scarab_forge::{
 };
 use scarab_project::repair::DiagnosisStore;
 
-use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
+use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
 use crate::launch::repo_identity::{pin_repo_identity, IdentityPorts, RepoIdentity};
 
 /// The name the pass is claimed under.
@@ -217,6 +217,11 @@ impl RepositoryCheck {
                 return;
             }
         };
+        // A Repair that could not compare the owner left its id unproven;
+        // with the account known, the forge can settle it now.
+        if let (ForgeKind::Forgejo, Some(account)) = (conn.kind, conn.account_id) {
+            prove_unproven_ids(self.connections.as_ref(), forge.as_ref(), &conn.id, account).await;
+        }
         let ports = IdentityPorts {
             connections: self.connections.as_ref(),
             diagnoses: Some(self.diagnoses.as_ref()),
