@@ -463,8 +463,11 @@ connection whose forge id Forgejo still answers, where that id was read while an
 the repository was enabled, its webhook registered, or the connection re-synced. An id the server
 read at its start with nobody acting (for a repository enabled before 0.14.0, or one on a
 connection declared in `scarab.connections`) does not count; a re-sync of the connection makes it
-count. A connection declared in `scarab.connections` cannot be re-synced, so it records no account
-id. Until then the connection has no account id. Renaming the org on Forgejo changes nothing in Scarab. While Forgejo cannot be read with the connection's credential, an org listed under the
+count. A connection declared in `scarab.connections` cannot be re-synced. The server records its
+account id itself, at each start and then once an hour: the account must own a repository bound
+through the connection whose recorded id Forgejo still answers, or the connection has no bound
+repository with a recorded id yet. The server logs the id and login it records, and a warning
+when it cannot record one. Until then the connection has no account id. Renaming the org on Forgejo changes nothing in Scarab. While Forgejo cannot be read with the connection's credential, an org listed under the
 connection's name counts, and an org not listed under it is taken as no answer: the row stays and
 nothing is taken away. A connection to a user account lists its owner once it has read the
 account's id. The row of someone with no role says when the forge last confirmed the

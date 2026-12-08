@@ -124,6 +124,7 @@ export default defineConfig({
             { label: 'Step OIDC tokens', slug: 'usage/oidc-tokens' },
             { label: 'Policies', slug: 'usage/policies' },
             { label: 'Fork Run approval', slug: 'usage/fork-run-approval' },
+            { label: 'Repairs', slug: 'usage/repairs' },
             { label: 'Deploying with Argo CD', slug: 'usage/deploying-with-argo-cd' },
             { label: 'Assuming an AWS role', slug: 'usage/aws-roles' },
             { label: 'Using Scarab from Claude', slug: 'usage/mcp-plugin' },

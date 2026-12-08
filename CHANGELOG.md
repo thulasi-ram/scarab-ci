@@ -18,6 +18,34 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A Forgejo connection declared in configuration now records its account, and sign-ins
+  offboard through it.** After the upgrade the server records the Forgejo account that a
+  config-declared connection's `org` names, at its start and then hourly, once the connection
+  reaches a bound repository that account owns (or has no bound repository with a recorded id
+  yet). From then on, a person who signs in and is no longer a member of that Forgejo org loses
+  their roles in the Scarab org, as with a connection added in the UI. Check the org's Forgejo
+  membership before you upgrade. The server logs the account id and login it records.
+
+### Features
+
+- **Repairs.** When the forge answers another id for a Project's repository than the one
+  recorded (it was deleted and created again, or another repository was renamed onto the name),
+  the server stores a Diagnosis, and the refusal names it. An org admin reviews it under
+  Organization settings › Repairs and repairs it with a passkey: the new repository takes over the
+  Project, with its secrets, grants, role bindings and history. An operator can run
+  `scarab-server admin repair list` and `apply <id>` against the database. Before, the only fix
+  was to disable and enable the repository, which a connection declared in configuration
+  refuses. See [Repairs](https://thulasi-ram.github.io/scarab-ci/usage/repairs/).
+
+### Bug Fixes
+
+- A config-declared Forgejo connection never recorded its account id, so nobody who left the
+  Forgejo org was offboarded through it (git-bug b8000e9).
+- A webhook registration or re-sync of a repository created again on the forge refused it
+  without saying how to fix it; the message now names the Diagnosis to repair.
+
 ## [0.15.0] - 2026-12-08
 
 ### Breaking changes
