@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796749501,"nonce":"P89eTbFMALeCbS5m3aXN9Zm1dJw=","message":"Fixed in v0.15.0 (PR #288, merge 21f4a5cdb). just test drops test databases whose creating process is gone.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796749501,"nonce":"0l1ryEd+RsZ4xKXDTvp8gCy0lnA=","status":2}]}
