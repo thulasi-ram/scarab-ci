@@ -4,6 +4,25 @@
 use k8s_openapi::api::core::v1::ResourceRequirements;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 
+fn quantities(
+    cpu: Option<u32>,
+    memory: Option<u32>,
+) -> std::collections::BTreeMap<String, Quantity> {
+    let mut map = std::collections::BTreeMap::new();
+    if let Some(c) = cpu {
+        map.insert("cpu".to_string(), Quantity(format!("{c}m")));
+    }
+    if let Some(m) = memory {
+        map.insert("memory".to_string(), Quantity(format!("{m}Mi")));
+    }
+    map
+}
+
+/// The requests `res` declares, with no limits.
+fn requests_of(res: &scarab_pipeline::Resources) -> std::collections::BTreeMap<String, Quantity> {
+    quantities(res.cpu_millis, res.memory_mib)
+}
+
 /// k8s `ResourceRequirements` from resolved step resources: the requests
 /// as set, and each axis's limit, which is the request when the step sets no
 /// limit ([`Resources::cpu_limit_or_request`]). An axis with neither is not
@@ -14,16 +33,6 @@ fn resource_requirements(
     res: &scarab_pipeline::Resources,
     omit_cpu_limit: bool,
 ) -> ResourceRequirements {
-    let quantities = |cpu: Option<u32>, memory: Option<u32>| {
-        let mut map = std::collections::BTreeMap::new();
-        if let Some(c) = cpu {
-            map.insert("cpu".to_string(), Quantity(format!("{c}m")));
-        }
-        if let Some(m) = memory {
-            map.insert("memory".to_string(), Quantity(format!("{m}Mi")));
-        }
-        map
-    };
     let cpu_limit = if omit_cpu_limit {
         None
     } else {
@@ -31,7 +40,7 @@ fn resource_requirements(
     };
     let limits = quantities(cpu_limit, res.memory_limit_or_request());
     ResourceRequirements {
-        requests: Some(quantities(res.cpu_millis, res.memory_mib)),
+        requests: Some(requests_of(res)),
         limits: (!limits.is_empty()).then_some(limits),
         ..Default::default()
     }
@@ -67,7 +76,7 @@ pub(crate) fn service_container_resources(
     defaults: &scarab_pipeline::Resources,
 ) -> Option<ResourceRequirements> {
     (defaults.cpu_millis.is_some() || defaults.memory_mib.is_some()).then(|| ResourceRequirements {
-        requests: resource_requirements(defaults, true).requests,
+        requests: Some(requests_of(defaults)),
         ..Default::default()
     })
 }

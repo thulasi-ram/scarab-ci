@@ -61,9 +61,11 @@ async fn the_next_step_starts_within_seconds_of_the_last_one_ending() {
         "-o",
         "jsonpath={.items[0].status.containerStatuses[?(@.name==\"step\")].state.terminated.finishedAt}",
     ]);
-    let a_finished_ms = rfc3339_utc_secs(finished.trim())
-        .unwrap_or_else(|| panic!("run {run}: `a`'s Pod has no step finishedAt: {finished:?}"))
-        * 1000;
+    let a_finished_ms = chrono::DateTime::parse_from_rfc3339(finished.trim())
+        .unwrap_or_else(|e| {
+            panic!("run {run}: `a`'s Pod has no step finishedAt: {finished:?} ({e})")
+        })
+        .timestamp_millis();
 
     let evs = events(&http, &base, &run).await;
     let b_started_ms = evs
@@ -82,33 +84,4 @@ async fn the_next_step_starts_within_seconds_of_the_last_one_ending() {
 
     let rs = wait_for_terminal(&http, &base, &run, Duration::from_secs(180)).await;
     assert_eq!(rs.status, "succeeded", "run {run}");
-}
-
-/// Seconds since the epoch of a `YYYY-MM-DDTHH:MM:SSZ` timestamp (what the
-/// kubelet writes), or `None` for any other shape.
-fn rfc3339_utc_secs(s: &str) -> Option<i64> {
-    let s = s.strip_suffix('Z')?;
-    let (date, time) = s.split_once('T')?;
-    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.split(':').map(|p| p.parse::<i64>().ok());
-    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
-    // Days from civil (Howard Hinnant's algorithm).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hh * 3_600 + mm * 60 + ss)
-}
-
-#[test]
-fn rfc3339_utc_secs_reads_the_kubelet_shape() {
-    assert_eq!(rfc3339_utc_secs("1970-01-01T00:00:00Z"), Some(0));
-    assert_eq!(
-        rfc3339_utc_secs("2026-12-08T16:53:29Z"),
-        Some(1_796_748_809)
-    );
-    assert_eq!(rfc3339_utc_secs("2026-12-08 16:53:29"), None);
 }

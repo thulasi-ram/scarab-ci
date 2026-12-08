@@ -2765,6 +2765,7 @@ name = "scarab-e2e"
 version = "0.14.0"
 dependencies = [
  "axum",
+ "chrono",
  "reqwest",
  "scarab-chaos",
  "scarab-db-postgres",
