@@ -12,3 +12,4 @@ export * from "./environments";
 export * from "./plugins";
 export * from "./secrets";
 export * from "./security";
+export * from "./repairs";

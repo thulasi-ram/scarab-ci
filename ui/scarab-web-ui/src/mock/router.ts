@@ -1,6 +1,7 @@
 // The mock's request router: a path and method in, a fixture Response out.
 import { libraryRoute, libraryRunSummaries } from "./libraries";
 import { policyRoute } from "./policies";
+import { repairsRoute } from "./repairs";
 import { failedGatesRoute, waitingGatesRoute } from "./gates";
 import { mockStepId, withStepKeys } from "./step-keys";
 import { type OrgEnvironmentDto, json, min, now } from "./base";
@@ -817,6 +818,8 @@ export function route(pathname: string, search: string, method: string, body = "
   }
   if (/^\/v1\/orgs\/[^/]+\/secrets\/matrix$/.test(p)) return json(orgSecretMatrix());
   if (/^\/v1\/orgs\/[^/]+\/secrets\/orphaned$/.test(p)) return json(orphanedSecretsList());
+  const repairs = repairsRoute(p, method);
+  if (repairs) return repairs;
   if (p === "/v1/secrets") {
     const q = new URLSearchParams(search);
     const scoped = q.has("repo");

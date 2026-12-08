@@ -54,6 +54,7 @@ export const ORG_SECTIONS: readonly SettingsSection[] = [
   { id: "secrets", label: "Secrets", sub: "org-wide secrets" },
   { id: "policies", label: "Policies", sub: "CEL policies" },
   { id: "tokens", label: "API tokens", sub: "every token issued in the org" },
+  { id: "repairs", label: "Repairs", sub: "repositories created again on the forge" },
   { id: "security", label: "Security", sub: "step-up settings and the security event log" },
 ];
 
