@@ -355,7 +355,9 @@ async fn resolve_tag(
         Ok(sha) => Err(TagUnresolved::Unread(scarab_forge::ForgeError::Malformed(
             format!("tag `{tag}` names `{sha}`, which is not a commit id"),
         ))),
-        Err(_) if missing.load(std::sync::atomic::Ordering::SeqCst) => Err(TagUnresolved::NotFound(tag.to_string())),
+        Err(_) if missing.load(std::sync::atomic::Ordering::SeqCst) => {
+            Err(TagUnresolved::NotFound(tag.to_string()))
+        }
         Err(e) => Err(TagUnresolved::Unread(e)),
     }
 }

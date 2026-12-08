@@ -313,7 +313,12 @@ async fn rejected_description(
         .verdict
         .reason
         .as_deref()
-        .map(|r| plain_text(r).split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|r| {
+            plain_text(r)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .unwrap_or_default();
     let text = match (who.as_deref().filter(|w| !w.is_empty()), reason.is_empty()) {
         (Some(who), true) => format!("Rejected by {who}"),
