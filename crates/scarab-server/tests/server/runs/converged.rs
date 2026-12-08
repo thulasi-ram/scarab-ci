@@ -71,6 +71,7 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
         exec_dyn,
         None,
         None,
+        Arc::new(scarab_testkit::InMemoryIdentities::new()),
         None,
         "conv-1".to_string(),
         Duration::from_millis(10),

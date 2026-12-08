@@ -112,6 +112,8 @@ async fn push_webhook_runs_pipeline_posts_checks_and_login_authorizes() {
     let exec_dyn: Arc<dyn Executor> = exec.clone();
     let supervision = scarab_engine::Supervision::new();
     let health = scarab_engine::TickHealth::new();
+    let identities: Arc<dyn scarab_identity::IdentityStore> =
+        Arc::new(scarab_testkit::InMemoryIdentities::new());
     for pass in 0..10 {
         if pass == 1 {
             for _ in 0..4 {
@@ -124,6 +126,7 @@ async fn push_webhook_runs_pipeline_posts_checks_and_login_authorizes() {
             &exec_dyn,
             None,
             Some(&forge_dyn),
+            &identities,
             None,
             None,
             "e2e",

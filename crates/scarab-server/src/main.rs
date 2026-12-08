@@ -1117,6 +1117,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .unwrap_or_else(|| workspace_cas.clone()),
                 ))),
                 Some(forge.clone()),
+                // Who rejected a gate, by handle, in a failed Run's status.
+                pg.clone(),
                 // Feed the log pipeline from the executor's live tail (ADR-0013).
                 Some(logs.clone()),
                 replica_id.clone(),

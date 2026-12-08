@@ -138,9 +138,17 @@ async fn push_on_disallowed_branch_is_denied() {
     // Filtering by branch is the rule working: no status on the commit, so
     // a deploy restricted to main does not fail every feature branch's
     // checks.
-    scarab_server::drain_forge_statuses(&forge, &db, "test", 100, 0, "https://scarab.example")
-        .await
-        .expect("drain");
+    scarab_server::drain_forge_statuses(
+        &forge,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &db,
+        "test",
+        100,
+        0,
+        "https://scarab.example",
+    )
+    .await
+    .expect("drain");
     assert!(forge.statuses().is_empty(), "{:?}", forge.statuses());
 }
 

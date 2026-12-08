@@ -132,8 +132,13 @@ pub(crate) fn refusal_status_message(
 /// ADR-0046) — a status without a way back to its run is a dead end. A
 /// refusal has no Run; its link opens the repository page, or the org's
 /// Environment settings for an Environment refusal.
+///
+/// `identities` names, by handle, the person whose rejection at a gate
+/// failed a Run (its description, `Rejected by <handle>: <reason>`). It is
+/// required, so no caller can post a principal's id in that place.
 pub async fn drain_forge_statuses(
     forge: &dyn scarab_forge::ForgePort,
+    identities: &dyn scarab_identity::IdentityStore,
     db: &dyn Db,
     owner: &str,
     limit: u32,
@@ -152,7 +157,7 @@ pub async fn drain_forge_statuses(
         let post = if msg.kind == REFUSAL_STATUS {
             refusal_status_post(&msg, public_url)
         } else {
-            run_status_post(db, &msg, public_url).await?
+            run_status_post(db, identities, &msg, public_url).await?
         };
         // Nothing to post (no forge trigger, a superseded or malformed
         // message): retire it.
@@ -210,6 +215,7 @@ pub async fn drain_forge_statuses(
 /// payload, or a post a newer verdict superseded.
 async fn run_status_post(
     db: &dyn Db,
+    identities: &dyn scarab_identity::IdentityStore,
     msg: &scarab_engine::OutboxMessage,
     public_url: &str,
 ) -> Result<
@@ -248,7 +254,7 @@ async fn run_status_post(
         ),
         state: run_status_to_forge(to),
         target_url: run_page_url(public_url, &repo, &msg.run),
-        description: run_status_description(db, &msg.run, to).await?,
+        description: run_status_description(db, identities, &msg.run, to).await?,
     };
     let commit = scarab_forge::Commit {
         sha,
@@ -257,20 +263,64 @@ async fn run_status_post(
     Ok(Some((repo, commit, status)))
 }
 
-/// The description a Run's status carries: for a `Succeeded` Run with
-/// allowed failures, how many, read when the post is made (ADR-0088). The
+/// The description a Run's status carries, read when the post is made: for
+/// a `Succeeded` Run with allowed failures, how many (ADR-0088; the
 /// commit-status API has no neutral state, so the count is how the forge
-/// shows them. `None` otherwise.
+/// shows them); for a `Failed` Run whose every failed step is a gate someone
+/// rejected, who and why. `None` otherwise.
 async fn run_status_description(
     db: &dyn Db,
+    identities: &dyn scarab_identity::IdentityStore,
     run: &RunId,
     to: RunStatus,
 ) -> Result<Option<String>, DbError> {
-    if to != RunStatus::Succeeded {
-        return Ok(None);
+    match to {
+        RunStatus::Succeeded => {
+            let allowed = scarab_engine::allowed_failures(&db.steps_of_run(run).await?).len();
+            Ok(succeeded_description(allowed))
+        }
+        RunStatus::Failed => rejected_description(db, identities, run).await,
+        _ => Ok(None),
     }
-    let allowed = scarab_engine::allowed_failures(&db.steps_of_run(run).await?).len();
-    Ok(succeeded_description(allowed))
+}
+
+/// "Rejected by amy: the change window is closed" for a failed Run whose
+/// every failed step is a gate someone rejected (ticket dfafd96). The person
+/// by handle, an agent acting for one by that person's handle, an external
+/// gate's token as "an external check". The reason on one line, the whole
+/// capped to what a forge accepts. `None` for any other failed Run: an
+/// expired gate, or a rejection beside a step that failed on its own.
+async fn rejected_description(
+    db: &dyn Db,
+    identities: &dyn scarab_identity::IdentityStore,
+    run: &RunId,
+) -> Result<Option<String>, DbError> {
+    let steps = db.steps_of_run(run).await?;
+    let events = db.events(run).await?;
+    let Some(stop) = scarab_engine::gate_stop_of(&steps, &events).filter(|s| s.rejected_run())
+    else {
+        return Ok(None);
+    };
+    let by = stop.verdict.by.as_deref().unwrap_or_default();
+    let who = if by.starts_with("external:") {
+        "an external check".to_string()
+    } else {
+        crate::base::people::People::lookup(Some(identities), [by])
+            .await
+            .handle(by)
+    };
+    let reason = stop
+        .verdict
+        .reason
+        .as_deref()
+        .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    let text = if reason.is_empty() {
+        format!("Rejected by {who}")
+    } else {
+        format!("Rejected by {who}: {reason}")
+    };
+    Ok(Some(scarab_forge::cap_status_description(&text)))
 }
 
 /// "Succeeded, N allowed failures", or `None` for none.

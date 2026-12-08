@@ -16,6 +16,7 @@ use scarab_engine::{
     Supervision, TickHealth, WorkspaceSnapshots,
 };
 use scarab_forge::ForgePort;
+use scarab_identity::IdentityStore;
 
 use crate::exec::infra_observer::{live_fences, InfraObserver};
 use crate::exec::log_tail::LogTailer;
@@ -24,7 +25,8 @@ use crate::state::health::DriverHealth;
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a
 /// live log tail is running for every in-flight step (if a `tailer` is wired),
-/// then (if a `forge` is wired) post any pending commit statuses back.
+/// then (if a `forge` is wired) post any pending commit statuses back, naming
+/// people in them by their handle in `identities`.
 // Wiring seam: all inputs are distinct composition-root dependencies (see
 // `spawn_driver`); a config struct would only add indirection.
 #[allow(clippy::too_many_arguments)]
@@ -34,6 +36,7 @@ pub async fn tick_once(
     executor: &Arc<dyn Executor>,
     snapshots: Option<&Arc<dyn WorkspaceSnapshots>>,
     forge: Option<&Arc<dyn ForgePort>>,
+    identities: &Arc<dyn IdentityStore>,
     tailer: Option<&LogTailer>,
     observer: Option<&InfraObserver>,
     owner: &str,
@@ -51,6 +54,7 @@ pub async fn tick_once(
         executor,
         snapshots,
         forge,
+        identities,
         tailer,
         observer,
         owner,
@@ -78,6 +82,7 @@ async fn tick_cycle(
     executor: &Arc<dyn Executor>,
     snapshots: Option<&Arc<dyn WorkspaceSnapshots>>,
     forge: Option<&Arc<dyn ForgePort>>,
+    identities: &Arc<dyn IdentityStore>,
     tailer: Option<&LogTailer>,
     observer: Option<&InfraObserver>,
     owner: &str,
@@ -163,7 +168,13 @@ async fn tick_cycle(
         // outbox for the next cycle (at-least-once, idempotent).
         driver.enter("forge status drain");
         if let Err(e) = crate::launch::forge_status::drain_forge_statuses(
-            &**forge, &**db, owner, 32, 30_000, public_url,
+            &**forge,
+            &**identities,
+            &**db,
+            owner,
+            32,
+            30_000,
+            public_url,
         )
         .await
         {
@@ -275,6 +286,7 @@ pub fn spawn_driver(
     executor: Arc<dyn Executor>,
     snapshots: Option<Arc<dyn WorkspaceSnapshots>>,
     forge: Option<Arc<dyn ForgePort>>,
+    identities: Arc<dyn IdentityStore>,
     logs: Option<Arc<LogService>>,
     owner: String,
     interval: Duration,
@@ -307,6 +319,7 @@ pub fn spawn_driver(
         executor,
         snapshots,
         forge,
+        identities,
         tailer,
         observer,
         owner,
@@ -362,6 +375,7 @@ struct CycleInputs {
     executor: Arc<dyn Executor>,
     snapshots: Option<Arc<dyn WorkspaceSnapshots>>,
     forge: Option<Arc<dyn ForgePort>>,
+    identities: Arc<dyn IdentityStore>,
     tailer: Option<LogTailer>,
     observer: InfraObserver,
     owner: String,
@@ -384,6 +398,7 @@ impl CycleInputs {
             &self.executor,
             self.snapshots.as_ref(),
             self.forge.as_ref(),
+            &self.identities,
             self.tailer.as_ref(),
             Some(&self.observer),
             &self.owner,

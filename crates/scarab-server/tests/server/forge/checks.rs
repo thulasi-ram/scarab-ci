@@ -10,7 +10,7 @@ use scarab_engine::stores::*;
 use scarab_engine::{RunId, RunStatus, Scheduler, StepStatus};
 use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{drain_forge_statuses, trigger_run_from_event};
-use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb};
+use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryIdentities};
 
 const CI_YAML: &str = r#"
 on:
@@ -96,6 +96,7 @@ async fn run_start_and_success_post_pending_then_success() {
     // Running -> pending while the run is in flight.
     let started = drain_forge_statuses(
         forge.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
         &db,
         "drainer",
         32,
@@ -115,6 +116,7 @@ async fn run_start_and_success_post_pending_then_success() {
     // Then Succeeded -> success.
     let posted = drain_forge_statuses(
         forge.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
         &db,
         "drainer",
         32,
@@ -142,6 +144,7 @@ async fn run_start_and_success_post_pending_then_success() {
     // Redraining is a no-op — dispatched messages are not re-posted (idempotent).
     let again = drain_forge_statuses(
         forge.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
         &db,
         "drainer",
         32,
@@ -183,6 +186,7 @@ async fn two_pipelines_on_one_commit_post_separate_contexts() {
     }
     drain_forge_statuses(
         forge.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
         &db,
         "drainer",
         32,
@@ -232,6 +236,7 @@ async fn run_failure_posts_failure_status() {
 
     drain_forge_statuses(
         forge.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
         &db,
         "drainer",
         32,
@@ -287,10 +292,17 @@ async fn rejected_status_posts_are_retried_then_dead_lettered_not_silently_dropp
     // visibility_ms = 0 makes each claimed-but-unposted message immediately
     // reclaimable, so repeated drains accumulate failures on the same messages.
     for _ in 0..scarab_engine::MAX_DELIVERY_ATTEMPTS {
-        let posted =
-            drain_forge_statuses(forge.as_ref(), &db, "drainer", 32, 0, "http://scarab.test")
-                .await
-                .unwrap();
+        let posted = drain_forge_statuses(
+            forge.as_ref(),
+            &scarab_testkit::InMemoryIdentities::new(),
+            &db,
+            "drainer",
+            32,
+            0,
+            "http://scarab.test",
+        )
+        .await
+        .unwrap();
         assert_eq!(posted, 0, "a rejected post is never counted as posted");
     }
     assert!(
@@ -301,9 +313,17 @@ async fn rejected_status_posts_are_retried_then_dead_lettered_not_silently_dropp
     // After MAX_DELIVERY_ATTEMPTS failed deliveries the status messages are
     // dead-lettered (poison), so they drop out of the outbox and a further drain
     // claims nothing — the loop is broken instead of retrying forever.
-    let after = drain_forge_statuses(forge.as_ref(), &db, "drainer", 32, 0, "http://scarab.test")
-        .await
-        .unwrap();
+    let after = drain_forge_statuses(
+        forge.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
+        &db,
+        "drainer",
+        32,
+        0,
+        "http://scarab.test",
+    )
+    .await
+    .unwrap();
     assert_eq!(after, 0);
     // The Run's `run_finished` (no pipeline follows `ci`) is retired by the
     // follow-up drain, as the server runs it beside this one.
@@ -365,22 +385,190 @@ async fn a_redelivered_start_post_never_lands_after_the_runs_verdict() {
 
     let lease = 300;
     // The oldest post (Running) hits a forge blip and stays leased…
-    drain_forge_statuses(&flaky, &db, "d", 1, lease, "http://scarab.test")
-        .await
-        .unwrap();
+    drain_forge_statuses(
+        &flaky,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &db,
+        "d",
+        1,
+        lease,
+        "http://scarab.test",
+    )
+    .await
+    .unwrap();
     // …while the verdict is delivered.
-    let posted = drain_forge_statuses(healthy.as_ref(), &db, "d", 32, lease, "http://scarab.test")
-        .await
-        .unwrap();
+    let posted = drain_forge_statuses(
+        healthy.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
+        &db,
+        "d",
+        32,
+        lease,
+        "http://scarab.test",
+    )
+    .await
+    .unwrap();
     assert_eq!(posted, 1);
     // The Running post's lease lapses and it is redelivered.
     tokio::time::sleep(std::time::Duration::from_millis(lease as u64 + 200)).await;
-    let late = drain_forge_statuses(healthy.as_ref(), &db, "d", 32, lease, "http://scarab.test")
-        .await
-        .unwrap();
+    let late = drain_forge_statuses(
+        healthy.as_ref(),
+        &scarab_testkit::InMemoryIdentities::new(),
+        &db,
+        "d",
+        32,
+        lease,
+        "http://scarab.test",
+    )
+    .await
+    .unwrap();
     assert_eq!(late, 0, "the superseded start post is retired unposted");
     let states: Vec<StatusState> = healthy.statuses().iter().map(|s| s.state).collect();
     assert_eq!(states, vec![StatusState::Success]);
     drain_followups_once(healthy.as_ref(), &db, &clock).await;
     assert_eq!(db.outbox_depth().await.unwrap(), 0, "and never redelivered");
+}
+
+const GATED_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: approve, gate: manual, needs: [build] }
+"#;
+
+const GATED_AND_LINT_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: lint, image: busybox, command: ["false"] }
+  - { id: approve, gate: manual }
+"#;
+
+/// A push Run of `yaml` at its `approve` gate, rejected by `by` with
+/// `reason` (through `via` when an agent acted), driven to its end.
+async fn rejected_run(
+    forge: &FakeForge,
+    db: &InMemoryDb,
+    clock: &FakeClock,
+    exec: &FakeExecutor,
+    by: &str,
+    reason: &str,
+    via: Option<scarab_engine::DelegationTrail>,
+) -> RunId {
+    let run = trigger_run_from_event(
+        forge,
+        db,
+        clock,
+        scarab_server::AdmissionPorts::governance(None),
+        &push(),
+    )
+    .await
+    .unwrap()
+    .pop()
+    .expect("push starts a run");
+    let sched = Scheduler::new(db, clock, exec, "sched-1");
+    for _ in 0..10 {
+        sched.tick(&run).await.expect("tick");
+        if db.run_status(&run).await.unwrap() == Some(RunStatus::Suspended) {
+            break;
+        }
+    }
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Suspended),
+        "the Run waits at its gate"
+    );
+    scarab_engine::reject_gate(
+        db,
+        clock,
+        &run,
+        &scarab_engine::StepId("approve".into()),
+        by,
+        reason,
+        via,
+        None,
+    )
+    .await
+    .unwrap();
+    drive(db, clock, exec, &run).await;
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+    run
+}
+
+/// Post the Run statuses and return the last one's description.
+async fn last_description(
+    forge: &FakeForge,
+    db: &InMemoryDb,
+    ids: &InMemoryIdentities,
+) -> Option<String> {
+    drain_forge_statuses(forge, ids, db, "drainer", 32, 30_000, "http://scarab.test")
+        .await
+        .unwrap();
+    let posted = forge.statuses();
+    let last = posted.last().expect("a status was posted");
+    assert_eq!(last.state, StatusState::Failure);
+    last.description.clone()
+}
+
+/// A Run a person stopped at a gate (ticket dfafd96): its failure status
+/// names who rejected it, by handle, and why, on one line within the forge's
+/// limit. A Run with another failed step says nothing more than failure.
+#[tokio::test]
+async fn a_rejected_runs_failure_status_names_who_rejected_it() {
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let ids = InMemoryIdentities::new();
+    let amy = ids.seed_placeholder("amy");
+
+    let forge = FakeForge::new().with_file(".scarab/ci.yaml", GATED_YAML);
+    let db = InMemoryDb::new();
+    rejected_run(
+        &forge,
+        &db,
+        &clock,
+        &exec,
+        &amy,
+        "the change window is closed",
+        None,
+    )
+    .await;
+    assert_eq!(
+        last_description(&forge, &db, &ids).await.as_deref(),
+        Some("Rejected by amy: the change window is closed")
+    );
+
+    // An agent acting for amy: the status names amy, not the agent.
+    let forge = FakeForge::new().with_file(".scarab/ci.yaml", GATED_YAML);
+    let db = InMemoryDb::new();
+    let via = scarab_engine::DelegationTrail {
+        token_id: "tok-1".into(),
+        token_kind: "oauth".into(),
+        oauth_client: Some("claude.ai".into()),
+        plugin_installation: Some("inst-1".into()),
+    };
+    let long = format!("line one\n\n  line two\t{}", "x".repeat(200));
+    rejected_run(&forge, &db, &clock, &exec, &amy, &long, Some(via)).await;
+    let d = last_description(&forge, &db, &ids)
+        .await
+        .expect("a description");
+    assert!(
+        d.starts_with("Rejected by amy: line one line two xxx"),
+        "{d}"
+    );
+    assert!(!d.contains('\n') && !d.contains('\t'), "{d}");
+    assert_eq!(d.chars().count(), 140, "{d}");
+    assert!(d.ends_with('…'), "{d}");
+
+    // The gate rejected beside a step that failed on its own.
+    let forge = FakeForge::new().with_file(".scarab/ci.yaml", GATED_AND_LINT_YAML);
+    let db = InMemoryDb::new();
+    let failing = FakeExecutor::new();
+    failing.script_outcome(ExecState::Failed {
+        exit_code: Some(1),
+        class: scarab_engine::ports::FailureClass::Step,
+        cause: None,
+    });
+    rejected_run(&forge, &db, &clock, &failing, &amy, "not today", None).await;
+    assert_eq!(last_description(&forge, &db, &ids).await, None);
 }

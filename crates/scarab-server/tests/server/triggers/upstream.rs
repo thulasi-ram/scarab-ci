@@ -213,6 +213,7 @@ steps:
 
         scarab_server::drain_forge_statuses(
             &w.forge,
+            &scarab_testkit::InMemoryIdentities::new(),
             &w.db,
             "test",
             100,
@@ -279,9 +280,17 @@ steps:
     assert_eq!(runs.len(), 1);
     w.finish(&runs[0], ExecState::Succeeded).await;
 
-    scarab_server::drain_forge_statuses(&w.forge, &w.db, "test", 100, 0, "https://scarab.example/")
-        .await
-        .unwrap();
+    scarab_server::drain_forge_statuses(
+        &w.forge,
+        &scarab_testkit::InMemoryIdentities::new(),
+        &w.db,
+        "test",
+        100,
+        0,
+        "https://scarab.example/",
+    )
+    .await
+    .unwrap();
     let last = |context: &str| {
         w.forge
             .statuses_on(SHA)

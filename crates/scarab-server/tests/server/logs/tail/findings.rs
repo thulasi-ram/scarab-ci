@@ -475,12 +475,15 @@ async fn a_forge_that_hangs_on_revoke_does_not_hold_the_tick() {
         scarab_engine::Supervision::new(),
         scarab_engine::TickHealth::new(),
     );
+    let identities: Arc<dyn scarab_identity::IdentityStore> =
+        Arc::new(scarab_testkit::InMemoryIdentities::new());
     let tick = scarab_server::converged::tick_once(
         &db,
         &clock,
         &exec,
         None,
         None,
+        &identities,
         Some(&tailer),
         None,
         "owner",

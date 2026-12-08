@@ -128,6 +128,7 @@ impl Redelivery {
     async fn statuses_on(&self, sha: &str) -> Vec<scarab_forge::Status> {
         scarab_server::drain_forge_statuses(
             self.forge.as_ref(),
+            &scarab_testkit::InMemoryIdentities::new(),
             self.db.as_ref(),
             "test",
             100,
