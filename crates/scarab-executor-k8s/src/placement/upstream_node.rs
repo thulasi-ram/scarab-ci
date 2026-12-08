@@ -20,7 +20,9 @@ use k8s_openapi::api::core::v1::{
 use kube::api::{Api, ListParams};
 use scarab_engine::StepRun;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The weight of the preference: half of the 1-100 range, so an operator's
 /// own preferred terms can outweigh it.
@@ -28,6 +30,11 @@ const PREFERENCE_WEIGHT: i32 = 50;
 
 /// How many (run, upstream) pairs the memo holds before it starts over.
 const MEMO_CAPACITY: usize = 1024;
+
+/// How long an absence (no node found) is remembered. A found node is kept
+/// for good; an absence is a hint that goes stale, because the LIST is served
+/// from a watch cache that may lag a moment behind the Pod's phase.
+const ABSENCE_TTL: Duration = Duration::from_secs(30);
 
 /// A step's one upstream: the run and step ids, as authored.
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
@@ -80,6 +87,13 @@ impl Upstream {
     }
 }
 
+/// What one read of an upstream's Pods found, and when.
+struct Remembered {
+    /// The node, or `None` when no Succeeded Pod was bound to one.
+    node: Option<String>,
+    at: Instant,
+}
+
 /// The nodes upstream steps ran on, read from the API server and remembered
 /// for the executor's lifetime.
 ///
@@ -87,12 +101,14 @@ impl Upstream {
 /// the answer is read once per (run, upstream) and kept. The entry is a hint:
 /// a stale one only costs a worse placement. The LIST is served from the API
 /// server's watch cache (`resourceVersion=0`), which may lag by a moment, so
-/// only a found node is kept, never an absence.
+/// a found node is kept for good but an absence only for [`ABSENCE_TTL`]. That
+/// still bounds a fan-out off a gate, or off an upstream whose Pod is gone,
+/// to one LIST per window.
 #[derive(Default)]
 pub(crate) struct UpstreamNodes {
     /// One slot per upstream. Its lock is held across the LIST, so the
     /// launches of a fan-out that start together wait for one read.
-    slots: Mutex<HashMap<Upstream, Arc<tokio::sync::Mutex<Option<String>>>>>,
+    slots: Mutex<HashMap<Upstream, Arc<tokio::sync::Mutex<Option<Remembered>>>>>,
 }
 
 impl UpstreamNodes {
@@ -107,40 +123,61 @@ impl UpstreamNodes {
         pods: &Api<Pod>,
         step: &StepRun,
     ) -> Pod {
-        match self.node_of(placement, pods, step).await {
+        let Some(upstream) = Upstream::of(placement, step) else {
+            return pod;
+        };
+        let read = |upstream: &Upstream| {
+            let selector = upstream.selector();
+            let upstream = upstream.clone();
+            async move {
+                match pods
+                    .list(&ListParams::default().labels(&selector).match_any())
+                    .await
+                {
+                    Ok(list) => Some(node_of_latest_success(&upstream, &list.items)),
+                    Err(e) => {
+                        tracing::debug!(error = %e, %selector, "could not read the upstream's Pods; no node preference");
+                        None
+                    }
+                }
+            }
+        };
+        match self.node_of(&upstream, Instant::now, read).await {
             Some(node) => prefer_node(pod, &node),
             None => pod,
         }
     }
 
-    async fn node_of(
+    /// The remembered node of `upstream`, reading it with `read` when nothing
+    /// is remembered or the remembered absence is older than [`ABSENCE_TTL`].
+    /// `read` answers `None` when it failed, which remembers nothing.
+    async fn node_of<F, Fut>(
         &self,
-        placement: &PlacementConfig,
-        pods: &Api<Pod>,
-        step: &StepRun,
-    ) -> Option<String> {
-        let upstream = Upstream::of(placement, step)?;
+        upstream: &Upstream,
+        now: impl Fn() -> Instant,
+        read: F,
+    ) -> Option<String>
+    where
+        F: FnOnce(&Upstream) -> Fut,
+        Fut: Future<Output = Option<Option<String>>>,
+    {
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            if slots.len() >= MEMO_CAPACITY && !slots.contains_key(&upstream) {
+            if slots.len() >= MEMO_CAPACITY && !slots.contains_key(upstream) {
                 slots.clear();
             }
             slots.entry(upstream.clone()).or_default().clone()
         };
         let mut known = slot.lock().await;
-        if known.is_none() {
-            let selector = upstream.selector();
-            match pods
-                .list(&ListParams::default().labels(&selector).match_any())
-                .await
-            {
-                Ok(list) => *known = node_of_latest_success(&upstream, &list.items),
-                Err(e) => {
-                    tracing::debug!(error = %e, %selector, "could not read the upstream's Pods; no node preference");
-                }
+        let current = known.as_ref().is_some_and(|r| {
+            r.node.is_some() || now().saturating_duration_since(r.at) < ABSENCE_TTL
+        });
+        if !current {
+            if let Some(node) = read(upstream).await {
+                *known = Some(Remembered { node, at: now() });
             }
         }
-        known.clone()
+        known.as_ref().and_then(|r| r.node.clone())
     }
 }
 
@@ -247,6 +284,64 @@ mod tests {
             up.selector(),
             "scarab.io/run=run-1,scarab.io/step=build,scarab.io/attempt,!scarab.io/debug"
         );
+    }
+
+    /// Reads `upstream`'s node through `nodes` at `at` (an offset from a fixed
+    /// start), counting each read and answering `found`.
+    async fn node_at(
+        nodes: &UpstreamNodes,
+        start: Instant,
+        at: Duration,
+        reads: &std::cell::Cell<u32>,
+        found: Option<&str>,
+    ) -> Option<String> {
+        nodes
+            .node_of(
+                &upstream("build"),
+                || start + at,
+                |_| async {
+                    reads.set(reads.get() + 1);
+                    Some(found.map(str::to_string))
+                },
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_absence_is_read_once_per_window_and_a_node_once() {
+        let (nodes, start, reads) = (UpstreamNodes::default(), Instant::now(), Default::default());
+        let secs = Duration::from_secs;
+        // A fan-out off a gate: many launches, one read.
+        for _ in 0..5 {
+            assert_eq!(node_at(&nodes, start, secs(0), &reads, None).await, None);
+        }
+        assert_eq!(reads.get(), 1);
+        assert_eq!(node_at(&nodes, start, secs(29), &reads, None).await, None);
+        assert_eq!(reads.get(), 1, "still inside the window");
+        // Past the window the absence is read again; the node is found now.
+        let found = node_at(&nodes, start, secs(31), &reads, Some("node-1")).await;
+        assert_eq!(found.as_deref(), Some("node-1"));
+        assert_eq!(reads.get(), 2);
+        // A found node is kept for good.
+        let kept = node_at(&nodes, start, secs(3600), &reads, None).await;
+        assert_eq!(kept.as_deref(), Some("node-1"));
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_not_remembered() {
+        let nodes = UpstreamNodes::default();
+        let reads = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            let got = nodes
+                .node_of(&upstream("build"), Instant::now, |_| async {
+                    reads.set(reads.get() + 1);
+                    None
+                })
+                .await;
+            assert_eq!(got, None);
+        }
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]
