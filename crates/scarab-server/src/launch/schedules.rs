@@ -37,9 +37,6 @@ use scarab_engine::{Clock, ScheduleEntry, ScheduleFire, ScheduleStore, Timestamp
 use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use scarab_pipeline::cron::Schedule;
 
-use crate::api::forge::repo_identity::{
-    compare_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
-};
 use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_refusal, CompileErrorDto,
@@ -47,6 +44,9 @@ use crate::launch::admission::{
 use crate::launch::governance::Admission;
 use crate::launch::origin::{is_pipeline_file, TriggerError, CONFIG_DIR};
 use crate::launch::ports::LaunchPorts;
+use crate::launch::repo_identity::{
+    compare_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
+};
 
 /// The lease that makes one replica the cron leader.
 pub const CRON_LEASE: &str = "cron-scheduler";
@@ -636,6 +636,7 @@ impl CronScheduler {
             let ports = IdentityPorts {
                 connections: connections.as_ref(),
                 diagnoses: self.st.diagnoses.as_deref(),
+                clock: self.st.clock.as_ref(),
             };
             match compare_repo_identity(ports, forge.as_ref(), &bound, repo).await {
                 RepoIdentity::Same | RepoIdentity::NotCompared => {}

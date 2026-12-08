@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api::auth::me::administrable_orgs;
 use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
-use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts};
+use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::{authenticate, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config;
@@ -25,6 +25,7 @@ use crate::base::forge::connections_config::{
 use crate::base::forge::webhook_secrets;
 use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
+use crate::launch::repo_identity::pin_repo_identity;
 use crate::state::AppState;
 
 /// The forge WEB (html) base for a repo — what the UI appends `/commit/<sha>`
@@ -215,6 +216,10 @@ pub struct ConnectionDto {
     /// renamed account shows its current name. Never what decides which Org
     /// the connection may serve (`account_id` does). `null` until recorded.
     pub account_login: Option<String>,
+    /// The id of the GitHub App an Org registered that this connection's
+    /// installation belongs to; `null` for the server's own App and for
+    /// every other kind.
+    pub github_app_id: Option<u64>,
 }
 
 /// `POST /v1/connections` body (the manual path): the forge to
@@ -442,6 +447,7 @@ pub(crate) async fn list_connections(
         let supports_preflight = (st.forge.is_some() || st.forge_adapters.is_some())
             && conn.kind == scarab_forge::ForgeKind::GitHub;
         out.push(ConnectionDto {
+            github_app_id: scarab_forge::github_app_of(&conn),
             web_url: forge_web_host(conn.kind, &conn.base_url),
             id: conn.id,
             org: conn.org,
@@ -906,10 +912,7 @@ pub(crate) async fn resync_connection(
     // (pre-release verification 0.14.0 F2). A recorded id is never replaced:
     // another answer is a repository created again, which opens its
     // Diagnosis (git-bug 38f1443), and the recorded one closes an open one.
-    let identity = IdentityPorts {
-        connections: connections.as_ref(),
-        diagnoses: st.diagnoses.as_deref(),
-    };
+    let identity = identity_ports(&st, connections.as_ref());
     for repo in connections
         .repos_of(&id)
         .await

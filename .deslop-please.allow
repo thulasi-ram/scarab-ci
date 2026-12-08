@@ -10,6 +10,13 @@
 shallow-module scarab_identity
 shallow-module scarab_identity::step_up
 shallow-module scarab_forge
+shallow-module scarab_project
+
+# The forge registry's Postgres stores (connections, GitHub Apps,
+# Diagnoses). Their entry points are trait methods, which the check does not
+# count; what it counts as shown are the private row and lock helpers of
+# each file. Nothing outside the module calls them.
+shallow-module scarab_db_postgres::forge
 
 # The storage ports (ObjectStore, Cas) and the content-address vocabulary
 # shared by the three checkout writers: scarab-storage-s3, the workspace

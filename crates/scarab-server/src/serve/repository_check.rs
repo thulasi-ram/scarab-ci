@@ -11,14 +11,15 @@
 //! ([`AccountProof::DeclaredInConfiguration`]). That step also runs at each
 //! replica's start, so a new connection does not wait for the hour.
 //!
-//! One pass per hour in all: a replica claims the pass in the database
-//! ([`DiagnosisStore::claim_check`]), so neither several replicas nor a
+//! One pass per hour in all: a replica claims the pass on the lease port
+//! ([`LeaseStore::claim_periodic`]), so neither several replicas nor a
 //! restart run another. Reads go 5 at a time per connection, and a
 //! connection the forge rate-limits is left until the next pass.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use scarab_engine::stores::LeaseStore;
 use scarab_engine::Clock;
 use scarab_forge::{
     ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeIdRead, ForgeKind,
@@ -26,8 +27,8 @@ use scarab_forge::{
 };
 use scarab_project::repair::DiagnosisStore;
 
-use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts, RepoIdentity};
 use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
+use crate::launch::repo_identity::{pin_repo_identity, IdentityPorts, RepoIdentity};
 
 /// The name the pass is claimed under.
 pub const REPOSITORY_CHECK: &str = "repository-check";
@@ -64,6 +65,8 @@ pub struct RepositoryCheckReport {
 pub struct RepositoryCheck {
     pub connections: Arc<dyn ForgeConnectionStore>,
     pub diagnoses: Arc<dyn DiagnosisStore>,
+    /// Where the hourly pass is claimed, once across every replica.
+    pub leases: Arc<dyn LeaseStore>,
     pub adapters: Arc<dyn ForgeAdapters>,
     pub clock: Arc<dyn Clock>,
 }
@@ -88,8 +91,8 @@ impl RepositoryCheck {
         let mut report = RepositoryCheckReport::default();
         let at = self.clock.now().await.0;
         let claimed = match self
-            .diagnoses
-            .claim_check(REPOSITORY_CHECK, REPOSITORY_CHECK_EVERY_MS, at)
+            .leases
+            .claim_periodic(REPOSITORY_CHECK, REPOSITORY_CHECK_EVERY_MS, at)
             .await
         {
             Ok(claimed) => claimed,
@@ -159,24 +162,8 @@ impl RepositoryCheck {
         )
         .await
         {
-            Ok(Some(id)) => {
-                let login = self
-                    .connections
-                    .get_connection(&conn.id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|c| c.account_login);
-                tracing::info!(
-                    connection = %conn.id,
-                    org = ?conn.org,
-                    account_id = id,
-                    login = ?login,
-                    "recorded the Forgejo account the connection serves; its org is named in \
-                     configuration, and a sign-in now offboards through it"
-                );
-                true
-            }
+            // record_forgejo_account logs the account it recorded.
+            Ok(Some(_)) => true,
             Ok(None) => false,
             Err(why) => {
                 tracing::warn!(
@@ -204,14 +191,21 @@ impl RepositoryCheck {
         };
         let mut pinned: Vec<RepoRef> = Vec::new();
         for repo in repos {
-            if let Ok(Some(bound)) = self.connections.resolve(&repo).await {
-                if bound.connection.id == conn.id
-                    && bound.unreachable_since.is_none()
-                    && bound.forge_repo_id.is_some()
-                {
-                    pinned.push(repo);
-                }
+            let Ok(Some(bound)) = self.connections.resolve(&repo).await else {
+                continue;
+            };
+            if bound.connection.id != conn.id || bound.forge_repo_id.is_none() {
+                continue;
             }
+            // A repository the connection no longer reaches is read only
+            // while a Diagnosis of it is open: the forge's NotFound closes
+            // it, and nothing else is learnt from it.
+            if bound.unreachable_since.is_some()
+                && !matches!(self.diagnoses.open_for_repository(&repo).await, Ok(Some(_)))
+            {
+                continue;
+            }
+            pinned.push(repo);
         }
         if pinned.is_empty() {
             return;
@@ -226,6 +220,7 @@ impl RepositoryCheck {
         let ports = IdentityPorts {
             connections: self.connections.as_ref(),
             diagnoses: Some(self.diagnoses.as_ref()),
+            clock: self.clock.as_ref(),
         };
         for round in pinned.chunks(READS_AT_ONCE) {
             let answers = futures::future::join_all(round.iter().map(|repo| {

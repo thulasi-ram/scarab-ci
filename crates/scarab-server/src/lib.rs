@@ -49,8 +49,6 @@ pub mod logs;
 /// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
 /// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
 pub mod plugin;
-/// `scarab-server admin repair`: an operator's Repair (git-bug 38f1443).
-pub mod repair;
 pub mod serve;
 /// The server's state and the slices of it each domain reads.
 pub mod state;

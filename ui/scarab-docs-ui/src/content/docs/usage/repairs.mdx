@@ -36,7 +36,9 @@ it changes anything it reads the forge again, and it refuses, changing nothing, 
 - the old repository still exists under another name (it was renamed away, so the new one is
   someone else's repository);
 - another Project records the new id;
-- the new repository's owner is not the account the connection serves.
+- the new repository's owner is not the account the connection serves;
+- the connection's account is not known, so the owner cannot be compared, and other repositories
+  of the connection are tied to its account. Re-sync the connection first.
 
 Repair only when your org deleted the repository and created it again. Anyone who can create a
 repository of that name on the forge could have done so. If you do not know who made it, disable
@@ -50,12 +52,18 @@ for a connection declared in configuration when no admin can sign in:
 
 ```sh
 scarab-server admin repair list [--org acme] [--all]
-scarab-server admin repair apply dg_7f3a91c2 --reason "repository migrated"
+scarab-server admin repair apply dg_7f3a91c2 --reason "repository migrated" [--owner-unchecked]
 ```
 
+`list` prints one line per Diagnosis: its id, org, kind, state, what was found, the new
+repository's owner (login and id) and when it was created, as the forge reported them.
+
 The command does not read the forge. It applies the stored facts with the same database checks,
-except that it cannot tell whether the old repository still exists under another name. It records
-the host, the OS user and the reason. It registers no webhook: a connection declared in
+except that it cannot tell whether the old repository still exists under another name. When the
+new repository's owner or the connection's account is not known, the owner cannot be compared,
+and `apply` refuses unless you pass `--owner-unchecked`. The new id then never counts as proof of
+the connection's account. It records the host, the OS user, the reason and whether the owner was
+unchecked. It registers no webhook: a connection declared in
 configuration gets one at the server's next start, another one through **Register webhook** on
 the repository's Settings tab. `apply` exits 0 when it applied the Repair, 3 when it was refused
 and nothing changed, and 1 on an error.

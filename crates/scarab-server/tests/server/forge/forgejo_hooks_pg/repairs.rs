@@ -211,6 +211,7 @@ async fn the_repository_check_runs_once_an_hour_and_keeps_diagnoses_current() {
     let check = |clock: Arc<FakeClock>| RepositoryCheck {
         connections: s.pg.clone(),
         diagnoses: s.pg.clone(),
+        leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock,
     };
@@ -236,7 +237,7 @@ async fn the_repository_check_runs_once_an_hour_and_keeps_diagnoses_current() {
 /// the host and reason, and is refused for a closed Diagnosis.
 #[tokio::test]
 async fn an_operator_repairs_from_the_command_line() {
-    use scarab_server::repair::{apply, list, OperatorRepair};
+    use scarab_server::step_up::admin::repair::{apply, line, list, OperatorRepair};
     let Some(s) = stack().await else { return };
     let (base, stub) = stub_forgejo(&[]).await;
     let (_, id, _) = diagnosed(&s, &stub, &base).await;
@@ -245,11 +246,24 @@ async fn an_operator_repairs_from_the_command_line() {
         listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
         vec![id.clone()]
     );
+    let shown = line(&listed[0]);
+    assert!(shown.contains("owner acme (7)"), "{shown}");
+    assert!(shown.contains("created 2026-12-07T08:30:00Z"), "{shown}");
     let operator = scarab_server::step_up::admin::OperatorInfo {
         host: "ops-1".into(),
         os_user: "root".into(),
     };
-    let done = apply(&s.pg, &id, Some("forge migration"), &operator, 5_000)
+    // The connection's account is not known (the stub answers no org), so
+    // the owner cannot be compared: refused unless the operator says so.
+    let refused = apply(&s.pg, &id, Some("forge migration"), false, &operator, 5_000)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&refused, OperatorRepair::Refused(why) if why.contains("--owner-unchecked")),
+        "{refused:?}"
+    );
+    assert_eq!(repair_records(&s).await, 0);
+    let done = apply(&s.pg, &id, Some("forge migration"), true, &operator, 5_000)
         .await
         .unwrap();
     assert!(matches!(done, OperatorRepair::Repaired(_)), "{done:?}");
@@ -267,8 +281,11 @@ async fn an_operator_repairs_from_the_command_line() {
     assert_eq!(caller, "operator:repair");
     assert_eq!(detail["host"], "ops-1");
     assert_eq!(detail["reason"], "forge migration");
+    assert_eq!(detail["owner_unchecked"], true);
 
-    let again = apply(&s.pg, &id, None, &operator, 6_000).await.unwrap();
+    let again = apply(&s.pg, &id, None, true, &operator, 6_000)
+        .await
+        .unwrap();
     assert!(matches!(again, OperatorRepair::Refused(_)), "{again:?}");
     assert_eq!(repair_records(&s).await, 1);
     s.tdb.cleanup().await;
@@ -307,6 +324,7 @@ async fn a_config_connection_records_the_account_that_owns_its_repositories() {
     let check = RepositoryCheck {
         connections: s.pg.clone(),
         diagnoses: s.pg.clone(),
+        leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock: Arc::new(FakeClock::new(10_000_000)),
     };
@@ -328,5 +346,184 @@ async fn a_config_connection_records_the_account_that_owns_its_repositories() {
     let report = check.pass(true).await;
     assert_eq!(report.accounts_recorded, vec!["forgejo-cfg".to_string()]);
     assert_eq!(account().await, Some(OWNER_ID));
+    s.tdb.cleanup().await;
+}
+
+/// A Repair whose new owner cannot be compared (the connection's account
+/// is unknown) marks the new id unproven, so a later re-sync does not make
+/// it proof of the account the org's name answers (red team B1). Before,
+/// the re-sync read the same id "while an admin acted" and recorded that
+/// account, whoever owned the new repository.
+#[tokio::test]
+async fn a_resync_after_an_unchecked_repair_records_no_account() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[("acme", "app")]).await;
+    let (conn, id, facts) = diagnosed(&s, &stub, &base).await;
+    let (st, done) = repair(&s, &id, &facts).await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert!(
+        s.pg.resolve(&app())
+            .await
+            .unwrap()
+            .unwrap()
+            .forge_repo_id_unproven
+    );
+
+    // The org's name now answers the account that owns the new repository.
+    stub.lock().unwrap().org_id = Some(OWNER_ID);
+    let (st, b) = s
+        .call("POST", &format!("/v1/connections/{conn}/resync"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let account =
+        s.pg.get_connection(&conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id;
+    assert_eq!(account, None, "an unproven id is no proof of the account");
+    s.tdb.cleanup().await;
+}
+
+/// With the connection's account unknown and another repository an admin's
+/// read ties to it, a Repair that cannot compare the owner is refused and
+/// says to re-sync first.
+#[tokio::test]
+async fn a_repair_beside_proven_repositories_needs_the_account_first() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    stub.lock()
+        .unwrap()
+        .repo_ids
+        .insert("acme/other".into(), 21);
+    let (conn, id, facts) = diagnosed(&s, &stub, &base).await;
+    s.bind(&conn, "acme", "other").await;
+    let (st, refused) = repair(&s, &id, &facts).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "repair_blocked");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("Re-sync the connection first"),
+        "{refused}"
+    );
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().forge_repo_id,
+        Some(11)
+    );
+    s.tdb.cleanup().await;
+}
+
+/// The same new repository under another owner since it was diagnosed: the
+/// Repair is refused as stale, and a new Diagnosis with the new owner
+/// replaces the old one (red team B11).
+#[tokio::test]
+async fn a_new_owner_since_the_diagnosis_replaces_it() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (_, id, facts) = diagnosed(&s, &stub, &base).await;
+    stub.lock()
+        .unwrap()
+        .owner_ids
+        .insert("acme/app".into(), OWNER_ID + 2);
+    let (st, refused) = repair(&s, &id, &facts).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "diagnosis_stale");
+    let (_, b) = s.call("GET", "/v1/orgs/acme/diagnoses", None).await;
+    let list: Value = serde_json::from_str(&b).unwrap();
+    let open = list["open"].as_array().unwrap();
+    assert_eq!(open.len(), 1, "{b}");
+    assert_eq!(open[0]["facts"]["new_owner_id"], OWNER_ID + 2);
+    assert_ne!(open[0]["id"], id.as_str());
+    let old = list["closed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == id.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(old["cleared_because"], "superseded");
+    s.tdb.cleanup().await;
+}
+
+/// A repository the connection no longer reaches is still read while a
+/// Diagnosis of it is open, so the forge's "no such repository" closes it.
+/// Before, the hourly check skipped every unreachable binding, and such a
+/// Diagnosis stayed open.
+#[tokio::test]
+async fn the_check_closes_the_diagnosis_of_an_unreachable_repository_that_is_gone() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (conn, id, _) = diagnosed(&s, &stub, &base).await;
+    s.pg.mark_repo_unreachable(&conn, &app(), 1).await.unwrap();
+    stub.lock().unwrap().repo_ids.remove("acme/app");
+    let check = RepositoryCheck {
+        connections: s.pg.clone(),
+        diagnoses: s.pg.clone(),
+        leases: s.pg.clone(),
+        adapters: s.registry.clone(),
+        clock: Arc::new(FakeClock::new(10_000_000)),
+    };
+    check.pass(false).await;
+    let (_, b) = s
+        .call("GET", &format!("/v1/orgs/acme/diagnoses/{id}"), None)
+        .await;
+    let detail: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(detail["diagnosis"]["state"], "cleared", "{b}");
+    assert_eq!(
+        detail["diagnosis"]["cleared_because"], "repository_gone",
+        "{b}"
+    );
+    s.tdb.cleanup().await;
+}
+
+/// A config-declared connection with a bound repository that has no id the
+/// forge confirms records no account from the org's name alone (red team
+/// B2); with nothing bound, the name is all there is and is recorded.
+#[tokio::test]
+async fn a_config_connection_bound_to_unconfirmed_repositories_records_no_account() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    stub.lock().unwrap().org_id = Some(OWNER_ID);
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            Secret {
+                key: "forgejo-cfg".into(),
+                value: b"tok".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    // acme/app is declared, but the forge has no id for it: no id recorded.
+    scarab_server::forge::connections_config::provision(
+        s.pg.as_ref(),
+        s.secrets.as_ref(),
+        &config_specs(&base, &["acme/app"]),
+    )
+    .await
+    .unwrap();
+    s.move_hooks_report().await;
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().forge_repo_id,
+        None
+    );
+    let check = RepositoryCheck {
+        connections: s.pg.clone(),
+        diagnoses: s.pg.clone(),
+        leases: s.pg.clone(),
+        adapters: s.registry.clone(),
+        clock: Arc::new(FakeClock::new(10_000_000)),
+    };
+    let report = check.pass(true).await;
+    assert!(report.accounts_recorded.is_empty(), "{report:?}");
+
+    // Disabled: nothing bound, so the name is taken.
+    s.pg.unbind_repo("forgejo-cfg", &app()).await.unwrap();
+    let report = check.pass(true).await;
+    assert_eq!(report.accounts_recorded, vec!["forgejo-cfg".to_string()]);
     s.tdb.cleanup().await;
 }

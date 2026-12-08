@@ -19,11 +19,11 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::api::forge::repo_identity::{
-    pin_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
-};
 use crate::base::forge::connections_config::connection_adapter;
 use crate::base::forge::webhook_secrets::ensure_webhook_secret;
+use crate::launch::repo_identity::{
+    pin_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
+};
 use crate::state::AppState;
 
 /// The shared endpoint hooks posted to before each connection had its own.
@@ -82,6 +82,8 @@ pub(crate) struct HookPorts<'a> {
     /// Where a repository created again on the forge is recorded as a
     /// Diagnosis; `None` records none.
     pub diagnoses: Option<&'a dyn scarab_project::repair::DiagnosisStore>,
+    /// The time a Diagnosis is noted at.
+    pub clock: &'a dyn scarab_engine::Clock,
 }
 
 /// Put `repo`'s hook on `conn`'s own endpoint, signed with its secret, and
@@ -102,6 +104,7 @@ pub(crate) async fn register_hook(
     let identity = IdentityPorts {
         connections: ports.connections,
         diagnoses: ports.diagnoses,
+        clock: ports.clock,
     };
     if let RepoIdentity::Recreated {
         recorded,
@@ -198,7 +201,8 @@ pub(crate) async fn try_register_webhook(
             forge: forge.as_ref(),
             public_url: &st.public_url,
             read: ForgeIdRead::ByAdmin,
-            diagnoses: st.diagnoses.as_deref(),
+            diagnoses: crate::api::forge::repo_identity::diagnoses(st).as_deref(),
+            clock: st.clock.as_ref(),
         },
         conn,
         repo,

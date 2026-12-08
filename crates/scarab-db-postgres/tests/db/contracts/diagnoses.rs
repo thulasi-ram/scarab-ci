@@ -249,7 +249,13 @@ async fn a_repair_with_an_unknown_owner_never_becomes_account_proof() {
         .unwrap()
         .unwrap();
     assert_eq!(recorded_id(&db).await, (Some(12), false));
-    assert!(db.resolve(&app()).await.unwrap().unwrap().forge_repo_id_unproven);
+    assert!(
+        db.resolve(&app())
+            .await
+            .unwrap()
+            .unwrap()
+            .forge_repo_id_unproven
+    );
     assert_eq!(events(&tdb).await[0]["owner_unchecked"], true);
 
     // A re-sync reads the same id while an admin acts: still not proof.
@@ -263,7 +269,10 @@ async fn a_repair_with_an_unknown_owner_never_becomes_account_proof() {
     db.record_repo_forge_id("fj", &app(), 12, ForgeIdRead::ByAdmin)
         .await
         .unwrap();
-    assert_eq!(db.admin_read_repo_ids("fj", 10).await.unwrap(), vec![(app(), 12)]);
+    assert_eq!(
+        db.admin_read_repo_ids("fj", 10).await.unwrap(),
+        vec![(app(), 12)]
+    );
     tdb.cleanup().await;
 }
 
@@ -285,13 +294,18 @@ async fn a_disable_and_enable_clears_the_unproven_mark() {
         .unwrap()
         .unwrap();
     db.unbind_repo("fj", &app()).await.unwrap();
-    db.upsert_repo_binding("fj", &app(), "acme", "app").await.unwrap();
+    db.upsert_repo_binding("fj", &app(), "acme", "app")
+        .await
+        .unwrap();
     db.record_repo_forge_id("fj", &app(), 12, ForgeIdRead::ByAdmin)
         .await
         .unwrap();
     let bound = db.resolve(&app()).await.unwrap().unwrap();
     assert!(!bound.forge_repo_id_unproven);
-    assert_eq!(db.admin_read_repo_ids("fj", 10).await.unwrap(), vec![(app(), 12)]);
+    assert_eq!(
+        db.admin_read_repo_ids("fj", 10).await.unwrap(),
+        vec![(app(), 12)]
+    );
     tdb.cleanup().await;
 }
 
@@ -522,10 +536,21 @@ async fn a_detection_queued_behind_a_repair_reopens_nothing() {
 #[tokio::test]
 async fn periodic_work_is_claimed_once_per_interval() {
     use scarab_engine::stores::LeaseStore;
-    let Some((tdb, db)) = seeded().await else { return };
-    assert!(db.claim_periodic("repository-check", 100, 1_000).await.unwrap());
-    assert!(!db.claim_periodic("repository-check", 100, 1_050).await.unwrap());
+    let Some((tdb, db)) = seeded().await else {
+        return;
+    };
+    assert!(db
+        .claim_periodic("repository-check", 100, 1_000)
+        .await
+        .unwrap());
+    assert!(!db
+        .claim_periodic("repository-check", 100, 1_050)
+        .await
+        .unwrap());
     assert!(db.claim_periodic("other", 100, 1_050).await.unwrap());
-    assert!(db.claim_periodic("repository-check", 100, 1_100).await.unwrap());
+    assert!(db
+        .claim_periodic("repository-check", 100, 1_100)
+        .await
+        .unwrap());
     tdb.cleanup().await;
 }

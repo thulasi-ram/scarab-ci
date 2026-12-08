@@ -492,9 +492,8 @@ async fn refuse_recreated_repo(
     owner: &str,
     name: &str,
 ) -> Result<(), ApiError> {
-    use crate::api::forge::repo_identity::{
-        compare_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
-    };
+    use crate::api::forge::repo_identity::identity_ports;
+    use crate::launch::repo_identity::{compare_repo_identity, recreated_refusal, RepoIdentity};
     let Some(connections) = st.connections.as_ref() else {
         return Ok(());
     };
@@ -509,10 +508,7 @@ async fn refuse_recreated_repo(
     else {
         return Ok(());
     };
-    let ports = IdentityPorts {
-        connections: connections.as_ref(),
-        diagnoses: st.diagnoses.as_deref(),
-    };
+    let ports = identity_ports(st, connections.as_ref());
     match compare_repo_identity(ports, forge, &bound, &repo).await {
         RepoIdentity::Same | RepoIdentity::NotCompared => Ok(()),
         RepoIdentity::Recreated {
@@ -527,7 +523,8 @@ async fn refuse_recreated_repo(
             "no run of it starts",
         ))),
         RepoIdentity::Gone => Err(ApiError::Conflict(format!(
-            "the forge has no repository {owner}/{name} for its connection any more (deleted,              or no longer shared with the connection's account), so no run of it starts"
+            "the forge has no repository {owner}/{name} for its connection any more (deleted, \
+             or no longer shared with the connection's account), so no run of it starts"
         ))),
         RepoIdentity::Unread(e) => Err(ApiError::BadRequest(format!(
             "the forge could not say which repository {owner}/{name} is: {e}"

@@ -25,8 +25,7 @@ use scarab_project::repair::{
     RepairHow, RepairRefused, RepositoryRecreated,
 };
 
-use crate::api::forge::repo_identity::now_ms;
-use crate::auth::authenticate;
+use crate::auth::authorize_scoped_caller;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config::connection_adapter;
 use crate::state::AppState;
@@ -184,14 +183,8 @@ async fn org_admin(
     headers: &HeaderMap,
     org: &str,
 ) -> Result<crate::auth::Caller, ApiError> {
-    let caller = authenticate(st, headers, Action::Administer).await?;
     let scope = scarab_identity::Scope::Org(org.to_string());
-    if caller.may_globally(Action::Administer) || caller.may(st, Action::Administer, &scope).await?
-    {
-        Ok(caller)
-    } else {
-        Err(ApiError::Forbidden)
-    }
+    authorize_scoped_caller(st, headers, Action::Administer, Some(&scope)).await
 }
 
 fn store_err(e: scarab_project::repair::RepairError) -> ApiError {
@@ -230,7 +223,7 @@ pub(crate) async fn list_diagnoses(
     Path(org): Path<String>,
 ) -> Result<Json<DiagnosisListDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
-    let store = st.diagnoses.clone().ok_or(ApiError::NotFound)?;
+    let store = crate::api::forge::repo_identity::diagnoses(&st).ok_or(ApiError::NotFound)?;
     let all = store
         .list(Some(&org), CLOSED_SHOWN)
         .await
@@ -266,7 +259,7 @@ pub(crate) async fn get_diagnosis(
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<DiagnosisDetailDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
-    let store = st.diagnoses.clone().ok_or(ApiError::NotFound)?;
+    let store = crate::api::forge::repo_identity::diagnoses(&st).ok_or(ApiError::NotFound)?;
     let d = diagnosis_of(store.as_ref(), &org, &id).await?;
     let review = if d.state == DiagnosisState::Open {
         let DiagnosisFacts::RepositoryRecreated(f) = &d.facts;
@@ -327,7 +320,14 @@ impl LiveCheck {
                     ),
                 ))
             }
-            Ok(a) if a.id != f.new_id => {
+            // Created again once more, or the same new repository under
+        // another owner: the new facts replace the Diagnosis.
+        Ok(a)
+            if a.id != f.new_id
+                || (a.owner_id.is_some()
+                    && f.new_owner_id.is_some()
+                    && a.owner_id != f.new_owner_id) =>
+        {
                 return Some((
                     "diagnosis_stale",
                     format!(
@@ -446,7 +446,7 @@ pub(crate) async fn repair_diagnosis(
     StrictJson(req): StrictJson<RepairRequest>,
 ) -> Result<Json<RepairResultDto>, ApiError> {
     let caller = org_admin(&st, &headers, &org).await?;
-    let store = st.diagnoses.clone().ok_or(ApiError::NotFound)?;
+    let store = crate::api::forge::repo_identity::diagnoses(&st).ok_or(ApiError::NotFound)?;
     let d = diagnosis_of(store.as_ref(), &org, &id).await?;
     if d.state != DiagnosisState::Open {
         return Err(closed(&d));
@@ -458,11 +458,12 @@ pub(crate) async fn repair_diagnosis(
     }
     let DiagnosisFacts::RepositoryRecreated(f) = &d.facts;
     let live = live_check(&st, f).await;
+    let now = st.clock.now().await.0;
     if let Some((code, message)) = live.refusal(f) {
-        settle_stale(store.as_ref(), f, &live).await;
+        settle_stale(store.as_ref(), f, &live, now).await;
         return Err(conflict(code, message));
     }
-    let now = st.clock.now().await.0;
+    let owner_unchecked = owner_check(&st, f).await?;
     let mut ev = crate::step_up::event(
         kind::REPAIR_APPLIED,
         &caller.principal.subject,
@@ -480,6 +481,7 @@ pub(crate) async fn repair_diagnosis(
     let how = RepairHow {
         by: caller.principal.subject.clone(),
         confirmed_on_forge: true,
+        owner_unchecked,
     };
     let repaired = match store.apply(&id, &how, &ev, now).await.map_err(store_err)? {
         Ok(d) => d,
@@ -505,8 +507,12 @@ pub(crate) async fn repair_diagnosis(
 
 /// After a live check refused the Repair, bring the Diagnosis in line with
 /// what the forge said: close it, or open the one that replaces it.
-async fn settle_stale(store: &dyn DiagnosisStore, f: &RepositoryRecreated, live: &LiveCheck) {
-    let at = now_ms();
+async fn settle_stale(
+    store: &dyn DiagnosisStore,
+    f: &RepositoryRecreated,
+    live: &LiveCheck,
+    at: i64,
+) {
     let repo = f.repo();
     let result = match &live.answer {
         Err(ForgeError::NotFound(_)) => store
@@ -527,7 +533,7 @@ async fn settle_stale(store: &dyn DiagnosisStore, f: &RepositoryRecreated, live:
             });
             store.note(&facts, at).await.map(|n| {
                 if let Noted::Opened(id) = n {
-                    tracing::warn!(diagnosis = %id, "the repository was created again once more; a new Diagnosis replaces the old one");
+                    tracing::warn!(diagnosis = %id, "the repository changed on the forge since it was diagnosed; a new Diagnosis replaces the old one");
                 }
             })
         }
@@ -536,6 +542,63 @@ async fn settle_stale(store: &dyn DiagnosisStore, f: &RepositoryRecreated, live:
     if let Err(e) = result {
         tracing::warn!(error = %e, "the Diagnosis could not be brought up to date");
     }
+}
+
+/// Whether the Repair must go ahead without comparing the new repository's
+/// owner with the connection's account (red team B1). A Forgejo
+/// connection whose account is unknown tries to record it first. When the
+/// owner still cannot be compared and the connection has other
+/// repositories an admin's read ties to its account, the Repair is
+/// refused: the new id would otherwise stand beside them unchecked, and a
+/// re-sync is the way to record the account. Otherwise it goes ahead, and
+/// the store marks the new id unproven.
+async fn owner_check(st: &AppState, f: &RepositoryRecreated) -> Result<bool, ApiError> {
+    let Some(connections) = st.connections.as_deref() else {
+        return Ok(true);
+    };
+    let Some(mut conn) = connections
+        .get_connection(&f.connection_id)
+        .await
+        .map_err(|e| ApiError::Db(scarab_engine::DbError::Other(e.to_string())))?
+    else {
+        return Ok(true);
+    };
+    if conn.kind == scarab_forge::ForgeKind::Forgejo && conn.account_id.is_none() {
+        if let Ok(adapter) =
+            connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await
+        {
+            if let Ok(Some(id)) = crate::base::oauth::forge_account::record_forgejo_account(
+                connections,
+                adapter.as_ref(),
+                &conn,
+                crate::base::oauth::forge_account::AccountProof::OwnsABoundRepository,
+            )
+            .await
+            {
+                conn.account_id = Some(id);
+            }
+        }
+    }
+    if f.new_owner_id.is_some() && conn.account_id.is_some() {
+        return Ok(false);
+    }
+    let others = connections
+        .admin_read_repo_ids(&conn.id, 50)
+        .await
+        .map_err(|e| ApiError::Db(scarab_engine::DbError::Other(e.to_string())))?
+        .into_iter()
+        .filter(|(r, _)| r.owner != f.owner || r.name != f.name)
+        .count();
+    if others > 0 {
+        return Err(conflict(
+            "repair_blocked",
+            format!(
+                "the owner of the new {}/{} cannot be compared with the account connection `{}`                  serves, which is not known yet. Re-sync the connection first so its account is                  recorded, then repair again; nothing was changed",
+                f.owner, f.name, conn.id
+            ),
+        ));
+    }
+    Ok(true)
 }
 
 /// Register the webhook on the new repository, for a Forgejo connection.

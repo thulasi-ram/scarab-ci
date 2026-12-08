@@ -116,6 +116,7 @@ pub(crate) async fn record_forgejo_account(
             AccountProof::OwnsABoundRepository => connections
                 .admin_read_repo_ids(&conn.id, OWNERSHIP_READS)
                 .await
+                .map(|c| (c.len(), c))
                 .map_err(|e| format!("its bound repositories could not be read: {e}")),
             _ => recorded_repo_ids(connections, &conn.id).await,
         };
@@ -123,10 +124,15 @@ pub(crate) async fn record_forgejo_account(
             Err(why) => Ownership::NotConfirmed(why),
             // Declared in configuration, with nothing bound to check
             // against: the operator's name is all there is.
-            Ok(c) if c.is_empty() && proof == AccountProof::DeclaredInConfiguration => {
-                Ownership::Confirmed
+            Ok((0, _)) if proof == AccountProof::DeclaredInConfiguration => Ownership::Confirmed,
+            // Bound, but no binding has an id that can tell the owner:
+            // the name alone is not taken (red team B2).
+            Ok((bound, c)) if c.is_empty() && proof == AccountProof::DeclaredInConfiguration => {
+                Ownership::NotConfirmed(format!(
+                    "{bound} bound repositories, none with an id the forge confirms"
+                ))
             }
-            Ok(c) => owns_a_bound_repository(adapter, account.id, &c).await,
+            Ok((_, c)) => owns_a_bound_repository(adapter, account.id, &c).await,
         };
         if let Ownership::NotConfirmed(why) = ownership {
             let fix = if proof == AccountProof::DeclaredInConfiguration {
@@ -156,7 +162,52 @@ pub(crate) async fn record_forgejo_account(
     {
         return unread(format!("could not record the account: {e}"));
     }
+    if known.is_none() && proof == AccountProof::DeclaredInConfiguration {
+        tracing::warn!(
+            connection = %conn.id,
+            org = %org,
+            account_id = account.id,
+            login = %account.login,
+            "recorded the Forgejo account the connection serves, from the org named in \
+             configuration; a sign-in of someone no longer in that Forgejo org now removes \
+             their roles in the Scarab org"
+        );
+    }
+    prove_unproven_ids(connections, adapter, &conn.id, account.id).await;
     Ok(Some(account.id))
+}
+
+/// The account `account_id` the connection serves is known now: clear the
+/// unproven mark of each binding a Repair set without comparing owners
+/// whose repository that account owns (the forge confirms id and owner).
+/// A failure leaves the mark: the id stays out of account proof.
+async fn prove_unproven_ids(
+    connections: &dyn ForgeConnectionStore,
+    adapter: &dyn ForgePort,
+    connection_id: &str,
+    account_id: u64,
+) {
+    let Ok(repos) = connections.repos_of(connection_id).await else {
+        return;
+    };
+    for repo in repos {
+        let Ok(Some(bound)) = connections.resolve(&repo).await else {
+            continue;
+        };
+        let (true, Some(id)) = (bound.forge_repo_id_unproven, bound.forge_repo_id) else {
+            continue;
+        };
+        if bound.connection.id != connection_id {
+            continue;
+        }
+        if let Ok(owner) = adapter.repository_owner(&repo).await {
+            if owner.repo_id == id && owner.owner_id == account_id {
+                let _ = connections
+                    .prove_repo_forge_id(connection_id, &repo, id)
+                    .await;
+            }
+        }
+    }
 }
 
 /// The repositories bound through `connection_id` with a recorded forge id,
@@ -165,11 +216,12 @@ pub(crate) async fn record_forgejo_account(
 async fn recorded_repo_ids(
     connections: &dyn ForgeConnectionStore,
     connection_id: &str,
-) -> Result<Vec<(scarab_forge::RepoRef, u64)>, String> {
+) -> Result<(usize, Vec<(scarab_forge::RepoRef, u64)>), String> {
     let repos = connections
         .repos_of(connection_id)
         .await
         .map_err(|e| format!("its bound repositories could not be read: {e}"))?;
+    let bound_count = repos.len();
     let mut out = Vec::new();
     for repo in repos {
         if out.len() >= OWNERSHIP_READS {
@@ -180,13 +232,17 @@ async fn recorded_repo_ids(
             .await
             .map_err(|e| format!("its bound repositories could not be read: {e}"))?;
         if let Some(id) = bound
-            .filter(|b| b.connection.id == connection_id && b.unreachable_since.is_none())
+            .filter(|b| {
+                b.connection.id == connection_id
+                    && b.unreachable_since.is_none()
+                    && !b.forge_repo_id_unproven
+            })
             .and_then(|b| b.forge_repo_id)
         {
             out.push((repo, id));
         }
     }
-    Ok(out)
+    Ok((bound_count, out))
 }
 
 /// What [`owns_a_bound_repository`] found.

@@ -90,6 +90,8 @@ struct StubState {
     repo_ids: BTreeMap<String, u64>,
     /// The id `GET /orgs/{org}` answers for every org; 404 when `None`.
     org_id: Option<u64>,
+    /// `owner/name` → the owner id its answer names, when not [`OWNER_ID`].
+    owner_ids: BTreeMap<String, u64>,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -155,7 +157,10 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     Some(id) => axum::Json(json!({
                         "id": id,
                         "full_name": format!("{o}/{n}"),
-                        "owner": { "id": OWNER_ID, "login": o },
+                        "owner": {
+                            "id": st.owner_ids.get(&format!("{o}/{n}")).copied().unwrap_or(OWNER_ID),
+                            "login": o
+                        },
                         "created_at": "2026-12-07T08:30:00Z"
                     }))
                     .into_response(),

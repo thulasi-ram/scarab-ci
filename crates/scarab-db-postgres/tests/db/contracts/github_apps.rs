@@ -165,13 +165,21 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
         .delete_unassigned_app_connection("github-install-8", 42)
         .await
         .unwrap());
-    assert!(store.get_connection("github-install-8").await.unwrap().is_some());
+    assert!(store
+        .get_connection("github-install-8")
+        .await
+        .unwrap()
+        .is_some());
     store.delete_connection("github-install-8").await.unwrap();
     assert!(store
         .delete_unassigned_app_connection("github-install-7", 42)
         .await
         .unwrap());
-    assert!(store.get_connection("github-install-7").await.unwrap().is_none());
+    assert!(store
+        .get_connection("github-install-7")
+        .await
+        .unwrap()
+        .is_none());
 
     // Only the dedicated write moves a connection between Apps.
     store

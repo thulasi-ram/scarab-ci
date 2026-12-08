@@ -13,8 +13,8 @@ use scarab_forge::{
 use scarab_secrets::SecretProvider;
 
 use crate::api::forge::hooks::{connection_webhook_url, register_hook, HookPorts};
-use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts};
 use crate::base::forge::webhook_secrets::ensure_webhook_secret;
+use crate::launch::repo_identity::{pin_repo_identity, IdentityPorts};
 
 /// The lease the startup hook move runs under, so one replica moves hooks.
 pub const HOOK_MOVE_LEASE: &str = "forgejo-hook-move";
@@ -109,6 +109,7 @@ impl HookMove {
         IdentityPorts {
             connections: self.connections.as_ref(),
             diagnoses: None,
+            clock: &crate::base::clock::SystemClock,
         }
     }
 
@@ -490,6 +491,7 @@ impl HookMove {
             // Only repositories with no id recorded are pinned here; the
             // repository check records what differs.
             diagnoses: None,
+            clock: &crate::base::clock::SystemClock,
         };
         for repo in due {
             if !self.lead().await {

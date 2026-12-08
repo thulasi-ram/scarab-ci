@@ -10,5 +10,6 @@ pub mod governance;
 pub mod origin;
 pub mod persist;
 pub mod ports;
+pub mod repo_identity;
 pub mod schedules;
 pub mod trigger;

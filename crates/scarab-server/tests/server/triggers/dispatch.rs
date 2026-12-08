@@ -1774,6 +1774,19 @@ async fn a_dispatch_to_a_repository_created_again_under_the_name_is_refused() {
     assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
 
     fake.fail_repo_id_reads(None);
-    let resp = app.oneshot(dispatch()).await.unwrap();
+    let resp = app.clone().oneshot(dispatch()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // Gone from the forge: one sentence, no run of spaces in it.
+    fake.set_repo_gone("acme", "web");
+    let resp = app.oneshot(dispatch()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes),
+        "the forge has no repository acme/web for its connection any more (deleted, or no \
+         longer shared with the connection's account), so no run of it starts"
+    );
 }

@@ -226,5 +226,10 @@ pub enum RepairCommand {
         /// Why — recorded with the Repair.
         #[arg(long)]
         reason: Option<String>,
+        /// Apply it even when the new repository's owner cannot be compared
+        /// with the connection's account (either is unknown). Recorded with
+        /// the Repair; the new id never counts as proof of the account.
+        #[arg(long)]
+        owner_unchecked: bool,
     },
 }

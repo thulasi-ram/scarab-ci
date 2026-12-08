@@ -12,11 +12,12 @@ use crate::api::forge::connections::{
     authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
 use crate::api::forge::hooks::try_register_webhook;
-use crate::api::forge::repo_identity::{pin_repo_identity, IdentityPorts};
+use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::authenticate;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config::connection_adapter;
 use crate::base::orgs::refuse_reserved_org;
+use crate::launch::repo_identity::pin_repo_identity;
 use crate::state::AppState;
 
 /// One registered project (governed repo) in the repos list.
@@ -680,10 +681,7 @@ pub(crate) async fn bind_repo(
             connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await
         {
             pin_repo_identity(
-                IdentityPorts {
-                    connections: connections.as_ref(),
-                    diagnoses: st.diagnoses.as_deref(),
-                },
+                identity_ports(&st, connections.as_ref()),
                 forge.as_ref(),
                 &conn,
                 &repo,
