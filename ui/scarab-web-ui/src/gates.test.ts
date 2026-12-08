@@ -38,6 +38,8 @@ import {
   type NeedLike,
 } from "./gates";
 import { mockRuns } from "./mock/runs";
+import { waitApprovers } from "./run-tabs";
+import { ev, transitioned } from "./event-fixtures";
 
 /** A step lookup over plain statuses: what the Run page looks needs up in. */
 const byStatus =
@@ -199,6 +201,50 @@ describe("gateStatus", () => {
   it("has nothing to say for a plain step or an open manual gate", () => {
     expect(gateStatus({ status: "running" })).toBeNull();
     expect(gateStatus(gate("approve", "pending"))).toBeNull();
+  });
+
+  // Ticket 8b012f9: a released manual gate read "passed: released".
+  it("names who approved a manual gate an approval released", () => {
+    const approved = (reason: string, by?: string) =>
+      resolved(true, { gate: "manual", gate_resolution: { passed: true, reason, attempt: "a1", by } });
+    expect(gateStatusText(approved("released"), ["a.kim", "b.lee"])).toBe("approved by a.kim, b.lee");
+    // The events are not in yet.
+    expect(gateStatusText(approved("released"))).toBe("approved");
+    expect(gateStatusText(approved("approved; the Environment's wait timer ran out"), ["a.kim"])).toBe(
+      "approved by a.kim",
+    );
+    // A plugin's verdict names the plugin, not an approval.
+    expect(gateStatusText(approved("released by plugin:argocd", "plugin:argocd"), ["a.kim"])).toBe(
+      "passed: released by plugin:argocd",
+    );
+  });
+
+  it("keeps passed for the gates no approval releases", () => {
+    const timer = resolved(true, {
+      gate: "timer",
+      gate_resolution: { passed: true, reason: "timer elapsed (60s after its needs finished)", attempt: "a1" },
+    });
+    expect(gateStatusText(timer, ["a.kim"])).toBe("passed: timer elapsed (60s after its needs finished)");
+    const external = resolved(true, { gate_resolution: { passed: true, reason: "released", attempt: "a1" } });
+    expect(gateStatusText(external, ["a.kim"])).toBe("passed: released");
+  });
+
+  it("names only the approvals of the wait the verdict closed", () => {
+    const events = [
+      ev(1, { GateApproved: { step: "approve", by: "a.kim" } }),
+      ev(2, { GateResolved: { step: "approve", attempt: "a1", passed: false, reason: "no", by: "b.lee" } }),
+      transitioned(3, "approve", "failed", "pending"),
+      ev(4, { GateApproved: { step: "approve", by: "c.diaz" } }),
+      ev(5, { GateResolved: { step: "approve", attempt: "a2", passed: true, reason: "released" } }),
+    ];
+    const step = {
+      id: "approve",
+      status: "succeeded",
+      gate: "manual",
+      attempt_list: [{ id: "a1" }, { id: "a2" }],
+      gate_resolution: { passed: true, reason: "released", attempt: "a2" },
+    };
+    expect(gateStatusText(step, waitApprovers(events, "approve", "a2"))).toBe("approved by c.diaz");
   });
 });
 

@@ -564,6 +564,19 @@ export const gatesRunStatus: RunStatusDto = {
       },
     },
     { id: "smoke", status: "pending", attempts: 0, needs: ["live"], attempt_list: [] },
+    // A manual gate two people approved, one of them through a plugin: its
+    // node and its Activity rows name them.
+    {
+      id: "sign-off",
+      status: "succeeded",
+      attempts: 1,
+      needs: ["bump"],
+      gate: "manual",
+      attempt_list: [
+        { id: "a1", started_at: ago(4 * min), finished_at: ago(3 * min + 30_000), failed: false, outcome: "succeeded" },
+      ],
+      gate_resolution: { passed: true, reason: "released", at: ago(3 * min + 30_000), attempt: "a1" },
+    },
   ],
 };
 const gev = sse(GATES_RUN_ID);
@@ -590,6 +603,21 @@ export const gatesEventsBody = [
   ...["live", "live-canary", "live-eu"].map((s) =>
     gev(ago(4 * min), { AttemptStarted: { step: s, attempt: "a1" } }),
   ),
+  gev(ago(4 * min), { AttemptStarted: { step: "sign-off", attempt: "a1" } }),
+  gev(ago(3 * min + 40_000), { GateApproved: { step: "sign-off", by: "a.kim" } }),
+  gev(ago(3 * min + 30_000), {
+    GateApproved: {
+      step: "sign-off",
+      by: "m.diaz",
+      via: { token_kind: "oauth", token_id: "tok_90ff31", plugin_installation: "inst_8f3a91c2" },
+    },
+  }),
+  gev(ago(3 * min + 30_000), { GateReleased: { step: "sign-off" } }),
+  gev(ago(3 * min + 30_000), { AttemptFinished: { step: "sign-off", attempt: "a1" } }),
+  gev(ago(3 * min + 30_000), {
+    GateResolved: { step: "sign-off", attempt: "a1", passed: true, reason: "released" },
+  }),
+  gev(ago(3 * min + 30_000), { StepTransitioned: { step: "sign-off", from: "Pending", to: "Succeeded" } }),
   gev(ago(3 * min), { AttemptFinished: { step: "live-canary", attempt: "a1" } }),
   gev(ago(3 * min), {
     GateResolved: {

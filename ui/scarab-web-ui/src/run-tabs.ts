@@ -8,7 +8,7 @@ import { attemptCauses, attemptPlaces, type AttemptCause } from "./takes";
 import { causeText } from "./attempts";
 import { eventParts, eventStatus, infraReasonText, NODE_WAIT_REASONS } from "./events";
 import { duration } from "./fmt";
-import { isGateExpiry } from "./gates";
+import { approvalWords, isGateExpiry } from "./gates";
 
 // ── Activity ────────────────────────────────────────────────────────────────
 
@@ -409,15 +409,6 @@ export type WaitResolution = {
   approvers?: string[];
 };
 
-// The reasons the engine journals on a pass that an approval caused: the
-// Approve button (or an external gate's token) releases with "released"; an
-// Environment approval gate whose approvals were in releases when its wait
-// timer runs out.
-const APPROVED_REASONS: ReadonlySet<string> = new Set([
-  "released",
-  "approved; the Environment's wait timer ran out",
-]);
-
 /** A resolved wait in words: "approved", "approved by a.kim", "released by
  * plugin:argocd", "rejected by a.kim: not today", "expired". Null for any
  * other verdict (a timer gate that ran out, a gate that cannot release), so
@@ -427,8 +418,7 @@ export function resolutionWords(r: WaitResolution): string | null {
   if (r.passed) {
     // Only a plugin's verdict names who released a passing gate.
     if (r.by) return `released by ${r.by}`;
-    if (!APPROVED_REASONS.has(reason)) return null;
-    return r.approvers?.length ? `approved by ${r.approvers.join(", ")}` : "approved";
+    return approvalWords(reason, r.approvers);
   }
   if (isGateExpiry(reason)) return "expired";
   if (r.by) return `rejected by ${r.by}${reason ? `: ${reason}` : ""}`;

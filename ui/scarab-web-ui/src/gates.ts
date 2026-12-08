@@ -134,25 +134,53 @@ export function currentResolution(s: GateStatusLike): GateResolutionLike | null 
   return r;
 }
 
+// The reasons the engine journals on a pass that an approval caused: the
+// Approve button (or an external gate's token) releases with "released"; an
+// Environment approval gate whose approvals were in releases when its wait
+// timer runs out.
+const APPROVED_REASONS: ReadonlySet<string> = new Set([
+  "released",
+  "approved; the Environment's wait timer ran out",
+]);
+
+/** A pass in words when an approval caused it: "approved by a.kim, b.lee",
+ * or "approved" when the approvers are not known (yet). Null for a pass no
+ * approval caused (a timer, a plugin's verdict). */
+export function approvalWords(
+  reason: string | null | undefined,
+  approvers: readonly string[] | undefined,
+): string | null {
+  if (!APPROVED_REASONS.has(reason?.trim() ?? "")) return null;
+  return approvers?.length ? `approved by ${approvers.join(", ")}` : "approved";
+}
+
 /** The one status line for a step's gate, or null when there is nothing to
  * say beyond its status:
  *
- *   passed: <reason>                     a settled gate's verdict
+ *   approved by <who>, <who>             a manual gate an approval released
+ *   passed: <reason>                     any other settled gate's verdict
  *   failed: <reason> (rejected by <who>) a settled gate's verdict
- */
-export function gateStatus(s: GateStatusLike): GateStatus | null {
+ *
+ * `approvers` are the people who approved the wait the verdict closed
+ * (`waitApprovers` over the run's events). */
+export function gateStatus(s: GateStatusLike, approvers?: readonly string[]): GateStatus | null {
   if (!s.gate) return null;
   const r = currentResolution(s);
   if (!r) return null;
   const reason = r.reason?.trim();
-  if (r.passed) return { tone: "passed", text: reason ? `passed: ${reason}` : "passed" };
+  if (r.passed) {
+    // Only a plugin's verdict names who released a passing gate.
+    const approved = s.gate === "manual" && !r.by ? approvalWords(reason, approvers) : null;
+    if (approved) return { tone: "passed", text: approved };
+    return { tone: "passed", text: reason ? `passed: ${reason}` : "passed" };
+  }
   const by = r.by ? ` (rejected by ${r.by})` : "";
   return { tone: "failed", text: `failed: ${reason || "no reason given"}${by}` };
 }
 
 /** {@link gateStatus}'s text alone. */
-export function gateStatusText(s: GateStatusLike): string | null {
-  return gateStatus(s)?.text ?? null;
+export function gateStatusText(s: GateStatusLike, approvers?: readonly string[]): string | null {
+  return gateStatus(s, approvers)?.text ?? null;
 }
 /** Can a human reject this gate right now? Any gate kind, while it waits on a
  * verdict: open, and REACHED — every need met ({@link needMet}). The server 409s a gate

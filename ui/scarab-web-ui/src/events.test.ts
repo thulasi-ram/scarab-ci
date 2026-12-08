@@ -312,6 +312,42 @@ describe("RunCreationFailed", () => {
   });
 });
 
+// Ticket 8b012f9: an approval read as the bare tag "GateApproved".
+describe("GateApproved", () => {
+  it("names who approved, and the agent when a token or a plugin acted", () => {
+    const approved = (via?: Record<string, unknown>) => ev(1, { GateApproved: { step: "ship", by: "a.kim", via } });
+    expect(describeEvent(approved())).toBe("ship — approved by a.kim");
+    expect(eventCategory(approved())).toBe("gate");
+    const cases: [Record<string, unknown>, string][] = [
+      [{}, "approved by a.kim"],
+      [
+        { token_kind: "oauth", token_id: "tok_1", plugin_installation: "inst_8f3a91c2" },
+        "approved by an agent for a.kim through a plugin (inst_8f3a91c2)",
+      ],
+      [{ token_kind: "oauth", token_id: "tok_1", oauth_client: "claude.ai" }, "approved by an agent for a.kim through the app claude.ai"],
+      [{ token_kind: "oauth", token_id: "tok_1" }, "approved by an agent for a.kim through an app's token"],
+      [{ token_kind: "issued", token_id: "tok_90ff31" }, "approved by an agent for a.kim with an API token (tok_90ff31)"],
+    ];
+    for (const [via, text] of cases) {
+      expect(eventParts(approved(Object.keys(via).length ? via : undefined))).toEqual({ step: "ship", text });
+    }
+  });
+
+  it("names the agent behind a rejection", () => {
+    const rejected = ev(2, {
+      GateResolved: {
+        step: "ship",
+        attempt: "a1",
+        passed: false,
+        reason: "not today",
+        by: "a.kim",
+        via: { token_kind: "oauth", token_id: "tok_1", plugin_installation: "inst_8f3a91c2" },
+      },
+    });
+    expect(eventParts(rejected).text).toBe("gate rejected by an agent for a.kim through a plugin (inst_8f3a91c2) — not today");
+  });
+});
+
 describe("GateResolved (slice b: gates fail with a reason)", () => {
   const passed = ev(1, {
     GateResolved: { step: "approve", attempt: "a1", passed: true, reason: "released" },

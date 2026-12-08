@@ -18,6 +18,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **A released manual gate names who approved it.** The gate's line in the graph and in the step
+  pane read "passed: released"; it now reads "approved by a.kim, b.lee". The Activity tab showed an
+  approval as `GateApproved`; it now reads "approved by a.kim", or "approved by an agent for a.kim
+  through a plugin (inst_…)" when a token or a plugin approved for the person.
+
 ## [0.14.0] - 2026-12-07
 
 ### Breaking changes
