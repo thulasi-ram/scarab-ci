@@ -183,6 +183,17 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     move_step(db, &legacy, &gate, StepStatus::Pending, StepStatus::Failed).await;
     end(db, &legacy, RunStatus::Failed).await;
 
+    // Two rejected gates: the one that failed first is named, though `qa`
+    // sorts before `approve`. Its long journal before the verdicts must not
+    // change the answer.
+    let two = run("r-two");
+    running(db, &two).await;
+    let qa = waiting_gate(db, &two, "qa").await;
+    let approve = waiting_gate(db, &two, "approve").await;
+    fail_wait(db, &two, &approve, Some("amy"), None, 20).await;
+    fail_wait(db, &two, &qa, Some("bob"), None, 30).await;
+    end(db, &two, RunStatus::Failed).await;
+
     let rows = db
         .list_runs_for_tenant("acme", "web", &Default::default(), 20)
         .await
@@ -223,6 +234,11 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
     let s = stop(&expired).expect("an expiry");
     assert_eq!(s.outcome, GateStopOutcome::Expired);
     assert!(!s.rejected_run());
+
+    let s = stop(&two).expect("two rejections");
+    assert_eq!(s.verdict.step, StepId("approve".into()));
+    assert_eq!(s.verdict.by.as_deref(), Some("amy"));
+    assert!(s.rejected_run());
 
     assert_eq!(stop(&dead), None);
     assert_eq!(stop(&cancelled), None);

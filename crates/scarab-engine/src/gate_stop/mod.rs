@@ -145,13 +145,23 @@ pub fn failed_gate_verdicts(steps: &[StepRun], events: &[EventKind]) -> Vec<Fail
 }
 
 /// [`gate_stop`] for one Run from its steps and journal, the failed steps
-/// in step order. The caller asks only for a `Failed` Run.
+/// in failure order: the position of each step's latest transition to
+/// `Failed` in the journal, as the stores order a page of Runs. A step with
+/// no such event (a Run from before step transitions were journalled) goes
+/// last, in step order. The caller asks only for a `Failed` Run.
 pub fn gate_stop_of(steps: &[StepRun], events: &[EventKind]) -> Option<GateStop> {
-    let failed: Vec<StepId> = steps
+    let failed_at = |step: &StepId| {
+        events.iter().rposition(|e| {
+            matches!(&e.kind, EventPayload::StepTransitioned { step: s, to: StepStatus::Failed, .. } if s == step)
+        })
+    };
+    let mut failed: Vec<(Option<usize>, StepId)> = steps
         .iter()
         .filter(|s| s.status == StepStatus::Failed && !s.is_allowed_failure())
-        .map(|s| s.step.clone())
+        .map(|s| (failed_at(&s.step), s.step.clone()))
         .collect();
+    failed.sort_by_key(|(pos, _)| pos.map_or(usize::MAX, |p| p));
+    let failed: Vec<StepId> = failed.into_iter().map(|(_, s)| s).collect();
     gate_stop(&failed, &failed_gate_verdicts(steps, events))
 }
 

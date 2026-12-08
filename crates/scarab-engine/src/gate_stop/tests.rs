@@ -167,6 +167,31 @@ fn two_rejected_gates_read_rejected_and_a_rejection_wins_over_an_expiry() {
 }
 
 #[test]
+fn two_rejected_gates_name_the_one_that_failed_first() {
+    // `qa` is first in step order but `approve` failed first.
+    let both = [failed_gate("qa", &["a1"]), failed_gate("approve", &["a1"])];
+    let failed = |ms, step: &str| {
+        at(
+            ms,
+            EventPayload::StepTransitioned {
+                step: id(step),
+                from: StepStatus::Running,
+                to: StepStatus::Failed,
+            },
+        )
+    };
+    let events = [
+        failed(4, "approve"),
+        verdict(4, "approve", "a1", Some("amy")),
+        failed(5, "qa"),
+        verdict(5, "qa", "a1", Some("bob")),
+    ];
+    let stop = gate_stop_of(&both, &events).unwrap();
+    assert_eq!(stop.verdict.step, id("approve"));
+    assert_eq!(stop.verdict.by.as_deref(), Some("amy"));
+}
+
+#[test]
 fn a_verdict_from_before_a_rearm_does_not_count() {
     // Rejected on a1; retried, the new wait a2 failed with no verdict of its
     // own (a shared service it uses never became ready).
