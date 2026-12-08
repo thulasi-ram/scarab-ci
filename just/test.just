@@ -15,6 +15,8 @@ default: rust _vitest
 # With a filter it is the tight loop for one test or a group:
 # `just test rust cas_gc`. The filter is a nextest substring match on the test
 # name (`-E 'test(~<filter>)'`), or cargo test's name filter without nextest.
+# `SCARAB_NO_FAIL_FAST=1 just test rust` runs every test past a failure, to
+# list all failures at once.
 [doc('The Rust workspace suite (compose Postgres + MinIO); optional nextest filter')]
 rust filter="":
     #!/usr/bin/env bash
@@ -22,7 +24,7 @@ rust filter="":
     . deploy/test-services/env.sh
     filter="{{filter}}"
     if command -v cargo-nextest >/dev/null 2>&1; then
-      cargo nextest run --workspace ${filter:+-E "test(~$filter)"}
+      cargo nextest run --workspace ${SCARAB_NO_FAIL_FAST:+--no-fail-fast} ${filter:+-E "test(~$filter)"}
     else
       echo "warning: cargo-nextest not installed (https://nexte.st) — falling back to cargo test" >&2
       cargo test --workspace ${filter:+-- "$filter"}
