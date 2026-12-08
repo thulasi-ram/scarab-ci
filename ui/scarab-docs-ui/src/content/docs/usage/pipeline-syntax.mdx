@@ -1489,30 +1489,42 @@ step container then has its CPU request and no CPU limit, whatever the pipeline 
 use it where CPU throttling slows builds more than a CPU limit protects the node. A pipeline
 cannot turn it on or off.
 
-Scarab does not cap how far a limit may sit above its request. An operator who wants a cap sets a
-`LimitRange` with `maxLimitRequestRatio` on the namespace step Pods run in. Kubernetes then refuses
-a Pod with a container over the ratio, and the step fails to launch with the API server's reason:
+Scarab sets no ceiling on a step's limits. A step can request 100m of CPU and 64 MiB of memory and
+limit itself to far more, and the scheduler places the Pod by its requests, so many such Pods can
+land on one node and use the difference. The cluster sets the ceiling. An operator sets a
+`LimitRange` on the namespace step Pods run in, with `max` (the most any container may limit) and
+`maxLimitRequestRatio` (how far a limit may sit above its request) for both CPU and memory.
+Kubernetes then refuses a Pod with a container over either, and the step fails to launch with the
+API server's reason:
 
 ```yaml
 apiVersion: v1
 kind: LimitRange
 metadata:
-  name: step-limit-ratio
+  name: step-limits
   namespace: scarab-steps   # the namespace your step Pods run in
 spec:
   limits:
     - type: Container
+      max:
+        cpu: "4"        # no container limits more than 4 CPUs
+        memory: 8Gi     # or more than 8 GiB
       maxLimitRequestRatio:
-        memory: "4"   # a memory limit at most 4x its request
+        cpu: "4"        # a CPU limit at most 4x its request
+        memory: "4"     # a memory limit at most 4x its request
+      default:
+        cpu: "2"        # the CPU limit of a container that sets none (see below)
 ```
 
-The ratio applies to every container in the namespace, Scarab's own included:
+The `max` and the ratio apply to every container in the namespace, Scarab's own included:
 
 - The workspace helpers request 64 MiB of memory with a 4 GiB limit by default. Set
   `workspace.helperMemoryMib` in the chart, which makes their request equal their limit, or a
   memory ratio below 64 refuses them.
 - The results sidecar requests 16 MiB with a 64 MiB limit, which is not configurable, so a memory
   ratio below 4 refuses a step Pod that has one.
+- The workspace helpers limit memory to 4 GiB by default, so a memory `max` below 4Gi refuses
+  them unless `workspace.helperMemoryMib` is lowered to fit.
 - A `cpu` ratio refuses any container without a CPU limit. Scarab's helpers set none, nor does a
   step under `omit_step_cpu_limit`, so a `cpu` ratio needs a `default` CPU limit in the same
   `LimitRange`, which Kubernetes then gives those containers.
