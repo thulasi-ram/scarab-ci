@@ -33,6 +33,20 @@ const WATCH_TIMEOUT_SECS: u32 = 290;
 /// stream): the server's own timeout plus 30 s.
 const WATCH_READ_BOUND: Duration = Duration::from_secs(WATCH_TIMEOUT_SECS as u64 + 30);
 
+/// How long one list may take. The client has no read timeout, so a list
+/// the server never answers would stop the loop for good.
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A watch that ends sooner than this after it opened counts as a failure.
+const QUICK_END: Duration = Duration::from_secs(1);
+
+/// This many failed watches in a row on one resourceVersion make the loop
+/// list again.
+const RELIST_AFTER_STUCK: u32 = 3;
+
+/// Warn on every this-many-th failure of a streak, not only the first.
+const WARN_EVERY: u32 = 10;
+
 /// The longest wait between two attempts to list or watch after failures.
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
@@ -139,45 +153,113 @@ pub(crate) async fn read_watch<E: std::fmt::Display>(
     }
 }
 
+/// A stream of watch events, boxed so a test can script one.
+pub(crate) type PodEvents =
+    std::pin::Pin<Box<dyn Stream<Item = Result<WatchEvent<Pod>, kube::Error>> + Send>>;
+
+/// Where the loop reads step Pods from: the cluster, or a script in a test.
+#[async_trait::async_trait]
+pub(crate) trait PodSource: Send + Sync {
+    async fn list(&self) -> Result<ObjectList<Pod>, kube::Error>;
+    async fn watch(&self, resource_version: &str) -> Result<PodEvents, kube::Error>;
+}
+
+#[async_trait::async_trait]
+impl PodSource for Api<Pod> {
+    async fn list(&self) -> Result<ObjectList<Pod>, kube::Error> {
+        Api::list(self, &ListParams::default().labels(STEP_POD_SELECTOR)).await
+    }
+
+    async fn watch(&self, resource_version: &str) -> Result<PodEvents, kube::Error> {
+        let wp = WatchParams::default()
+            .labels(STEP_POD_SELECTOR)
+            .timeout(WATCH_TIMEOUT_SECS);
+        Ok(Box::pin(Api::watch(self, &wp, resource_version).await?))
+    }
+}
+
+/// Whether the server refused a watch because its resourceVersion is too
+/// old (410 Gone): only a list gives a new one.
+fn is_gone(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(status) if status.code == 410)
+}
+
 /// Watch the step Pods of `pods`' namespace for ever, reporting each
 /// Attempt to `wake`. Never returns; abort the task to stop it.
 pub(crate) async fn watch_attempts(pods: Api<Pod>, mut wake: impl FnMut(AttemptFence) + Send) {
-    let lp = ListParams::default().labels(STEP_POD_SELECTOR);
-    let wp = WatchParams::default()
-        .labels(STEP_POD_SELECTOR)
-        .timeout(WATCH_TIMEOUT_SECS);
+    watch_source(&pods, &mut wake).await
+}
+
+/// [`watch_attempts`] over any [`PodSource`].
+pub(crate) async fn watch_source(
+    source: &dyn PodSource,
+    wake: &mut (dyn FnMut(AttemptFence) + Send),
+) {
     let mut failures: u32 = 0;
     loop {
-        let mut rv = match pods.list(&lp).await {
-            Ok(list) => on_list(list, &mut wake),
-            Err(e) => {
+        let mut rv = match tokio::time::timeout(LIST_TIMEOUT, source.list()).await {
+            Ok(Ok(list)) => on_list(list, wake),
+            Ok(Err(e)) => {
                 failures = failed(failures, &format!("listing step Pods: {e}"));
                 tokio::time::sleep(backoff(failures)).await;
                 continue;
             }
+            Err(_) => {
+                failures = failed(
+                    failures,
+                    &format!("listing step Pods took over {}s", LIST_TIMEOUT.as_secs()),
+                );
+                tokio::time::sleep(backoff(failures)).await;
+                continue;
+            }
         };
+        // Consecutive failures that did not move `rv`: the same request is
+        // being refused, and only a list gives a different one.
+        let mut stuck: u32 = 0;
         loop {
-            let ended = match pods.watch(&wp, &rv).await {
-                Ok(stream) => read_watch(stream, &mut rv, &mut wake, WATCH_READ_BOUND).await,
+            let started = tokio::time::Instant::now();
+            let rv_before = rv.clone();
+            let ended = match source.watch(&rv).await {
+                Ok(stream) => read_watch(stream, &mut rv, wake, WATCH_READ_BOUND).await,
+                Err(e) if is_gone(&e) => Ended::Relist(e.to_string()),
                 Err(e) => Ended::Failed(e.to_string()),
             };
             match ended {
-                Ended::Closed => {
+                Ended::Closed if started.elapsed() >= QUICK_END => {
                     failures = 0;
+                    stuck = 0;
                     tracing::debug!(resource_version = %rv, "attempt watch: resuming");
                 }
-                Ended::Silent => tracing::warn!(
-                    resource_version = %rv,
-                    bound_secs = WATCH_READ_BOUND.as_secs(),
-                    "attempt watch: no event and no end within the bound; reopening it \
-                     (until it is back, a step's end is noticed when its claim lapses)"
-                ),
+                Ended::Closed => {
+                    // A watch the server ends at once is a refusal in
+                    // disguise: pace it like a failure.
+                    failures = failed(failures, "the watch ended as soon as it opened");
+                    tokio::time::sleep(backoff(failures)).await;
+                }
+                Ended::Silent => {
+                    stuck = 0;
+                    tracing::warn!(
+                        resource_version = %rv,
+                        bound_secs = WATCH_READ_BOUND.as_secs(),
+                        "attempt watch: no event and no end within the bound; reopening it \
+                         (until it is back, a step's end is noticed when its claim lapses)"
+                    )
+                }
                 Ended::Failed(why) => {
                     failures = failed(failures, &format!("watching step Pods: {why}"));
+                    stuck = if rv == rv_before { stuck + 1 } else { 1 };
                     tokio::time::sleep(backoff(failures)).await;
+                    if stuck >= RELIST_AFTER_STUCK {
+                        tracing::info!(
+                            "attempt watch: listing step Pods again after repeated failures"
+                        );
+                        break;
+                    }
                 }
                 Ended::Relist(why) => {
                     tracing::info!(reason = %why, "attempt watch: listing step Pods again");
+                    failures = failed(failures, &format!("the watch was refused: {why}"));
+                    tokio::time::sleep(backoff(failures)).await;
                     break;
                 }
             }
@@ -185,11 +267,13 @@ pub(crate) async fn watch_attempts(pods: Api<Pod>, mut wake: impl FnMut(AttemptF
     }
 }
 
-/// Count one more failure, warning on the first of a streak.
+/// Count one more failure, warning on the first of a streak and on every
+/// [`WARN_EVERY`]th after it.
 fn failed(failures: u32, what: &str) -> u32 {
-    if failures == 0 {
+    if failures % WARN_EVERY == 0 {
         tracing::warn!(
             error = %what,
+            failures,
             "attempt watch failed; retrying with backoff (until it is back, a step's end is \
              noticed when its claim lapses)"
         );
@@ -434,5 +518,191 @@ mod tests {
         assert_eq!(backoff(0), Duration::from_secs(1));
         assert_eq!(backoff(3), Duration::from_secs(8));
         assert_eq!(backoff(40), BACKOFF_MAX);
+    }
+
+    /// A scripted cluster: each list and watch answers from its queue, and
+    /// an empty queue hangs, so a test ends by timing the loop out.
+    struct Script {
+        lists: std::sync::Mutex<std::collections::VecDeque<Result<ObjectList<Pod>, kube::Error>>>,
+        watches: std::sync::Mutex<
+            std::collections::VecDeque<
+                Result<Vec<Result<WatchEvent<Pod>, kube::Error>>, kube::Error>,
+            >,
+        >,
+        /// `(kind, resourceVersion, paused-clock offset)` of each call.
+        calls: std::sync::Mutex<Vec<(&'static str, String, Duration)>>,
+        origin: tokio::time::Instant,
+        hang_list: bool,
+    }
+
+    impl Script {
+        fn new() -> Self {
+            Self {
+                lists: Default::default(),
+                watches: Default::default(),
+                calls: Default::default(),
+                origin: tokio::time::Instant::now(),
+                hang_list: false,
+            }
+        }
+        fn log(&self, kind: &'static str, rv: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((kind, rv.into(), self.origin.elapsed()));
+        }
+        fn kinds(&self) -> Vec<(&'static str, String)> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, rv, _)| (*k, rv.clone()))
+                .collect()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PodSource for Script {
+        async fn list(&self) -> Result<ObjectList<Pod>, kube::Error> {
+            self.log("list", "");
+            if self.hang_list {
+                std::future::pending::<()>().await;
+            }
+            let next = self.lists.lock().unwrap().pop_front();
+            match next {
+                Some(r) => r,
+                None => std::future::pending().await,
+            }
+        }
+        async fn watch(&self, rv: &str) -> Result<PodEvents, kube::Error> {
+            self.log("watch", rv);
+            let next = self.watches.lock().unwrap().pop_front();
+            match next {
+                Some(Ok(items)) => Ok(Box::pin(futures::stream::iter(items))),
+                Some(Err(e)) => Err(e),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    fn listed(rv: &str) -> Result<ObjectList<Pod>, kube::Error> {
+        Ok(ObjectList {
+            types: TypeMeta::default(),
+            metadata: ListMeta {
+                resource_version: Some(rv.into()),
+                ..Default::default()
+            },
+            items: vec![],
+        })
+    }
+
+    fn api_error(code: u16) -> kube::Error {
+        kube::Error::Api(Box::new(Status {
+            code,
+            reason: "Expired".into(),
+            message: "too old resource version".into(),
+            ..Default::default()
+        }))
+    }
+
+    async fn run_for(script: &Script, secs: u64) {
+        let _ = tokio::time::timeout(Duration::from_secs(secs), watch_source(script, &mut |_| {}))
+            .await;
+    }
+
+    /// A 410 from opening the watch is a stale resourceVersion: the loop
+    /// lists again instead of retrying the same one for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_gone_resource_version_from_the_server_is_listed_again() {
+        let script = Script::new();
+        script
+            .lists
+            .lock()
+            .unwrap()
+            .extend([listed("1"), listed("50")]);
+        script
+            .watches
+            .lock()
+            .unwrap()
+            .push_back(Err(api_error(410)));
+        run_for(&script, 60).await;
+        assert_eq!(
+            script.kinds(),
+            vec![
+                ("list", String::new()),
+                ("watch", "1".into()),
+                ("list", String::new()),
+                ("watch", "50".into()),
+            ]
+        );
+    }
+
+    /// Watches that keep failing on one resourceVersion (not a 410) make
+    /// the loop list again after the third, with a pause before each retry.
+    #[tokio::test(start_paused = true)]
+    async fn repeated_failures_on_one_resource_version_list_again() {
+        let script = Script::new();
+        script
+            .lists
+            .lock()
+            .unwrap()
+            .extend([listed("1"), listed("9")]);
+        script
+            .watches
+            .lock()
+            .unwrap()
+            .extend((0..3).map(|_| Err(api_error(500))));
+        run_for(&script, 60).await;
+        let kinds = script.kinds();
+        assert_eq!(kinds.iter().filter(|(k, _)| *k == "watch").count(), 4);
+        assert_eq!(kinds[4], ("list", String::new()), "after the third failure");
+        let calls = script.calls.lock().unwrap();
+        assert!(
+            calls[2].2 - calls[1].2 >= Duration::from_secs(2),
+            "a failed watch is retried after a backoff, not at once"
+        );
+    }
+
+    /// A watch the server closes the moment it opens is paced like a
+    /// failure: three of them take at least 2 s + 4 s + 8 s of paused time.
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_that_closes_at_once_is_not_reopened_in_a_tight_loop() {
+        let script = Script::new();
+        script.lists.lock().unwrap().push_back(listed("1"));
+        script
+            .watches
+            .lock()
+            .unwrap()
+            .extend((0..3).map(|_| Ok(vec![])));
+        run_for(&script, 60).await;
+        let calls = script.calls.lock().unwrap();
+        let watch_times: Vec<Duration> = calls
+            .iter()
+            .filter(|(k, ..)| *k == "watch")
+            .map(|(.., t)| *t)
+            .collect();
+        assert_eq!(
+            watch_times.len(),
+            4,
+            "three scripted, then the fourth hangs"
+        );
+        assert!(
+            watch_times[3] - watch_times[0] >= Duration::from_secs(14),
+            "paused-clock offsets: {watch_times:?}"
+        );
+    }
+
+    /// A list the server never answers is given up after its timeout and
+    /// tried again.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_never_answers_times_out_and_is_retried() {
+        let mut script = Script::new();
+        script.hang_list = true;
+        run_for(&script, 100).await;
+        let lists = script.kinds().iter().filter(|(k, _)| *k == "list").count();
+        assert!(
+            lists >= 2,
+            "the hung list was abandoned and repeated: {lists}"
+        );
     }
 }
