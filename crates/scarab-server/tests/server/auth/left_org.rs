@@ -1050,11 +1050,12 @@ async fn a_connections_account_is_recorded_past_stale_repositories() {
     assert_eq!(w.account_id().await, Some(500));
 }
 
-/// Thirty stale repositories sort before `web`: the proof stops at its
-/// bound, records nothing, and the forge is asked about at most 25
-/// repositories at the sign-in. Kills: an unbounded walk of the bindings.
+/// Thirty stale repositories sort before `web`: the proof reads past them
+/// and records acme's id at the first sign-in. Kills: a bound on the walk
+/// that is smaller than the stale ones the forge can leave (git-bug
+/// b8000e9).
 #[tokio::test]
-async fn the_account_proof_reads_a_bounded_number_of_repositories() {
+async fn the_account_proof_reads_past_thirty_stale_repositories() {
     let Some(w) = SignInWorld::new(true).await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
@@ -1063,8 +1064,37 @@ async fn the_account_proof_reads_a_bounded_number_of_repositories() {
     w.forge.forgejo_org("acme", 500, "acme");
     w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
         .await;
+    assert_eq!(w.account_id().await, Some(500));
+}
+
+/// Sixty stale repositories sort before `web`: the proof stops at its
+/// bound of 50 reads and records nothing. The repositories the forge says
+/// are gone are marked unreachable, and a second sign-in within the
+/// negative-cache window makes no forge read at all. Kills: an unbounded
+/// walk, and a sign-in that repeats the reads of one that just failed.
+#[tokio::test]
+async fn an_unproven_account_is_not_read_again_within_the_window() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.bind_stale(60).await;
+    w.forge.forgejo_org("acme", 500, "acme");
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
     assert_eq!(w.account_id().await, None);
-    assert!(w.repo_reads() <= 25, "{} reads", w.repo_reads());
+    let first = w.repo_reads();
+    assert!(first <= 50, "{first} reads");
+    let marked =
+        w.pg.admin_read_repo_ids("forgejo-acme", 100)
+            .await
+            .unwrap()
+            .len();
+    assert!(marked < 61, "the gone repositories are marked unreachable");
+
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
+    assert_eq!(w.repo_reads(), first, "no forge read within the window");
 }
 
 /// A repository the connection no longer reaches is not read for the

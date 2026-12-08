@@ -930,6 +930,15 @@ impl ForgePort for ForgejoForge {
     ) -> Result<scarab_forge::RepoOwner, ForgeError> {
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
         let resp = self.send(|| self.client.get(&url)).await?;
+        // A repository the credential cannot see (deleted, or no longer
+        // shared) is told apart from a forge that did not answer, so a
+        // caller can stop reading it.
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(ForgeError::NotFound(format!(
+                "repository {}/{}",
+                repo.owner, repo.name
+            )));
+        }
         let answer = ok_json(resp).await?;
         let repo_id = scarab_forge::repository_id_from(repo, &answer)?;
         let owner_id = answer

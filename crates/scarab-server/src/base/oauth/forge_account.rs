@@ -32,7 +32,7 @@
 //! id. With no id recorded, a sign-in takes nothing away (see
 //! [`super::forge_orgs`]).
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind, ForgePort};
 
 /// Why a first account id read by name may be recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,12 @@ pub(crate) enum AccountProof {
 /// How many bound repositories a check of the account reads at most
 /// (git-bug b8000e9: five, all deleted or created again, once blocked the
 /// proof for good).
-const OWNERSHIP_READS: usize = 25;
+const OWNERSHIP_READS: usize = 50;
+
+/// The longest the reads of one check take together: under a sign-in's own
+/// deadline, so a slow forge leaves the counts in the answer instead of
+/// being cut off without them.
+const OWNERSHIP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many of those reads are in flight at once: a sign-in reads the
 /// account under its 15 s deadline, so 25 reads go in 5 rounds.
@@ -124,6 +129,12 @@ pub(crate) async fn record_forgejo_account(
     Ok(Some(account.id))
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 /// What [`owns_a_bound_repository`] found.
 enum Ownership {
     Confirmed,
@@ -163,25 +174,46 @@ async fn owns_a_bound_repository(
                 .into(),
         );
     }
-    let (mut read, mut other, mut unreadable) = (0usize, 0usize, 0usize);
+    let (mut read, mut other, mut gone, mut unreadable) = (0usize, 0usize, 0usize, 0usize);
+    let started = tokio::time::Instant::now();
     for round in candidates.chunks(OWNERSHIP_READS_AT_ONCE) {
-        let answers =
-            futures::future::join_all(round.iter().map(|(repo, _)| adapter.repository_owner(repo)))
-                .await;
-        for ((_, id), answer) in round.iter().zip(answers) {
+        let asked =
+            futures::future::join_all(round.iter().map(|(repo, _)| adapter.repository_owner(repo)));
+        let Ok(answers) = tokio::time::timeout_at(started + OWNERSHIP_BUDGET, asked).await else {
+            return Ownership::NotConfirmed(format!(
+                "no answer within {}s after {read} of {} bound repositories read ({other} \
+                 have another id or owner on the forge, {gone} are gone, {unreadable} could \
+                 not be read)",
+                OWNERSHIP_BUDGET.as_secs(),
+                candidates.len()
+            ));
+        };
+        for ((repo, id), answer) in round.iter().zip(answers) {
             read += 1;
             match answer {
                 Ok(owner) if owner.repo_id == *id && owner.owner_id == account_id => {
                     return Ownership::Confirmed
                 }
                 Ok(_) => other += 1,
+                // The forge says the repository is not there for this
+                // credential: later checks leave it out, so deleted
+                // repositories stop using up reads.
+                Err(ForgeError::NotFound(_)) => {
+                    gone += 1;
+                    if let Err(e) = connections
+                        .mark_repo_unreachable(&conn.id, repo, now_ms())
+                        .await
+                    {
+                        tracing::warn!(connection = %conn.id, error = %e, "could not mark a deleted repository unreachable");
+                    }
+                }
                 Err(_) => unreadable += 1,
             }
         }
     }
     Ownership::NotConfirmed(format!(
         "of {read} bound repositories read (at most {OWNERSHIP_READS}), {other} have another \
-         id or owner on the forge and {unreadable} could not be read (deleted, moved, or the \
-         forge did not answer)"
+         id or owner on the forge, {gone} are gone and {unreadable} could not be read (moved, \
+         or the forge did not answer)"
     ))
 }
