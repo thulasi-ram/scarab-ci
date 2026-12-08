@@ -818,6 +818,32 @@ export default function StepPane(props: {
                 )}
               </Show>
             </div>
+            {/* When the selected try ran, on every tab: start and end clock
+                times, how long it ran, and why it started. A skipped or
+                not-yet-started try has none. */}
+            <Show when={selTry()?.startedAt}>
+              {(at) => (
+                <div class="sp-times">
+                  <span title={clockTitle(at())}>
+                    Started {clockTime(at())} <span class="subtle">· {relTime(at())}</span>
+                  </span>
+                  <Show when={selTry()?.finishedAt}>
+                    {(end) => (
+                      <span title={clockTitle(end())}>
+                        Finished {clockTime(end())} <span class="subtle">· {relTime(end())}</span>
+                      </span>
+                    )}
+                  </Show>
+                  <span>
+                    {selTry()?.finishedAt ? "ran for " : "running for "}
+                    {duration(at(), selTry()?.finishedAt ?? props.now ?? Date.now())}
+                  </span>
+                  <Show when={selTry()?.cause}>
+                    <span class="subtle">{causeText(selTry()!.cause)}</span>
+                  </Show>
+                </div>
+              )}
+            </Show>
             {props.note}
             <StepWithheld step={s()} />
             <Show when={props.gateLabel}>
@@ -917,29 +943,6 @@ export default function StepPane(props: {
                       <>
                         <dt>Before it ran</dt>
                         <dd>{w()}</dd>
-                      </>
-                    )}
-                  </Show>
-                  <Show when={selTry()?.startedAt}>
-                    {(at) => (
-                      <>
-                        <dt>Started</dt>
-                        <dd title={clockTitle(at())}>
-                          {clockTime(at())} <span class="subtle">· {relTime(at())}</span>
-                          {selTry()?.cause ? ` · ${causeText(selTry()!.cause)}` : ""}
-                        </dd>
-                        <Show when={selTry()?.finishedAt}>
-                          {(end) => (
-                            <>
-                              <dt>Finished</dt>
-                              <dd title={clockTitle(end())}>
-                                {clockTime(end())} <span class="subtle">· {relTime(end())}</span>
-                              </dd>
-                            </>
-                          )}
-                        </Show>
-                        <dt>{selTry()?.finishedAt ? "Ran for" : "Running for"}</dt>
-                        <dd>{duration(at(), selTry()?.finishedAt ?? Date.now())}</dd>
                       </>
                     )}
                   </Show>
