@@ -167,6 +167,8 @@ pub struct RepairRequest {
     pub expect: DiagnosisFactsDto,
 }
 
+impl crate::base::error::BodyRules for RepairRequest {}
+
 /// What a Repair did.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RepairResultDto {
@@ -438,7 +440,7 @@ async fn live_check(st: &AppState, f: &RepositoryRecreated) -> LiveCheck {
 )]
 pub(crate) async fn repair_diagnosis(
     State(st): State<AppState>,
-    Extension(guard): Extension<GuardCtx>,
+    guard: Option<Extension<GuardCtx>>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
     StrictJson(req): StrictJson<RepairRequest>,
@@ -473,7 +475,7 @@ pub(crate) async fn repair_diagnosis(
         "{}/{} id {} -> {}",
         f.owner, f.name, f.recorded_id, f.new_id
     ));
-    ev.confirmation_id = guard.confirmation_id();
+    ev.confirmation_id = guard.and_then(|Extension(g)| g.confirmation_id());
     ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
     let how = RepairHow {
         by: caller.principal.subject.clone(),

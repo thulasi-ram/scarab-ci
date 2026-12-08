@@ -156,7 +156,7 @@ async fn a_repair_of_facts_that_changed_is_refused() {
     let mut other = facts.clone();
     other["new_id"] = json!(14);
     let (st, refused) = repair(&s, &id, &other).await;
-    assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
 
     stub.lock().unwrap().repo_ids.insert("acme/app".into(), 14);
     let (st, refused) = repair(&s, &id, &facts).await;
