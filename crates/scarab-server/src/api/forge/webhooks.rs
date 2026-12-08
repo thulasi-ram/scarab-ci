@@ -278,9 +278,10 @@ async fn resolve_delivery_pins(
 /// Why a tag's or release's commit is not known (GH 285).
 #[derive(Debug)]
 enum TagUnresolved {
-    /// The forge says the repository has no such tag (deleted since the
-    /// push, or a release of a tag never made): the delivery is accepted and
-    /// starts nothing.
+    /// The forge kept saying the repository has no such tag through the
+    /// read's retries (deleted since the push, a release of a tag never
+    /// made, or a forge that has not caught up): the delivery answers 200
+    /// and starts nothing, and stays unfinished so a redelivery looks again.
     NotFound(String),
     /// The forge could not be read after its retries: the delivery answers
     /// 502 and records nothing, so the forge delivers it again.
@@ -299,18 +300,18 @@ impl TagUnresolved {
     ) {
         match self {
             TagUnresolved::NotFound(tag) => {
-                tracing::info!(
+                tracing::warn!(
                     delivery = %delivery_id,
                     tag = %tag,
                     "a tag or release delivery names a tag the repository does not have; \
-                     nothing started"
+                     nothing started, left unfinished for a redelivery"
                 );
                 (
                     Ok((
                         StatusCode::OK,
                         Json(serde_json::json!({ "ignored": "tag not found" })),
                     )),
-                    true,
+                    false,
                 )
             }
             TagUnresolved::Unread(e) => (
@@ -331,15 +332,31 @@ async fn resolve_tag(
     repo: &scarab_forge::RepoRef,
     tag: &str,
 ) -> Result<String, TagUnresolved> {
-    let found = forge_read_retried(|| forge.ref_commit(repo, scarab_forge::RefKind::Tag, tag))
-        .await
-        .map_err(TagUnresolved::Unread)?;
+    // A 404 is retried like a transient failure: a forge can answer it for
+    // a tag it has just been given. `missing` tells the two apart once the
+    // retries are spent.
+    let missing = std::sync::atomic::AtomicBool::new(false);
+    let found = forge_read_retried(|| async {
+        missing.store(false, std::sync::atomic::Ordering::SeqCst);
+        match forge
+            .ref_commit(repo, scarab_forge::RefKind::Tag, tag)
+            .await?
+        {
+            Some(sha) => Ok(sha),
+            None => {
+                missing.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(scarab_forge::ForgeError::Api(format!("no tag `{tag}` yet")))
+            }
+        }
+    })
+    .await;
     match found {
-        Some(sha) if scarab_forge::is_full_commit_id(&sha) => Ok(sha),
-        Some(sha) => Err(TagUnresolved::Unread(scarab_forge::ForgeError::Malformed(
+        Ok(sha) if scarab_forge::is_full_commit_id(&sha) => Ok(sha),
+        Ok(sha) => Err(TagUnresolved::Unread(scarab_forge::ForgeError::Malformed(
             format!("tag `{tag}` names `{sha}`, which is not a commit id"),
         ))),
-        None => Err(TagUnresolved::NotFound(tag.to_string())),
+        Err(_) if missing.load(std::sync::atomic::Ordering::SeqCst) => Err(TagUnresolved::NotFound(tag.to_string())),
+        Err(e) => Err(TagUnresolved::Unread(e)),
     }
 }
 

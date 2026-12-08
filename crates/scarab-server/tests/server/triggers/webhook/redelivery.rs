@@ -1276,12 +1276,13 @@ steps:
     assert_eq!(facts.get("sha"), Some(&serde_json::json!(commit)));
 }
 
-/// A tag the forge says the repository does not have (deleted between the
-/// push and its delivery) is accepted and starts nothing: no `.scarab/`
-/// read, no Run, and the delivery is finished. Kills: a missing tag read at
-/// its name, or answered 502 for ever.
+/// A tag the forge keeps saying the repository does not have is asked for
+/// three times, then answered 200 and started as nothing: no `.scarab/`
+/// read, no Run, and the delivery left unfinished so a redelivery, once the
+/// tag exists, starts the Run. Kills: a 404 trusted on the first answer, a
+/// missing tag finishing the delivery for good.
 #[tokio::test(start_paused = true)]
-async fn a_tag_the_forge_does_not_have_starts_nothing() {
+async fn a_tag_the_forge_does_not_have_starts_nothing_until_redelivered() {
     const ON_TAG: &str = r#"
 name: release
 on:
@@ -1294,10 +1295,19 @@ steps:
     let (status, body) = send(&app, push_of("t1", "refs/tags/v9", "aaa111")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ignored"], "tag not found", "{body}");
+    assert_eq!(t.forge.tag_lookups(), 3, "retried like a failed read");
     assert_eq!(t.forge.file_reads(), 0);
     assert!(t.db.active_runs().await.unwrap().is_empty());
-    let (_, body) = send(&app, push_of("t1", "refs/tags/v9", "aaa111")).await;
-    assert_eq!(body["ignored"], "duplicate delivery", "{body}");
+    let (unfinished, _, _) =
+        t.db.delivery_row(scarab_forge::ForgeKind::GitHub, "t1")
+            .unwrap();
+    assert!(unfinished, "left open for a redelivery");
+
+    t.forge.set_commit("refs/tags/v9", &"c".repeat(40));
+    t.later();
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v9", "aaa111")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    t.run_of("t1", ".scarab/release.yaml").await;
 }
 
 /// A push that deletes a tag starts nothing and reads nothing: no tag

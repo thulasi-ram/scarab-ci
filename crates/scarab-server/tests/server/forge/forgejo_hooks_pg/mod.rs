@@ -150,6 +150,12 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                         .into_response(),
                     None => StatusCode::NOT_FOUND.into_response(),
                 },
+                // Every tag exists, at one commit: a tag delivery resolves its
+                // commit by name before it starts a Run.
+                (Method::GET, ["repos", _, _, "tags", name]) => {
+                    axum::Json(json!({ "name": name, "commit": { "sha": "c".repeat(40) } }))
+                        .into_response()
+                }
                 (Method::GET, ["repos", o, n, "hooks"]) => {
                     st.log.push(format!("GET {o}/{n}"));
                     // Every hook on the first page, none after it.
