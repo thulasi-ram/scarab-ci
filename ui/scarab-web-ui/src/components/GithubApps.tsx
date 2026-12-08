@@ -49,10 +49,10 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
   const acts = useBusy();
   const rows = () => (apps.error ? [] : (apps()?.apps ?? []));
 
-  const sync = (a: OrgGithubApp, confirm?: number) =>
-    acts.run(confirm == null ? `sync-${a.app_id}` : `confirm-${a.app_id}-${confirm}`, async () => {
-      const r = await syncGithubApp(props.org, a.app_id, confirm);
-      setHeld(needingConfirmation(r.installations).map((i) => ({ appId: a.app_id, r: i })));
+  const sync = (appId: number, confirm?: number) =>
+    acts.run(confirm == null ? `sync-${appId}` : `confirm-${appId}-${confirm}`, async () => {
+      const r = await syncGithubApp(props.org, appId, confirm);
+      setHeld(needingConfirmation(r.installations).map((i) => ({ appId, r: i })));
       setNotes(
         r.installations_unavailable
           ? [`GitHub did not list the installations: ${r.installations_unavailable}`]
@@ -122,7 +122,7 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
                           class="btn btn-ghost btn-sm"
                           busy={acts.busy(`sync-${a.app_id}`)}
                           busyLabel="Looking…"
-                          onClick={() => void sync(a)}
+                          onClick={() => void sync(a.app_id)}
                         >
                           Find installations
                         </BusyButton>
@@ -164,10 +164,7 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
                 class="btn btn-sm"
                 busy={acts.busy(`confirm-${h.appId}-${h.r.installation_id}`)}
                 busyLabel="Registering…"
-                onClick={() => {
-                  const a = rows().find((x) => x.app_id === h.appId);
-                  if (a) void sync(a, h.r.installation_id);
-                }}
+                onClick={() => void sync(h.appId, h.r.installation_id)}
               >
                 Register this installation
               </BusyButton>
@@ -193,8 +190,11 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
         <RegisterGithubApp
           org={props.org}
           webhookUrl={apps()?.webhook_url ?? ""}
-          onDone={(lines) => {
+          onDone={(lines, appId, installations) => {
             setNotes(lines);
+            // An installation known to be the org's only by its login waits
+            // for the admin: the same confirm buttons as Find installations.
+            setHeld(needingConfirmation(installations).map((r) => ({ appId, r })));
             setRegistering(false);
             reload();
           }}
@@ -242,7 +242,7 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
 function RegisterGithubApp(props: {
   org: string;
   webhookUrl: string;
-  onDone: (lines: string[]) => void;
+  onDone: (lines: string[], appId: number, installations: AppInstallationResult[]) => void;
   onCancel: () => void;
 }) {
   const [appId, setAppId] = createSignal("");
@@ -265,6 +265,8 @@ function RegisterGithubApp(props: {
           r.installations_unavailable
             ? [`Registered. GitHub did not list the installations: ${r.installations_unavailable}`]
             : installationLines(r.installations),
+          r.app.app_id,
+          r.installations,
         );
       } catch (e) {
         if (e instanceof WebhookUrlDiffers) {
