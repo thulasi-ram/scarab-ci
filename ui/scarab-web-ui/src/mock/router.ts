@@ -802,6 +802,11 @@ export function route(pathname: string, search: string, method: string, body = "
     return new Response(null, { status: 204 });
   }
   if (/^\/v1\/connections\/[^/]+\/preflight$/.test(p)) return json(connectionPreflight);
+  // The org's registered GitHub Apps: none in the fixture; the panel shows
+  // its empty state and the webhook URL to enter on GitHub.
+  if ((m = p.match(/^\/v1\/orgs\/([^/]+)\/github-apps$/)) && method === "GET") {
+    return json({ apps: [], webhook_url: "https://scarab.example.com/webhooks/github", server_app: true });
+  }
   if (p === "/v1/forges/github/app") {
     return json({
       app_mode: true,

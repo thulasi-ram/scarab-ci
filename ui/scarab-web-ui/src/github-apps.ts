@@ -1,0 +1,78 @@
+// What the GitHub Apps section of an org's Connections shows: the state
+// tags of a registered App and the result of looking for its
+// installations. No DOM, so vitest covers it.
+import type { Chip } from "./libraries";
+
+/** What a registered App's row reads. */
+export interface GithubAppLike {
+  app_id: number;
+  webhook_confirmed: boolean;
+  shadowed: boolean;
+  connections: readonly string[];
+}
+
+/** The state tags of a registered App, most urgent first. */
+export function githubAppChips(app: GithubAppLike): Chip[] {
+  const out: Chip[] = [];
+  if (app.shadowed) {
+    out.push({
+      label: "server's own App",
+      tone: "danger",
+      title:
+        "This server runs this App itself, so its deliveries are verified with the server's webhook secret, not this registration's.",
+    });
+  }
+  if (!app.webhook_confirmed) {
+    out.push({
+      label: "webhook not confirmed",
+      tone: "danger",
+      title:
+        "GitHub did not confirm the webhook URL and secret. Deliveries may be refused until you rotate the webhook secret.",
+    });
+  }
+  if (app.connections.length === 0) {
+    out.push({
+      label: "not installed",
+      tone: "muted",
+      title: "No connection mints with this App yet. Install it on the organization's account.",
+    });
+  }
+  return out;
+}
+
+/** One line per installation GitHub listed: what became of it. */
+export function installationLines(
+  results: readonly { installation_id: number; account_login: string; outcome: string; connection: string; reason?: string | null }[],
+): string[] {
+  return results.map((r) => {
+    const who = `Installation ${r.installation_id} on ${r.account_login}`;
+    switch (r.outcome) {
+      case "registered":
+        return `${who}: added as ${r.connection}.`;
+      case "exists":
+        return `${who}: already ${r.connection}.`;
+      case "other_app":
+        return `${who}: ${r.connection} mints with another App; move it from its page.`;
+      default:
+        return `${who}: not added. ${r.reason ?? ""}`.trim();
+    }
+  });
+}
+
+/** The registered App a connection mints with, from its credential
+ *  reference (`github-app:<id>`); `null` for the server's App or another
+ *  forge. */
+export function connectionGithubApp(credentialRef: string | null | undefined): number | null {
+  const m = /^github-app:(\d{1,18})$/.exec(credentialRef ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+/** A private key as pasted: a PEM block, or the problem with it. */
+export function privateKeyProblem(pem: string): string | null {
+  const t = pem.trim();
+  if (t === "") return null;
+  if (!/^-----BEGIN (RSA )?PRIVATE KEY-----/.test(t) || !/-----END (RSA )?PRIVATE KEY-----$/.test(t)) {
+    return "Paste the whole .pem file GitHub downloaded, from BEGIN to END.";
+  }
+  return null;
+}

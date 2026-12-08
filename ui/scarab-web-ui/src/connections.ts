@@ -3,6 +3,7 @@
 // repositories it binds. The server enforces every rule here; these only
 // decide what the page offers, so the no-DOM vitest tier covers them.
 import type { Chip } from "./libraries";
+import { connectionGithubApp } from "./github-apps";
 
 /** What these rules read from a connection. */
 export interface ConnectionLike {
@@ -72,6 +73,8 @@ export interface ConnectionSummaryLike {
   credential_present: boolean;
   last_delivery_at?: number | null;
   managed_by_config: boolean;
+  /** `github-app:<id>` for a connection of a GitHub App the org registered. */
+  credential_ref?: string;
 }
 
 /**
@@ -112,6 +115,14 @@ export function connectionChips(c: ConnectionSummaryLike): Chip[] {
       label: "no deliveries yet",
       tone: "muted",
       title: `No webhook delivery from ${forgeName(c.kind)} has been recorded yet.`,
+    });
+  }
+  const app = connectionGithubApp(c.credential_ref);
+  if (app != null) {
+    out.push({
+      label: `org App ${app}`,
+      tone: "muted",
+      title: `Mints tokens with GitHub App ${app}, which this organization registered.`,
     });
   }
   if (c.managed_by_config) {

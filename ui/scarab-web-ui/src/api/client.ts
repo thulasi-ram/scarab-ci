@@ -8,6 +8,7 @@ export * from "./runs";
 export * from "./streams";
 export * from "./identity";
 export * from "./connections";
+export * from "./github-apps";
 export * from "./environments";
 export * from "./plugins";
 export * from "./secrets";
