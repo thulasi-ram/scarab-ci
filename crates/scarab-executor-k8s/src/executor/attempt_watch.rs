@@ -542,6 +542,9 @@ mod tests {
         calls: std::sync::Mutex<Vec<(&'static str, String, Duration)>>,
         origin: tokio::time::Instant,
         hang_list: bool,
+        /// An empty watch queue: the open never completes (true), or the
+        /// watch opens and never sends (false).
+        hang_open: bool,
     }
 
     impl Script {
@@ -552,6 +555,7 @@ mod tests {
                 calls: Default::default(),
                 origin: tokio::time::Instant::now(),
                 hang_list: false,
+                hang_open: false,
             }
         }
         fn log(&self, kind: &'static str, rv: &str) {
@@ -589,7 +593,8 @@ mod tests {
             match next {
                 Some(Ok(items)) => Ok(Box::pin(futures::stream::iter(items))),
                 Some(Err(e)) => Err(e),
-                None => std::future::pending().await,
+                None if self.hang_open => std::future::pending().await,
+                None => Ok(Box::pin(futures::stream::pending())),
             }
         }
     }
