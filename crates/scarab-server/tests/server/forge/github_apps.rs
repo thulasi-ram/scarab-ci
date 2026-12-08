@@ -530,7 +530,8 @@ async fn a_rotation_while_another_runs_is_refused() {
 /// An installation on an account named like the org, but not the one that
 /// owns the App, is not believed from a delivery while the org records no
 /// account id (red team G2 M3): a login can be renamed and taken. An admin
-/// adds it with Find installations, where the account is shown.
+/// adds it with Find installations, by confirming that installation once
+/// its account is shown (red team B8).
 #[tokio::test]
 async fn a_delivery_does_not_add_an_installation_on_another_account_named_like_the_org() {
     let s = Stack::new().await;
@@ -566,7 +567,7 @@ async fn a_delivery_does_not_add_an_installation_on_another_account_named_like_t
         200,
         r#"[{"id": 9, "account": {"login": "acme", "id": 99}}]"#,
     );
-    let sync = api("POST", "/v1/orgs/acme/github-apps/42/sync", None);
+    let sync = api("POST", "/v1/orgs/acme/github-apps/42/sync?confirm=9", None);
     assert_eq!(status_of(&app, sync).await, StatusCode::OK);
     let conn =
         s.db.get_connection("github-install-9")
