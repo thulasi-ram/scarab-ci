@@ -210,7 +210,7 @@ pub fn push_payload_paths(payload: &serde_json::Value, commits_max: Option<u64>)
     let flag = |k: &str| payload.get(k).and_then(Value::as_bool) == Some(true);
     let sha = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or_default();
     let unknown = ChangedPaths::Unknown;
-    if flag("deleted") || is_zero_sha(sha("after")) {
+    if push_deletes_ref(payload) {
         return unknown(PathsUnknown::Deleted);
     }
     if flag("created") || is_zero_sha(sha("before")) {
@@ -232,6 +232,21 @@ pub fn push_payload_paths(payload: &serde_json::Value, commits_max: Option<u64>)
     }
     push_ids_answer(sha("before"), sha("after"))
         .unwrap_or(ChangedPaths::Unknown(PathsUnknown::NotFetched))
+}
+
+/// Whether a GitHub or Forgejo push payload deletes its ref: `deleted` is
+/// set or `after` is all zeros. A push that deletes a tag starts nothing;
+/// one that deletes a branch is still pinned for the head rule (ADR-0083
+/// §5) before the server answers it.
+pub fn push_deletes_ref(payload: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    payload.get("deleted").and_then(Value::as_bool) == Some(true)
+        || is_zero_sha(
+            payload
+                .get("after")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
 }
 
 /// Whether `sha` is all zeros: the `before` of a push that created its ref,

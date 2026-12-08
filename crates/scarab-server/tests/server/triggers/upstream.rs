@@ -167,6 +167,138 @@ async fn a_finished_run_starts_its_follow_up_at_the_same_commit() {
     assert_eq!(w.runs_of("deploy").await.len(), 1);
 }
 
+/// A tag Run and a release Run record the commit their tag was resolved
+/// to, so each starts its follow-up at that commit, on the tag's ref
+/// (GH 285). Every status of the chain goes under the tag's or release's
+/// context, never the `scarab/<pipeline>` a push or pull request posts.
+/// Before, neither kind recorded a commit and no follow-up started.
+#[tokio::test]
+async fn a_tag_or_release_run_starts_its_follow_up_at_the_tags_commit() {
+    const ON_TAG: &str = r#"
+on:
+  tag: {}
+  release: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    for kind in ["tag", "release"] {
+        let w = World::new(&[(".scarab/ci.yaml", ON_TAG), (".scarab/deploy.yaml", DEPLOY)]);
+        let event = match kind {
+            "tag" => Event::Tag {
+                actor: "octocat".into(),
+                actor_id: String::new(),
+                repo: repo(),
+                tag: "v1".into(),
+                sha: SHA.into(),
+            },
+            _ => Event::Release {
+                actor: "octocat".into(),
+                actor_id: String::new(),
+                repo: repo(),
+                tag: "v1".into(),
+                sha: SHA.into(),
+            },
+        };
+        let runs = w.start(&event).await;
+        assert_eq!(runs.len(), 1, "{kind}");
+        assert_eq!(w.runs_of("ci").await[0].sha.as_deref(), Some(SHA), "{kind}");
+        w.finish(&runs[0], ExecState::Succeeded).await;
+
+        assert_eq!(w.drain().await, 1, "{kind}");
+        let deploy = w.runs_of("deploy").await;
+        assert_eq!(deploy.len(), 1, "{kind}");
+        assert_eq!(deploy[0].sha.as_deref(), Some(SHA), "{kind}");
+        assert_eq!(deploy[0].git_ref.as_deref(), Some("refs/tags/v1"), "{kind}");
+        w.finish(&deploy[0].run, ExecState::Succeeded).await;
+
+        scarab_server::drain_forge_statuses(
+            &w.forge,
+            &w.db,
+            "test",
+            100,
+            0,
+            "https://scarab.example/",
+        )
+        .await
+        .unwrap();
+        let mut contexts: Vec<String> = w
+            .forge
+            .statuses_on(SHA)
+            .into_iter()
+            .map(|s| s.context)
+            .collect();
+        contexts.sort();
+        contexts.dedup();
+        assert_eq!(
+            contexts,
+            [
+                format!("scarab/ci ({kind})"),
+                format!("scarab/deploy ({kind})")
+            ],
+            "{kind}"
+        );
+    }
+}
+
+/// A tag pushed at a pull request's head commit runs its Pipeline under
+/// `scarab/<pipeline> (tag)`: the pull request Run's failed
+/// `scarab/<pipeline>` stays failed though the tag's Run succeeds, so a tag
+/// cannot satisfy the status a branch protection rule requires (GH 285).
+#[tokio::test]
+async fn a_tag_run_leaves_a_pull_requests_status_alone() {
+    const CHECK: &str = r#"
+on:
+  pull_request: {}
+  tag: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[(".scarab/check.yaml", CHECK)]);
+    let pr = Event::PullRequest {
+        actor: "octocat".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        number: 7,
+        head: SHA.into(),
+        title: "feat: the widget".into(),
+        base: "main".into(),
+        head_branch: "widget".into(),
+        fork: false,
+    };
+    let runs = w.start(&pr).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], failed()).await;
+    let tag = Event::Tag {
+        actor: "octocat".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        tag: "v1".into(),
+        sha: SHA.into(),
+    };
+    let runs = w.start(&tag).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], ExecState::Succeeded).await;
+
+    scarab_server::drain_forge_statuses(&w.forge, &w.db, "test", 100, 0, "https://scarab.example/")
+        .await
+        .unwrap();
+    let last = |context: &str| {
+        w.forge
+            .statuses_on(SHA)
+            .into_iter()
+            .rfind(|s| s.context == context)
+            .map(|s| s.state)
+    };
+    assert_eq!(
+        last("scarab/check"),
+        Some(scarab_forge::StatusState::Failure)
+    );
+    assert_eq!(
+        last("scarab/check (tag)"),
+        Some(scarab_forge::StatusState::Success)
+    );
+}
+
 #[tokio::test]
 async fn the_same_upstream_event_twice_starts_one_run() {
     // Delivery is at-least-once; a redelivered `run_finished` must not

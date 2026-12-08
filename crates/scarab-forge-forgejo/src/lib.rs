@@ -69,11 +69,18 @@ pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
             let r#ref = string_at(p, "ref")?;
             let after = string_at(p, "after")?;
             if let Some(tag) = r#ref.strip_prefix("refs/tags/") {
+                // A deleted tag has no commit to build. `after` is not kept:
+                // for an annotated tag it is the tag object, and the server
+                // resolves the tag to its commit (GH 285).
+                if scarab_forge::push_deletes_ref(p) {
+                    return Err(ForgeError::Ignored(format!("the push deleted tag `{tag}`")));
+                }
                 Ok(Event::Tag {
                     actor,
                     actor_id,
                     repo,
                     tag: tag.to_string(),
+                    sha: String::new(),
                 })
             } else {
                 // The head commit message — source of the run Headline (its first
@@ -172,6 +179,8 @@ pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
             })
         }
         "release" => {
+            let action = p.get("action").and_then(Value::as_str).unwrap_or_default();
+            scarab_forge::release_action_starts_runs(action)?;
             let repo = repo_of(p)?;
             let tag = p
                 .pointer("/release/tag_name")
@@ -183,6 +192,7 @@ pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
                 actor_id,
                 repo,
                 tag,
+                sha: String::new(),
             })
         }
         "issue_comment" => {
@@ -1519,15 +1529,53 @@ mod tests {
                 ),
             }
         );
+        // `after` is an annotated tag's object id; the event does not take
+        // it, the server resolves the tag to its commit (GH 285).
         let tag = json!({
             "ref": "refs/tags/v2",
-            "after": "abc123",
+            "after": "7a9".repeat(13) + "7",
             "repository": { "name": "app", "owner": { "login": "acme" } }
         });
         assert!(matches!(
             normalize(&delivery("push", tag)).unwrap(),
-            Event::Tag { tag, .. } if tag == "v2"
+            Event::Tag { tag, sha, .. } if tag == "v2" && sha.is_empty()
         ));
+        // A push that deletes the tag starts nothing.
+        let deleted = json!({
+            "ref": "refs/tags/v2",
+            "after": "0".repeat(40),
+            "repository": { "name": "app", "owner": { "login": "acme" } }
+        });
+        assert!(matches!(
+            normalize(&delivery("push", deleted)),
+            Err(ForgeError::Ignored(_))
+        ));
+    }
+
+    /// Only `published` of a release starts Runs; Forgejo's `updated` and
+    /// `deleted` for the same release do not.
+    #[test]
+    fn only_a_published_release_normalizes() {
+        let release = |action: &str| {
+            json!({
+                "action": action,
+                "release": { "tag_name": "v1" },
+                "repository": { "name": "app", "owner": { "login": "acme" } }
+            })
+        };
+        assert!(matches!(
+            normalize(&delivery("release", release("published"))).unwrap(),
+            Event::Release { tag, sha, .. } if tag == "v1" && sha.is_empty()
+        ));
+        for action in ["updated", "deleted", ""] {
+            assert!(
+                matches!(
+                    normalize(&delivery("release", release(action))),
+                    Err(ForgeError::Ignored(_))
+                ),
+                "{action}"
+            );
+        }
     }
 
     #[test]

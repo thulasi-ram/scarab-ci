@@ -40,9 +40,16 @@ pub(crate) async fn enqueue_refusal_status(
     target_path: &str,
 ) {
     let now = clock.now().await;
-    let Some(msg) =
-        refusal_status_message(event, path, pipeline_name, description, target_path, now)
-    else {
+    let origin = status_origin(db, &event.context()["event"]).await;
+    let Some(msg) = refusal_status_message(
+        event,
+        &origin,
+        path,
+        pipeline_name,
+        description,
+        target_path,
+        now,
+    ) else {
         return;
     };
     if let Err(e) = db.enqueue_outbox(&msg).await {
@@ -61,8 +68,8 @@ pub(crate) async fn enqueue_refusal_status(
 
 /// The commit a refusal's status is posted to: a push's pushed head
 /// (`after`), a pull request's head, the commit of a manual, API, cron or
-/// upstream Run. `None` for an event with no commit (a tag, a release, a
-/// comment).
+/// upstream Run, the commit a tag or release was resolved to. `None` for an
+/// event with no commit (a comment, a tag not resolved).
 pub(crate) fn status_sha(event: &scarab_forge::Event) -> Option<String> {
     event.context()["event"]["sha"]
         .as_str()
@@ -71,9 +78,11 @@ pub(crate) fn status_sha(event: &scarab_forge::Event) -> Option<String> {
 }
 
 /// The outbox row of [`enqueue_refusal_status`]: `None` for an event with no
-/// commit to post on.
+/// commit to post on. `origin` is the trigger kind its chain started from
+/// ([`status_origin`]), which picks the context ([`status_context`]).
 pub(crate) fn refusal_status_message(
     event: &scarab_forge::Event,
+    origin: &str,
     path: &str,
     pipeline_name: &str,
     description: &str,
@@ -84,7 +93,7 @@ pub(crate) fn refusal_status_message(
     let repo = event.repo()?;
     let sha = status_sha(event)?;
     let (org, project) = (&repo.owner, &repo.name);
-    let context = status_context(Some(pipeline_name));
+    let context = status_context(Some(pipeline_name), origin);
     let description = scarab_forge::cap_status_description(description);
     let run = run_id_for(event, path);
     let digest = Sha256::digest(format!(
@@ -211,7 +220,7 @@ async fn run_status_post(
     )>,
     DbError,
 > {
-    let Some((repo, sha)) = run_forge_coords(db, &msg.run).await? else {
+    let Some((repo, sha, trigger)) = run_forge_coords(db, &msg.run).await? else {
         return Ok(None);
     };
     let to = msg
@@ -233,7 +242,10 @@ async fn run_status_post(
         }
     }
     let status = scarab_forge::Status {
-        context: status_context(db.run_pipeline(&msg.run).await?.as_deref()),
+        context: status_context(
+            db.run_pipeline(&msg.run).await?.as_deref(),
+            &status_origin(db, &trigger).await,
+        ),
         state: run_status_to_forge(to),
         target_url: run_page_url(public_url, &repo, &msg.run),
         description: run_status_description(db, &msg.run, to).await?,
@@ -366,10 +378,46 @@ async fn status_post_superseded(
 /// pipeline, so two pipelines on one commit do not overwrite each other's
 /// status. `<pipeline>` is the Run's pipeline name (its `name:`, else the
 /// file name). A Run with no stamped name posts under `scarab`.
-fn status_context(pipeline: Option<&str>) -> String {
-    match pipeline.map(str::trim).filter(|p| !p.is_empty()) {
+///
+/// A Run whose chain started from a tag or a release (`origin`,
+/// [`status_origin`]) posts under `scarab/<pipeline> (tag)` or
+/// `scarab/<pipeline> (release)`: anyone who can push a tag can point it at
+/// any commit, a pull request's head included, so its Run must never set
+/// or overwrite the status a branch protection rule requires of that
+/// pipeline's push and pull request Runs.
+fn status_context(pipeline: Option<&str>, origin: &str) -> String {
+    let base = match pipeline.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => format!("scarab/{p}"),
         None => "scarab".into(),
+    };
+    match origin {
+        "tag" | "release" => format!("{base} ({origin})"),
+        _ => base,
+    }
+}
+
+/// The trigger kind a recorded trigger's chain started from, for its
+/// commit-status context ([`status_context`]): the trigger's own kind, or
+/// for a follow-up its chain root's ([`trigger_chain_root`]). When the chain
+/// cannot be read, a follow-up on a `refs/tags/` ref counts as a tag's, so
+/// a read failure never moves its status onto the push context.
+///
+/// [`trigger_chain_root`]: crate::base::run_facts::trigger_chain_root
+async fn status_origin(db: &dyn Db, trigger: &serde_json::Value) -> String {
+    let kind = trigger["kind"].as_str().unwrap_or_default();
+    if kind != "upstream" {
+        return kind.to_string();
+    }
+    match crate::base::run_facts::trigger_chain_root(db, trigger).await {
+        Ok(Some(root)) => root["kind"].as_str().unwrap_or_default().to_string(),
+        Ok(None) | Err(_)
+            if trigger["ref"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("refs/tags/")) =>
+        {
+            "tag".to_string()
+        }
+        _ => kind.to_string(),
     }
 }
 
@@ -384,12 +432,12 @@ fn run_status_to_forge(s: RunStatus) -> scarab_forge::StatusState {
     }
 }
 
-/// Recover a run's `(repo, sha)` from the normalized trigger recorded on its
-/// event log (persisted by [`persist_run_from_ir`]).
+/// Recover a run's `(repo, sha)` and its trigger from the normalized trigger
+/// recorded on its event log (persisted by [`persist_run_from_ir`]).
 async fn run_forge_coords(
     db: &dyn Db,
     run: &RunId,
-) -> Result<Option<(scarab_forge::RepoRef, String)>, DbError> {
+) -> Result<Option<(scarab_forge::RepoRef, String, serde_json::Value)>, DbError> {
     for e in db.events(run).await? {
         if let EventPayload::Raw(v) = &e.kind {
             let ev = &v["trigger"]["event"];
@@ -404,6 +452,7 @@ async fn run_forge_coords(
                         name: name.to_string(),
                     },
                     sha.to_string(),
+                    ev.clone(),
                 )));
             }
         }

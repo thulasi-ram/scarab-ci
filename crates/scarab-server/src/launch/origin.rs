@@ -218,7 +218,15 @@ pub(crate) fn config_ref(event: &scarab_forge::Event) -> String {
     match event {
         Event::Push { after, .. } => after.clone(),
         Event::PullRequest { head, .. } => head.clone(),
-        Event::Tag { tag, .. } | Event::Release { tag, .. } => format!("refs/tags/{tag}"),
+        // A tag or release, at the commit the server resolved its tag to
+        // (GH 285); the tag itself only before that.
+        Event::Tag { tag, sha, .. } | Event::Release { tag, sha, .. } => {
+            if sha.is_empty() {
+                format!("refs/tags/{tag}")
+            } else {
+                sha.clone()
+            }
+        }
         // A manual/api dispatch carries the resolved commit it runs against as
         // `sha` (ADR-0043): the config is read — and the Run pinned — at that
         // commit, exactly like Push reads at `after`. The symbolic `ref` is used
@@ -230,10 +238,11 @@ pub(crate) fn config_ref(event: &scarab_forge::Event) -> String {
     }
 }
 
-/// The resolved commit an event pinned to, for the run's `origin_sha` — only
-/// the events that carry a concrete commit. A `Tag`/`Release` normalizes to a
-/// tag name (no SHA in the payload) and repo-less events have none, so both are
-/// `None`; the symbolic ref still lands in `origin_ref` via [`Event::protection_ref`].
+/// The resolved commit an event pinned to, for the run's `origin_sha` and
+/// its `run.create` policy input's `trigger.sha`: the one list of the events
+/// that carry a commit. A tag or release has the commit its tag was
+/// resolved to (GH 285); a comment has none. The symbolic ref still lands in
+/// `origin_ref` via [`Event::protection_ref`].
 pub(crate) fn origin_sha(event: &scarab_forge::Event) -> Option<String> {
     use scarab_forge::Event;
     match event {
@@ -242,9 +251,12 @@ pub(crate) fn origin_sha(event: &scarab_forge::Event) -> Option<String> {
         Event::Manual { sha, .. }
         | Event::Api { sha, .. }
         | Event::Cron { sha, .. }
-        | Event::Upstream { sha, .. } => Some(sha.clone()),
-        _ => None,
+        | Event::Upstream { sha, .. }
+        | Event::Tag { sha, .. }
+        | Event::Release { sha, .. } => Some(sha.clone()),
+        Event::Comment { .. } => None,
     }
+    .filter(|sha| !sha.is_empty())
 }
 
 /// The pull-request number for a `pull_request` event, for `origin_pr_number`.

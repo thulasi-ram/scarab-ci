@@ -586,7 +586,7 @@ async fn admit_unrecorded(
     };
     // ADR-0076 §9: the `event` values the Pipeline's templates read, checked
     // and fixed now, before any Policy is consulted.
-    let facts = match forge_token::event_facts(event, clone_url.as_deref(), read.sha, ir) {
+    let facts = match forge_token::event_facts(event, clone_url.as_deref(), ir) {
         Ok(facts) => facts,
         Err(messages) => {
             return Ok(Admission::Refused(AdmissionRefusal::EventField {
@@ -1018,15 +1018,9 @@ fn run_create_trigger(
         F::Api => P::Api,
         F::Upstream => P::Upstream,
     };
-    let sha = match event {
-        Event::Push { after, .. } => Some(after.clone()),
-        Event::PullRequest { head, .. } => Some(head.clone()),
-        Event::Manual { sha, .. } | Event::Api { sha, .. } | Event::Upstream { sha, .. } => {
-            Some(sha.clone())
-        }
-        _ => None,
-    }
-    .filter(|s| !s.is_empty());
+    // The Run's origin commit: one list of the events that carry one, so a
+    // cron, tag or release Run's input has its commit too.
+    let sha = origin_sha(event);
     let (principal, reason) = match event {
         Event::Manual { reason, .. } | Event::Api { reason, .. } => (
             linked,

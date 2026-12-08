@@ -158,16 +158,17 @@ fn github(event: &str, delivery: &str, body: serde_json::Value) -> Request<Body>
 /// adapters answer a push or pull request whose commit id is not one with
 /// 400 (`is_commit_sha`).
 fn push_of(delivery: &str, git_ref: &str, sha: &str) -> Request<Body> {
-    github(
-        "push",
-        delivery,
-        serde_json::json!({
-            "ref": git_ref,
-            "after": sha,
-            "repository": { "name": "app", "owner": { "login": "acme" } },
-            "sender": { "login": "octocat" }
-        }),
-    )
+    github("push", delivery, push_body(git_ref, sha))
+}
+
+/// The body of [`push_of`].
+fn push_body(git_ref: &str, sha: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ref": git_ref,
+        "after": sha,
+        "repository": { "name": "app", "owner": { "login": "acme" } },
+        "sender": { "login": "octocat" }
+    })
 }
 
 /// New commits on pull request `number`, now at `head`.
@@ -657,6 +658,8 @@ steps:
   - { id: build, image: busybox, command: ["true"] }
 "#;
     let t = Redelivery::new(&[(".scarab/c.yaml", PUSH_AND_TAG)]).await;
+    t.forge.set_commit("refs/tags/v1", "a".repeat(40));
+    t.forge.set_commit("refs/tags/v2", "b".repeat(40));
     let app = t.replica();
     t.forge
         .set_read_error_for(".scarab/c.yaml", Some("502 bad gateway"));
@@ -678,9 +681,10 @@ steps:
 
 /// A tag delivery's Run reads `${{ event.sha }}`: the commit the tag pointed
 /// at when the delivery was pinned, the one `.scarab/` was read at (flow
-/// audit 0.14.0, old C13). Before, a tag trigger had no `event.sha`, so an
-/// `on: tag` Pipeline that clones was refused where a dispatch of the same
-/// tag ran.
+/// audit 0.14.0, old C13). The same commit is the Run's origin commit and
+/// its stored trigger's, which its status and follow-ups read (GH 285). The push's `after`, here an
+/// annotated tag's object id, is used nowhere. Before, the origin commit
+/// and the stored trigger's were empty.
 #[tokio::test(start_paused = true)]
 async fn a_tag_run_reads_the_tags_commit_as_event_sha() {
     const TAG: &str = r#"
@@ -691,10 +695,11 @@ steps:
   - { id: build, image: busybox, command: ["echo", "${{ event.sha }}"] }
 "#;
     let commit = "c13c13c13c13c13c13c13c13c13c13c13c13c13c";
+    let tag_object = "7a97a97a97a97a97a97a97a97a97a97a97a97a9";
     let t = Redelivery::new(&[(".scarab/release.yaml", TAG)]).await;
     t.forge.set_commit("refs/tags/v1", commit);
     let app = t.replica();
-    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", tag_object)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     let run = t.run_of("t1", ".scarab/release.yaml").await;
     let facts = t.db.run_event_facts(&run).await.unwrap();
@@ -708,6 +713,17 @@ steps:
         Some(&serde_json::json!("v1")),
         "{facts:?}"
     );
+    let summary =
+        t.db.list_runs(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run == run)
+            .unwrap();
+    assert_eq!(summary.sha.as_deref(), Some(commit));
+    assert_eq!(summary.git_ref.as_deref(), Some("refs/tags/v1"));
+    let trigger = t.db.run_trigger_record(&run).await.unwrap().unwrap();
+    assert_eq!(trigger["trigger"]["event"]["sha"], commit);
 }
 
 /// A tag trigger's `when:` reads `event.sha` too, the same commit the
@@ -1220,11 +1236,51 @@ async fn a_pr_comment_whose_head_cannot_be_read_runs() {
     assert_eq!((pins.head_scope, pins.head_sha), (None, None));
 }
 
-/// R3 (b): a tag delivery whose commit cannot be resolved reads `.scarab/`
-/// at the tag, as 0.7.1 did, runs, and pins nothing. Kills: a failed lookup
-/// answered 502 on every redelivery.
+/// A tag delivery whose commit the forge cannot say (an outage, after the
+/// read's retries) is answered 502 and records nothing: no Run, no pin, the
+/// delivery left open. Nothing is read at the tag. Its redelivery, once the
+/// forge answers, runs at the tag's commit. Before (0.14.0, R3 b), the
+/// first try ran the Pipelines it read at the tag, which may have moved.
 #[tokio::test(start_paused = true)]
-async fn a_tag_whose_commit_cannot_be_resolved_runs_at_the_tag() {
+async fn a_tag_whose_commit_cannot_be_read_is_answered_502_and_redelivered() {
+    const ON_TAG: &str = r#"
+name: release
+on:
+  tag: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    let commit = "d".repeat(40);
+    let t = Redelivery::new(&[(".scarab/release.yaml", ON_TAG)]).await;
+    t.forge.set_commit("refs/tags/v1", &commit);
+    let app = t.replica();
+    t.forge.fail_latest_commit_for("refs/tags/v1", true);
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(t.forge.file_reads(), 0, "nothing read at the tag");
+    assert!(t.outcomes("t1").await.is_empty());
+    assert!(t.db.active_runs().await.unwrap().is_empty());
+    let (unfinished, _, pins) =
+        t.db.delivery_row(scarab_forge::ForgeKind::GitHub, "t1")
+            .unwrap();
+    assert!(unfinished, "the delivery stays open for a redelivery");
+    assert_eq!(pins, None, "nothing pinned when the lookup failed");
+
+    t.forge.fail_latest_commit_for("refs/tags/v1", false);
+    t.later();
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run = t.run_of("t1", ".scarab/release.yaml").await;
+    let facts = t.db.run_event_facts(&run).await.unwrap();
+    assert_eq!(facts.get("sha"), Some(&serde_json::json!(commit)));
+}
+
+/// A tag the forge says the repository does not have (deleted between the
+/// push and its delivery) is accepted and starts nothing: no `.scarab/`
+/// read, no Run, and the delivery is finished. Kills: a missing tag read at
+/// its name, or answered 502 for ever.
+#[tokio::test(start_paused = true)]
+async fn a_tag_the_forge_does_not_have_starts_nothing() {
     const ON_TAG: &str = r#"
 name: release
 on:
@@ -1234,14 +1290,160 @@ steps:
 "#;
     let t = Redelivery::new(&[(".scarab/release.yaml", ON_TAG)]).await;
     let app = t.replica();
-    t.forge.fail_latest_commit_for("refs/tags/v1", true);
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v9", "aaa111")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ignored"], "tag not found", "{body}");
+    assert_eq!(t.forge.file_reads(), 0);
+    assert!(t.db.active_runs().await.unwrap().is_empty());
+    let (_, body) = send(&app, push_of("t1", "refs/tags/v9", "aaa111")).await;
+    assert_eq!(body["ignored"], "duplicate delivery", "{body}");
+}
+
+/// A push that deletes a tag starts nothing and reads nothing: no tag
+/// lookup, no `.scarab/` read.
+#[tokio::test(start_paused = true)]
+async fn a_push_that_deletes_a_tag_starts_nothing() {
+    const ON_TAG: &str = r#"
+name: release
+on:
+  tag: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    let t = Redelivery::new(&[(".scarab/release.yaml", ON_TAG)]).await;
+    t.forge.set_commit("refs/tags/v1", "e".repeat(40));
+    let app = t.replica();
+    let mut delete = push_body("refs/tags/v1", &"0".repeat(40));
+    delete["deleted"] = serde_json::json!(true);
+    let (status, body) = send(&app, github("push", "t1", delete)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((t.forge.tag_lookups(), t.forge.file_reads()), (0, 0));
+    assert!(t.db.active_runs().await.unwrap().is_empty());
+}
+
+/// A later try of a tag delivery runs at the commit its first try pinned,
+/// though the tag moved between the tries, and does not ask the forge for
+/// the tag again. Kills: a tag resolved again on each try.
+#[tokio::test(start_paused = true)]
+async fn a_tag_redelivery_runs_at_the_commit_its_first_try_pinned() {
+    const ON_TAG: &str = r#"
+name: release
+on:
+  tag: {}
+steps:
+  - { id: build, image: busybox, command: ["echo", "${{ event.sha }}"] }
+"#;
+    let other = "name: other\non:\n  tag: {}\nsteps:\n  - { id: build, image: busybox }\n";
+    let (first, moved) = ("a".repeat(40), "b".repeat(40));
+    let t = Redelivery::new(&[
+        (".scarab/release.yaml", ON_TAG),
+        (".scarab/other.yaml", other),
+    ])
+    .await;
+    t.forge.set_commit("refs/tags/v1", &first);
+    let app = t.replica();
+    t.forge
+        .set_read_error_for(".scarab/other.yaml", Some("502 bad gateway"));
+    let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let lookups = t.forge.tag_lookups();
+
+    t.forge.set_commit("refs/tags/v1", &moved);
+    t.forge.set_read_error_for(".scarab/other.yaml", None);
+    t.later();
     let (status, body) = send(&app, push_of("t1", "refs/tags/v1", "aaa111")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    t.run_of("t1", ".scarab/release.yaml").await;
-    let (_, _, pins) =
-        t.db.delivery_row(scarab_forge::ForgeKind::GitHub, "t1")
+    assert_eq!(t.forge.tag_lookups(), lookups, "the tag is not asked again");
+    let run = t.run_of("t1", ".scarab/other.yaml").await;
+    let facts = t.db.run_event_facts(&run).await.unwrap();
+    assert_eq!(facts.get("sha"), Some(&serde_json::json!(first)));
+    let summary =
+        t.db.list_runs(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run == run)
             .unwrap();
-    assert_eq!(pins, None, "nothing pinned when the lookup failed");
+    assert_eq!(summary.sha.as_deref(), Some(first.as_str()));
+}
+
+/// A release published on GitHub starts its Pipelines once, at the commit
+/// of its tag. GitHub's other actions for the same release (`created`,
+/// `released`, `edited`, `deleted`) start nothing and ask the forge
+/// nothing. Before, one release started each `on: release` Pipeline up to
+/// three times, and again when it was edited or deleted.
+#[tokio::test(start_paused = true)]
+async fn only_a_published_release_starts_its_pipelines() {
+    const ON_RELEASE: &str = r#"
+name: ship
+on:
+  release: {}
+steps:
+  - { id: build, image: busybox, command: ["echo", "${{ event.sha }}"] }
+"#;
+    let commit = "f".repeat(40);
+    let t = Redelivery::new(&[(".scarab/ship.yaml", ON_RELEASE)]).await;
+    t.forge.set_commit("refs/tags/v1", &commit);
+    let app = t.replica();
+    let release = |action: &str| {
+        serde_json::json!({
+            "action": action,
+            "release": { "tag_name": "v1" },
+            "repository": { "name": "app", "owner": { "login": "acme" } },
+            "sender": { "login": "octocat" }
+        })
+    };
+    for (i, action) in ["created", "released", "edited", "deleted"]
+        .iter()
+        .enumerate()
+    {
+        let (status, body) = send(&app, github("release", &format!("r{i}"), release(action))).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    }
+    assert_eq!((t.forge.tag_lookups(), t.forge.file_reads()), (0, 0));
+    assert!(t.db.active_runs().await.unwrap().is_empty());
+
+    let (status, body) = send(&app, github("release", "rp", release("published"))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run = t.run_of("rp", ".scarab/ship.yaml").await;
+    let summary =
+        t.db.list_runs(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run == run)
+            .unwrap();
+    assert_eq!(summary.sha.as_deref(), Some(commit.as_str()));
+}
+
+/// A push that deletes a branch is pinned before it is answered (ADR-0083
+/// §5), so a later try of an older push to that branch is no longer its
+/// head and starts nothing. The delete push itself reads no `.scarab/`.
+/// Kills: a branch delete dropped before its pin.
+#[tokio::test(start_paused = true)]
+async fn a_branch_delete_stops_the_redelivery_of_an_older_push() {
+    let c = on_push("gamma");
+    let t = Redelivery::new(&[(".scarab/c.yaml", &c)]).await;
+    let app = t.replica();
+    t.forge
+        .set_read_error_for(".scarab/c.yaml", Some("502 bad gateway"));
+    let (status, _) = send(&app, push_of("p1", "refs/heads/feat", "aaa111")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    t.forge.set_read_error_for(".scarab/c.yaml", None);
+
+    t.later();
+    let reads = t.forge.file_reads();
+    let (status, body) = send(&app, push_of("d1", "refs/heads/feat", &"0".repeat(40))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ignored"], "the push deleted the branch", "{body}");
+    assert_eq!(t.forge.file_reads(), reads);
+
+    t.later();
+    let (status, body) = send(&app, push_of("p1", "refs/heads/feat", "aaa111")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let o = &t.outcomes("p1").await[0];
+    assert_eq!(o.reason_kind.as_deref(), Some("not_head"), "{o:?}");
+    assert!(t.db.active_runs().await.unwrap().is_empty());
 }
 
 /// R4 gap: past the bound, ending the old Run fails (a store error, not a

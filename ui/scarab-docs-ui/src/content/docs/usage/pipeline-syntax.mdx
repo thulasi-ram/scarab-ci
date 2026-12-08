@@ -86,6 +86,14 @@ assignee, a review request, marking it ready for review, or an edit of its title
 starts no Run and posts no status; the webhook answers 200 with `{"ignored": "<reason>"}`. This
 holds on GitHub and Forgejo.
 
+A `tag` trigger fires when a tag is pushed, and a `release` trigger when a release is published.
+Scarab asks the forge which commit the tag names (an annotated tag is read through to its commit)
+once per delivery, and the Run builds that commit: its `.scarab/` files, `event.sha`, the commit
+the Runs list shows and the commit its status is posted on. A push that deletes a tag starts
+nothing. A tag the forge does not have when Scarab asks starts nothing, and the webhook answers
+200. When the forge cannot be read, the webhook answers 502 and the forge's redelivery tries
+again. A release that is created as a draft, edited, unpublished or deleted starts nothing.
+
 ```yaml
 on:
   push: {}
@@ -306,7 +314,10 @@ refused runs. Only pipelines in the same repository can be followed.
 Each pipeline posts its own commit status to the forge, named `scarab/<pipeline>` (its `name:`,
 or its file name), so two pipelines on one commit do not overwrite each other. Two pipelines with
 the same `name:` share one status. A branch protection rule requires `scarab/<pipeline>` for each
-pipeline it waits for. A deploy pipeline whose Environment does not exist or does not admit the
+pipeline it waits for. A Run started by a tag or a release, and every follow-up in its chain, posts
+under `scarab/<pipeline> (tag)` or `scarab/<pipeline> (release)` instead: anyone who can push a tag
+can point it at any commit, a pull request's head included, and such a Run must not set the status
+the rule requires of that pipeline. A deploy pipeline whose Environment does not exist or does not admit the
 Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
 
@@ -1206,7 +1217,7 @@ a library. Only fields whose values Scarab can check are readable:
 | Field | Value | In a `command` |
 |---|---|---|
 | `kind` | the trigger kind | yes |
-| `sha` | the commit, 40 or 64 hex characters, where the trigger has one; for a tag or a release, the commit the tag pointed at when the delivery arrived, which the trigger's `when:` reads too | yes, lower-case hex only |
+| `sha` | the commit, 40 or 64 hex characters, where the trigger has one; for a tag or a release, the commit the forge said the tag named when the delivery arrived, which the trigger's `when:` reads too | yes, lower-case hex only |
 | `number`, `issue` | a pull request or issue number | yes |
 | `fork` | `true` for a pull request from a fork | yes |
 | `run` | the upstream Run's id | no, `env:` only |

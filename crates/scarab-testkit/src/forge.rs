@@ -118,6 +118,8 @@ pub struct FakeForge {
     /// How many `list_dir_at_ref` and `read_file_at_ref` calls were made: a
     /// cron test asserts an unmoved head reads no file.
     file_reads: Mutex<usize>,
+    /// How many [`ref_commit`](ForgePort::ref_commit) calls asked for a tag.
+    tag_lookups: Mutex<usize>,
     /// When set, `read_file_at_ref` fails with this [`Api`](ForgeError::Api)
     /// error (a timeout or a `5xx`, not "no such file").
     read_error: Mutex<Option<String>>,
@@ -284,7 +286,8 @@ impl FakeForge {
     }
 
     /// Make [`latest_commit`](ForgePort::latest_commit) of `git_ref` fail
-    /// with an API error (`true`) or work again.
+    /// with an API error (`true`) or work again. For `refs/tags/<name>`,
+    /// [`ref_commit`](ForgePort::ref_commit) of that tag fails too.
     pub fn fail_latest_commit_for(&self, git_ref: &str, fail: bool) {
         let mut fails = self.latest_commit_fails.lock().unwrap();
         if fail {
@@ -361,6 +364,12 @@ impl FakeForge {
     /// How many `list_dir_at_ref` and `read_file_at_ref` calls were made.
     pub fn file_reads(&self) -> usize {
         *self.file_reads.lock().unwrap()
+    }
+
+    /// How many times a tag's commit was asked for
+    /// ([`ref_commit`](ForgePort::ref_commit) of a tag).
+    pub fn tag_lookups(&self) -> usize {
+        *self.tag_lookups.lock().unwrap()
     }
 
     fn check_rate_limit(&self) -> Result<(), ForgeError> {
@@ -796,6 +805,35 @@ impl ForgePort for FakeForge {
             replaces: hook.replaces.clone(),
         });
         Ok(())
+    }
+
+    /// A tag exists when it is seeded: by [`with_tag`](FakeForge::with_tag)
+    /// or by a commit set for exactly `refs/tags/<name>`
+    /// ([`set_commit`](FakeForge::set_commit)). Any other tag is not there
+    /// (`Ok(None)`), as a forge answers for a deleted tag. A branch is
+    /// looked up as the default does, through [`list_refs`](ForgePort::list_refs).
+    async fn ref_commit(
+        &self,
+        repo: &RepoRef,
+        kind: RefKind,
+        name: &str,
+    ) -> Result<Option<String>, ForgeError> {
+        if kind == RefKind::Tag {
+            *self.tag_lookups.lock().unwrap() += 1;
+            let full = format!("refs/tags/{name}");
+            if self.latest_commit_fails.lock().unwrap().contains(&full) {
+                return Err(ForgeError::Api(format!("fake forge: no answer for {full}")));
+            }
+            if let Some(sha) = self.commits.lock().unwrap().get(&full).cloned() {
+                return Ok(Some(sha));
+            }
+        }
+        Ok(self
+            .list_refs(repo, Some(name))
+            .await?
+            .into_iter()
+            .find(|r| r.kind == kind && r.name == name)
+            .map(|r| r.sha))
     }
 
     async fn list_refs(

@@ -120,6 +120,13 @@ pub enum Event {
         actor_id: String,
         repo: RepoRef,
         tag: String,
+        /// The commit the tag named when the server resolved it for the
+        /// delivery ([`pin_tag_commit`](Event::pin_tag_commit)); an
+        /// annotated tag is read through to its commit. Never taken from the
+        /// payload: a tag push's `after` is the tag object of an annotated
+        /// tag. Empty until the server resolves it.
+        #[serde(default)]
+        sha: String,
     },
     Release {
         /// The forge principal who published the release (the webhook `sender`).
@@ -131,6 +138,13 @@ pub enum Event {
         actor_id: String,
         repo: RepoRef,
         tag: String,
+        /// The commit the tag named when the server resolved it for the
+        /// delivery ([`pin_tag_commit`](Event::pin_tag_commit)); an
+        /// annotated tag is read through to its commit. Never taken from the
+        /// payload: a tag push's `after` is the tag object of an annotated
+        /// tag. Empty until the server resolves it.
+        #[serde(default)]
+        sha: String,
     },
     Comment {
         /// The forge principal who wrote the comment (the webhook `sender`).
@@ -309,6 +323,16 @@ impl Event {
         }
     }
 
+    /// Record the commit a tag or release names, as the server resolved
+    /// it for the delivery (GH 285): the one commit its `.scarab/` is read
+    /// at, its `event.sha`, its origin commit and its commit status. Does
+    /// nothing to any other event.
+    pub fn pin_tag_commit(&mut self, commit: &str) {
+        if let Event::Tag { sha, .. } | Event::Release { sha, .. } = self {
+            *sha = commit.to_string();
+        }
+    }
+
     /// How a manual or API dispatch arrived when a token made it (ADR-0086
     /// §6); `None` for every other event.
     pub fn delegation_trail(&self) -> Option<&DelegationTrail> {
@@ -479,12 +503,12 @@ impl Event {
                 e.insert("sha".into(), json!(head));
                 e.insert("fork".into(), json!(fork));
             }
-            Event::Tag { tag, .. } => {
+            Event::Tag { tag, sha, .. } | Event::Release { tag, sha, .. } => {
                 e.insert("tag".into(), json!(tag));
                 e.insert("ref".into(), json!(format!("refs/tags/{tag}")));
-            }
-            Event::Release { tag, .. } => {
-                e.insert("tag".into(), json!(tag));
+                if !sha.is_empty() {
+                    e.insert("sha".into(), json!(sha));
+                }
             }
             Event::Comment { issue, .. } => {
                 e.insert("issue".into(), json!(issue));
@@ -568,9 +592,15 @@ impl Event {
                 );
                 e.insert("sha".into(), json!(after));
             }
-            Event::Tag { tag, .. } => {
+            Event::Tag { tag, sha, .. } | Event::Release { tag, sha, .. } => {
                 e.insert("tag".into(), json!(tag));
                 e.insert("ref".into(), json!(format!("refs/tags/{tag}")));
+                // Empty until the server resolved the tag: a Pipeline that
+                // reads `event.sha` is then refused as for a trigger with
+                // none, not for a malformed commit.
+                if !sha.is_empty() {
+                    e.insert("sha".into(), json!(sha));
+                }
             }
             Event::PullRequest {
                 number, head, fork, ..
@@ -578,9 +608,6 @@ impl Event {
                 e.insert("number".into(), json!(number));
                 e.insert("sha".into(), json!(head));
                 e.insert("fork".into(), json!(fork));
-            }
-            Event::Release { tag, .. } => {
-                e.insert("tag".into(), json!(tag));
             }
             Event::Comment { issue, body, .. } => {
                 e.insert("issue".into(), json!(issue));
@@ -716,6 +743,7 @@ mod tests {
                     actor_id: String::new(),
                     repo: repo(),
                     tag: "v1".into(),
+                    sha: String::new(),
                 },
                 TriggerKind::Tag,
             ),
@@ -725,6 +753,7 @@ mod tests {
                     actor_id: String::new(),
                     repo: repo(),
                     tag: "v1".into(),
+                    sha: String::new(),
                 },
                 TriggerKind::Release,
             ),
@@ -986,7 +1015,8 @@ mod tests {
                 actor: "octocat".into(),
                 actor_id: String::new(),
                 repo: repo(),
-                tag: "v1".into()
+                tag: "v1".into(),
+                sha: String::new(),
             }
             .protection_ref()
             .as_deref(),
@@ -997,7 +1027,8 @@ mod tests {
                 actor: "octocat".into(),
                 actor_id: String::new(),
                 repo: repo(),
-                tag: "v2".into()
+                tag: "v2".into(),
+                sha: String::new(),
             }
             .protection_ref()
             .as_deref(),
@@ -1076,6 +1107,44 @@ mod tests {
         assert_eq!(ctx["event"]["ref"], "refs/heads/main");
         assert_eq!(ctx["event"]["sha"], "deadbeef");
         assert_eq!(ctx["event"]["repo"]["owner"], "acme");
+    }
+
+    /// A tag or release Run reads the commit the server pinned as
+    /// `event.sha`, in the stored trigger (`context`) and in its templates,
+    /// and both kinds carry their `refs/tags/` ref, which a follow-up of a
+    /// release Run inherits. Before the commit is pinned there is no `sha`
+    /// at all (GH 285).
+    #[test]
+    fn a_tag_or_release_carries_its_pinned_commit_and_ref() {
+        let commit = "c".repeat(40);
+        for kind in [TriggerKind::Tag, TriggerKind::Release] {
+            let mut event = match kind {
+                TriggerKind::Tag => Event::Tag {
+                    actor: "octocat".into(),
+                    actor_id: String::new(),
+                    repo: repo(),
+                    tag: "v1".into(),
+                    sha: String::new(),
+                },
+                _ => Event::Release {
+                    actor: "octocat".into(),
+                    actor_id: String::new(),
+                    repo: repo(),
+                    tag: "v1".into(),
+                    sha: String::new(),
+                },
+            };
+            assert!(event.context()["event"].get("sha").is_none(), "{kind:?}");
+            assert!(!event.template_fields().contains_key("sha"), "{kind:?}");
+
+            event.pin_tag_commit(&commit);
+            let ctx = event.context();
+            let fields = event.template_fields();
+            assert_eq!(ctx["event"]["sha"], commit.as_str(), "{kind:?}");
+            assert_eq!(ctx["event"]["ref"], "refs/tags/v1", "{kind:?}");
+            assert_eq!(fields["sha"], commit.as_str(), "{kind:?}");
+            assert_eq!(fields["ref"], "refs/tags/v1", "{kind:?}");
+        }
     }
 
     #[test]
@@ -1178,6 +1247,7 @@ mod tests {
             actor_id: String::new(),
             repo: repo(),
             tag: "v1".into(),
+            sha: String::new(),
         };
         assert_eq!(
             tag.changed_paths(),
