@@ -119,7 +119,7 @@ pub struct OrgGithubAppsDto {
 }
 
 /// `POST /v1/orgs/{org}/github-apps` body. A key it does not name is 400.
-/// No `Debug`: it carries a private key.
+// No `Debug`: it carries a private key.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterGithubAppRequest {
@@ -134,8 +134,8 @@ pub struct RegisterGithubAppRequest {
     pub replace_webhook_url: bool,
 }
 
-/// `PUT /v1/orgs/{org}/github-apps/{app_id}/key` body. No `Debug`: it
-/// carries a private key.
+/// `PUT /v1/orgs/{org}/github-apps/{app_id}/key` body.
+// No `Debug`: it carries a private key.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceGithubAppKeyRequest {

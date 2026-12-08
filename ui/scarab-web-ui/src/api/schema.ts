@@ -11822,6 +11822,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description GitHub refused the new secret; the old one is kept */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
@@ -11838,6 +11845,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description another rotation of this App is running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -11845,7 +11859,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description GitHub did not confirm; both secrets verify until a rotation it confirms */
+            /** @description GitHub did not confirm; both secrets verify for a day or until a rotation it confirms */
             502: {
                 headers: {
                     [name: string]: unknown;
