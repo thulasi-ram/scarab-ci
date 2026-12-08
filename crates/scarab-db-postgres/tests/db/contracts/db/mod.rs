@@ -753,11 +753,63 @@ async fn outbox_expedite_frees_only_own_pending_claims(db: &dyn Db) {
             .unwrap(),
         0
     );
+
+    // A claim whose last delivery failed is the pause before its retry: a
+    // wake must not free it.
+    db.enqueue_outbox(&msg(&run, "launch_step", "k7"))
+        .await
+        .unwrap();
+    let k7 = db.claim_outbox("a", None, 16, 60_000).await.unwrap();
+    assert_eq!(k7.len(), 1);
+    db.record_outbox_failure(k7[0].id).await.unwrap();
+    assert_eq!(
+        db.expedite_outbox_claims("a", "launch_step", &keys(&["k7"]))
+            .await
+            .unwrap(),
+        0,
+        "a claim after a failed delivery is not shortened"
+    );
+    assert!(db
+        .claim_outbox("c", None, 16, 60_000)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 contract_test!(
     outbox_expedite,
     outbox_expedite_frees_only_own_pending_claims
+);
+
+// A batch of re-claimed messages (settling polls, claimed before and shortened
+// to a second) must not starve a message nobody has claimed yet.
+async fn outbox_claim_serves_never_claimed_messages_first(db: &dyn Db) {
+    let run = RunId("claim-order-run".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    for i in 0..3 {
+        db.enqueue_outbox(&msg(&run, "launch_step", &format!("old{i}")))
+            .await
+            .unwrap();
+    }
+    // Claimed once, claim lapsed at once: claimable again, but not new.
+    assert_eq!(db.claim_outbox("a", None, 16, 0).await.unwrap().len(), 3);
+    db.enqueue_outbox(&msg(&run, "launch_step", "fresh"))
+        .await
+        .unwrap();
+    let batch = db.claim_outbox("a", None, 2, 60_000).await.unwrap();
+    assert_eq!(
+        batch
+            .iter()
+            .map(|m| m.idempotency_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fresh", "old0"],
+        "the never-claimed message goes first, then the oldest re-claim"
+    );
+}
+
+contract_test!(
+    outbox_claim_order,
+    outbox_claim_serves_never_claimed_messages_first
 );
 
 // ---------------------------------------------------------------------------

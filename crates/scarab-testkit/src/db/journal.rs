@@ -51,7 +51,12 @@ impl InMemoryState {
         // reclaimable — how tests drive crash/restart re-polls of in-flight
         // work (ADR-0047).
         let now = std::time::Instant::now();
-        for entry in self.outbox.iter_mut() {
+        // Never-claimed messages first, then the rest, each in id order
+        // (mirrors `ORDER BY (claimed_by IS NOT NULL), id`).
+        let mut order: Vec<usize> = (0..self.outbox.len()).collect();
+        order.sort_by_key(|&i| self.outbox[i].claimed_by.is_some());
+        for i in order {
+            let entry = &mut self.outbox[i];
             if out.len() as u32 >= limit {
                 break;
             }
@@ -94,6 +99,7 @@ impl InMemoryState {
                 && !e.dead_lettered
                 && e.msg.kind == kind
                 && e.claimed_by.as_deref() == Some(owner)
+                && e.delivery_attempts == 0
                 && e.claimed_until.is_some_and(|until| until > now)
                 && keys.contains(&e.msg.idempotency_key)
             {

@@ -62,7 +62,9 @@ impl JournalStore for PostgresDb {
         // Hand out undispatched rows whose claim (if any) has expired, hiding
         // them for `visibility_ms`. SKIP LOCKED keeps concurrent drainers on
         // disjoint sets; the visibility timeout makes a crashed drainer's rows
-        // reclaimable rather than lost. `kind` (when set) scopes the claim so
+        // reclaimable rather than lost. Never-claimed messages come first: a
+        // batch full of settling re-polls (claimed before, shortened to a
+        // second) must not keep a new intent waiting. `kind` (when set) scopes the claim so
         // distinct drainers don't contend over each other's messages.
         let rows = sqlx::query(
             "UPDATE outbox
@@ -75,7 +77,7 @@ impl JournalStore for PostgresDb {
                    AND ($4::text IS NULL OR kind = $4)
                    AND (claimed_until IS NULL
                         OR claimed_until <= (extract(epoch from now()) * 1000)::bigint)
-                 ORDER BY id
+                 ORDER BY (claimed_by IS NOT NULL), id
                  FOR UPDATE SKIP LOCKED
                  LIMIT $2
              )
@@ -139,12 +141,15 @@ impl JournalStore for PostgresDb {
         }
         // Only `owner`'s own unexpired claims (GH 287): another drainer's
         // claim may be in the middle of a poll, and freeing it would let a
-        // third drainer drive the same message (git-bug 068cc0b).
+        // third drainer drive the same message (git-bug 068cc0b). A message
+        // with a failed delivery is left alone: its claim is the pause before
+        // its retry, and a wake must not turn that into a hot loop.
         let changed = sqlx::query(
             "UPDATE outbox
              SET claimed_until = (extract(epoch from now()) * 1000)::bigint
              WHERE claimed_by = $1 AND kind = $2 AND idempotency_key = ANY($3)
                AND dispatched_at IS NULL AND dead_lettered_at IS NULL
+               AND delivery_attempts = 0
                AND claimed_until > (extract(epoch from now()) * 1000)::bigint",
         )
         .bind(owner)
