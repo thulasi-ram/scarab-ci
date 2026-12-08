@@ -5,7 +5,7 @@ use crate::author_overlay::AuthorOverlayConfig;
 use scarab_engine::StepSpec;
 
 mod upstream_node;
-pub(crate) use upstream_node::{prefer_node, UpstreamNodes};
+pub(crate) use upstream_node::UpstreamNodes;
 
 /// Operator-owned placement config (ADR-0055): the cluster **baseline** stamped
 /// onto every step Pod plus the named **PlacementProfile** registry a step selects

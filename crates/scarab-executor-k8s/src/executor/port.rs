@@ -15,7 +15,6 @@ use crate::names::{
 use crate::overlay::{
     apply_placement, apply_service_placement, host_network_refusal, PlacementError,
 };
-use crate::placement::prefer_node;
 use crate::pod::build_pod;
 use crate::pod::process_sandbox::{
     process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
@@ -309,10 +308,10 @@ impl Executor for K8sExecutor {
             .map_err(PlacementError::into_exec_error)?;
         // A step with one upstream prefers the node the upstream ran on
         // (GH 287), added to the affinity the placement left.
-        let pod = match self.upstream_nodes.of(&self.placement, &pods, step).await {
-            Some(node) => prefer_node(pod, &node),
-            None => pod,
-        };
+        let pod = self
+            .upstream_nodes
+            .prefer(pod, &self.placement, &pods, step)
+            .await;
         // An operator layer that sets the step container's resources
         // replaces the ones the Step declares (git-bug 869e9e3, P3).
         let replacing = self.placement.layers_replacing_resources(spec);

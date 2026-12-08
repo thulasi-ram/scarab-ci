@@ -96,10 +96,24 @@ pub(crate) struct UpstreamNodes {
 }
 
 impl UpstreamNodes {
-    /// The node the step's one upstream last ran on. `None` when the step
-    /// gets no preference, the upstream's Pod is gone, or the read fails: a
-    /// preference is never worth failing a launch for.
-    pub(crate) async fn of(
+    /// `pod` with a preference for the node the step's one upstream last ran
+    /// on, or `pod` as it is when the step gets no preference, the
+    /// upstream's Pod is gone, or the read fails: a preference is never
+    /// worth failing a launch for.
+    pub(crate) async fn prefer(
+        &self,
+        pod: Pod,
+        placement: &PlacementConfig,
+        pods: &Api<Pod>,
+        step: &StepRun,
+    ) -> Pod {
+        match self.node_of(placement, pods, step).await {
+            Some(node) => prefer_node(pod, &node),
+            None => pod,
+        }
+    }
+
+    async fn node_of(
         &self,
         placement: &PlacementConfig,
         pods: &Api<Pod>,
@@ -153,7 +167,7 @@ fn node_of_latest_success(upstream: &Upstream, pods: &[Pod]) -> Option<String> {
 /// affinity. An affinity the baseline, a profile or the step's overlay set is
 /// kept: the term is appended to its preferred terms. The node is matched by
 /// its name, which has no length limit and no label to mismatch.
-pub(crate) fn prefer_node(mut pod: Pod, node: &str) -> Pod {
+fn prefer_node(mut pod: Pod, node: &str) -> Pod {
     let term = PreferredSchedulingTerm {
         weight: PREFERENCE_WEIGHT,
         preference: NodeSelectorTerm {
