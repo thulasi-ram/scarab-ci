@@ -652,7 +652,7 @@ pub(crate) async fn register_github_app(
     let secret = new_hook_secret();
     let stored = async {
         put_app_key(s.secrets, app_id, &pem).await?;
-        rotate_hook_secret(s.secrets, app_id, &secret).await
+        rotate_hook_secret(s.secrets, app_id, &secret, false).await
     }
     .await;
     if let Err(e) = stored {
@@ -776,12 +776,16 @@ pub(crate) async fn rotate_github_app_webhook_secret(
 ) -> Result<StatusCode, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let s = stores(&st)?;
-    app_of_org(s.apps, &org, app_id).await?;
+    let app = app_of_org(s.apps, &org, app_id).await?;
     let client = stored_app_client(s.secrets, &st.github_api_base, app_id)
         .await
         .map_err(secret_err)?;
     let secret = new_hook_secret();
-    rotate_hook_secret(s.secrets, app_id, &secret)
+    // After a rotation GitHub did not confirm, GitHub may still sign with
+    // the previous secret: it stays, and only the unconfirmed one is
+    // replaced.
+    let keep_previous = !app.hook_confirmed && app.previous_hook_secret_until.is_some();
+    rotate_hook_secret(s.secrets, app_id, &secret, keep_previous)
         .await
         .map_err(secret_err)?;
     s.apps

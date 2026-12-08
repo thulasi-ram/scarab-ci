@@ -1,0 +1,703 @@
+//! GitHub Apps an Org registers (git-bug 0765b19): registration against
+//! GitHub, deliveries verified with the App's own secret, the reach of an
+//! App's deliveries, rotation, installation deliveries GitHub must confirm,
+//! and tokens minted with the App's key.
+//!
+//! GitHub is a stub HTTP server on loopback (a true external, ADR-0017);
+//! the registry is the InMemoryDb, the secret store FakeSecrets, the clock a
+//! FakeClock.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+use tower::ServiceExt;
+
+use scarab_engine::stores::*;
+use scarab_forge::{
+    github_app_credential_ref, github_app_of, ForgeConnection, ForgeConnectionStore, ForgeKind,
+    ForgePort, GithubAppStore, RepoRef,
+};
+use scarab_secrets::{SecretProvider, SecretScope};
+use scarab_server::forge::router::RegistryForge;
+use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
+use scarab_testkit::{FakeClock, FakeForge, FakeSecrets, InMemoryDb, InMemoryObjectStore};
+
+const SERVER_SECRET: &[u8] = b"server-hook-secret";
+const SERVER_APP: u64 = 1;
+const APP: u64 = 42;
+const PUBLIC_URL: &str = "https://scarab.example";
+const CI_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+
+/// Two App keys for the binary: 2048-bit keygen is slow.
+fn keys() -> &'static [(String, String); 2] {
+    static KEYS: OnceLock<[(String, String); 2]> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let one = || {
+            let key = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
+            let private = key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+            let public = rsa::RsaPublicKey::from(&key)
+                .to_public_key_pem(LineEnding::LF)
+                .unwrap();
+            (private, public)
+        };
+        [one(), one()]
+    })
+}
+
+fn pem() -> &'static str {
+    &keys()[0].0
+}
+
+#[derive(Clone, Debug)]
+struct Seen {
+    auth: String,
+    body: String,
+}
+
+#[derive(Default)]
+struct StubState {
+    /// `"METHOD /path"` → what was asked, in order.
+    seen: HashMap<String, Vec<Seen>>,
+    /// `"METHOD /path"` → scripted replies, before the defaults.
+    replies: HashMap<String, VecDeque<(u16, String)>>,
+}
+
+/// A stub GitHub: scripted replies per `"METHOD /path"`, else the answers
+/// of App 42 with one installation (5, on account `acme`).
+#[derive(Clone)]
+struct GitHub {
+    base: String,
+    state: Arc<Mutex<StubState>>,
+}
+
+impl GitHub {
+    async fn start() -> Self {
+        async fn handle(
+            State(st): State<Arc<Mutex<StubState>>>,
+            method: Method,
+            uri: Uri,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> Response {
+            let key = format!("{method} {}", uri.path());
+            let mut st = st.lock().unwrap();
+            st.seen.entry(key.clone()).or_default().push(Seen {
+                auth: headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string(),
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+            if let Some((status, body)) = st.replies.get_mut(&key).and_then(|q| q.pop_front()) {
+                return (StatusCode::from_u16(status).unwrap(), body).into_response();
+            }
+            let json = |v: serde_json::Value| (StatusCode::OK, v.to_string()).into_response();
+            match key.as_str() {
+                "GET /app" => json(serde_json::json!({
+                    "id": APP, "slug": "acme-ci", "name": "Acme CI",
+                    "owner": { "login": "acme" },
+                    "html_url": "https://github.com/apps/acme-ci",
+                })),
+                "GET /app/hook/config" => json(serde_json::json!({ "url": "" })),
+                "PATCH /app/hook/config" => json(serde_json::json!({})),
+                "GET /app/installations" => json(serde_json::json!([])),
+                "GET /app/installations/5" => json(serde_json::json!({
+                    "id": 5, "account": { "login": "acme", "id": 7 },
+                })),
+                k if k.starts_with("POST /app/installations/") => (
+                    StatusCode::CREATED,
+                    serde_json::json!({ "token": "ghs_minted" }).to_string(),
+                )
+                    .into_response(),
+                _ => (StatusCode::NOT_FOUND, "{}").into_response(),
+            }
+        }
+        let state = Arc::new(Mutex::new(StubState::default()));
+        let app = axum::Router::new()
+            .fallback(handle)
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            base: format!("http://{addr}"),
+            state,
+        }
+    }
+
+    fn script(&self, key: &str, status: u16, body: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .replies
+            .entry(key.to_string())
+            .or_default()
+            .push_back((status, body.to_string()));
+    }
+
+    fn seen(&self, key: &str) -> Vec<Seen> {
+        self.state
+            .lock()
+            .unwrap()
+            .seen
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The webhook secret the last `PATCH /app/hook/config` sent.
+    fn last_secret(&self) -> String {
+        let sent = self.seen("PATCH /app/hook/config");
+        let body: serde_json::Value = serde_json::from_str(&sent.last().unwrap().body).unwrap();
+        body["secret"].as_str().unwrap().to_string()
+    }
+}
+
+/// One replica's state over the shared registry, secrets, clock and GitHub.
+struct Stack {
+    db: Arc<InMemoryDb>,
+    secrets: Arc<FakeSecrets>,
+    clock: Arc<FakeClock>,
+    github: GitHub,
+}
+
+impl Stack {
+    async fn new() -> Self {
+        Self {
+            db: Arc::new(InMemoryDb::new()),
+            secrets: Arc::new(FakeSecrets::new()),
+            clock: Arc::new(FakeClock::new(1_000)),
+            github: GitHub::start().await,
+        }
+    }
+
+    fn state(&self) -> AppState {
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            self.db.clone(),
+        ));
+        let forge: Arc<dyn ForgePort> =
+            Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
+        AppState::new(self.db.clone(), self.clock.clone(), logs)
+            .with_github_webhook_secret(SERVER_SECRET.to_vec())
+            .with_forge_connections(self.db.clone())
+            .with_github_apps(self.db.clone())
+            .with_secrets(self.secrets.clone())
+            .with_server_github_app_id(Some(SERVER_APP))
+            .with_github_api_base(&self.github.base)
+            .with_public_url(PUBLIC_URL)
+            .with_forge(forge)
+    }
+
+    /// A replica: its own caches, the stack's stores.
+    fn replica(&self) -> axum::Router {
+        router(self.state())
+    }
+
+    /// Register App 42 for `acme` through `app`; the webhook secret GitHub
+    /// was sent.
+    async fn register(&self, app: &axum::Router) -> String {
+        let resp = app
+            .clone()
+            .oneshot(api(
+                "POST",
+                "/v1/orgs/acme/github-apps",
+                Some(serde_json::json!({ "app_id": APP, "private_key": pem() })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "{}", text(resp).await);
+        self.github.last_secret()
+    }
+
+    /// Installation 5 as a connection of App 42 serving `acme`, with
+    /// `acme/app` bound through it.
+    async fn app_connection(&self) {
+        self.db
+            .put_connection(&ForgeConnection {
+                id: "github-install-5".into(),
+                kind: ForgeKind::GitHub,
+                base_url: self.github.base.clone(),
+                credential_ref: github_app_credential_ref(APP),
+                org: Some("acme".into()),
+                installation_id: Some(5),
+                account_id: Some(7),
+                account_login: Some("acme".into()),
+            })
+            .await
+            .unwrap();
+        self.db
+            .bind_repo("github-install-5", &acme_app(), "acme", "app")
+            .await
+            .unwrap();
+    }
+}
+
+fn acme_app() -> RepoRef {
+    RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    }
+}
+
+/// An unauthenticated request: no session store, so the dev owner.
+fn api(method: &str, uri: &str, body: Option<serde_json::Value>) -> Request<Body> {
+    let req = Request::builder().method(method).uri(uri);
+    match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap()
+}
+
+async fn text(resp: Response) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn push_body() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": { "name": "app", "owner": { "login": "acme" } },
+        "installation": { "id": 5 },
+    }))
+    .unwrap()
+}
+
+/// A delivery signed with `secret`, naming App `app` when given.
+fn delivery(app: Option<u64>, event: &str, id: &str, body: &[u8], secret: &[u8]) -> Request<Body> {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/webhooks/github")
+        .header("content-type", "application/json")
+        .header("x-github-event", event)
+        .header("x-github-delivery", id)
+        .header(
+            "x-hub-signature-256",
+            scarab_forge_github::sign_hex(secret, body),
+        );
+    if let Some(app) = app {
+        req = req
+            .header("x-github-hook-installation-target-type", "integration")
+            .header("x-github-hook-installation-target-id", app.to_string());
+    }
+    req.body(Body::from(body.to_vec())).unwrap()
+}
+
+async fn status_of(app: &axum::Router, req: Request<Body>) -> StatusCode {
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+/// A delivery naming an App this server does not know is refused before its
+/// body is read, even when the server's own secret signed it, and nothing
+/// is recorded. One naming the server's own App goes the server's way.
+#[tokio::test]
+async fn an_unknown_app_is_refused_even_with_the_servers_signature() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let body = push_body();
+
+    let resp = app
+        .clone()
+        .oneshot(delivery(Some(99), "push", "u1", &body, SERVER_SECRET))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(text(resp).await.contains("not registered"));
+    assert!(s
+        .db
+        .delivery_record(ForgeKind::GitHub, "u1")
+        .await
+        .unwrap()
+        .is_none());
+
+    let own = delivery(Some(SERVER_APP), "ping", "u2", b"{}", SERVER_SECRET);
+    assert_eq!(status_of(&app, own).await, StatusCode::OK);
+}
+
+/// A registered App's delivery verifies with that App's secret only, and
+/// reaches only that App's connections; the server's deliveries do not
+/// reach them. Its delivery ids are its own: a redelivery is deduplicated,
+/// and the same id from the server App is another delivery.
+#[tokio::test]
+async fn an_apps_delivery_verifies_with_its_secret_and_reaches_its_connections_only() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let secret = s.register(&app).await;
+    s.app_connection().await;
+    let body = push_body();
+
+    let forged = delivery(Some(APP), "push", "a0", &body, SERVER_SECRET);
+    assert_eq!(status_of(&app, forged).await, StatusCode::UNAUTHORIZED);
+
+    let server = delivery(None, "push", "d1", &body, SERVER_SECRET);
+    let resp = app.clone().oneshot(server).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "not reached: ignored");
+    assert!(s.db.active_runs().await.unwrap().is_empty());
+
+    let own = delivery(Some(APP), "push", "d1", &body, secret.as_bytes());
+    assert_eq!(status_of(&app, own).await, StatusCode::ACCEPTED);
+    assert_eq!(s.db.active_runs().await.unwrap().len(), 1);
+    assert!(s
+        .db
+        .delivery_record(ForgeKind::GitHub, &format!("github-app-{APP}:d1"))
+        .await
+        .unwrap()
+        .is_some());
+
+    let again = delivery(Some(APP), "push", "d1", &body, secret.as_bytes());
+    let _ = status_of(&app, again).await;
+    assert_eq!(s.db.active_runs().await.unwrap().len(), 1, "deduplicated");
+}
+
+/// A rotation on one replica is seen at once by another that cached the
+/// old secret; the old secret verifies for ten minutes after GitHub
+/// confirmed the new one, and not after.
+#[tokio::test]
+async fn a_rotation_is_seen_by_another_replica_and_the_old_secret_expires() {
+    let s = Stack::new().await;
+    let (a, b) = (s.replica(), s.replica());
+    let old = s.register(&a).await;
+    let ping = |id: &str, secret: &str| delivery(Some(APP), "ping", id, b"{}", secret.as_bytes());
+
+    assert_eq!(status_of(&a, ping("p1", &old)).await, StatusCode::OK);
+    let rotate = api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
+    assert_eq!(status_of(&b, rotate).await, StatusCode::NO_CONTENT);
+    let new = s.github.last_secret();
+    assert_ne!(new, old);
+
+    assert_eq!(status_of(&a, ping("p2", &new)).await, StatusCode::OK);
+    assert_eq!(status_of(&a, ping("p3", &old)).await, StatusCode::OK);
+    s.clock.advance(10 * 60 * 1000 + 1);
+    assert_eq!(status_of(&a, ping("p4", &old)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status_of(&a, ping("p5", &new)).await, StatusCode::OK);
+}
+
+/// GitHub's answer to a rotation is not known: both secrets keep verifying,
+/// however long it takes. A second rotation GitHub does not confirm keeps
+/// the secret GitHub last confirmed.
+#[tokio::test]
+async fn an_unconfirmed_rotation_keeps_the_confirmed_secret() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let confirmed = s.register(&app).await;
+    let ping = |id: &str, secret: &str| delivery(Some(APP), "ping", id, b"{}", secret.as_bytes());
+
+    s.github.script("PATCH /app/hook/config", 500, "{}");
+    let rotate = || api("POST", "/v1/orgs/acme/github-apps/42/webhook-secret", None);
+    assert_eq!(status_of(&app, rotate()).await, StatusCode::BAD_GATEWAY);
+    let first = s.github.last_secret();
+    s.clock.advance(24 * 60 * 60 * 1000);
+    assert_eq!(status_of(&app, ping("p1", &confirmed)).await, StatusCode::OK);
+    assert_eq!(status_of(&app, ping("p2", &first)).await, StatusCode::OK);
+
+    s.github.script("PATCH /app/hook/config", 500, "{}");
+    assert_eq!(status_of(&app, rotate()).await, StatusCode::BAD_GATEWAY);
+    assert_eq!(status_of(&app, ping("p3", &confirmed)).await, StatusCode::OK);
+}
+
+/// An App whose webhook posts elsewhere is not pointed here until the admin
+/// confirms; a refused webhook update keeps nothing.
+#[tokio::test]
+async fn registration_asks_before_replacing_a_webhook_url_and_keeps_nothing_on_refusal() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let register = |replace: bool| {
+        api(
+            "POST",
+            "/v1/orgs/acme/github-apps",
+            Some(serde_json::json!({
+                "app_id": APP, "private_key": pem(), "replace_webhook_url": replace,
+            })),
+        )
+    };
+
+    s.github.script(
+        "GET /app/hook/config",
+        200,
+        r#"{"url": "https://elsewhere.example/hook"}"#,
+    );
+    let resp = app.clone().oneshot(register(false)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(body["code"], "webhook_url_differs");
+    assert_eq!(body["current_url"], "https://elsewhere.example/hook");
+    assert!(s.github.seen("PATCH /app/hook/config").is_empty());
+    assert!(s.db.github_app(APP).await.unwrap().is_none());
+
+    s.github.script(
+        "GET /app/hook/config",
+        200,
+        r#"{"url": "https://elsewhere.example/hook"}"#,
+    );
+    s.github.script("PATCH /app/hook/config", 422, r#"{"message": "no"}"#);
+    let resp = app.clone().oneshot(register(true)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(s.db.github_app(APP).await.unwrap().is_none());
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    assert!(s.secrets.get(&scope, "github-app-42-key").await.is_err());
+
+    s.github.script(
+        "GET /app/hook/config",
+        200,
+        r#"{"url": "https://elsewhere.example/hook"}"#,
+    );
+    let resp = app.clone().oneshot(register(true)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let patch: serde_json::Value =
+        serde_json::from_str(&s.github.seen("PATCH /app/hook/config").last().unwrap().body)
+            .unwrap();
+    assert_eq!(patch["url"], format!("{PUBLIC_URL}/webhooks/github"));
+    assert!(s.db.github_app(APP).await.unwrap().unwrap().hook_confirmed);
+}
+
+fn installation_body(id: u64, action: &str, login: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "action": action,
+        "installation": { "id": id, "account": { "login": login, "id": 999 } },
+        "repositories": [],
+    }))
+    .unwrap()
+}
+
+/// An installation delivery of a registered App is believed once GitHub
+/// confirms the installation to the App's key: the account is GitHub's
+/// answer. One GitHub does not list is ignored, and the connection of
+/// another App's installation is left as it is.
+#[tokio::test]
+async fn installation_deliveries_are_confirmed_with_github() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let secret = s.register(&app).await;
+    let install = |id: u64, action: &str, login: &str, delivery_id: &str| {
+        delivery(
+            Some(APP),
+            "installation",
+            delivery_id,
+            &installation_body(id, action, login),
+            secret.as_bytes(),
+        )
+    };
+
+    assert_eq!(
+        status_of(&app, install(5, "created", "globex", "i1")).await,
+        StatusCode::OK
+    );
+    let conn = s.db.get_connection("github-install-5").await.unwrap().unwrap();
+    assert_eq!(github_app_of(&conn), Some(APP));
+    assert_eq!(conn.org.as_deref(), Some("acme"));
+    assert_eq!(conn.account_login.as_deref(), Some("acme"));
+    assert_eq!(conn.account_id, Some(7));
+    let confirm = s.github.seen("GET /app/installations/5");
+    assert_eq!(confirm.len(), 1);
+    assert_eq!(jwt_issuer(&confirm[0].auth), APP.to_string());
+
+    assert_eq!(
+        status_of(&app, install(6, "created", "acme", "i2")).await,
+        StatusCode::OK
+    );
+    assert!(s.db.get_connection("github-install-6").await.unwrap().is_none());
+
+    let server_app = ForgeConnection {
+        id: "github-install-8".into(),
+        kind: ForgeKind::GitHub,
+        base_url: "https://api.github.com".into(),
+        credential_ref: "github-app".into(),
+        org: Some("globex".into()),
+        installation_id: Some(8),
+        account_id: Some(8),
+        account_login: Some("globex".into()),
+    };
+    s.db.put_connection(&server_app).await.unwrap();
+    for (action, id) in [("deleted", "i3"), ("suspend", "i4"), ("created", "i5")] {
+        assert_eq!(
+            status_of(&app, install(8, action, "globex", id)).await,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        s.db.get_connection("github-install-8").await.unwrap(),
+        Some(server_app)
+    );
+    assert!(s.github.seen("GET /app/installations/8").is_empty());
+}
+
+/// The `iss` claim of the App JWT in an `Authorization: Bearer` header.
+fn jwt_issuer(auth: &str) -> String {
+    use base64::Engine;
+    let token = auth.trim_start_matches("Bearer ");
+    let claims = token.split('.').nth(1).unwrap();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(claims)
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    match &claims["iss"] {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether the JWT in `auth` was signed by the key whose public half is
+/// `public`.
+fn signed_by(auth: &str, public: &str) -> bool {
+    let token = auth.trim_start_matches("Bearer ");
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+    validation.validate_exp = false;
+    validation.required_spec_claims.clear();
+    jsonwebtoken::decode::<serde_json::Value>(
+        token,
+        &jsonwebtoken::DecodingKey::from_rsa_pem(public.as_bytes()).unwrap(),
+        &validation,
+    )
+    .is_ok()
+}
+
+/// A connection of a registered App mints with that App's key, not the
+/// server's; once the key is replaced, the next token is minted with the
+/// new key.
+#[tokio::test]
+async fn an_apps_connection_mints_with_the_apps_key_and_a_replaced_key() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    s.register(&app).await;
+    s.app_connection().await;
+    let server_pem = &keys()[1].0;
+    let forge = RegistryForge::new(
+        s.db.clone(),
+        s.secrets.clone(),
+        Some(SERVER_APP.to_string()),
+        Some(server_pem.clone()),
+    )
+    .with_github_apps(s.db.clone());
+
+    let cred = forge
+        .mint_checkout_credential(&acme_app(), true)
+        .await
+        .expect("mints");
+    assert_eq!(cred.token, "ghs_minted");
+    let minted = s.github.seen("POST /app/installations/5/access_tokens");
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert_eq!(jwt_issuer(&minted[0].auth), APP.to_string());
+    assert!(signed_by(&minted[0].auth, &keys()[0].1));
+
+    let replace = api(
+        "PUT",
+        "/v1/orgs/acme/github-apps/42/key",
+        Some(serde_json::json!({ "private_key": server_pem })),
+    );
+    assert_eq!(status_of(&app, replace).await, StatusCode::NO_CONTENT);
+    forge
+        .mint_checkout_credential(&acme_app(), true)
+        .await
+        .expect("mints");
+    let minted = s.github.seen("POST /app/installations/5/access_tokens");
+    let last = &minted.last().unwrap().auth;
+    assert!(signed_by(last, &keys()[1].1), "the new key signs");
+    assert!(!signed_by(last, &keys()[0].1));
+}
+
+/// Registered Apps share a capped number of delivery slots: with none
+/// free, an App's delivery is answered 503, and the server's still runs.
+#[tokio::test]
+async fn registered_apps_have_a_capped_share_of_delivery_slots() {
+    let s = Stack::new().await;
+    let secret = s.register(&s.replica()).await;
+    let app = router(
+        s.state()
+            .with_registered_app_delivery_slots(0, std::time::Duration::ZERO),
+    );
+    let own = delivery(Some(APP), "ping", "s1", b"{}", secret.as_bytes());
+    assert_eq!(status_of(&app, own).await, StatusCode::SERVICE_UNAVAILABLE);
+    let server = delivery(None, "ping", "s2", b"{}", SERVER_SECRET);
+    assert_eq!(status_of(&app, server).await, StatusCode::OK);
+}
+
+/// An App a connection mints with is not removed; the list shows neither
+/// its key nor its secret; once its last connection is gone it is removed
+/// with its secrets.
+#[tokio::test]
+async fn an_app_in_use_is_kept_and_the_list_leaks_nothing() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    let secret = s.register(&app).await;
+    s.app_connection().await;
+
+    let resp = app
+        .clone()
+        .oneshot(api("GET", "/v1/orgs/acme/github-apps", None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw = text(resp).await;
+    assert!(raw.contains("github-install-5"), "{raw}");
+    assert!(!raw.contains("PRIVATE KEY") && !raw.contains(&secret), "{raw}");
+
+    let delete = || api("DELETE", "/v1/orgs/acme/github-apps/42", None);
+    assert_eq!(status_of(&app, delete()).await, StatusCode::CONFLICT);
+    s.db.delete_connection("github-install-5").await.unwrap();
+    assert_eq!(status_of(&app, delete()).await, StatusCode::NO_CONTENT);
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    assert!(s.secrets.get(&scope, "github-app-42-key").await.is_err());
+    assert!(s.secrets.get(&scope, "github-app-42-hook-hmac").await.is_err());
+}
+
+/// An admin moves a connection to a registered App only once GitHub
+/// confirms, to that App's key, that the installation is the App's.
+#[tokio::test]
+async fn a_connection_moves_to_an_app_github_confirms() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    s.register(&app).await;
+    s.db.put_connection(&ForgeConnection {
+        id: "github-install-5".into(),
+        kind: ForgeKind::GitHub,
+        base_url: s.github.base.clone(),
+        credential_ref: "github-app".into(),
+        org: Some("acme".into()),
+        installation_id: Some(5),
+        account_id: Some(7),
+        account_login: Some("acme".into()),
+    })
+    .await
+    .unwrap();
+    let set = |app_id: Option<u64>| {
+        api(
+            "PUT",
+            "/v1/connections/github-install-5/github-app",
+            Some(serde_json::json!({ "app_id": app_id })),
+        )
+    };
+
+    s.github.script("GET /app/installations/5", 404, "{}");
+    let refused = app.clone().oneshot(set(Some(APP))).await.unwrap();
+    assert!(refused.status().is_client_error(), "{}", refused.status());
+    let conn = s.db.get_connection("github-install-5").await.unwrap().unwrap();
+    assert_eq!(github_app_of(&conn), None);
+
+    let moved = app.clone().oneshot(set(Some(APP))).await.unwrap();
+    assert!(moved.status().is_success(), "{}", text(moved).await);
+    let conn = s.db.get_connection("github-install-5").await.unwrap().unwrap();
+    assert_eq!(github_app_of(&conn), Some(APP));
+}

@@ -85,15 +85,20 @@ pub(crate) async fn put_app_key(
     write(secrets, key_handle(app_id), pem.as_bytes()).await
 }
 
-/// Store `secret` as App `app_id`'s webhook secret, keeping the one it
-/// replaces as the previous secret.
+/// Store `secret` as App `app_id`'s webhook secret. The one it replaces
+/// becomes the previous secret, unless `keep_previous`: a rotation GitHub
+/// did not confirm left the previous secret as the one GitHub may still
+/// sign with, and a second rotation must not drop it.
 pub(crate) async fn rotate_hook_secret(
     secrets: &dyn SecretProvider,
     app_id: u64,
     secret: &str,
+    keep_previous: bool,
 ) -> Result<(), SecretError> {
-    if let Some(current) = read(secrets, &hook_handle(app_id)).await? {
-        write(secrets, previous_hook_handle(app_id), &current).await?;
+    if !keep_previous {
+        if let Some(current) = read(secrets, &hook_handle(app_id)).await? {
+            write(secrets, previous_hook_handle(app_id), &current).await?;
+        }
     }
     write(secrets, hook_handle(app_id), secret.as_bytes()).await
 }
