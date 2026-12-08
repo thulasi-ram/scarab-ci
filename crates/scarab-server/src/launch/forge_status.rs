@@ -6,7 +6,7 @@ use scarab_engine::{
     RUN_STATUS_CHANGED,
 };
 
-use crate::launch::origin::run_id_for;
+use crate::launch::origin::{origin_sha, run_id_for};
 
 /// Outbox kind of the commit status for a pipeline refused on a forge
 /// event: it did not compile, its `when:` could not be decided, a chain of
@@ -71,10 +71,7 @@ pub(crate) async fn enqueue_refusal_status(
 /// upstream Run, the commit a tag or release was resolved to. `None` for an
 /// event with no commit (a comment, a tag not resolved).
 pub(crate) fn status_sha(event: &scarab_forge::Event) -> Option<String> {
-    event.context()["event"]["sha"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    origin_sha(event)
 }
 
 /// The outbox row of [`enqueue_refusal_status`]: `None` for an event with no
@@ -302,25 +299,42 @@ async fn rejected_description(
         return Ok(None);
     };
     let by = stop.verdict.by.as_deref().unwrap_or_default();
+    // The status is public. A Principal that cannot be named posts no name:
+    // the handle lookup falls back to the id itself, which is not for a forge.
     let who = if by.starts_with("external:") {
-        "an external check".to_string()
+        Some("an external check".to_string())
     } else {
-        crate::base::people::People::lookup(Some(identities), [by])
+        let handle = crate::base::people::People::lookup(Some(identities), [by])
             .await
-            .handle(by)
+            .handle(by);
+        (handle != by).then(|| plain_text(&handle))
     };
     let reason = stop
         .verdict
         .reason
         .as_deref()
-        .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|r| plain_text(r).split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
-    let text = if reason.is_empty() {
-        format!("Rejected by {who}")
-    } else {
-        format!("Rejected by {who}: {reason}")
+    let text = match (who.as_deref().filter(|w| !w.is_empty()), reason.is_empty()) {
+        (Some(who), true) => format!("Rejected by {who}"),
+        (Some(who), false) => format!("Rejected by {who}: {reason}"),
+        (None, true) => "Rejected".to_string(),
+        (None, false) => format!("Rejected: {reason}"),
     };
     Ok(Some(scarab_forge::cap_status_description(&text)))
+}
+
+/// `text` without control characters and without the bidirectional
+/// formatting characters that reorder what follows them (U+200E, U+200F,
+/// U+202A to U+202E, U+2066 to U+2069). A reason is typed by a person and
+/// shown on the forge's commit page.
+fn plain_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
 }
 
 /// "Succeeded, N allowed failures", or `None` for none.
@@ -436,13 +450,45 @@ async fn status_post_superseded(
 /// or overwrite the status a branch protection rule requires of that
 /// pipeline's push and pull request Runs.
 fn status_context(pipeline: Option<&str>, origin: &str) -> String {
+    let origin = StatusOrigin::of_kind(origin);
     let base = match pipeline.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => format!("scarab/{p}"),
         None => "scarab".into(),
     };
-    match origin {
-        "tag" | "release" => format!("{base} ({origin})"),
-        _ => base,
+    match origin.suffix() {
+        Some(suffix) => format!("{base} ({suffix})"),
+        None => base,
+    }
+}
+
+/// What a Run's chain started from, as far as its commit status cares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusOrigin {
+    /// A tag push.
+    Tag,
+    /// A published release.
+    Release,
+    /// Anything else: a branch, a pull request, a manual or API start.
+    Branch,
+}
+
+impl StatusOrigin {
+    fn of_kind(kind: &str) -> Self {
+        match kind {
+            "tag" => Self::Tag,
+            "release" => Self::Release,
+            _ => Self::Branch,
+        }
+    }
+
+    /// The word after the pipeline in the status context; none for the
+    /// context a branch or pull request Run posts under.
+    fn suffix(self) -> Option<&'static str> {
+        match self {
+            Self::Tag => Some("tag"),
+            Self::Release => Some("release"),
+            Self::Branch => None,
+        }
     }
 }
 

@@ -583,3 +583,48 @@ async fn a_rejected_runs_failure_status_names_who_rejected_it() {
     rejected_run(&forge, &db, &clock, failed, &amy, "not today", None).await;
     assert_eq!(last_description(&forge, &db, &ids).await, None);
 }
+
+/// The failure status is public text. A rejecting Principal the identity
+/// store does not know posts no name (not its id), and control and
+/// bidirectional characters in a name or reason are dropped. Kills: the id
+/// falling through as a handle; a reason that reorders the line after it.
+#[tokio::test]
+async fn a_rejected_runs_status_names_no_unknown_principal_and_drops_control_characters() {
+    let clock = FakeClock::new(1_000);
+    let ids = InMemoryIdentities::new();
+    let amy = ids.seed_placeholder("amy");
+
+    let forge = FakeForge::new().with_file(".scarab/ci.yaml", GATED_YAML);
+    let db = InMemoryDb::new();
+    rejected_run(
+        &forge,
+        &db,
+        &clock,
+        ExecState::Succeeded,
+        "principal-not-in-store-42",
+        "too risky",
+        None,
+    )
+    .await;
+    assert_eq!(
+        last_description(&forge, &db, &ids).await.as_deref(),
+        Some("Rejected: too risky")
+    );
+
+    let forge = FakeForge::new().with_file(".scarab/ci.yaml", GATED_YAML);
+    let db = InMemoryDb::new();
+    rejected_run(
+        &forge,
+        &db,
+        &clock,
+        ExecState::Succeeded,
+        &amy,
+        "no\u{202E}pe\u{7}\u{2066}!\u{200F}",
+        None,
+    )
+    .await;
+    assert_eq!(
+        last_description(&forge, &db, &ids).await.as_deref(),
+        Some("Rejected by amy: nope!")
+    );
+}
