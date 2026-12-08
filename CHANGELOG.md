@@ -39,6 +39,15 @@ release.yml uses that version's section as the GitHub Release text. See
   was to disable and enable the repository, which a connection declared in configuration
   refuses. See [Repairs](https://thulasi-ram.github.io/scarab-ci/usage/repairs/).
 
+- **An organization's own GitHub App.** An org admin registers the organization's GitHub App
+  under Organization settings › Connections › GitHub Apps; its connections mint tokens with that
+  App's key, and its webhook deliveries are verified with that App's own secret and reach only its
+  connections. On a server with its own App, a delivery that names another App the server does
+  not know is refused before its body is read. Registration asks before it moves an App's webhook from another URL; rotating the
+  webhook secret keeps the old one valid until GitHub confirms the new one. Every change needs a
+  passkey. Rolling back needs `rollback/0134_revert.sql`, which refuses while an App is
+  registered. See [An organization's own GitHub App](https://thulasi-ram.github.io/scarab-ci/usage/github-apps/).
+
 ### Bug Fixes
 
 - A config-declared Forgejo connection never recorded its account id, so nobody who left the

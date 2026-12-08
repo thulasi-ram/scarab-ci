@@ -82,6 +82,10 @@ installation owner **approves the new access** (GitHub emails them). Until they 
 keeps reporting the gap.
 :::
 
+An org can also bring its own GitHub App instead of the server's: see
+[An organization's own GitHub App](/scarab-ci/usage/github-apps/). Its webhook posts to the same
+`/webhooks/github`, and Scarab tells the Apps apart by the App id GitHub sends with each delivery.
+
 ## Forge connections
 
 A forge connection (a GitHub App installation, or a Forgejo or GitHub token) serves one org, and

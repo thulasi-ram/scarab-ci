@@ -674,6 +674,22 @@ The StatefulSet's `serviceName` is unchanged, so upgrading needs no migration.
 
 > **Unverified in this chart version:** per-availability-zone placement.
 
+### Upgrading from 0.15.0: an organization's own GitHub App
+
+Migration 0134 adds the `github_apps` table (the GitHub Apps org admins
+register, see [An organization's own GitHub App](https://thulasi-ram.github.io/scarab-ci/usage/github-apps/))
+and a generated `forge_connections.github_app_id` column. Existing connections
+keep the server's App; nothing changes until an admin registers an App.
+
+To roll back: remove every registered App first (Organization settings ›
+Connections › GitHub Apps; an App with connections is removed after its
+connections are removed), scale the server to zero, back up the database, run
+[`rollback/0134_revert.sql`](../../../crates/scarab-db-postgres/rollback/0134_revert.sql)
+(`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0134_revert.sql`; a second run
+changes nothing; it refuses, naming them, while an App is registered), then the
+revert scripts of the other migrations above 0132 this database ran, newest
+first, then install the 0.15.0 chart.
+
 ### Upgrading from 0.9.0: one build library, in its own repository
 
 No migration. The clone and build libraries moved out of Scarab's repository:
