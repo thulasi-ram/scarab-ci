@@ -23,8 +23,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A Forgejo connection declared in configuration now records its account, and sign-ins
   offboard through it.** After the upgrade the server records the Forgejo account that a
   config-declared connection's `org` names, at its start and then hourly, once the connection
-  reaches a bound repository that account owns (or has no bound repository with a recorded id
-  yet). From then on, a person who signs in and is no longer a member of that Forgejo org loses
+  reaches a bound repository that account owns (or has no bound repository yet). A connection
+  whose repositories are bound but none has a recorded id waits. From then on, a person who signs in and is no longer a member of that Forgejo org loses
   their roles in the Scarab org, as with a connection added in the UI. Check the org's Forgejo
   membership before you upgrade. The server logs the account id and login it records.
 - **BuildKit's process sandbox is on by default.** The chart value
@@ -34,7 +34,7 @@ release.yml uses that version's section as the GitHub Release text. See
   (dfa1b5f). It needs user namespaces for Pods on the nodes that run build steps: Kubernetes 1.33
   or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on),
   containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On an older cluster every
-  build step fails, without a retry, with a message that names the setting; Scarab never builds
+  build step fails with a message naming the setting, at once when the server can read the node's events, otherwise after the step's start deadline; Scarab never builds
   without the sandbox unless you set it off. Before you upgrade such a cluster, set
   `scarab.build.processSandbox: "off"` (quoted; YAML reads a bare `off` as `false`, which means the
   same). The server checks at start with a dry-run create and, when the API server would not keep
@@ -71,10 +71,17 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- A build step's Pod made before the upgrade without the sandbox, and not yet started, is deleted
+  and made again with it; a started one keeps running and a warning is logged.
+- `scarab-server admin repair apply` refuses when it cannot compare the repository's owner with the
+  connection's account, unless you pass `--owner-unchecked`; the flag is recorded in the event.
+- Find installations on an organization's GitHub App no longer registers an installation known only
+  by its login: it asks you to confirm that installation, and nothing is registered until you do.
 - A config-declared Forgejo connection never recorded its account id, so nobody who left the
   Forgejo org was offboarded through it (git-bug b8000e9).
 - A webhook registration or re-sync of a repository created again on the forge refused it
-  without saying how to fix it; the message now names the Diagnosis to repair.
+  and said to disable and enable the repository, which a connection declared in configuration
+  refuses; the message now names the Diagnosis to repair.
 
 ## [0.15.0] - 2026-12-08
 

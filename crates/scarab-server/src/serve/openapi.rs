@@ -84,7 +84,8 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     (
         "Repositories",
         "The governed repos Scarab knows about, their pipeline catalog, refs, \
-         launch interface and manual dispatch.",
+         launch interface and manual dispatch, and their Diagnoses and \
+         Repairs.",
     ),
     (
         "Environments",
@@ -123,8 +124,9 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     ),
     (
         "Forge Connections",
-        "The ForgeConnections Scarab authenticates to a forge with, and the \
-         reconciliation that refreshes what they can see.",
+        "The ForgeConnections Scarab authenticates to a forge with, the GitHub \
+         Apps an org registered, and the reconciliation that refreshes what \
+         they can see.",
     ),
     (
         "Auth & Identity",
@@ -145,7 +147,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Auth & Identity"
     } else if path.starts_with("/webhooks/") {
         "Webhooks"
-    } else if path.starts_with("/v1/connections") || path.starts_with("/v1/forges/") {
+    } else if path.starts_with("/v1/connections")
+        || path.starts_with("/v1/forges/")
+        || path.contains("/github-apps")
+    {
         "Forge Connections"
     } else if path.starts_with("/.well-known/")
         || path.starts_with("/v1/auth/")
@@ -185,7 +190,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Secrets"
     } else if path.contains("/runs") || path.starts_with("/v1/gates/") {
         "Runs"
-    } else if path.starts_with("/v1/repos") || path == "/v1/orgs/{org}/repos" {
+    } else if path.starts_with("/v1/repos")
+        || path == "/v1/orgs/{org}/repos"
+        || path.contains("/diagnoses")
+    {
         "Repositories"
     } else {
         return None;

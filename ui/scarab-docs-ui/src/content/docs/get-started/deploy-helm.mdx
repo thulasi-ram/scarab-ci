@@ -700,7 +700,7 @@ credential.
 This is the default, `scarab.build.processSandbox: "on"`, and it needs user namespaces for Pods
 on the nodes that run build steps (see [What the cluster needs](#what-the-cluster-needs)). Scarab
 never builds without the sandbox unless the setting is `"off"`: on a cluster that cannot run it,
-every build step fails with a message that names the setting. To build without it:
+every build step fails with a message that names the setting, at once when the server can read the node's events, otherwise after the step's start deadline. To build without it:
 
 ```yaml
 scarab:

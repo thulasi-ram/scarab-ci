@@ -116,8 +116,9 @@ scarab:
     # Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the
     # UserNamespacesSupport and ProcMountType feature gates on), containerd 2.0
     # or later with runc 1.2 or later, and Linux 6.3 or later on the nodes. On
-    # a cluster without them every build Step fails, without a retry, with a
-    # message naming this value; Scarab never builds without the sandbox
+    # a cluster without them every build Step fails with a
+    # message naming this value, at once when the server can read the node's
+    # events, otherwise after the step's start deadline; Scarab never builds without the sandbox
     # unless this is "off". At start the server checks with a dry-run create
     # and warns (log and a notice to org admins); the check changes nothing.
     # With it on, ids inside BuildKit run 0 to 65534 (65532 in distroless
