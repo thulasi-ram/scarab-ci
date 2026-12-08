@@ -4,9 +4,21 @@
 // the status word over the time at the right, with a hover card for what the
 // word leaves out. The words come from ../run-row; every text style is a class
 // in styles.css.
-import { createEffect, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createSignal, createUniqueId, Index, Match, onCleanup, Show, Switch } from "solid-js";
 import { Portal } from "solid-js/web";
-import { cutName, runHeadline, statusGlyph, type DeployTag, type KindCell, type PhrasePart, type StatusDetail } from "../run-row";
+import {
+  cardNext,
+  CLOSED_CARD,
+  cutName,
+  runHeadline,
+  statusGlyph,
+  type CardEvent,
+  type CardState,
+  type DeployTag,
+  type KindCell,
+  type PhrasePart,
+  type StatusDetail,
+} from "../run-row";
 import { statusWord } from "../run-page";
 import { triggerIcon } from "../trigger";
 import Icon from "./Icon";
@@ -162,9 +174,11 @@ export function RunMeta(props: {
 }
 
 /** The status word. With a detail it is underlined dotted and opens a small
- *  card under it: on hover (after 200ms), on keyboard focus, and on a tap
- *  where there is no hover (the tap does not open the Run). The card closes
- *  on leave, blur, Escape, a scroll, and a tap elsewhere. */
+ *  card under it: on hover (after 200ms) and on keyboard focus, as a preview
+ *  that closes on leave and blur. A click, a tap, Enter or Space pins the
+ *  card (the click does not open the Run): it stays open for its text to be
+ *  selected and copied, until a second click on the word, Escape, a press
+ *  elsewhere, a scroll of the page or a resize. */
 export function StatusWord(props: { word: string; tone: string; detail: StatusDetail | null }) {
   return (
     <Show when={props.detail} fallback={<span class={`rr-word ${props.tone}`}>{props.word}</span>}>
@@ -178,13 +192,13 @@ const EDGE = 8;
 
 function WordWithCard(props: { word: string; tone: string; detail: StatusDetail }) {
   const id = createUniqueId();
-  const [open, setOpen] = createSignal(false);
+  const [state, setState] = createSignal<CardState>(CLOSED_CARD);
+  const open = () => state().open;
+  const pinned = () => state().pinned;
   const [pos, setPos] = createSignal({ left: 0, top: 0 });
   let word: HTMLSpanElement | undefined;
   let card: HTMLDivElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // The last pointer was a finger or a pen, so a click toggles the card.
-  let touch = false;
 
   // Below the word and starting at its left edge; moved left, then above,
   // when that would leave the viewport.
@@ -200,32 +214,39 @@ function WordWithCard(props: { word: string; tone: string; detail: StatusDetail 
     if (top + c.height > vh - EDGE) top = Math.max(EDGE, w.top - 6 - c.height);
     setPos({ left, top });
   };
-  const show = () => {
+  const send = (e: CardEvent) => {
     clearTimeout(timer);
-    setOpen(true);
-    place();
-  };
-  const hide = () => {
-    clearTimeout(timer);
-    setOpen(false);
+    const next = cardNext(state(), e);
+    setState(next);
+    if (next.open) place();
   };
   onCleanup(() => clearTimeout(timer));
 
+  // A press in the card is inside: it starts a selection. The card is in a
+  // portal, so it is not inside the word.
+  const inside = (t: EventTarget | null) => !!t && (!!word?.contains(t as Node) || !!card?.contains(t as Node));
+
   createEffect(() => {
     if (!open()) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && hide();
-    const onDown = (e: PointerEvent) => {
-      if (!word?.contains(e.target as Node)) hide();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Focus first: the word's focus previews, which a pinned card ignores;
+      // then Escape closes it.
+      if (pinned()) word?.focus();
+      send("escape");
     };
+    const onDown = (e: PointerEvent) => !inside(e.target) && send("outside");
+    const onScroll = (e: Event) => !card?.contains(e.target as Node) && send("scroll");
+    const onResize = () => send("resize");
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("scroll", hide, true);
-    window.addEventListener("resize", hide);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     onCleanup(() => {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("scroll", hide, true);
-      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
     });
   });
 
@@ -235,40 +256,62 @@ function WordWithCard(props: { word: string; tone: string; detail: StatusDetail 
         ref={word}
         class={`rr-word ${props.tone} has-card`}
         tabindex="0"
+        role="button"
+        aria-expanded={pinned()}
+        aria-controls={id}
         aria-describedby={id}
-        onPointerDown={(e) => (touch = e.pointerType !== "mouse")}
         onPointerEnter={(e) => {
           if (e.pointerType !== "mouse") return;
           clearTimeout(timer);
-          timer = setTimeout(show, OPEN_DELAY_MS);
+          timer = setTimeout(() => send("preview"), OPEN_DELAY_MS);
         }}
-        onPointerLeave={(e) => e.pointerType === "mouse" && hide()}
-        // Keyboard focus only: a tap focuses too, and its click toggles.
-        onFocus={(e) => e.currentTarget.matches(":focus-visible") && show()}
-        onBlur={hide}
+        onPointerLeave={(e) => e.pointerType === "mouse" && send("unpreview")}
+        // Keyboard focus only: a click focuses too, and toggles.
+        onFocus={(e) => e.currentTarget.matches(":focus-visible") && send("preview")}
+        onBlur={() => send("unpreview")}
+        // The row is a link: a click on the word does not open the Run.
         onClick={(e) => {
-          if (!touch) return;
           e.stopPropagation();
-          if (open()) hide();
-          else show();
+          e.preventDefault();
+          send("toggle");
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          send("toggle");
         }}
       >
         {props.word}
       </span>
       {/* Always in the page (hidden when closed), so aria-describedby
-          resolves; in a portal, so the list's overflow does not clip it. */}
+          resolves; in a portal, so the list's overflow does not clip it. A
+          click in the portal still reaches the row's handler through the
+          component tree, so the card stops it: ending a selection in the
+          card must not open the Run. */}
       <Portal>
         <div
           ref={card}
           id={id}
-          role="tooltip"
+          role={pinned() ? "dialog" : "tooltip"}
+          aria-label={pinned() ? `${props.word}: details` : undefined}
           class="rr-card"
+          classList={{ pinned: pinned() }}
           hidden={!open()}
           style={{ left: `${pos().left}px`, top: `${pos().top}px` }}
+          onClick={stop}
         >
-          <For each={props.detail.parts}>
-            {(p) => (p.t === "mono" ? <span class="rr-card-mono">{p.text}</span> : p.text)}
-          </For>
+          {/* `<Index>` and `<Switch>`: a poll hands over equal parts as new
+              objects, and keeping the nodes keeps a selection in progress. */}
+          <Index each={props.detail.parts}>
+            {(p) => (
+              <Switch>
+                <Match when={p().t === "mono"}>
+                  <span class="rr-card-mono">{p().text}</span>
+                </Match>
+                <Match when={true}>{p().text}</Match>
+              </Switch>
+            )}
+          </Index>
         </div>
       </Portal>
     </>

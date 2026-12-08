@@ -2007,21 +2007,25 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .rr-word.failed, .rr-word.dead_lettered, .rr-word.refused { color: var(--danger); }
 .rr-word.running, .rr-word.pending { color: var(--running-ink); }
 .rr-word.suspended { color: var(--warn); }
-/* A word with more to say: a faint dotted underline, and a card on hover,
-   keyboard focus or a tap. */
+/* A word with more to say: a faint dotted underline, and a card on hover or
+   keyboard focus; a click or a tap pins it. */
 .rr-word.has-card {
   text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
-  text-underline-offset: 3px; cursor: default;
+  text-underline-offset: 3px; cursor: pointer;
 }
 .rr-word.has-card:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 2px; }
-/* The card: below the word, kept in the viewport by the code that places it. */
+/* The card: below the word, kept in the viewport by the code that places it.
+   A preview lets the pointer through; a pinned card takes it, so its text can
+   be selected, and scrolls when it is long. */
 .rr-card {
-  position: fixed; z-index: 40; max-width: 320px; padding: 7px 10px; pointer-events: none;
+  position: fixed; z-index: 40; max-width: 320px; max-height: min(60vh, 480px); overflow: auto;
+  padding: 7px 10px; pointer-events: none;
   background: var(--emerald-elevated); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: var(--t-body); color: var(--soft-white); overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 .rr-card[hidden] { display: none; }
+.rr-card.pinned { pointer-events: auto; user-select: text; cursor: text; }
 .rr-card-mono { font: var(--t-mono); }
 /* The time line: `HH:MM · duration` in Mono. */
 .rr-time { flex: none; font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; font-variant-numeric: tabular-nums; }

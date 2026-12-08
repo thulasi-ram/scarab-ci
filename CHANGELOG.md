@@ -20,6 +20,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **The Runs list's status card stays open on a click, and its text can be copied.** The card
+  under a word such as Refused closed as soon as the pointer left the word, so a refusal's reason
+  could not be selected. A click, a tap or Enter on the word now keeps the card open until Escape,
+  a click elsewhere or a scroll. Hover and keyboard focus still show it as before.
+
 - **A released manual gate names who approved it.** The gate's line in the graph and in the step
   pane read "passed: released"; it now reads "approved by a.kim, b.lee". The Activity tab showed an
   approval as `GateApproved`; it now reads "approved by a.kim", or "approved by an agent for a.kim

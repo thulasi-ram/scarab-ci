@@ -243,6 +243,36 @@ export function refusalDetail(what: string, fixes: string[], others: string[]): 
   return detail("failed", { t: "text", text: lines.join("\n") });
 }
 
+/** The status word's card: `open` while it shows; `pinned` while it stays
+ *  open for its text to be selected and copied. */
+export type CardState = { open: boolean; pinned: boolean };
+
+export const CLOSED_CARD: CardState = { open: false, pinned: false };
+
+/** What happens to the card:
+ *  - `preview`: the mouse rests on the word, or the keyboard focuses it;
+ *  - `unpreview`: the mouse leaves the word, or the word loses focus;
+ *  - `toggle`: a click, a tap, Enter or Space on the word;
+ *  - `escape`, `outside` (a press on neither the word nor the card),
+ *    `scroll` (of the page, not of the card) and `resize`. */
+export type CardEvent = "preview" | "unpreview" | "toggle" | "escape" | "outside" | "scroll" | "resize";
+
+/** The card after `e`. A preview opens it; leaving the word or losing focus
+ *  closes a preview but not a pinned card; a click pins it, a second click
+ *  closes it; Escape, a press elsewhere, a scroll or a resize close it. */
+export function cardNext(s: CardState, e: CardEvent): CardState {
+  switch (e) {
+    case "preview":
+      return s.open ? s : { open: true, pinned: false };
+    case "unpreview":
+      return s.pinned ? s : CLOSED_CARD;
+    case "toggle":
+      return s.pinned ? CLOSED_CARD : { open: true, pinned: true };
+    default:
+      return CLOSED_CARD;
+  }
+}
+
 /** The right column's one word (`tone` is the status whose ink it takes),
  *  and its hover card's detail when there is one. */
 export type RowStatusView = { word: string; tone: string; detail: StatusDetail | null };
