@@ -27,6 +27,24 @@ release.yml uses that version's section as the GitHub Release text. See
   yet). From then on, a person who signs in and is no longer a member of that Forgejo org loses
   their roles in the Scarab org, as with a connection added in the UI. Check the org's Forgejo
   membership before you upgrade. The server logs the account id and login it records.
+- **BuildKit's process sandbox is on by default.** The chart value
+  `scarab.build.processSandbox` (`SCARAB_BUILDKIT_PROCESS_SANDBOX`) now defaults to `"on"`: each
+  build step of the build library runs in a Pod with its own user namespace (`hostUsers: false`)
+  and an unmasked `/proc`, so a Dockerfile `RUN` cannot see buildkitd, rootlesskit or buildctl
+  (dfa1b5f). It needs user namespaces for Pods on the nodes that run build steps: Kubernetes 1.33
+  or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on),
+  containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On an older cluster every
+  build step fails, without a retry, with a message that names the setting; Scarab never builds
+  without the sandbox unless you set it off. Before you upgrade such a cluster, set
+  `scarab.build.processSandbox: "off"` (quoted; YAML reads a bare `off` as `false`, which means the
+  same). The server checks at start with a dry-run create and, when the API server would not keep
+  the Pod's fields, logs a warning and shows org admins a notice; the check changes nothing.
+  `true` and `false` keep working as `"on"` and `"off"`. With the sandbox on, a layer with files
+  owned by uid or gid 65535 fails to unpack, and a placement that sets `hostNetwork`, `hostPID`,
+  `hostIPC` or `volumeDevices` fails build steps. An org's build library from before
+  scarab-ci/image@dd717b8 keeps BuildKit's no-sandbox flag in the new Pod. A server image rolled
+  back to 0.15 refuses to start with `on`; set `true`, `false` or `"off"` before a rollback. See
+  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
 
 ### Features
 
