@@ -73,7 +73,8 @@ import { clock, clockLow, expiryPercent, isYankRefusal, pluginGateState } from "
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
 import { waitApprovers, type WaitResolution } from "../run-tabs";
-import { absTime, relTime } from "../fmt";
+import { absTime, duration, relTime } from "../fmt";
+import { clockTime, clockTitle } from "../fmt-time";
 import { resultView } from "../result-value";
 import Icon from "./Icon";
 import { loadRunManifest } from "./RunManifest";
@@ -827,7 +828,7 @@ export default function StepPane(props: {
                     {(left) => (
                       <>
                         {" · approvals in, releases at "}
-                        <span class="mono">{new Date(s().approval_release_at!).toLocaleTimeString()}</span>
+                        <span class="mono">{clockTime(s().approval_release_at!)}</span>
                         {` (in ${clock(left())})`}
                       </>
                     )}
@@ -923,10 +924,22 @@ export default function StepPane(props: {
                     {(at) => (
                       <>
                         <dt>Started</dt>
-                        <dd title={absTime(at())}>
-                          {relTime(at())}
+                        <dd title={clockTitle(at())}>
+                          {clockTime(at())} <span class="subtle">· {relTime(at())}</span>
                           {selTry()?.cause ? ` · ${causeText(selTry()!.cause)}` : ""}
                         </dd>
+                        <Show when={selTry()?.finishedAt}>
+                          {(end) => (
+                            <>
+                              <dt>Finished</dt>
+                              <dd title={clockTitle(end())}>
+                                {clockTime(end())} <span class="subtle">· {relTime(end())}</span>
+                              </dd>
+                            </>
+                          )}
+                        </Show>
+                        <dt>{selTry()?.finishedAt ? "Ran for" : "Running for"}</dt>
+                        <dd>{duration(at(), selTry()?.finishedAt ?? Date.now())}</dd>
                       </>
                     )}
                   </Show>
