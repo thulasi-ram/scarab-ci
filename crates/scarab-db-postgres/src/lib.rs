@@ -44,11 +44,11 @@ macro_rules! attempts_latest_first {
 /// The `Db` port over the pool: one module per sub-trait of `Db`.
 mod db;
 mod delivery;
-/// The forge registry's stores: connections, GitHub Apps, Diagnoses.
-mod forge;
 /// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
 /// overlays and grants, and the one-snapshot read admission makes.
 mod environment_governance;
+/// The forge registry's stores: connections, GitHub Apps, Diagnoses.
+mod forge;
 /// `ForkRunApprovalStore`: each org's Fork Run approval setting.
 mod fork_run_approval;
 /// The identity stores: `SessionStore`, `RbacStore`, `IdentityStore` and

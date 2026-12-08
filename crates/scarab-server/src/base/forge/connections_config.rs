@@ -135,7 +135,9 @@ pub async fn resolve_connection_credential(
     // App's id, never copied onto the connection (git-bug 0765b19).
     if let Some(app_id) = scarab_forge::github_app_of(conn) {
         let secrets = secrets.ok_or(scarab_secrets::SecretError::NotFound)?;
-        return super::github_apps::AppSecrets::of(secrets, app_id).key().await;
+        return super::github_apps::AppSecrets::of(secrets, app_id)
+            .key()
+            .await;
     }
     match (overrides.material_for(conn), secrets) {
         (Some(material), _) => Ok(material.as_bytes().to_vec()),
