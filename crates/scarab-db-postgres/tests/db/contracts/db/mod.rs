@@ -759,7 +759,14 @@ async fn outbox_expedite_frees_only_own_pending_claims(db: &dyn Db) {
     db.enqueue_outbox(&msg(&run, "launch_step", "k7"))
         .await
         .unwrap();
-    let k7 = db.claim_outbox("a", None, 16, 60_000).await.unwrap();
+    // (The claim also takes k6 back, its claim having lapsed.)
+    let k7: Vec<_> = db
+        .claim_outbox("a", None, 16, 60_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.idempotency_key == "k7")
+        .collect();
     assert_eq!(k7.len(), 1);
     db.record_outbox_failure(k7[0].id).await.unwrap();
     assert_eq!(
@@ -802,14 +809,50 @@ async fn outbox_claim_serves_never_claimed_messages_first(db: &dyn Db) {
             .iter()
             .map(|m| m.idempotency_key.as_str())
             .collect::<Vec<_>>(),
-        vec!["fresh", "old0"],
-        "the never-claimed message goes first, then the oldest re-claim"
+        vec!["old0", "fresh"],
+        "the batch of 2 holds the oldest re-claim and the never-claimed message, in id order"
     );
 }
 
 contract_test!(
     outbox_claim_order,
     outbox_claim_serves_never_claimed_messages_first
+);
+
+// Neither class starves the other: 40 new intents must not hold back the
+// polls of running work, and the polls must not hold back new intents.
+async fn outbox_claim_batch_is_shared_between_new_and_lapsed(db: &dyn Db) {
+    let run = RunId("claim-fair-run".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    for i in 0..5 {
+        db.enqueue_outbox(&msg(&run, "launch_step", &format!("lapsed{i}")))
+            .await
+            .unwrap();
+    }
+    assert_eq!(db.claim_outbox("a", None, 16, 0).await.unwrap().len(), 5);
+    for i in 0..40 {
+        db.enqueue_outbox(&msg(&run, "launch_step", &format!("fresh{i}")))
+            .await
+            .unwrap();
+    }
+    let batch = db.claim_outbox("a", None, 16, 60_000).await.unwrap();
+    let key = |m: &OutboxMessage| m.idempotency_key.clone();
+    let lapsed = batch
+        .iter()
+        .filter(|m| key(m).starts_with("lapsed"))
+        .count();
+    let fresh = batch.iter().filter(|m| key(m).starts_with("fresh")).count();
+    assert_eq!(batch.len(), 16);
+    assert_eq!(
+        (lapsed, fresh),
+        (5, 11),
+        "lapsed re-claims and fresh intents both served; unused lapsed slots go to fresh"
+    );
+}
+
+contract_test!(
+    outbox_claim_fair,
+    outbox_claim_batch_is_shared_between_new_and_lapsed
 );
 
 // ---------------------------------------------------------------------------

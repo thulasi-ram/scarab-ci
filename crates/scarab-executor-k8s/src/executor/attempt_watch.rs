@@ -37,6 +37,10 @@ const WATCH_READ_BOUND: Duration = Duration::from_secs(WATCH_TIMEOUT_SECS as u64
 /// the server never answers would stop the loop for good.
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long opening a watch may take (the response headers). The client has
+/// no read timeout, so an open the server never answers would stop the loop.
+const WATCH_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// A watch that ends sooner than this after it opened counts as a failure.
 const QUICK_END: Duration = Duration::from_secs(1);
 
@@ -219,10 +223,15 @@ pub(crate) async fn watch_source(
         loop {
             let started = tokio::time::Instant::now();
             let rv_before = rv.clone();
-            let ended = match source.watch(&rv).await {
-                Ok(stream) => read_watch(stream, &mut rv, wake, WATCH_READ_BOUND).await,
-                Err(e) if is_gone(&e) => Ended::Relist(e.to_string()),
-                Err(e) => Ended::Failed(e.to_string()),
+            let opened = tokio::time::timeout(WATCH_OPEN_TIMEOUT, source.watch(&rv)).await;
+            let ended = match opened {
+                Ok(Ok(stream)) => read_watch(stream, &mut rv, wake, WATCH_READ_BOUND).await,
+                Ok(Err(e)) if is_gone(&e) => Ended::Relist(e.to_string()),
+                Ok(Err(e)) => Ended::Failed(e.to_string()),
+                Err(_) => Ended::Failed(format!(
+                    "opening the watch took over {}s",
+                    WATCH_OPEN_TIMEOUT.as_secs()
+                )),
             };
             match ended {
                 Ended::Closed if started.elapsed() >= QUICK_END => {
@@ -603,6 +612,24 @@ mod tests {
             message: "too old resource version".into(),
             ..Default::default()
         }))
+    }
+
+    /// A watch that never opens is given up after its timeout and retried.
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_that_never_opens_times_out_and_is_retried() {
+        let script = Script::new();
+        script
+            .lists
+            .lock()
+            .unwrap()
+            .extend([listed("1"), listed("2")]);
+        // No watch scripted: every open hangs.
+        run_for(&script, 200).await;
+        let watches = script.kinds().iter().filter(|(k, _)| *k == "watch").count();
+        assert!(
+            watches >= 2,
+            "the hung open was abandoned and repeated: {watches}"
+        );
     }
 
     async fn run_for(script: &Script, secs: u64) {

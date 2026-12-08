@@ -51,10 +51,23 @@ impl InMemoryState {
         // reclaimable — how tests drive crash/restart re-polls of in-flight
         // work (ADR-0047).
         let now = std::time::Instant::now();
-        // Never-claimed messages first, then the rest, each in id order
-        // (mirrors `ORDER BY (claimed_by IS NOT NULL), id`).
-        let mut order: Vec<usize> = (0..self.outbox.len()).collect();
-        order.sort_by_key(|&i| self.outbox[i].claimed_by.is_some());
+        // Two classes share the batch (mirrors the postgres claim): never-
+        // claimed messages and lapsed re-claims alternate, each in id order,
+        // and a class with fewer rows leaves its slots to the other.
+        let eligible = |e: &crate::db::OutboxEntry| {
+            !e.dispatched
+                && !e.dead_lettered
+                && e.claimed_until.is_none_or(|until| now >= until)
+                && kind.is_none_or(|k| e.msg.kind == k)
+        };
+        let (fresh, lapsed): (Vec<usize>, Vec<usize>) = (0..self.outbox.len())
+            .filter(|&i| eligible(&self.outbox[i]))
+            .partition(|&i| self.outbox[i].claimed_by.is_none());
+        let mut order = Vec::new();
+        for n in 0..fresh.len().max(lapsed.len()) {
+            order.extend(fresh.get(n).copied());
+            order.extend(lapsed.get(n).copied());
+        }
         for i in order {
             let entry = &mut self.outbox[i];
             if out.len() as u32 >= limit {
@@ -69,6 +82,8 @@ impl InMemoryState {
                 out.push(entry.msg.clone());
             }
         }
+        // Id order, as the postgres claim returns it.
+        out.sort_by_key(|m| m.id.0);
         Ok(out)
     }
 
@@ -134,6 +149,13 @@ impl InMemoryState {
                 e.delivery_attempts
             })
             .unwrap_or(0))
+    }
+
+    fn clear_outbox_failures(&mut self, id: OutboxId) -> Result<(), DbError> {
+        if let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) {
+            e.delivery_attempts = 0;
+        }
+        Ok(())
     }
 
     fn dead_letter_outbox(&mut self, id: OutboxId) -> Result<(), DbError> {
@@ -210,6 +232,10 @@ impl JournalStore for InMemoryDb {
 
     async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError> {
         self.state().record_outbox_failure(id)
+    }
+
+    async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError> {
+        self.state().clear_outbox_failures(id)
     }
 
     async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError> {

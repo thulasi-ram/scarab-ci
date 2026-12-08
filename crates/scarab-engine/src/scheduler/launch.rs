@@ -60,6 +60,11 @@ impl<'a> Scheduler<'a> {
             // driving the intent, so a later reconcile polls it again soon
             // rather than after the whole window. Best-effort: a failed
             // renewal leaves the window, which is only slower.
+            if outcome.is_ok() {
+                // A good delivery ends a failure streak (best-effort: a
+                // stale count only delays wakes and moves the poison bound).
+                let _ = self.db.clear_outbox_failures(msg.id).await;
+            }
             if let Ok(NextPoll::Soon) = outcome {
                 if self.cfg.outbox_visibility_ms > 0 {
                     let _ = self

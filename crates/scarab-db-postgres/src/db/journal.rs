@@ -62,36 +62,50 @@ impl JournalStore for PostgresDb {
         // Hand out undispatched rows whose claim (if any) has expired, hiding
         // them for `visibility_ms`. SKIP LOCKED keeps concurrent drainers on
         // disjoint sets; the visibility timeout makes a crashed drainer's rows
-        // reclaimable rather than lost. Never-claimed messages come first: a
-        // batch full of settling re-polls (claimed before, shortened to a
-        // second) must not keep a new intent waiting. `kind` (when set) scopes the claim so
+        // reclaimable rather than lost. `kind` (when set) scopes the claim so
         // distinct drainers don't contend over each other's messages.
-        let rows = sqlx::query(
-            "UPDATE outbox
-             SET claimed_by = $1,
-                 claimed_until = (extract(epoch from now()) * 1000)::bigint + $3
-             WHERE id IN (
-                 SELECT id FROM outbox
-                 WHERE dispatched_at IS NULL
+        let claimable = "dispatched_at IS NULL
                    AND dead_lettered_at IS NULL
                    AND ($4::text IS NULL OR kind = $4)
                    AND (claimed_until IS NULL
-                        OR claimed_until <= (extract(epoch from now()) * 1000)::bigint)
-                 ORDER BY (claimed_by IS NOT NULL), id
-                 FOR UPDATE SKIP LOCKED
-                 LIMIT $2
-             )
-             RETURNING id, run_id, kind, payload, idempotency_key, created_at",
-        )
-        .bind(owner)
-        .bind(limit as i64)
-        .bind(visibility_ms)
-        .bind(kind)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
+                        OR claimed_until <= (extract(epoch from now()) * 1000)::bigint)";
+        // Two classes share the batch: never-claimed messages and lapsed
+        // re-claims (polls of running work). Each takes alternate slots, so
+        // neither starves the other, and a class with fewer rows leaves its
+        // slots to the other. The extra rows locked while picking are
+        // released when the statement ends.
+        let sql = format!(
+            "WITH fresh AS (
+                 SELECT id FROM outbox
+                 WHERE {claimable} AND claimed_by IS NULL
+                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $2),
+             lapsed AS (
+                 SELECT id FROM outbox
+                 WHERE {claimable} AND claimed_by IS NOT NULL
+                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $2),
+             picked AS (
+                 SELECT id FROM (
+                     SELECT id, row_number() OVER (ORDER BY id) AS rn, 0 AS class FROM fresh
+                     UNION ALL
+                     SELECT id, row_number() OVER (ORDER BY id) AS rn, 1 AS class FROM lapsed
+                 ) u
+                 ORDER BY rn, class LIMIT $2)
+             UPDATE outbox
+             SET claimed_by = $1,
+                 claimed_until = (extract(epoch from now()) * 1000)::bigint + $3
+             WHERE id IN (SELECT id FROM picked)
+             RETURNING id, run_id, kind, payload, idempotency_key, created_at"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(owner)
+            .bind(limit as i64)
+            .bind(visibility_ms)
+            .bind(kind)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
 
-        Ok(rows
+        let mut claimed: Vec<OutboxMessage> = rows
             .into_iter()
             .map(|r| OutboxMessage {
                 id: OutboxId(r.get::<i64, _>("id")),
@@ -101,7 +115,10 @@ impl JournalStore for PostgresDb {
                 idempotency_key: r.get::<String, _>("idempotency_key"),
                 at: Timestamp(r.get::<i64, _>("created_at")),
             })
-            .collect())
+            .collect();
+        // RETURNING has no order; hand the batch out oldest first.
+        claimed.sort_by_key(|m| m.id.0);
+        Ok(claimed)
     }
 
     async fn renew_outbox_claim(
@@ -201,6 +218,17 @@ impl JournalStore for PostgresDb {
         Ok(row
             .map(|r| r.get::<i64, _>("delivery_attempts") as u32)
             .unwrap_or(0))
+    }
+
+    async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE outbox SET delivery_attempts = 0 WHERE id = $1 AND delivery_attempts > 0",
+        )
+        .bind(id.0)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(())
     }
 
     async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError> {

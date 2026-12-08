@@ -1405,6 +1405,11 @@ pub trait JournalStore: Send + Sync {
     /// in-flight work never call this — only a processing *error* counts.
     async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError>;
 
+    /// Forget the failed deliveries of `id` after a delivery succeeded, so the
+    /// poison bound counts consecutive failures and an attempt wake may free
+    /// the message's claim again.
+    async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError>;
+
     /// Permanently stop redelivering a poison message (ADR-0047): it is never
     /// claimed again but retained for diagnosis.
     async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError>;
