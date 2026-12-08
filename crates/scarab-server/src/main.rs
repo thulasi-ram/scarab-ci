@@ -1857,8 +1857,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Resolves on SIGTERM (k8s rollout), ctrl-c (dev), or the converged
-/// driver stopping (git-bug afa9f07).
 /// The workspace fetch a launching executor gives a step Pod (ADR-0061
 /// s3-feed): the driver's, and the build sandbox check's, which must send
 /// the Pod a launch sends.
@@ -1877,6 +1875,8 @@ fn launch_workspace_fetch(ws: &scarab_server::config::WorkspaceServiceConfig) ->
     }
 }
 
+/// Resolves on SIGTERM (k8s rollout), ctrl-c (dev), or the converged
+/// driver stopping (git-bug afa9f07).
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
