@@ -158,7 +158,7 @@ impl InMemoryState {
         Ok(())
     }
 
-    fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
+    pub(super) fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
         if self.poisoned_runs.contains(run) {
             return Err(DbError::Other(format!(
                 "injected: run {} is poisoned (advance leg)",

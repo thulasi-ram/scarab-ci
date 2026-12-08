@@ -23,6 +23,7 @@
 pub mod delivery;
 mod event;
 mod executor;
+mod gate_stop;
 mod inputs;
 mod intervention;
 pub mod lease;
@@ -53,6 +54,9 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
+pub use gate_stop::{
+    failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
+};
 pub use inputs::{
     cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
     PassThrough,
@@ -267,6 +271,11 @@ pub struct RunSummary {
     /// Empty for any other run.
     #[serde(default)]
     pub environment_approval_gates: Vec<StepId>,
+    /// For a `Failed` run, the gate verdict that stopped it, when a gate's
+    /// rejection or expiry failed it ([`gate_stop`]). `None` for any other
+    /// status.
+    #[serde(default)]
+    pub gate_stop: Option<GateStop>,
 }
 
 /// Filters for a Project's runs list (`GET /v1/repos/{org}/{repo}/runs`),
