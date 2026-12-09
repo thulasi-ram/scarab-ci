@@ -132,14 +132,17 @@ async fn seed_spellings(pool: &PgPool) {
     .unwrap();
 }
 
-/// The org Environment `name` of `acme`, as the Environments API stores it.
+/// The org Environment `name` of `acme`, as the Environments API stores it:
+/// with an id (0137), here `en` and the name padded with `a`, so `name` is
+/// lowercase ASCII letters.
 async fn environment(pool: &PgPool, name: &str) {
     sqlx::query(
         "INSERT INTO org_environments
-             (org, name, created_at, updated_at, updated_by)
-         VALUES ('acme', $1, 1, 1, 'root')",
+             (org, name, id, created_at, updated_at, updated_by)
+         VALUES ('acme', $1, $2, 1, 1, 'root')",
     )
     .bind(name)
+    .bind(format!("en{name:a<24}"))
     .execute(pool)
     .await
     .unwrap();
