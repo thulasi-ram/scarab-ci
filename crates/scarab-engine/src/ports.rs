@@ -3,8 +3,8 @@
 //! and tests substitute fakes (see `scarab-testkit`).
 
 pub use crate::executor::{
-    ExecHandle, ExecState, Executor, FailureClass, IdentityRefresh, LogChunks, LogFrom,
-    LogSourceRef, LogSourceState,
+    AdmittedCloudIdentity, AdmittedCredential, ExecHandle, ExecState, Executor, FailureClass,
+    IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState, MIN_DOCUMENT_STRING_BYTES,
 };
 
 use async_trait::async_trait;

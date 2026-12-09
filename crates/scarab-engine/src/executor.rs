@@ -1,10 +1,15 @@
 //! The Executor port: launching and observing units of execution, and reading
-//! their logs.
+//! their logs; the cloud identities a launch hands it; and the values a launch
+//! spec mounts into its unit, which the ledger records before the unit can
+//! read them.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{ExecError, RunId, StepRun, StepSpec, Timestamp};
+use crate::{
+    ExecError, MountedIdentity, MountedRepo, MountedValue, MountedValueKind, RunId, StepRun,
+    StepSpec, Timestamp,
+};
 
 /// Opaque handle to a launched unit of execution (a pod, a local process…).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +36,90 @@ pub enum IdentityRefresh {
         error: String,
         expires_at: Option<i64>,
     },
+}
+
+/// A cloud identity one launch of a Step admitted (ADR-0090), with the
+/// credential made for it at that launch or refresh. Its `Debug` leaves the
+/// credential out, so a logged [`StepSpec`](crate::StepSpec) never carries one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCloudIdentity {
+    /// The name the Step asked for it by.
+    pub name: String,
+    /// The identity's id, the credential's subject.
+    pub id: String,
+    /// The id of the Environment the credential names; `None` in a Run with
+    /// no Environment, which a credential names as `none`.
+    pub environment: Option<String>,
+    pub credential: AdmittedCredential,
+    /// When the credential was made, unix seconds.
+    pub issued_at: i64,
+    /// When the credential expires, unix seconds.
+    pub expires_at: i64,
+}
+
+/// The credential a Step receives for one cloud identity.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AdmittedCredential {
+    /// A `token` identity's signed token (a compact JWT), written to
+    /// [`cloud_identity_token_file`](scarab_pipeline::cloud_identity_token_file).
+    Token(String),
+    /// A `certificate` identity's credential document, from the plugin that
+    /// serves it, written to
+    /// [`cloud_identity_credentials_file`](scarab_pipeline::cloud_identity_credentials_file),
+    /// and the variables the plugin's manifest binds, resolved. Never the
+    /// certificate or its key.
+    Document {
+        document: Vec<u8>,
+        env: Vec<(String, String)>,
+        /// The Step reads the document through the credential server: the
+        /// manifest binds a variable to the server's address.
+        served: bool,
+    },
+}
+
+impl std::fmt::Debug for AdmittedCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AdmittedCredential::Token(_) => f.write_str("Token([elided])"),
+            AdmittedCredential::Document { env, .. } => write!(f, "Document([elided], {env:?})"),
+        }
+    }
+}
+
+impl AdmittedCloudIdentity {
+    /// The token of a `token` identity.
+    pub fn token(&self) -> Option<&str> {
+        match &self.credential {
+            AdmittedCredential::Token(t) => Some(t),
+            AdmittedCredential::Document { .. } => None,
+        }
+    }
+
+    /// The variables the credential sets in the Step container.
+    pub fn env(&self) -> &[(String, String)] {
+        match &self.credential {
+            AdmittedCredential::Token(_) => &[],
+            AdmittedCredential::Document { env, .. } => env,
+        }
+    }
+
+    /// Whether the Step reads this credential through the credential
+    /// server.
+    pub fn served(&self) -> bool {
+        matches!(
+            self.credential,
+            AdmittedCredential::Document { served: true, .. }
+        )
+    }
+}
+
+impl crate::StepSpec {
+    /// The admitted identities the Step reads through the credential server
+    /// (ADR-0090). The backend runs the server in the Step's Pod when there
+    /// is one, serving each of them.
+    pub fn served_identities(&self) -> impl Iterator<Item = &AdmittedCloudIdentity> {
+        self.admitted_identities.iter().filter(|a| a.served())
+    }
 }
 
 /// Why a launched execution failed, as classified by the **executor adapter**
@@ -570,5 +659,226 @@ pub trait Executor: Send + Sync {
         _from: LogFrom,
     ) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
         Ok(None)
+    }
+}
+
+impl crate::StepSpec {
+    /// Every value this launch spec mounts where the unit's containers can
+    /// read it: the forge token, each resolved secret, the
+    /// registry dockerconfigjson with each credential in it, the
+    /// forge-derived registry credential, each cloud identity's token, and
+    /// the credential server's token. Empty values are left out. The workspace and results tokens are not
+    /// here: the fetcher and the egress sidecar hold them, and their output
+    /// is not stored.
+    pub fn mounted_secret_values(&self) -> Vec<MountedValue> {
+        let mut out = Vec::new();
+        let mut push = |kind, value: Vec<u8>, repo: Option<MountedRepo>, minted| {
+            if !value.is_empty() {
+                out.push(MountedValue {
+                    kind,
+                    value,
+                    repo,
+                    minted,
+                    identity: None,
+                });
+            }
+        };
+        if let Some(config) = &self.forge_token {
+            if let Some(c) = &config.credential {
+                push(
+                    MountedValueKind::ForgeToken,
+                    c.token.clone().into_bytes(),
+                    Some(MountedRepo {
+                        owner: config.owner.clone(),
+                        name: config.name.clone(),
+                    }),
+                    Some(c.minted),
+                );
+            }
+        }
+        for (_, value) in self.resolved_secrets.iter() {
+            push(MountedValueKind::Secret, value.clone(), None, None);
+        }
+        if let Some(r) = &self.registry_auth {
+            for v in r.secret_values() {
+                push(MountedValueKind::RegistryAuth, v.into_bytes(), None, None);
+            }
+            if let Some(cred) = &r.derived_auth {
+                // The dockerconfigjson the executor builds from it.
+                use base64::Engine;
+                let auth = base64::engine::general_purpose::STANDARD
+                    .encode(format!("{}:{}", cred.username, cred.token));
+                let json =
+                    serde_json::json!({ "auths": { cred.registry.clone(): { "auth": auth } } })
+                        .to_string();
+                push(
+                    MountedValueKind::RegistryCredential,
+                    json.into_bytes(),
+                    None,
+                    None,
+                );
+            }
+        }
+        if let Some(token) = &self.credential_server_token {
+            push(
+                MountedValueKind::CredentialServerToken,
+                token.clone().into_bytes(),
+                None,
+                None,
+            );
+        }
+        out.extend(self.identity_credential_values());
+        out
+    }
+
+    /// The cloud identity credentials this spec carries
+    /// ([`admitted_identities`](crate::StepSpec::admitted_identities)), each
+    /// naming its identity and when it expires: what a refresh records
+    /// before it writes them.
+    ///
+    /// A credential document is recorded whole and, when it is JSON, each
+    /// string value in it of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes as
+    /// well ([`document_strings`]): a Step that prints one key of the
+    /// document (an access key, a session token) prints a value its log is
+    /// redacted with. Core does not know which strings are secret, so it
+    /// records each long one.
+    pub fn identity_credential_values(&self) -> Vec<MountedValue> {
+        let mut out = Vec::new();
+        for a in &self.admitted_identities {
+            let identity = MountedIdentity {
+                name: a.name.clone(),
+                id: a.id.clone(),
+                issued_at: a.issued_at,
+                expires_at: a.expires_at,
+            };
+            let mut push = |kind: MountedValueKind, value: Vec<u8>| {
+                out.push(MountedValue {
+                    kind,
+                    value,
+                    repo: None,
+                    minted: None,
+                    identity: Some(identity.clone()),
+                })
+            };
+            match &a.credential {
+                AdmittedCredential::Token(t) if !t.is_empty() => {
+                    push(MountedValueKind::CloudIdentityToken, t.clone().into_bytes())
+                }
+                AdmittedCredential::Token(_) => {}
+                AdmittedCredential::Document { document, .. } => {
+                    if document.is_empty() {
+                        continue;
+                    }
+                    push(MountedValueKind::CloudIdentityCredential, document.clone());
+                    for s in document_strings(document) {
+                        push(MountedValueKind::CloudIdentityCredential, s);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The shortest string of a credential document recorded on its own
+/// ([`StepSpec::identity_credential_values`]): shorter ones (a version, a
+/// type, a date) are not secret and would redact ordinary log text.
+pub const MIN_DOCUMENT_STRING_BYTES: usize = 16;
+
+/// Each string value of JSON `document` of at least
+/// [`MIN_DOCUMENT_STRING_BYTES`] bytes decoded, in every form a Step may
+/// print it, each once: decoded (`a/b`), as the document spells it between
+/// its quotes (`a\/b`, `\u0061`), and as a JSON encoder writes it (`jq`
+/// prints `a/b`, a `"` as `\"`). Nothing when `document` is not JSON.
+fn document_strings(document: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(document) else {
+        return Vec::new();
+    };
+    let mut decoded = Vec::new();
+    long_strings(&json, &mut decoded);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut add = |form: Vec<u8>| {
+        if !out.contains(&form) {
+            out.push(form);
+        }
+    };
+    for s in &decoded {
+        add(s.clone().into_bytes());
+        let encoded = serde_json::to_string(s).unwrap_or_default();
+        add(encoded[1..encoded.len() - 1].as_bytes().to_vec());
+    }
+    for raw in raw_string_literals(document) {
+        if serde_json::from_slice::<String>(&[b"\"", raw, b"\""].concat())
+            .is_ok_and(|s| decoded.contains(&s))
+        {
+            add(raw.to_vec());
+        }
+    }
+    out
+}
+
+/// The contents (between the quotes, escapes as written) of every string
+/// literal in JSON text `text`, keys included.
+fn raw_string_literals(text: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut j = start;
+        while j < text.len() && text[j] != b'"' {
+            j += if text[j] == b'\\' { 2 } else { 1 };
+        }
+        if j >= text.len() {
+            break;
+        }
+        out.push(&text[start..j]);
+        i = j + 1;
+    }
+    out
+}
+
+/// Every string in `value` of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes,
+/// each once, in document order.
+fn long_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(s) if s.len() >= MIN_DOCUMENT_STRING_BYTES => {
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| long_strings(v, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|v| long_strings(v, out)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod mounted_tests {
+    use super::*;
+
+    /// Kills: a Step that prints one line of the document file, where a
+    /// string is spelled with its escapes, and gets it unredacted.
+    #[test]
+    fn a_document_string_is_recorded_decoded_and_as_written() {
+        let doc = br#"{"Token":"abc\/def\/ghi+jkl==","Quote":"sixteen \"bytes\" or more","Short":"a\/b"}"#;
+        let forms: Vec<String> = document_strings(doc)
+            .into_iter()
+            .map(|f| String::from_utf8(f).unwrap())
+            .collect();
+        assert_eq!(
+            forms,
+            // Keys in order, then each form as the document spells it.
+            [
+                r#"sixteen "bytes" or more"#,
+                r#"sixteen \"bytes\" or more"#,
+                "abc/def/ghi+jkl==",
+                r"abc\/def\/ghi+jkl==",
+            ]
+        );
+        assert!(document_strings(b"not json").is_empty());
     }
 }
