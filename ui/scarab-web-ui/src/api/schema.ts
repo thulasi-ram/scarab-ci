@@ -243,6 +243,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/cloud-identities/trust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The issuer, JWKS and CA bundle clouds are given to trust cloud identity credentials */
+        get: operations["cloud_identity_trust"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/connections": {
         parameters: {
             query?: never;
@@ -3938,6 +3955,26 @@ export interface components {
          */
         CloudIdentityFormDto: "token" | "certificate";
         /**
+         * @description What a cloud is configured with once to trust this install's cloud
+         *     identity credentials (ADR-0090). Public material only: no key.
+         */
+        CloudIdentityTrustDto: {
+            /**
+             * @description Every CA certificate, PEM blocks one after the other: what a cloud
+             *     that takes certificates (an AWS Roles Anywhere trust anchor) is
+             *     given, through the plugin that serves it.
+             */
+            ca_bundle_pem: string;
+            /** @description The `iss` of every token. Nothing fetches it. */
+            issuer: string;
+            /**
+             * @description Every token public key, as a JWKS document (`{"keys": [...]}`): what
+             *     a cloud that takes tokens (a GCP workload identity provider, Vault)
+             *     is given.
+             */
+            jwks: Record<string, never>;
+        };
+        /**
          * @description One compile error with the fields a reader acts on: the Step,
          *     the command index and the template it reads, and for a library Step the
          *     library and the caller's binding. `message` is the compiler's text.
@@ -5869,6 +5906,13 @@ export interface components {
              *     `…/eligibility`.
              */
             eligibility: components["schemas"]["EnvironmentEligibilityDto"];
+            /**
+             * @description The Environment's id (`en` + 24 characters of `a-z2-7`): given when
+             *     it is created, never changed, and new for an Environment created
+             *     again under an old name. The Environment a cloud identity's
+             *     credential names.
+             */
+            id: string;
             /** @description The key pipeline YAML and the OIDC subject use. Fixed once created. */
             name: string;
             org: string;
@@ -9105,6 +9149,39 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AuthProviderDto"][];
                 };
+            };
+        };
+    };
+    cloud_identity_trust: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityTrustDto"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description cloud identities are off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -358,6 +358,41 @@
         "security": []
       }
     },
+    "/v1/cloud-identities/trust": {
+      "get": {
+        "tags": [
+          "Cloud Identities"
+        ],
+        "summary": "The issuer, JWKS and CA bundle clouds are given to trust cloud identity credentials",
+        "operationId": "cloud_identity_trust",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudIdentityTrustDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "cloud identities are off"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/connections": {
       "get": {
         "tags": [
@@ -13117,6 +13152,29 @@
           "certificate"
         ]
       },
+      "CloudIdentityTrustDto": {
+        "type": "object",
+        "description": "What a cloud is configured with once to trust this install's cloud\nidentity credentials (ADR-0090). Public material only: no key.",
+        "required": [
+          "issuer",
+          "jwks",
+          "ca_bundle_pem"
+        ],
+        "properties": {
+          "ca_bundle_pem": {
+            "type": "string",
+            "description": "Every CA certificate, PEM blocks one after the other: what a cloud\nthat takes certificates (an AWS Roles Anywhere trust anchor) is\ngiven, through the plugin that serves it."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The `iss` of every token. Nothing fetches it."
+          },
+          "jwks": {
+            "type": "object",
+            "description": "Every token public key, as a JWKS document (`{\"keys\": [...]}`): what\na cloud that takes tokens (a GCP workload identity provider, Vault)\nis given."
+          }
+        }
+      },
       "CompileErrorDto": {
         "type": "object",
         "description": "One compile error with the fields a reader acts on: the Step,\nthe command index and the template it reads, and for a library Step the\nlibrary and the caller's binding. `message` is the compiler's text.",
@@ -16660,6 +16718,7 @@
         "type": "object",
         "description": "An org-level Environment in its minimal shape (MMP step 1).",
         "required": [
+          "id",
           "org",
           "name",
           "description",
@@ -16688,6 +16747,10 @@
           "eligibility": {
             "$ref": "#/components/schemas/EnvironmentEligibilityDto",
             "description": "Which Projects may deploy here. Read-only here: written through\n`…/eligibility`."
+          },
+          "id": {
+            "type": "string",
+            "description": "The Environment's id (`en` + 24 characters of `a-z2-7`): given when\nit is created, never changed, and new for an Environment created\nagain under an old name. The Environment a cloud identity's\ncredential names."
           },
           "name": {
             "type": "string",

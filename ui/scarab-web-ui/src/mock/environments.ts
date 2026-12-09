@@ -21,6 +21,7 @@ import {
 // kept for the page load.
 export const orgEnvironments: OrgEnvironmentDto[] = [
   {
+    id: "enprodaaaaaaaaaaaaaaaaaaaa",
     org: "acme",
     name: "production",
     display_name: "Production",
@@ -43,6 +44,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
     updated_by: "a.kim",
   },
   {
+    id: "enqaaaaaaaaaaaaaaaaaaaaaaa",
     org: "acme",
     name: "qa",
     display_name: null,
@@ -62,6 +64,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
   {
     // A wait timer saved before the timer needed approvers: it does nothing,
     // and its pages say so.
+    id: "enstagingaaaaaaaaaaaaaaaaa",
     org: "acme",
     name: "staging",
     display_name: "Staging",

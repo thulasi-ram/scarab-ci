@@ -111,6 +111,13 @@ import {
   secretNames,
 } from "./secrets";
 
+// A mock Environment id of the server's shape (`en` + 24 of `a-z2-7`),
+// spelled from the name so a page load shows the same one each time.
+function mockEnvironmentId(name: string): string {
+  const letters = name.toLowerCase().replace(/[^a-z2-7]/g, "a");
+  return `en${letters.padEnd(24, "a").slice(0, 24)}`;
+}
+
 // ── router ────────────────────────────────────────────────────────────────
 // `method` matters where one path serves several verbs — minting a token POSTs
 // to the path the list GETs; an org Environment is GET/PUT/DELETE on one path —
@@ -372,6 +379,8 @@ export function route(pathname: string, search: string, method: string, body = "
     }
     const copy: OrgEnvironmentDto = {
       ...source,
+      // A copy is a new Environment, with its own id.
+      id: mockEnvironmentId(name),
       name,
       display_name: req.display_name?.trim() || `${source.display_name || source.name} (copy)`,
       created_at: now,
@@ -424,6 +433,7 @@ export function route(pathname: string, search: string, method: string, body = "
       const written = { display_name: req.display_name ?? null, description: req.description ?? "" };
       if (found) return json({ ...found, ...written });
       const created = {
+        id: mockEnvironmentId(name),
         org: decodeURIComponent(m[1]!),
         name,
         ...written,
