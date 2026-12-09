@@ -59,6 +59,7 @@ const argocdManifest: PluginManifestDto = {
     },
   ],
   endpoint_operations: [],
+  step_credential: [],
   ui: [{ point: "step_panel", tier: "framed", entry: "step.html", height: 300 }],
   links: [
     {
@@ -115,6 +116,7 @@ export const fetchedPluginUpgrade = (
       endpoint_operations: group([], [], []),
       ui: group([], [], ["step_panel"]),
       links: group([], [], ["dashboard"]),
+      step_credential: group([], [], []),
       links_changed: [],
       new_endpoint_operations: [],
       endpoint_operations_changed: [],

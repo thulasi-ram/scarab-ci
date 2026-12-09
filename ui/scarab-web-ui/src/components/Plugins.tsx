@@ -523,6 +523,20 @@ function ManifestReviewView(props: { fetched: FetchedPluginManifest }) {
             </ul>
           </dd>
         </Show>
+        <Show when={r().stepCredential.length > 0}>
+          <dt>Step credentials</dt>
+          <dd>
+            <p class="subtle">
+              It makes the cloud credentials of the certificate identities that name it. Scarab
+              signs a certificate for a key it holds, and it may send the cloud only the requests
+              listed here, through its passthrough connection. The Step gets the credential and the
+              variables listed here, never the certificate.
+            </p>
+            <ul class="plg-review-list">
+              <For each={r().stepCredential}>{(line) => <li class="mono">{line}</li>}</For>
+            </ul>
+          </dd>
+        </Show>
         <Show when={r().ui.length > 0}>
           <dt>UI</dt>
           <dd>

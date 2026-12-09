@@ -14,6 +14,7 @@ import {
   ruleLabel,
   isInsecureHttp,
   toConnectionBody,
+  isPassthroughSlot,
   installNameError,
   gateFieldLabel,
   manifestReview,
@@ -306,6 +307,17 @@ describe("connection binding", () => {
     expect(toConnectionBody({ ...form, credential: "" }).error).toMatch(/every save sends it again/);
     expect(toConnectionBody({ ...form, credential: "two words" }).error).toMatch(/no spaces/);
     expect(credentialError("a\nb")).toMatch(/no spaces/);
+  });
+
+  it("binds a passthrough slot with no credential", () => {
+    expect(isPassthroughSlot({ auth_schemes: ["none"] })).toBe(true);
+    expect(isPassthroughSlot({ auth_schemes: ["bearer"] })).toBe(false);
+    expect(toConnectionBody({ ...form, credential: "" }, true)).toEqual({
+      body: { base_url: "https://argocd.acme.example" },
+    });
+    expect(credentialBadge({ configured: true, credential_set: false, auth_scheme: "none" }).label).toBe(
+      "passthrough",
+    );
   });
 
   it("flags plain http and refuses a CA on it", () => {

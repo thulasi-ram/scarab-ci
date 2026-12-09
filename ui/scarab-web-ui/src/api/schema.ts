@@ -4185,8 +4185,10 @@ export interface components {
             project?: string | null;
             /**
              * @description The plugin's settings (for AWS: the role, profile and trust anchor
-             *     ARNs and the region), a JSON object Scarab does not read. Refused
-             *     for `token` unless empty.
+             *     ARNs and the region), a JSON object of strings. Scarab checks them
+             *     against the settings the plugin's manifest declares (no other key,
+             *     every required one, each value matching its pattern) and reads
+             *     nothing else in them. Refused for `token` unless empty.
              */
             settings?: Record<string, never> | null;
         };
@@ -5564,6 +5566,12 @@ export interface components {
              */
             read_rules: components["schemas"]["ManifestDiffGroupDto"];
             /**
+             * @description The `step_credential` registration's approval lines: settings,
+             *     exchange requests and environment variables. One that changed is both
+             *     removed and added; an added one asks for a step-up.
+             */
+            step_credential: components["schemas"]["ManifestDiffGroupDto"];
+            /**
              * @description UI contributions by point (`step_panel`), each compared whole; one
              *     whose page or height changed is both removed and added.
              */
@@ -6348,14 +6356,18 @@ export interface components {
          * @description One entry of the closed PluginCapability vocabulary.
          * @enum {string}
          */
-        PluginCapabilityDto: "report_deployments" | "subscribe_events" | "offer_actions" | "use_connection" | "contribute_ui" | "approve_gates" | "resolve_gates";
+        PluginCapabilityDto: "report_deployments" | "subscribe_events" | "offer_actions" | "use_connection" | "contribute_ui" | "approve_gates" | "resolve_gates" | "provide_step_credentials";
         /**
          * @description One connection slot of an installation and what an admin bound to it.
          *     Never carries the credential, nor its secret key.
          */
         PluginConnectionDto: {
             auth_scheme?: string | null;
-            /** @description The schemes the manifest allows; `bearer` is the only one today. */
+            /**
+             * @description The schemes the manifest allows: `bearer`, or `none` for a
+             *     passthrough slot, which holds no credential and carries only the
+             *     requests of a step credential exchange.
+             */
             auth_schemes: string[];
             /** @description Where every request on it goes — and nowhere else. */
             base_url?: string | null;
@@ -6572,6 +6584,14 @@ export interface components {
              */
             links: components["schemas"]["LinkSlotDto"][];
             plugin: string;
+            /**
+             * @description What it declares to serve `certificate` cloud identities, one line
+             *     each: every identity setting with its pattern, every request it may
+             *     send the cloud with a Step's certificate (method, path, and what each
+             *     header and body field must hold), and every environment variable it
+             *     sets in the Step. Empty without `provide_step_credentials`.
+             */
+            step_credential: string[];
             /**
              * @description `trusted_service` when the plugin registers an endpoint: it acts for
              *     many callers, and runs only from a publisher the operator lists.
@@ -7259,11 +7279,12 @@ export interface components {
              */
             ca_pem?: string | null;
             /**
-             * @description The bearer token the broker adds upstream. Required on every bind —
-             *     a new destination never inherits a credential entered for another —
-             *     and never readable back.
+             * @description The bearer token the broker adds upstream. Required on every bind of
+             *     a `bearer` slot — a new destination never inherits a credential
+             *     entered for another — and never readable back. Refused for a
+             *     passthrough (`none`) slot, which holds none.
              */
-            credential: string;
+            credential?: string | null;
         };
         /** @description `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}`. */
         PutPluginLinkRequest: {
@@ -10754,7 +10775,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description a name, form, audience, plugin or settings that break their rules */
+            /** @description a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10777,7 +10798,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such Project or Environment, or the scope holds an identity of that name */
+            /** @description no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10858,7 +10879,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description an audience, plugin or settings its form does not take */
+            /** @description an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10876,6 +10897,13 @@ export interface operations {
             };
             /** @description no such identity, or not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the plugin is not installed or does not provide step credentials */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -164,6 +164,7 @@ const CAPABILITY: Record<string, string> = {
   subscribe_events: "subscribe to events",
   offer_actions: "offer actions",
   contribute_ui: "show its own pages on the Run page, sandboxed",
+  provide_step_credentials: "make the cloud credentials of the certificate identities that name it",
 };
 
 /** A gate input or output: `name: type`, `?` when a Pipeline may omit it. */
@@ -184,6 +185,9 @@ export type ManifestReview = {
   gates: { name: string; description: string; inputs: string[]; outputs: string[] }[];
   /** Each request the plugin's endpoints take, one line each. */
   endpointOperations: string[];
+  /** Its step credential registration, one line per setting, request to
+   *  the cloud and Step variable. */
+  stepCredential: string[];
   /** `trusted_service` when it registers an endpoint, else `null`. */
   trustTier: string | null;
   /** Each page it shows on the Run page: where, which file, how tall at
@@ -214,6 +218,7 @@ export function manifestReview(fetched: {
       outputs: readonly { name: string; type: string; required: boolean }[];
     }[];
     endpoint_operations?: readonly string[];
+    step_credential?: readonly string[];
     trust_tier?: string | null;
     ui?: readonly { point: string; entry: string; height: number }[] | null;
     links?: readonly { name: string; description: string; prefill_from_connection?: string | null }[] | null;
@@ -238,6 +243,7 @@ export function manifestReview(fetched: {
       outputs: g.outputs.map(gateFieldLabel),
     })),
     endpointOperations: [...(m.endpoint_operations ?? [])],
+    stepCredential: [...(m.step_credential ?? [])],
     trustTier: m.trust_tier ?? null,
     ui: (m.ui ?? []).map((u) => ({ point: u.point, entry: u.entry, height: u.height, line: uiContributionLine(u.point) })),
     links: (m.links ?? []).map((l) => ({
@@ -410,6 +416,7 @@ const DIFF_GROUPS: [string, string][] = [
   ["read_rules", "Read rules"],
   ["gates", "Gates"],
   ["endpoint_operations", "Endpoint operations"],
+  ["step_credential", "Step credentials"],
   ["ui", "UI"],
   ["links", "Links"],
   ["config_keys", "Config keys"],
@@ -714,7 +721,13 @@ export type ConnectionForm = {
 
 /** What `PUT …/plugins/{name}/connections/{slot}` carries — structurally the
  *  generated `PutPluginConnectionRequest`. */
-export type ConnectionBody = { base_url: string; credential: string; ca_pem?: string };
+export type ConnectionBody = { base_url: string; credential?: string; ca_pem?: string };
+
+/** Is the slot a passthrough slot (`auth_schemes: [none]`): no credential,
+ *  only the requests of a step credential exchange? */
+export function isPassthroughSlot(c: { auth_schemes: readonly string[] }): boolean {
+  return c.auth_schemes.includes("none");
+}
 
 /** Why `url` cannot be a connection's destination, or `null` if it can (or
  *  is still empty). Mirrors the server: an absolute http(s) URL with a host,
@@ -757,12 +770,13 @@ export function credentialError(credential: string): string | null {
 /** The body for `form`, or the first reason it cannot be sent. */
 export function toConnectionBody(
   form: ConnectionForm,
+  passthrough = false,
 ): { body: ConnectionBody; error?: undefined } | { body?: undefined; error: string } {
   const base_url = form.base_url.trim();
   if (!base_url) return { error: "Enter the destination's base URL." };
   const urlProblem = connectionBaseUrlError(base_url);
   if (urlProblem) return { error: urlProblem };
-  const credProblem = credentialError(form.credential);
+  const credProblem = passthrough ? null : credentialError(form.credential);
   if (credProblem) return { error: credProblem };
   const ca = form.ca_pem.trim();
   if (ca && isInsecureHttp(base_url)) return { error: "A CA applies to an https destination only." };
@@ -770,7 +784,11 @@ export function toConnectionBody(
     return { error: "The CA must be PEM certificates (-----BEGIN CERTIFICATE-----…)." };
   }
   return {
-    body: { base_url, credential: form.credential.trim(), ...(ca ? { ca_pem: ca } : {}) },
+    body: {
+      base_url,
+      ...(passthrough ? {} : { credential: form.credential.trim() }),
+      ...(ca ? { ca_pem: ca } : {}),
+    },
   };
 }
 
@@ -784,12 +802,23 @@ export function ruleLabel(r: { method: string; path: string; query: readonly str
 
 /** A connection slot's credential, as a badge: the only thing ever shown of
  *  it. A binding whose secret went missing reads "not set" too. */
-export function credentialBadge(c: { configured: boolean; credential_set: boolean }): Badge {
+export function credentialBadge(c: {
+  configured: boolean;
+  credential_set: boolean;
+  auth_scheme?: string | null;
+}): Badge {
   if (!c.configured) {
     return {
       label: "not bound",
       tone: "muted",
       title: "No destination or credential yet: the broker refuses the plugin's requests on this connection.",
+    };
+  }
+  if (c.auth_scheme === "none") {
+    return {
+      label: "passthrough",
+      tone: "ok",
+      title: "No credential: the broker forwards only the plugin's own signed step credential exchange requests here.",
     };
   }
   return c.credential_set

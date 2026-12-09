@@ -2312,7 +2312,7 @@
             }
           },
           "400": {
-            "description": "a name, form, audience, plugin or settings that break their rules"
+            "description": "a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept"
           },
           "403": {
             "description": "no Administer on the scope, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2328,7 +2328,7 @@
             "description": "cloud identities not configured"
           },
           "409": {
-            "description": "no such Project or Environment, or the scope holds an identity of that name"
+            "description": "no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -2447,7 +2447,7 @@
             }
           },
           "400": {
-            "description": "an audience, plugin or settings its form does not take"
+            "description": "an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"
           },
           "403": {
             "description": "no Administer on its scope, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2461,6 +2461,9 @@
           },
           "404": {
             "description": "no such identity, or not configured"
+          },
+          "409": {
+            "description": "the plugin is not installed or does not provide step credentials"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -13535,7 +13538,7 @@
               "object",
               "null"
             ],
-            "description": "The plugin's settings (for AWS: the role, profile and trust anchor\nARNs and the region), a JSON object Scarab does not read. Refused\nfor `token` unless empty."
+            "description": "The plugin's settings (for AWS: the role, profile and trust anchor\nARNs and the region), a JSON object of strings. Scarab checks them\nagainst the settings the plugin's manifest declares (no other key,\nevery required one, each value matching its pattern) and reads\nnothing else in them. Refused for `token` unless empty."
           }
         },
         "additionalProperties": false
@@ -16103,6 +16106,7 @@
           "endpoint_operations",
           "ui",
           "links",
+          "step_credential",
           "links_changed",
           "new_endpoint_operations",
           "endpoint_operations_changed",
@@ -16171,6 +16175,10 @@
           "read_rules": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
             "description": "`<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key\nis a new rule."
+          },
+          "step_credential": {
+            "$ref": "#/components/schemas/ManifestDiffGroupDto",
+            "description": "The `step_credential` registration's approval lines: settings,\nexchange requests and environment variables. One that changed is both\nremoved and added; an added one asks for a step-up."
           },
           "ui": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
@@ -17617,7 +17625,8 @@
           "use_connection",
           "contribute_ui",
           "approve_gates",
-          "resolve_gates"
+          "resolve_gates",
+          "provide_step_credentials"
         ]
       },
       "PluginConnectionDto": {
@@ -17643,7 +17652,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The schemes the manifest allows; `bearer` is the only one today."
+            "description": "The schemes the manifest allows: `bearer`, or `none` for a\npassthrough slot, which holds no credential and carries only the\nrequests of a step credential exchange."
           },
           "base_url": {
             "type": [
@@ -18054,6 +18063,7 @@
           "config_keys",
           "gates",
           "endpoint_operations",
+          "step_credential",
           "ui",
           "links"
         ],
@@ -18106,6 +18116,13 @@
           },
           "plugin": {
             "type": "string"
+          },
+          "step_credential": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it declares to serve `certificate` cloud identities, one line\neach: every identity setting with its pattern, every request it may\nsend the cloud with a Step's certificate (method, path, and what each\nheader and body field must hold), and every environment variable it\nsets in the Step. Empty without `provide_step_credentials`."
           },
           "trust_tier": {
             "type": [
@@ -19363,8 +19380,7 @@
         "type": "object",
         "description": "`PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}`: bind the slot's\ndestination and credential, replacing any previous binding whole.",
         "required": [
-          "base_url",
-          "credential"
+          "base_url"
         ],
         "properties": {
           "base_url": {
@@ -19379,8 +19395,11 @@
             "description": "PEM CA certificates to trust INSTEAD of the platform roots, for an\ninternal CA (https only). There is no skip-verify."
           },
           "credential": {
-            "type": "string",
-            "description": "The bearer token the broker adds upstream. Required on every bind —\na new destination never inherits a credential entered for another —\nand never readable back."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The bearer token the broker adds upstream. Required on every bind of\na `bearer` slot — a new destination never inherits a credential\nentered for another — and never readable back. Refused for a\npassthrough (`none`) slot, which holds none."
           }
         },
         "additionalProperties": false
