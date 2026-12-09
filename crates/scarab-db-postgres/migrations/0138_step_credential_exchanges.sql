@@ -15,7 +15,10 @@
 -- here, so signing and the broker's checks read one row. `certificate` is
 -- the leaf core signed (DER), set once. `calls` counts the plugin's calls
 -- with the token (the signing and its passthrough requests); one past the
--- budget (`MAX_EXCHANGE_CALLS`, 5) is refused. A row lives about a minute
+-- budget (`MAX_EXCHANGE_CALLS`, 5) is refused. `response_strings` holds
+-- the SHA-256 (hex) of each string of 16 bytes or more that the exchange's
+-- passthrough responses carried, at most 256: the plugin's credential
+-- document may hold no other long string. A row lives about a minute
 -- (`expires_at`, unix ms), is deleted when core has the plugin's answer,
 -- and expired rows are deleted when the next exchange starts.
 --
@@ -44,6 +47,8 @@ CREATE TABLE IF NOT EXISTS step_credential_exchanges (
     settings JSONB NOT NULL CHECK (jsonb_typeof(settings) = 'object'),
     certificate BYTEA,
     calls INT NOT NULL DEFAULT 0 CHECK (calls >= 0),
+    response_strings TEXT[] NOT NULL DEFAULT '{}'
+        CHECK (cardinality(response_strings) <= 256),
     created_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
     CONSTRAINT step_credential_exchanges_environment

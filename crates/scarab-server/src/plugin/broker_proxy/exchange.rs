@@ -23,6 +23,10 @@
 //! cloud's. No credential is added and none is stored, so the response is
 //! read whole (bounded) and returned as it came. Every call, forwarded or
 //! refused, is journaled: destination path, rule and status, never a body.
+//!
+//! When the response is JSON, the hashes of its long strings are recorded on
+//! the exchange ([`tracked_string_sha256s`]): the credential document the
+//! plugin returns may hold no other long string.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -36,7 +40,7 @@ use axum::Extension;
 use base64::Engine;
 use tokio::time::Instant;
 
-use scarab_cloud_identity::{exchange_token_sha256, MAX_EXCHANGE_CALLS};
+use scarab_cloud_identity::{exchange_token_sha256, tracked_string_sha256s, MAX_EXCHANGE_CALLS};
 use scarab_plugin::{
     match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, MAX_EXCHANGE_BODY_BYTES,
     PLUGIN_EXCHANGE_TOKEN_HEADER,
@@ -260,6 +264,9 @@ pub(crate) async fn forward_exchange(
     };
     journal_slot.send(draft.head(status));
     proxy.journal_end(draft.end(status, response_body.len() as u64, None));
+    proxy
+        .record_response_strings(&token_sha256, &installation.id, &response_body)
+        .await;
     tracing::info!(
         installation = %installation.id,
         identity = %exchange.identity_id,
@@ -313,6 +320,36 @@ impl BrokerProxy {
                 )
                 .retry_after(RETRY_AFTER_BUSY_SECS))
             }
+        }
+    }
+
+    /// Record on the exchange the long strings of `body` when it is JSON. A
+    /// failure is logged: the plugin's document is then refused, as a
+    /// string in it was not recorded.
+    async fn record_response_strings(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        body: &[u8],
+    ) {
+        let Some(exchanges) = self.exchanges.as_deref() else {
+            return;
+        };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return;
+        };
+        let sha256s = tracked_string_sha256s(&json);
+        if sha256s.is_empty() {
+            return;
+        }
+        let now = self.now_ms().await;
+        if let Err(e) = exchanges
+            .record_exchange_response_strings(token_sha256, installation_id, &sha256s, now)
+            .await
+        {
+            tracing::warn!(error = %e, installation = %installation_id,
+                "broker: the exchange response's strings were not recorded; the plugin's \
+                 credential document will be refused");
         }
     }
 

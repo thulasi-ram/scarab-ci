@@ -16,7 +16,10 @@
 //!    rules admit ([`crate::plugin::broker_proxy`]).
 //! 4. The plugin answers step 1 with the credential document and its
 //!    expiry, which core checks ([`StepCredentialExchanger::exchange`]) and
-//!    ends the exchange.
+//!    ends the exchange. The document must be JSON, and every string in it
+//!    of 16 bytes or more must be one the exchange's passthrough responses
+//!    carried, so a plugin cannot return a credential it got for another
+//!    identity.
 //!
 //! The exchange is a Postgres row rather than a token core signs, because
 //! the plugin's calls may land on any replica, the token signs once (a
@@ -24,6 +27,7 @@
 //! broker needs the certificate core issued to match the plugin's request
 //! against.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -31,8 +35,8 @@ use base64::Engine;
 
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, CloudIdentity, StepCredentialExchange, StepCredentialExchangeStore,
-    STEP_CREDENTIAL_EXCHANGE_TTL_MS,
+    exchange_token_sha256, unseen_string_count, CloudIdentity, StepCredentialExchange,
+    StepCredentialExchangeStore, MIN_TRACKED_STRING_BYTES, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
 };
 use scarab_engine::Clock;
 use scarab_plugin::{
@@ -183,12 +187,18 @@ impl StepCredentialExchanger {
         };
         let answer = self.ask(installation, &request).await;
         // Ended whatever the answer: the token must not outlive this call.
-        if let Err(e) = self.exchanges.end_exchange(&token_sha256).await {
-            tracing::warn!(error = %e, installation = %installation.id,
-                "step credential: the exchange could not be ended; it expires within a minute");
-        }
-        let answer = answer?;
-        check_answer(&answer, self.clock.now().await.0 / 1000)
+        let carried = match self.exchanges.end_exchange(&token_sha256).await {
+            Ok(Some(carried)) => carried,
+            Ok(None) => {
+                return Err("the exchange expired before the plugin answered".into());
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, installation = %installation.id,
+                    "step credential: the exchange could not be ended; it expires within a minute");
+                return Err(format!("ending the exchange: {e}"));
+            }
+        };
+        check_answer(&answer?, self.clock.now().await.0 / 1000, &carried)
     }
 
     /// `POST /step-credential` to `installation`, and its answer read.
@@ -232,9 +242,15 @@ impl StepCredentialExchanger {
 }
 
 /// The document of `answer`, when it is base64 of 1 to
-/// [`MAX_CREDENTIAL_DOCUMENT_BYTES`] bytes and expires after `now` and no
-/// more than [`MAX_CREDENTIAL_LIFETIME_SECS`] after it (unix seconds).
-fn check_answer(answer: &StepCredentialAnswer, now: i64) -> Result<ExchangedCredential, String> {
+/// [`MAX_CREDENTIAL_DOCUMENT_BYTES`] bytes of JSON whose every long string
+/// is among `carried` (the hashes of those the exchange's passthrough
+/// responses carried), and expires after `now` and no more than
+/// [`MAX_CREDENTIAL_LIFETIME_SECS`] after it (unix seconds).
+fn check_answer(
+    answer: &StepCredentialAnswer,
+    now: i64,
+    carried: &HashSet<String>,
+) -> Result<ExchangedCredential, String> {
     let document = base64::engine::general_purpose::STANDARD
         .decode(&answer.credential_document)
         .map_err(|_| "the credential document is not base64".to_string())?;
@@ -242,6 +258,17 @@ fn check_answer(answer: &StepCredentialAnswer, now: i64) -> Result<ExchangedCred
         return Err(format!(
             "the credential document is {} bytes; it must be 1-{MAX_CREDENTIAL_DOCUMENT_BYTES}",
             document.len()
+        ));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&document)
+        .map_err(|_| "the credential document is not JSON".to_string())?;
+    // The count only: the strings are credentials.
+    let unseen = unseen_string_count(&json, carried);
+    if unseen > 0 {
+        return Err(format!(
+            "the credential document holds {unseen} string(s) of {MIN_TRACKED_STRING_BYTES} bytes \
+             or more that no response of this exchange carried; a plugin returns only what the \
+             cloud answered it"
         ));
     }
     if answer.expires_at <= now {
@@ -270,21 +297,58 @@ mod tests {
         }
     }
 
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    /// Kills: a plugin that returns a credential it got in another
+    /// exchange, for another identity, or a document core cannot read.
+    #[test]
+    fn a_document_holds_only_long_strings_the_exchange_carried() {
+        let now = 1_000_000;
+        let response = serde_json::json!({"session": {"secret": "s3cr3t-from-the-cloud"}});
+        let carried: HashSet<String> = scarab_cloud_identity::tracked_string_sha256s(&response)
+            .into_iter()
+            .collect();
+        let ok = br#"{"Key":"AKID","Secret":"s3cr3t-from-the-cloud","Version":1}"#;
+        assert!(check_answer(&answer(ok, now + 900), now, &carried).is_ok());
+        let smuggled = br#"{"Key":"AKID","Secret":"s3cr3t-of-another-identity"}"#;
+        let refused = check_answer(&answer(smuggled, now + 900), now, &carried)
+            .err()
+            .expect("refused");
+        assert!(refused.contains("1 string"), "{refused}");
+        assert!(
+            !refused.contains("another-identity"),
+            "the refusal names no value: {refused}"
+        );
+        assert!(check_answer(&answer(b"not json", now + 900), now, &carried).is_err());
+    }
+
     #[test]
     fn a_document_is_bounded_and_expires_within_twelve_hours() {
         let now = 1_000_000;
-        assert!(check_answer(&answer(b"{}", now + 900), now).is_ok());
-        assert!(check_answer(&answer(b"{}", now + MAX_CREDENTIAL_LIFETIME_SECS), now).is_ok());
-        assert!(check_answer(&answer(b"{}", now), now).is_err());
-        assert!(check_answer(&answer(b"{}", now - 1), now).is_err());
-        assert!(check_answer(&answer(b"{}", now + MAX_CREDENTIAL_LIFETIME_SECS + 1), now).is_err());
-        assert!(check_answer(&answer(b"", now + 900), now).is_err());
+        assert!(check_answer(&answer(b"{}", now + 900), now, &none()).is_ok());
+        assert!(check_answer(
+            &answer(b"{}", now + MAX_CREDENTIAL_LIFETIME_SECS),
+            now,
+            &none()
+        )
+        .is_ok());
+        assert!(check_answer(&answer(b"{}", now), now, &none()).is_err());
+        assert!(check_answer(&answer(b"{}", now - 1), now, &none()).is_err());
+        assert!(check_answer(
+            &answer(b"{}", now + MAX_CREDENTIAL_LIFETIME_SECS + 1),
+            now,
+            &none()
+        )
+        .is_err());
+        assert!(check_answer(&answer(b"", now + 900), now, &none()).is_err());
         let big = vec![b'x'; MAX_CREDENTIAL_DOCUMENT_BYTES + 1];
-        assert!(check_answer(&answer(&big, now + 900), now).is_err());
+        assert!(check_answer(&answer(&big, now + 900), now, &none()).is_err());
         let not_base64 = StepCredentialAnswer {
             credential_document: "%%%".into(),
             expires_at: now + 900,
         };
-        assert!(check_answer(&not_base64, now).is_err());
+        assert!(check_answer(&not_base64, now, &none()).is_err());
     }
 }

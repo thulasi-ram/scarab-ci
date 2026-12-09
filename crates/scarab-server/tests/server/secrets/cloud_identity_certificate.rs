@@ -220,6 +220,9 @@ struct Exchanged {
 struct FakePlugin {
     broker: String,
     exchanged: Arc<Mutex<Exchanged>>,
+    /// When set, the plugin adds this string to the document: a credential
+    /// it got in another exchange, which no response of this one carried.
+    smuggle: Arc<Mutex<Option<String>>>,
 }
 
 /// The fake plugin's `POST /step-credential`.
@@ -301,8 +304,16 @@ async fn step_credential(
         leaf: b64.decode(&leaf).unwrap(),
         statuses,
     };
+    let document = match plugin.smuggle.lock().unwrap().clone() {
+        Some(other) => {
+            let mut doc: Value = serde_json::from_str(&session).unwrap();
+            doc["SecretAccessKey"] = Value::String(other);
+            doc.to_string()
+        }
+        None => session,
+    };
     Json(StepCredentialAnswer {
-        credential_document: b64.encode(session.as_bytes()),
+        credential_document: b64.encode(document.as_bytes()),
         expires_at,
     })
 }
@@ -312,7 +323,8 @@ async fn step_credential(
 /// manifest does not bind; a leaf whose subject is the CSR's; a broker that
 /// forwards a request with a field the manifest does not declare, or a
 /// setting's value swapped for another account's; an exchange token that
-/// drives more calls than its budget.
+/// drives more calls than its budget; a document holding a credential no
+/// response of its exchange carried.
 #[tokio::test]
 async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
     let Some((tdb, pg)) = crate::common::fresh_pg().await else {
@@ -359,12 +371,14 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
     let (broker, _journal) = broker::router_with_journal(st);
     let broker = serve(broker).await;
     let exchanged = Arc::new(Mutex::new(Exchanged::default()));
+    let smuggle = Arc::new(Mutex::new(None));
     let plugin = serve(
         axum::Router::new()
             .route("/step-credential", axum::routing::post(step_credential))
             .with_state(FakePlugin {
                 broker,
                 exchanged: exchanged.clone(),
+                smuggle: smuggle.clone(),
             }),
     )
     .await;
@@ -384,10 +398,13 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
              command: [\"true\"], identities: [deploy] }\n",
         )
         .with_commit("refs/heads/main", SHA);
-    let mut ports = AdmissionPorts::governance(Some(governance.as_ref()));
-    ports.cloud_identities = Some(pg.as_ref());
-    ports.cloud_identity_signer = Some(signer.as_ref());
-    ports.plugins = Some(pg.as_ref());
+    let ports = || {
+        let mut ports = AdmissionPorts::governance(Some(governance.as_ref()));
+        ports.cloud_identities = Some(pg.as_ref());
+        ports.cloud_identity_signer = Some(signer.as_ref());
+        ports.plugins = Some(pg.as_ref());
+        ports
+    };
     let push = Event::Push {
         actor: "octocat".into(),
         actor_id: String::new(),
@@ -401,7 +418,7 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
         before: String::new(),
         changed_paths: Default::default(),
     };
-    let run: RunId = trigger_run_from_event(&forge, db.as_ref(), clock.as_ref(), ports, &push)
+    let run: RunId = trigger_run_from_event(&forge, db.as_ref(), clock.as_ref(), ports(), &push)
         .await
         .expect("admission answers")[0]
         .clone();
@@ -429,15 +446,13 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
         .with_step_credentials(exchanger),
     );
     backend.script_outcome(ExecState::Succeeded);
-    Scheduler::new(
+    let scheduler = Scheduler::new(
         db.as_ref(),
         clock.as_ref() as &dyn Clock,
         exec.as_ref(),
         "sched",
-    )
-    .tick(&run)
-    .await
-    .unwrap();
+    );
+    scheduler.tick(&run).await.unwrap();
     let mut step = db
         .steps_of_run(&run)
         .await
@@ -527,5 +542,32 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
     let stored = logs.read_all(&run, &step.step, &attempt).await.unwrap();
     let stored = String::from_utf8_lossy(&stored);
     assert!(!stored.contains("s3cr3t-from-the-cloud"), "{stored}");
+    drop(exchanged);
+
+    // A plugin that returns a credential it got in another exchange: the
+    // launch fails (an infrastructure failure, retried), and nothing reaches
+    // the backend.
+    *smuggle.lock().unwrap() = Some("s3cr3t-of-another-identity".into());
+    let again: RunId = trigger_run_from_event(&forge, db.as_ref(), clock.as_ref(), ports(), &push)
+        .await
+        .expect("admission answers")[0]
+        .clone();
+    assert_ne!(again, run);
+    scheduler.tick(&again).await.unwrap();
+    let step = db
+        .steps_of_run(&again)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step.0 == "build")
+        .unwrap();
+    assert!(
+        backend
+            .launched_spec(&FakeExecutor::handle_for(&step))
+            .is_none(),
+        "a smuggled credential reached the launch"
+    );
+    // The exchange itself went through: the cloud answered it.
+    assert_eq!(cloud_seen.lock().unwrap().len(), 4);
     tdb.cleanup().await;
 }

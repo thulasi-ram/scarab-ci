@@ -10,6 +10,15 @@
 //! cannot take part in an exchange. A row lives
 //! [`STEP_CREDENTIAL_EXCHANGE_TTL_MS`], is signed for at most once, and is
 //! deleted when core has the plugin's answer.
+//!
+//! The row also records the long strings the exchange's passthrough
+//! responses carried ([`tracked_string_sha256s`]), as hashes. The plugin's
+//! credential document may hold no other long string
+//! ([`unseen_string_count`]), so a plugin cannot hand a Step a credential
+//! it obtained in another exchange, for another identity. Core knows no
+//! cloud's field names: every string counts, object keys included.
+
+use std::collections::HashSet;
 
 use async_trait::async_trait;
 use serde_json::{Map, Value};
@@ -27,6 +36,72 @@ pub const STEP_CREDENTIAL_EXCHANGE_TTL_MS: i64 = 60_000;
 /// passthrough connection (a cloud's exchange and retries). No more, so one
 /// token cannot drive many calls with the certificate core issued.
 pub const MAX_EXCHANGE_CALLS: i32 = 5;
+
+/// A string in a JSON document that an exchange tracks: this many bytes or
+/// more, decoded. A credential (a secret key, a session token) is longer;
+/// shorter strings are field values such as a region or a version.
+pub const MIN_TRACKED_STRING_BYTES: usize = 16;
+
+/// The most tracked strings one exchange records from its passthrough
+/// responses. Strings past it are not recorded, so a document holding one
+/// is refused.
+pub const MAX_EXCHANGE_RESPONSE_STRINGS: usize = 256;
+
+/// SHA-256 (lowercase hex) of every string in `value` of
+/// [`MIN_TRACKED_STRING_BYTES`] or more, object keys included, each once, in
+/// the order they appear.
+pub fn tracked_string_sha256s(value: &Value) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    visit_tracked_strings(value, &mut |s| {
+        let hash = sha256_hex(s);
+        if seen.insert(hash.clone()) {
+            out.push(hash);
+        }
+    });
+    out
+}
+
+/// How many tracked strings of `document` ([`tracked_string_sha256s`]) are
+/// not in `seen`, the hashes an exchange's passthrough responses carried.
+/// Zero is the only answer core accepts.
+pub fn unseen_string_count(document: &Value, seen: &HashSet<String>) -> usize {
+    let mut unseen = 0;
+    visit_tracked_strings(document, &mut |s| {
+        if !seen.contains(&sha256_hex(s)) {
+            unseen += 1;
+        }
+    });
+    unseen
+}
+
+fn visit_tracked_strings(value: &Value, f: &mut impl FnMut(&str)) {
+    let mut tracked = |s: &str| {
+        if s.len() >= MIN_TRACKED_STRING_BYTES {
+            f(s);
+        }
+    };
+    match value {
+        Value::String(s) => tracked(s),
+        Value::Array(items) => items.iter().for_each(|v| visit_tracked_strings(v, f)),
+        Value::Object(map) => {
+            for (key, v) in map {
+                if key.len() >= MIN_TRACKED_STRING_BYTES {
+                    f(key);
+                }
+                visit_tracked_strings(v, f);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn sha256_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 /// An open exchange.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,10 +132,7 @@ pub struct StepCredentialExchange {
 /// The key an exchange is stored and found by: SHA-256 of `token`, as
 /// lowercase hex.
 pub fn exchange_token_sha256(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    sha256_hex(token)
 }
 
 /// Where open exchanges are kept: shared by every server replica.
@@ -97,6 +169,63 @@ pub trait StepCredentialExchangeStore: Send + Sync {
         now: i64,
     ) -> Result<bool, CloudIdentityError>;
 
-    /// Delete the exchange: core has the plugin's answer, or gave up.
-    async fn end_exchange(&self, token_sha256: &str) -> Result<(), CloudIdentityError>;
+    /// Add `sha256s` ([`tracked_string_sha256s`] of one passthrough
+    /// response) to the strings that exchange's responses carried, each
+    /// once, keeping the first [`MAX_EXCHANGE_RESPONSE_STRINGS`]. Nothing
+    /// changes when it was started with another installation, is gone or
+    /// has expired at `now`.
+    async fn record_exchange_response_strings(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        sha256s: &[String],
+        now: i64,
+    ) -> Result<(), CloudIdentityError>;
+
+    /// Delete the exchange: core has the plugin's answer, or gave up. The
+    /// strings its passthrough responses carried, or `None` when it was
+    /// gone.
+    async fn end_exchange(
+        &self,
+        token_sha256: &str,
+    ) -> Result<Option<HashSet<String>>, CloudIdentityError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn long_strings_and_keys_are_tracked_once_short_ones_are_not() {
+        let response = json!({
+            "a-key-of-sixteen": ["sixteen-bytes-ok", "short", 12345678901234567u64],
+            "nested": {"x": "sixteen-bytes-ok", "y": "fifteen-bytes!!"}
+        });
+        let tracked = tracked_string_sha256s(&response);
+        assert_eq!(
+            tracked,
+            [
+                sha256_hex("a-key-of-sixteen"),
+                sha256_hex("sixteen-bytes-ok")
+            ]
+        );
+        let seen: HashSet<String> = tracked.into_iter().collect();
+        assert_eq!(
+            unseen_string_count(&json!({"k": "sixteen-bytes-ok"}), &seen),
+            0
+        );
+        assert_eq!(
+            unseen_string_count(&json!({"k": "short", "n": 1}), &seen),
+            0,
+            "short strings and numbers are not tracked"
+        );
+        assert_eq!(
+            unseen_string_count(
+                &json!({"k": "another-identitys-key", "a-new-key-of-sixteen": 1}),
+                &seen
+            ),
+            2
+        );
+    }
 }

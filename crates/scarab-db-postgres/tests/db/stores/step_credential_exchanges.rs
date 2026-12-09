@@ -7,24 +7,15 @@ use crate::common::fresh_db;
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
     exchange_token_sha256, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
-    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
+    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_db_postgres::PostgresDb;
 
-/// Kills: a budget kept in one replica's memory, or none, so one exchange
-/// token drives any number of calls with the certificate core issued.
-#[tokio::test]
-async fn an_exchange_token_takes_a_bounded_number_of_calls() {
-    let Some(tdb) = fresh_db().await else {
-        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
-        return;
-    };
-    let db = PostgresDb::with_pool(tdb.pool.clone());
-    db.migrate().await.unwrap();
-    let token = exchange_token_sha256("token");
+/// Exchange `token` of installation `pi-aws`, open from 1 000 to 61 000 ms.
+async fn start(db: &PostgresDb, token: &str) {
     db.start_exchange(
         &StepCredentialExchange {
-            token_sha256: token.clone(),
+            token_sha256: token.to_string(),
             installation_id: "pi-aws".into(),
             identity_id: CloudIdentityId::from_random_bytes([7; 24]),
             identity_name: CloudIdentityName::parse("deploy").unwrap(),
@@ -45,6 +36,58 @@ async fn an_exchange_token_takes_a_bounded_number_of_calls() {
     )
     .await
     .unwrap();
+}
+
+/// Kills: response strings lost between the broker's replica and the one
+/// that ends the exchange, recorded for another installation or past
+/// expiry, or recorded without a bound.
+#[tokio::test]
+async fn an_exchange_keeps_the_strings_its_responses_carried() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let token = exchange_token_sha256("token");
+    start(&db, &token).await;
+    let hash = |i: usize| exchange_token_sha256(&format!("s{i}"));
+    db.record_exchange_response_strings(&token, "pi-aws", &[hash(0), hash(1)], 2_000)
+        .await
+        .unwrap();
+    db.record_exchange_response_strings(&token, "pi-other", &[hash(10_000)], 2_000)
+        .await
+        .unwrap();
+    db.record_exchange_response_strings(&token, "pi-aws", &[hash(10_001)], 61_000)
+        .await
+        .unwrap();
+    // A repeat is kept once, and nothing past the cap is kept.
+    let many: Vec<String> = (1..MAX_EXCHANGE_RESPONSE_STRINGS + 10).map(hash).collect();
+    db.record_exchange_response_strings(&token, "pi-aws", &many, 2_000)
+        .await
+        .unwrap();
+    let kept = db.end_exchange(&token).await.unwrap().expect("open");
+    assert_eq!(kept.len(), MAX_EXCHANGE_RESPONSE_STRINGS);
+    assert!(kept.contains(&hash(0)) && kept.contains(&hash(1)));
+    assert!(!kept.contains(&hash(10_000)), "another installation's");
+    assert!(!kept.contains(&hash(10_001)), "after expiry");
+    assert!(!kept.contains(&hash(MAX_EXCHANGE_RESPONSE_STRINGS)));
+    assert!(db.end_exchange(&token).await.unwrap().is_none(), "gone");
+    tdb.cleanup().await;
+}
+
+/// Kills: a budget kept in one replica's memory, or none, so one exchange
+/// token drives any number of calls with the certificate core issued.
+#[tokio::test]
+async fn an_exchange_token_takes_a_bounded_number_of_calls() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let token = exchange_token_sha256("token");
+    start(&db, &token).await;
 
     // Another installation's call, and a call after expiry, count nothing.
     assert!(db

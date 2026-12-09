@@ -326,7 +326,10 @@ variable the plugin binds that the step's `env:`, a secret it reads as a variabl
 another of its identities also sets refuses the launch.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
-header and body field the manifest pins.
+header and body field the manifest pins. It can return to a step only strings it received in the
+same exchange: Scarab refuses a credential document holding a string of 16 bytes or more (an
+object key or a value) that none of the exchange's passthrough responses carried, so a plugin
+cannot hand one step a credential it got for another identity.
 
 ## AWS
 
@@ -417,3 +420,7 @@ For each step and each refresh:
    address when an exchange rule admits it, returns the response, and journals the call.
 4. The plugin answers step 1 with `{"credential_document", "expires_at"}`: the document, base64,
    at most 16 KiB, and when it expires (unix seconds, no more than 12 hours ahead).
+   The document is JSON, and every string in it of 16 bytes or more, keys included, must appear
+   as a string in a JSON response the broker returned in this exchange (at most 256 such strings
+   per exchange are recorded). Copy the cloud's values as they came; reformatting one, such as a
+   timestamp, gets the document refused.

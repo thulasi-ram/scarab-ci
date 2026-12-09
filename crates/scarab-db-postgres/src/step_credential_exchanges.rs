@@ -1,11 +1,13 @@
 //! [`StepCredentialExchangeStore`] on Postgres (migration 0138): one row per
 //! open exchange, keyed by the SHA-256 of its token.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
     CloudIdentityError, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
-    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
+    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_project::EnvironmentId;
 use sqlx::Row;
@@ -155,12 +157,45 @@ impl StepCredentialExchangeStore for PostgresDb {
         Ok(updated.rows_affected() == 1)
     }
 
-    async fn end_exchange(&self, token_sha256: &str) -> Result<(), CloudIdentityError> {
-        sqlx::query("DELETE FROM step_credential_exchanges WHERE token_sha256 = $1")
-            .bind(token_sha256)
-            .execute(self.pool())
-            .await
-            .map_err(store_err)?;
+    async fn record_exchange_response_strings(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        sha256s: &[String],
+        now: i64,
+    ) -> Result<(), CloudIdentityError> {
+        // Appended, each once in the order first seen, the first
+        // MAX_EXCHANGE_RESPONSE_STRINGS kept. The row lock orders two
+        // responses recorded at once.
+        sqlx::query(
+            "UPDATE step_credential_exchanges SET response_strings = ARRAY(
+                 SELECT s FROM unnest(response_strings || $4::text[]) WITH ORDINALITY AS t(s, n)
+                 GROUP BY s ORDER BY min(n) LIMIT $5)
+             WHERE token_sha256 = $1 AND installation_id = $2 AND expires_at > $3",
+        )
+        .bind(token_sha256)
+        .bind(installation_id)
+        .bind(now)
+        .bind(sha256s)
+        .bind(MAX_EXCHANGE_RESPONSE_STRINGS as i64)
+        .execute(self.pool())
+        .await
+        .map_err(store_err)?;
         Ok(())
+    }
+
+    async fn end_exchange(
+        &self,
+        token_sha256: &str,
+    ) -> Result<Option<HashSet<String>>, CloudIdentityError> {
+        let strings: Option<Vec<String>> = sqlx::query_scalar(
+            "DELETE FROM step_credential_exchanges WHERE token_sha256 = $1
+             RETURNING response_strings",
+        )
+        .bind(token_sha256)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(store_err)?;
+        Ok(strings.map(|s| s.into_iter().collect()))
     }
 }
