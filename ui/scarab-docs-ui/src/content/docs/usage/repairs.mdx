@@ -58,8 +58,9 @@ scarab-server admin repair apply dg_7f3a91c2 --reason "repository migrated" [--o
 `list` prints one line per Diagnosis: its id, org, state, what was found, the new
 repository's owner (login and id) and when it was created, as the forge reported them.
 
-For a repository created again the command does not read the forge. It applies the stored facts with the same database checks,
-except that it cannot tell whether the old repository still exists under another name. When the
+For a repository created again the command does not read the forge. It applies the stored facts
+with the same database checks, except that it cannot tell whether the old repository still exists
+under another name. When the
 new repository's owner or the connection's account is not known, the owner cannot be compared,
 and `apply` refuses unless you pass `--owner-unchecked`. The new id then never counts as proof of
 the connection's account. It records the host, the OS user, the reason and whether the owner was
@@ -89,10 +90,12 @@ nothing, unless:
   clear, first.
 
 The move is then an open Diagnosis on **Organization settings › Repairs**, and its review opens
-at once. **Repair** asks for a passkey, reads the forge through the new connection again, and only
+at once. **Move** asks for a passkey, reads the forge through the new connection again, and only
 then binds the Project through it. For a Forgejo connection it puts the new connection's webhook
 on the repository first (the Repair is refused when it cannot), then moves the Project, then
-removes the old connection's webhook. A move nobody repairs within a day is closed.
+removes the old connection's webhook. If the Project is bound through the new connection already
+(two people applied the move at once), the new webhook stays. A move nobody applies within a day
+is closed, and so is its Repair refused.
 
 What does not move:
 
@@ -102,6 +105,9 @@ What does not move:
   names the new App.
 - An event the forge sends within seconds of the move may be taken twice or not at all. A push or
   a Rerun starts a missed one.
+- A repository removed from the new App's installation on GitHub while the move is applied may
+  not be seen as removed: GitHub's notice can arrive before the Project is bound through that
+  connection, when it changes nothing. Re-sync the new connection after such a change.
 - A connection declared in configuration keeps the repository in its `repos:` until you edit the
   configuration. Moved off such a connection, the server's start warns that the repository is
   bound elsewhere and leaves it where it is; moved onto one, only the configuration can disable
@@ -112,12 +118,16 @@ What does not move:
 `scarab-server admin repair apply <id>` applies a move too. It reads the forge through the new
 connection the way the server does: it resolves the server's own configuration from the same
 flags and environment and opens the secret store with the server's master keys, so run it where
-the server runs. When it cannot, it refuses (exit 3) and changes nothing.
+the server runs. When it cannot, or when `SCARAB_PUBLIC_URL` is not set there (the webhook would
+post to a loopback address), it refuses (exit 3) and changes nothing. A move refused after the
+forge was read is recorded as `repair.refused`.
 
 `--forge-unchecked` applies the move without reading the forge. The Project is then marked: its
 repository's Settings tab says that nobody has checked that the new connection reaches it, and
-the record says `forge_unchecked`. The hourly repository check proves it (GitHub gives the
-installation a token for the repository's id, or the new Forgejo connection's webhook is put on
-the repository, replacing the old one) and clears the mark. Reading the repository's id again does
-not clear it. Until then a Forgejo repository has no webhook of the new connection.
+the record says `forge_unchecked`. The hourly repository check proves it and clears the mark:
+GitHub gives the installation a token for the repository's id; or through the new Forgejo
+connection the forge answers the repository id the Project records, and the connection's webhook
+is put on the repository, replacing the old one. Reading the repository's id again does not clear
+it. Until then a Forgejo repository's events are lost: its only webhook is the old connection's,
+whose endpoint refuses the repository now. That can last up to an hour.
 `--owner-unchecked` is refused for a move (exit 2).

@@ -34,12 +34,9 @@ release.yml uses that version's section as the GitHub Release text. See
   of the org on the same forge and account, from the repository's Settings tab: for example
   from the server's GitHub App to the org's own. Scarab reads the repository through the new
   connection first (for a GitHub App, GitHub must give the installation a token for the
-  repository's id), records the move as a Diagnosis, and moves the Project when the admin repairs
-  it with a passkey. Secrets, grants, role bindings and history stay. For Forgejo the new webhook
-  is put on the repository before the move and the old one removed after it. An operator can
-  apply it with `scarab-server admin repair apply`, which reads the forge with the server's
-  configuration, or with `--forge-unchecked`, which marks the Project until the hourly repository
-  check proves the new connection reaches it. See
+  repository's id), records the move as a Diagnosis, and moves the Project when the admin applies
+  it with a passkey. Secrets, grants, role bindings and history stay. Operators can apply a move
+  from the command line. See
   [Moving a Project to another connection](https://thulasi-ram.github.io/scarab-ci/usage/repairs/#moving-a-project-to-another-connection).
 
 ### Enhancement
