@@ -18,6 +18,36 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Upgrade every replica before you move a Project to another connection.** This release adds
+  migration 0135. A 0.16 server still running beside it cannot read a move's Diagnosis, or one
+  closed as `expired`: with one in the database its Repairs page fails to list, and its hourly
+  check stops closing Diagnoses. A 0.16 server restarted after the migration refuses to start, as
+  it does for any newer schema. Finish the rolling upgrade, then move Projects. To go back to
+  0.16, scale the servers to zero and run `rollback/0135_revert.sql`; it deletes the moves'
+  Diagnoses and leaves moved Projects where they are.
+
+### Features
+
+- **Move a Project to another connection.** An org admin moves a Project to another connection
+  of the org on the same forge and account, from the repository's Settings tab: for example
+  from the server's GitHub App to the org's own. Scarab reads the repository through the new
+  connection first (for a GitHub App, GitHub must give the installation a token for the
+  repository's id), records the move as a Diagnosis, and moves the Project when the admin repairs
+  it with a passkey. Secrets, grants, role bindings and history stay. For Forgejo the new webhook
+  is put on the repository before the move and the old one removed after it. An operator can
+  apply it with `scarab-server admin repair apply`, which reads the forge with the server's
+  configuration, or with `--forge-unchecked`, which marks the Project until the hourly repository
+  check proves the new connection reaches it. See
+  [Moving a Project to another connection](https://thulasi-ram.github.io/scarab-ci/usage/repairs/#moving-a-project-to-another-connection).
+
+### Enhancement
+
+- A repository listed in a configuration-declared connection's `repos:` but bound through
+  another connection of its org no longer stops the server's start: the start warns and leaves
+  the binding where it is.
+
 ## [0.16.0] - 2026-12-09
 
 ### Breaking changes

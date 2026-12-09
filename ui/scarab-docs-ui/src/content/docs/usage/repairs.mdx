@@ -1,6 +1,6 @@
 ---
 title: Repairs
-description: What Scarab does when a Project's repository is deleted and created again on the forge, and how an org admin or an operator lets the new repository take over the Project.
+description: What Scarab does when a Project's repository is deleted and created again on the forge, how an org admin or an operator lets the new repository take over the Project, and how a Project moves to another connection.
 ---
 
 Scarab records the forge's id of each repository a Project is bound to. When the forge answers
@@ -58,7 +58,7 @@ scarab-server admin repair apply dg_7f3a91c2 --reason "repository migrated" [--o
 `list` prints one line per Diagnosis: its id, org, state, what was found, the new
 repository's owner (login and id) and when it was created, as the forge reported them.
 
-The command does not read the forge. It applies the stored facts with the same database checks,
+For a repository created again the command does not read the forge. It applies the stored facts with the same database checks,
 except that it cannot tell whether the old repository still exists under another name. When the
 new repository's owner or the connection's account is not known, the owner cannot be compared,
 and `apply` refuses unless you pass `--owner-unchecked`. The new id then never counts as proof of
@@ -67,3 +67,57 @@ unchecked. It registers no webhook: a connection declared in
 configuration gets one at the server's next start, another one through **Register webhook** on
 the repository's Settings tab. `apply` exits 0 when it applied the Repair, 3 when it was refused
 and nothing changed, and 1 on an error.
+
+## Moving a Project to another connection
+
+A Project can move to another connection of its org on the same forge, for the same account: for
+example from the server's GitHub App to a GitHub App your org registered, or between two Forgejo
+connections to one host. Its secrets, Environment overlays, privilege grants, role bindings and
+Run history stay with it.
+
+On the repository's **Settings** tab, an org admin presses **Move to another connection** and
+picks one. Scarab reads the repository through that connection, and refuses the move, recording
+nothing, unless:
+
+- both connections serve the org, on the same forge and host, and the same known account;
+- through the new connection the forge answers the repository id the Project records, owned by
+  that account;
+- for a GitHub App, GitHub gives the App's installation a token for that repository id. A token
+  reads any public repository, so a read alone does not show that the installation has it. The
+  App must be the org's own, and GitHub must have confirmed its webhook;
+- the Project has no open Diagnosis of a repository created again. Repair that one, or let it
+  clear, first.
+
+The move is then an open Diagnosis on **Organization settings › Repairs**, and its review opens
+at once. **Repair** asks for a passkey, reads the forge through the new connection again, and only
+then binds the Project through it. For a Forgejo connection it puts the new connection's webhook
+on the repository first (the Repair is refused when it cannot), then moves the Project, then
+removes the old connection's webhook. A move nobody repairs within a day is closed.
+
+What does not move:
+
+- The old GitHub installation keeps its access to the repository on GitHub. Remove the
+  repository from it there if it should not have it.
+- A branch protection rule that requires a status check from the old App's checks waits until it
+  names the new App.
+- An event the forge sends within seconds of the move may be taken twice or not at all. A push or
+  a Rerun starts a missed one.
+- A connection declared in configuration keeps the repository in its `repos:` until you edit the
+  configuration. Moved off such a connection, the server's start warns that the repository is
+  bound elsewhere and leaves it where it is; moved onto one, only the configuration can disable
+  it.
+
+### From the command line
+
+`scarab-server admin repair apply <id>` applies a move too. It reads the forge through the new
+connection the way the server does: it resolves the server's own configuration from the same
+flags and environment and opens the secret store with the server's master keys, so run it where
+the server runs. When it cannot, it refuses (exit 3) and changes nothing.
+
+`--forge-unchecked` applies the move without reading the forge. The Project is then marked: its
+repository's Settings tab says that nobody has checked that the new connection reaches it, and
+the record says `forge_unchecked`. The hourly repository check proves it (GitHub gives the
+installation a token for the repository's id, or the new Forgejo connection's webhook is put on
+the repository, replacing the old one) and clears the mark. Reading the repository's id again does
+not clear it. Until then a Forgejo repository has no webhook of the new connection.
+`--owner-unchecked` is refused for a move (exit 2).
