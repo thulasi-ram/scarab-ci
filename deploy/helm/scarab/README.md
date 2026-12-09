@@ -231,70 +231,45 @@ separate durable state, registered by the App's `installation` /
 `installation_repositories` webhook deliveries (or, for the local dogfood stack,
 the signed synthetic `installation` event `just stack up dogfood` sends). A fresh database still needs one delivery.
 
-## The OIDC issuer for step tokens (`scarab.oidcIssuer`, ADR-0015)
+## Cloud identities (`scarab.cloudIdentity`, ADR-0090)
 
-With `scarab.oidcIssuer` set, the server signs a token for each Attempt of a
-step and mounts it in the step Pod at `/scarab/oidc/token`. Which Steps get
-one, the subject a cloud matches, and how to publish the issuer's documents as
-static files while the server stays private, are on the docs page "Step OIDC
-tokens". A cloud that trusts the issuer verifies the token against
-the keys at `<issuer>/.well-known/jwks.json`. The server signs with the PKCS#8
-RSA private key at `SCARAB_OIDC_SIGNING_KEY_FILE`, and does not start without
-it. Mount the key from your own Secret through `extraVolumes` and
-`extraVolumeMounts`, and set the variable through `scarab.extraEnv`:
+A Step that asks for a cloud identity (`identities: [deploy-gcp]`) gets a short-lived credential
+for it, signed by keys only this install holds. The cloud is given the public half once; nothing
+is fetched from Scarab, so the server needs no public URL. What a cloud identity is, and how to
+set one up on a cloud, is on the docs page "Cloud identities".
+
+Write the keys with `scarab-server identity keygen`. It needs no database, and it refuses to
+replace a file that exists: clouds trust these keys, and a new set means changing every cloud's
+trust.
 
 ```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out oidc-a.pem
-kubectl -n scarab create secret generic scarab-oidc --from-file=oidc.pem=./oidc-a.pem
+scarab-server identity keygen ./cloud-identity-keys --name prod
+kubectl -n scarab create secret generic scarab-cloud-identity \
+  --from-file=./cloud-identity-keys/token-key.pem \
+  --from-file=./cloud-identity-keys/ca.pem \
+  --from-file=./cloud-identity-keys/ca-key.pem
 ```
 
 ```yaml
 scarab:
-  oidcIssuer: https://scarab.example.com
-  extraEnv:
-    SCARAB_OIDC_SIGNING_KEY_FILE: /etc/scarab/oidc/oidc.pem
-extraVolumes:
-  - name: oidc-key
-    secret:
-      secretName: scarab-oidc
-extraVolumeMounts:
-  - name: oidc-key
-    mountPath: /etc/scarab/oidc
-    readOnly: true
+  cloudIdentity:
+    issuer: https://scarab.example.com   # every token's `iss`; never fetched
+    keysSecret: scarab-cloud-identity
 ```
 
-Each key in the JWKS has the RFC 7638 thumbprint of the public key (SHA-256,
-base64url) as its `kid`, so its `kid` changes only when the key does.
+The chart mounts the three files read-only into the server at `/etc/scarab/cloud-identity` and
+sets `SCARAB_CLOUD_IDENTITY_ISSUER`, `_TOKEN_KEY_FILE`, `_CA_FILE` and `_CA_KEY_FILE`. Set both
+values or neither: the chart refuses half, and so does the server. The issuer must start with
+`https://` (GCP requires that form). The server reads the keys at boot and does not start when a
+file is missing, a key is under 2048 bits, or the CA key is not the CA's.
 
-### Changing the signing key
+`scarab identity export --jwks` then prints the JWKS to give the cloud, and `--ca` the CA bundle.
+To change keys without a gap, put the next key second in the file and give the cloud the new
+JWKS, then move it first: the first key signs, and every key in the file is published.
 
-The JWKS lists the signing key's public half and every key in
-`scarab.oidcPublicKeys`, each once. A cloud accepts a token only when the JWKS
-it last fetched holds the key that signed it, and clouds keep a fetched JWKS for
-a while. So publish the next key before any server signs with it, and keep the
-old one published until its last token has expired. Get a key's public half
-with:
-
-```sh
-openssl pkey -in oidc-b.pem -pubout -out oidc-b.pub.pem
-```
-
-1. **Publish the next key.** Add the public half of the next key (`oidc-b`) to
-   `scarab.oidcPublicKeys` and upgrade. Every server still signs with `oidc-a`;
-   every JWKS now lists both keys. Wait until each cloud that trusts the issuer
-   has fetched the JWKS again.
-2. **Sign with the next key.** Point the Secret at `oidc-b.pem`, set
-   `scarab.oidcPublicKeys` to the public halves of both `oidc-a` and `oidc-b`,
-   and upgrade. The change to `scarab.oidcPublicKeys` rolls the server Pods, so
-   each one reads the new signing key at boot. While old and new Pods run side
-   by side, a token from either verifies.
-3. **Drop the old key.** Once the last token `oidc-a` signed has expired (a
-   step token lives at most `scarab.oidcTokenMaxTtlSecs`, one hour by
-   default), remove `oidc-a` from `scarab.oidcPublicKeys` and upgrade.
-
-The server never signs with a key in `scarab.oidcPublicKeys`, and refuses to
-start when an entry is not a `-----BEGIN PUBLIC KEY-----` block holding an RSA
-key of at least 2048 bits. The signing key must be at least 2048 bits too.
+The per-step OIDC token (`scarab.oidcIssuer`, `scarab.oidcPublicKeys`,
+`scarab.oidcTokenMaxTtlSecs`) was removed in 0.18. The chart renders nothing for those values, and
+the install notes name any that is still set. The CHANGELOG lists the upgrade steps.
 
 ## Declarative connections (`scarab.connections`, ADR-0060 part D)
 
@@ -391,8 +366,9 @@ It refuses a Pod that:
 
 - names a Secret in a Secret volume, a projected volume, an env `secretKeyRef` or an `envFrom`
   `secretRef`, other than the Pod's own per-Pod Secrets (`<pod>-v-secrets`, `<pod>-v-token`,
-  `<pod>-v-registry`, `<pod>-v-oidc`, `<pod>-v-identity`, `<pod>-workspace`, and the names a
-  server before 0.7 wrote: `<pod>-secrets`, `<pod>-token`, `<pod>-registry`, `<pod>-oidc`), the
+  `<pod>-v-registry`, `<pod>-v-identity`, `<pod>-workspace`, the `<pod>-v-oidc` a server up to
+  0.17 wrote, and the names a server before 0.7 wrote: `<pod>-secrets`, `<pod>-token`,
+  `<pod>-registry`, `<pod>-oidc`), the
   Secrets your `scarab.placement` baseline and profiles name, and
   `scarab.admissionPolicy.allowSecrets`;
 - runs as a ServiceAccount other than `default`, the ServiceAccounts your placement baseline and
@@ -1187,9 +1163,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.createNamespace` | `true` | render `<release ns>-steps` when `scarab.namespace` is empty; `false` runs step Pods in the release namespace |
 | `scarab.s3.*` | — | object store; set `bucket` to enable S3/MinIO |
 | `scarab.oauth.*` | — | OAuth/OIDC login: `clientId`, `authorizeUrl`, `tokenUrl`, `userinfoUrl`, `scopes`, `owners`, `issuer` (above) |
-| `scarab.oidcIssuer` | `""` = off | the issuer URL of step OIDC tokens; needs `SCARAB_OIDC_SIGNING_KEY_FILE` (above) |
-| `scarab.oidcTokenMaxTtlSecs` | `""` = 3600 | the longest a step OIDC token lives; a token lives for its step's timeout, at most this long |
-| `scarab.oidcPublicKeys` | `[]` | further public keys the issuer's JWKS lists: the previous and next key of a key change (above) |
+| `scarab.cloudIdentity.issuer` / `.keysSecret` | `""` = off | cloud identities: the `https://` issuer and the Secret holding `token-key.pem`, `ca.pem` and `ca-key.pem` (above) |
 | `scarab.clientIpHeader` | `""` = the connection's address | a header your proxy writes the client's address into (`SCARAB_CLIENT_IP_HEADER`), e.g. `X-Real-IP` or `X-Forwarded-For`; per-client limits (the plugin frame routes) read its last entry on a connection from `scarab.trustedProxies`. Only name a header your proxy overwrites or appends to; `Forwarded:` is not read. Needs `scarab.trustedProxies`, else the server does not start. Empty: behind a proxy every viewer shares one count |
 | `scarab.trustedProxies` | `[]` | the address ranges (CIDR) your ingress controller connects to the server from (`SCARAB_TRUSTED_PROXIES`), as a list or one comma-separated string; `scarab.clientIpHeader` is read only on connections from them. List the ingress controller's range only: a range that also holds step Pods lets a step write the header and pick its own address |
 | `scarab.devInsecure` | `false` | ⚠ dev/eval only — no auth; mutually exclusive with `scarab.oauth` |

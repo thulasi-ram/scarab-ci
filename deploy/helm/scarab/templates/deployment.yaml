@@ -130,6 +130,13 @@ spec:
               mountPath: {{ include "scarab.githubAppPemDir" . | quote }}
               readOnly: true
             {{- end }}
+            {{- if include "scarab.cloudIdentityConfigured" . }}
+            # The cloud identity signing keys (ADR-0090), from a Secret you
+            # manage. Read at boot; a missing file or a bad key fails the boot.
+            - name: cloud-identity-keys
+              mountPath: {{ include "scarab.cloudIdentityDir" . | quote }}
+              readOnly: true
+            {{- end }}
             {{- if .Values.scarab.connections }}
             # The declarative connections block (ADR-0060 part D) —
             # SCARAB_CONNECTIONS_FILE points at the file inside. Read at boot; a
@@ -162,6 +169,20 @@ spec:
                 path: {{ .Values.secrets.githubAppPemSecret.key | quote }}
             # Group-readable only: Secret files are owned root:fsGroup, and the
             # container runs as the unprivileged podSecurityContext.fsGroup.
+            defaultMode: 0440
+        {{- end }}
+        {{- if include "scarab.cloudIdentityConfigured" . }}
+        - name: cloud-identity-keys
+          secret:
+            secretName: {{ .Values.scarab.cloudIdentity.keysSecret | quote }}
+            items:
+              - key: token-key.pem
+                path: token-key.pem
+              - key: ca.pem
+                path: ca.pem
+              - key: ca-key.pem
+                path: ca-key.pem
+            # Group-readable only, as the GitHub App key above.
             defaultMode: 0440
         {{- end }}
         {{- if .Values.scarab.connections }}

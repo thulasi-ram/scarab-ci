@@ -26,6 +26,14 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
      ValidatingAdmissionPolicyBinding.
 {{- end }}
 {{- end }}
+{{- with include "scarab.removedOidcValues" . }}
+
+  ⚠  {{ . }} is set and not read: the per-step OIDC token
+     (SCARAB_OIDC_TOKEN_FILE) and its public issuer were removed in 0.18
+     (ADR-0090), so no Step gets the token. Move the Steps that used it to
+     cloud identities (scarab.cloudIdentity; the CHANGELOG lists the steps),
+     then remove the value.
+{{- end }}
 {{- if not .Values.secrets.existingSecret }}
 {{- if not .Values.secrets.databaseUrl }}
 
