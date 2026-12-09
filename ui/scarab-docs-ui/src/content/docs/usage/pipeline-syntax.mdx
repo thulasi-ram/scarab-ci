@@ -1680,7 +1680,7 @@ container with a new name, such as an extra init container, is allowed.
 Scarab's volumes, mounts and env are guarded the same way. A layer may not:
 
 - name, remove or replace a volume Scarab created (results, workspace, forge token, registry auth,
-  OIDC token, secrets), or mount one in a container it adds or at a new path on the step container;
+  cloud identity tokens, secrets), or mount one in a container it adds or at a new path on the step container;
 - change a mount Scarab set on the step container, such as `/workspace` (`/workspace/` and
   `//workspace` count as the same path);
 - set or remove an env variable the step container was built with, such as `SCARAB_ATTEMPT` or

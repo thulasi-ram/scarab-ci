@@ -124,7 +124,7 @@ chunk from a replica whose lease another replica took over.
 ### Secret values
 
 Before it stores anything, the server replaces each value the step can read with `***`: the
-step's secrets, its registry credential, its forge token and its OIDC token. It redacts the log as
+step's secrets, its registry credential, its forge token and its cloud identity tokens. It redacts the log as
 one stream, so a value split between two chunks of output is still replaced. A step's values
 redact only that step's log (and its sidecars' logs), never another step's.
 
@@ -148,7 +148,7 @@ the end.
 
 A Pod that a Scarab server keeps a ledger for carries the label `scarab.io/value-ledger: "1"`, and
 Scarab's per-Pod Secrets for it are named `<pod>-v-secrets`, `<pod>-v-registry`, `<pod>-v-token`
-and `<pod>-v-oidc`. An earlier version writes other names, which such a Pod does not mount. The server reads the log of a labelled Pod only. A Pod without the label was
+and `<pod>-v-identity` (a server up to 0.17 also wrote `<pod>-v-oidc`). An earlier version writes other names, which such a Pod does not mount. The server reads the log of a labelled Pod only. A Pod without the label was
 started by an earlier Scarab version, and its log gets one note in place of the rest:
 
 ```text
@@ -214,6 +214,9 @@ another reason. Up to one value's length of a log's first bytes can show a momen
 rest, until the server reads enough to tell whether a value starts there.
 
 A step's values can add up to at most 256 KiB (every value the step can read, each counted once).
+A cloud identity token stops counting, and stops being redacted, 5 minutes after it expires: it
+can no longer be used, and Scarab writes a new one every 5 minutes while the step runs (see
+[Cloud identities](/scarab-ci/usage/cloud-identities/)).
 The server keeps up to 52 bytes of lookup tables per value byte while it reads a log, so the cap
 holds that at 13 MiB per step. It keeps at most 128 MiB of these tables in all by default and builds them
 for 2 steps at a time; a log read that does not fit waits until another read ends, so with many

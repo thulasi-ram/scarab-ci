@@ -18,6 +18,39 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **The per-step OIDC token and its public issuer are gone.** No Step gets a token at
+  `SCARAB_OIDC_TOKEN_FILE` any more, the server no longer serves `/.well-known/jwks.json` or
+  `/.well-known/openid-configuration`, and the `SCARAB_OIDC_*` settings and the chart's
+  `scarab.oidcIssuer`, `scarab.oidcPublicKeys` and `scarab.oidcTokenMaxTtlSecs` are not read: a
+  server with one set logs a boot warning naming it, and the install notes name a chart value
+  still set. A Step gets a cloud role only through a cloud identity it asks for (ADR-0090). To
+  move a Step that used the token:
+  1. Write the signing keys: `scarab-server identity keygen <dir> --name <install>`.
+  2. Put the three files in a Secret and set `scarab.cloudIdentity.issuer` (an `https://` URL
+     naming the install) and `scarab.cloudIdentity.keysSecret` in the chart.
+  3. Print the JWKS with `scarab identity export --jwks` and upload it to the cloud's identity
+     provider. Nothing is fetched from Scarab.
+  4. Create a `token` cloud identity with the audience the cloud expects.
+  5. Change the cloud's trust rule: its subject is now the identity's id, not
+     `scarab:org/<org>/repo/<repo>/env/<env>/ref/<ref>`, and it pins the Environment by its id.
+  6. Add `identities: [<name>]` to the Steps that need it, and point their cloud SDK at
+     `/scarab/identity/<name>/token` (`SCARAB_IDENTITY_<NAME>_TOKEN_FILE`).
+
+  During a rolling upgrade, a 0.17 replica may not store the logs of a Step that uses a cloud
+  identity: it does not know the ledger's new value kind. After a lease moves from one replica to
+  another, a token refresh may be written twice; both tokens are valid until they expire.
+
+### Features
+
+- **Cloud identities.** A Step asks for a cloud identity by name (`identities: [deploy-gcp]`) and
+  gets a short-lived token, signed with keys only this install holds, at
+  `/scarab/identity/<name>/token`, replaced every 5 minutes while it runs. In an Environment's Run
+  it follows the Environment's rules; with no Environment, only a Run of the repository's own
+  code gets one. The cloud is given the install's JWKS once, so the server needs no public URL.
+  See [Cloud identities](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/).
+
 ## [0.17.0] - 2026-12-09
 
 ### Breaking changes
