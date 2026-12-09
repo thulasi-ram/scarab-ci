@@ -139,6 +139,16 @@ async fn a_served_file_that_cannot_be_read_is_unavailable() {
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// Kills: an emptied file (an identity a refresh stopped) served as an
+/// empty `200`, which an SDK reads as a malformed credential.
+#[tokio::test]
+async fn an_emptied_file_is_unavailable() {
+    let f = fixture();
+    std::fs::write(&f.document, b"").unwrap();
+    let res = respond(&f.served, &get("/aws", Some(TOKEN))).await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 #[test]
 fn the_command_line_names_the_port_the_token_file_and_each_file() {
     let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();

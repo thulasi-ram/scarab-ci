@@ -21,7 +21,8 @@
 //! - a path that is not exactly `/` and a served name (no query, no more
 //!   segments, no encoding): `404`.
 //! - a method other than `GET`: `405`.
-//! - a served file that cannot be read: `503`.
+//! - a served file that cannot be read, or is empty (Scarab empties the
+//!   file of an identity it stopped renewing): `503`.
 //!
 //! Nothing it logs names the token or a file's contents.
 
@@ -152,14 +153,14 @@ pub async fn respond<B>(served: &Served, req: &Request<B>) -> Response<Full<Byte
         return plain(StatusCode::METHOD_NOT_ALLOWED, "only GET\n");
     }
     match tokio::fs::read(file).await {
-        Ok(bytes) => {
+        Ok(bytes) if !bytes.is_empty() => {
             let mut res = Response::new(Full::new(Bytes::from(bytes)));
             let headers = res.headers_mut();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res
         }
-        Err(_) => plain(
+        Ok(_) | Err(_) => plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "the credential is not available\n",
         ),
