@@ -44,6 +44,7 @@
 //! | `SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE` | env | RSA private keys (PEM, at least 2048 bits) that sign cloud identity tokens: the first signs, every one is in the JWKS, so a key change lists the next key second, then first. `scarab-server identity keygen` writes one |
 //! | `SCARAB_CLOUD_IDENTITY_CA_FILE` | env | CA certificates (PEM) for cloud identity certificates: the first signs, every one is published. Each must be `CA:true`; boot refuses one that is not |
 //! | `SCARAB_CLOUD_IDENTITY_CA_KEY_FILE` | env | the first CA certificate's private key (PKCS#8 PEM); boot refuses a key that is not that certificate's |
+//! | `SCARAB_CREDENTIAL_SERVER_IMAGE` | env | the credential server image (ADR-0090): the sidecar a Step Pod runs when the Step reads a `certificate` identity's credential document through it, on `127.0.0.1:29090`; default `ghcr.io/thulasi-ram/scarab-credential-server:edge` |
 //! | `SCARAB_MASTER_KEYS` | env | comma-separated base64 32-byte KEKs for envelope encryption; **first = active writer**, the rest decrypt-only (rotation, git-bug f37463a). Authoritative when set |
 //! | `SCARAB_MASTER_KEY` | env | legacy single KEK ≡ a one-key list (ADR-0014) — one of the two is **required** unless `SCARAB_DEV_INSECURE=1`. When both are set the list wins; a legacy key that is not a list member refuses to boot |
 //! | `SCARAB_DEV_INSECURE` | env | `1`/`true`: downgrade the **security** hard-fails (KEK, auth) to loud boot warnings — dev only, never relaxes the Postgres requirement |
@@ -239,6 +240,10 @@ pub struct Config {
     /// The cloud identity signing keys (ADR-0090). `None`: cloud
     /// identities are off.
     pub cloud_identity: Option<CloudIdentityConfig>,
+    /// `SCARAB_CREDENTIAL_SERVER_IMAGE`: the image of the credential server
+    /// a Step Pod runs when the Step reads a cloud identity through it
+    /// (ADR-0090). Default [`scarab_executor_k8s::DEFAULT_CREDENTIAL_SERVER_IMAGE`].
+    pub credential_server_image: String,
     /// The envelope-encryption KEKs (`SCARAB_MASTER_KEYS`, first = active
     /// writer, rest decrypt-only; legacy `SCARAB_MASTER_KEY` ≡ a one-key
     /// list). `None` only under `SCARAB_DEV_INSECURE=1` — the composition
@@ -863,6 +868,11 @@ impl Config {
             forgejo_webhook_secret: hmac_secret(env("SCARAB_FORGEJO_WEBHOOK_SECRET")),
             gate_token_secret: hmac_secret(env("SCARAB_GATE_TOKEN_SECRET")),
             cloud_identity,
+            credential_server_image: env("SCARAB_CREDENTIAL_SERVER_IMAGE")
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| {
+                    scarab_executor_k8s::DEFAULT_CREDENTIAL_SERVER_IMAGE.to_string()
+                }),
             master_keys,
             master_key_warnings,
             dev_insecure,

@@ -951,6 +951,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .with_default_step_timeout_secs(config.step_timeout_secs)
                         .with_unschedulable_grace_secs(config.unschedulable_grace_secs)
                         .with_buildkit_process_sandbox(config.buildkit_process_sandbox)
+                        .with_credential_server_image(config.credential_server_image.clone())
                         // Workspace flow (ADR-0029/0045): materialize `needs`
                         // into /workspace, snapshot it back after the step.
                         // This is the drain's READ half (tiered, falls through

@@ -483,6 +483,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         forgejo_webhook_secret: None,
         gate_token_secret: None,
         cloud_identity: None,
+        credential_server_image: String::new(),
         master_keys: None,
         master_key_warnings: vec![],
         dev_insecure: false,

@@ -16,6 +16,7 @@ use crate::overlay::{
     apply_placement, apply_service_placement, host_network_refusal, PlacementError,
 };
 use crate::pod::build_pod;
+use crate::pod::credential_server::{credential_server_restarted, with_credential_server};
 use crate::pod::process_sandbox::{
     api_refusal, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
 };
@@ -270,6 +271,9 @@ impl Executor for K8sExecutor {
             self.workspace_cas.is_some(),
             self.workspace_fetch.as_ref(),
         );
+        // The credential server (ADR-0090), as the Pod's first init
+        // container, when the Step reads a cloud identity through it.
+        pod = with_credential_server(pod, spec, &self.credential_server_image);
         // A `rootless-buildkit` Step: BuildKit's process sandbox unless the
         // operator turned it off, then the Pod of 0.11.1 (git-bug dfa1b5f).
         // Before the placement overlay, and before the copy kept for the
@@ -502,6 +506,24 @@ impl Executor for K8sExecutor {
             .map_err(|e| ExecError::Other(e.to_string()))?
         {
             Some(pod) => {
+                // The credential server restarted (ADR-0090): another process
+                // may have held its port meanwhile. The Pod is stopped, so
+                // the Step makes no more requests to whatever holds the port
+                // now, and the Attempt fails as infrastructure. Before the
+                // workspace leg: nothing the Step wrote after the restart is
+                // to be trusted as output.
+                if let Some(cause) = credential_server_restarted(&pod) {
+                    if crate::status::pod_may_still_run(&pod, unix_now_secs()) {
+                        self.cancel(handle).await?;
+                    }
+                    return Ok(ExecState::Failed {
+                        exit_code: None,
+                        class: FailureClass::Infra {
+                            never_started: !crate::status::step_container_started(&pod),
+                        },
+                        cause: Some(cause),
+                    });
+                }
                 // A build step's Pod the node cannot run in a user namespace
                 // of its own sits in ContainerCreating, its cause only in an
                 // Event (git-bug dfa1b5f). Before the workspace leg, which

@@ -57,6 +57,10 @@ pub(crate) const ANNOTATION_FORGE_MINTED: &str = "scarab.io/forge-token-minted";
 /// The results-egress native sidecar's container name (ADR-0042).
 pub(crate) const RESULTS_EGRESS_CONTAINER: &str = "scarab-results-egress";
 
+/// The credential server's container name (ADR-0090): the first native
+/// sidecar of a Step Pod whose cloud identity is read through it.
+pub(crate) const CREDENTIAL_SERVER_CONTAINER: &str = "scarab-credential-server";
+
 pub fn pod_name(step: &StepRun) -> String {
     let attempt = step
         .current_attempt()

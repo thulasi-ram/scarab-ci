@@ -1,5 +1,6 @@
 //! Building the bare Pod for a step (see [`build_pod`]).
 
+pub(crate) mod credential_server;
 pub(crate) mod process_sandbox;
 pub(crate) mod secrets;
 pub(crate) mod services;

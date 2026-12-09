@@ -259,8 +259,10 @@ fn identity_key_and_path(a: &scarab_engine::AdmittedCloudIdentity) -> (String, S
 }
 
 /// The data of the identity Secret for `spec`'s admitted identities, one
-/// key per identity: what a launch creates it with and what a refresh
-/// replaces it with.
+/// key per identity, and the credential server's token when the launch drew
+/// one ([`CREDENTIAL_SERVER_TOKEN_KEY`]): what a launch creates it with and
+/// what a refresh replaces it with. A refresh carries no token, and its
+/// merge patch leaves the launch's in place.
 pub(crate) fn identity_secret_data(
     spec: &StepSpec,
 ) -> std::collections::BTreeMap<String, k8s_openapi::ByteString> {
@@ -277,8 +279,20 @@ pub(crate) fn identity_secret_data(
                 }),
             )
         })
+        .chain(spec.credential_server_token.as_ref().map(|t| {
+            (
+                CREDENTIAL_SERVER_TOKEN_KEY.to_string(),
+                k8s_openapi::ByteString(t.clone().into_bytes()),
+            )
+        }))
         .collect()
 }
+
+/// The key of the credential server's token in the identity Secret, and
+/// its file under [`IDENTITY_MOUNT_PATH`]: the last part of
+/// [`scarab_pipeline::CLOUD_IDENTITY_SERVER_TOKEN_FILE`]. It starts with
+/// `.`, so it is never an identity's key (`<name>.token`, `<name>.credentials`).
+pub(crate) const CREDENTIAL_SERVER_TOKEN_KEY: &str = ".server-token";
 
 /// The per-Pod Secret carrying `spec`'s cloud identity tokens, or `None`
 /// when the launch admitted no identity.
@@ -299,8 +313,9 @@ pub(crate) fn identity_secret(
 }
 
 /// The volume at [`IDENTITY_MOUNT_PATH`] for `spec`'s admitted identities:
-/// key `<name>.token` of the identity Secret as the file `<name>/token`, and
-/// key `<name>.credentials` as `<name>/credentials.json`.
+/// key `<name>.token` of the identity Secret as the file `<name>/token`, key
+/// `<name>.credentials` as `<name>/credentials.json`, and the credential
+/// server's token, when the launch drew one, as `.server-token`.
 pub(crate) fn identity_volume(pod_name: &str, spec: &StepSpec) -> Volume {
     use k8s_openapi::api::core::v1::{KeyToPath, SecretVolumeSource};
     Volume {
@@ -318,6 +333,11 @@ pub(crate) fn identity_volume(pod_name: &str, spec: &StepSpec) -> Volume {
                             mode: None,
                         }
                     })
+                    .chain(spec.credential_server_token.as_ref().map(|_| KeyToPath {
+                        key: CREDENTIAL_SERVER_TOKEN_KEY.to_string(),
+                        path: CREDENTIAL_SERVER_TOKEN_KEY.to_string(),
+                        mode: None,
+                    }))
                     .collect(),
             ),
             ..Default::default()

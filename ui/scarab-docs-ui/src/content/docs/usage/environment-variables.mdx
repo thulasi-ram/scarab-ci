@@ -64,6 +64,7 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 | Variable | Purpose |
 |---|---|
 | `SCARAB_SIDECAR_IMAGE` | Results-egress sidecar image. |
+| `SCARAB_CREDENTIAL_SERVER_IMAGE` | Credential server image: the sidecar a Step's Pod runs when the Step reads a certificate identity's credential document through it. Default `ghcr.io/thulasi-ram/scarab-credential-server:edge`. |
 | `SCARAB_RESULTS_TOKEN_SECRET` | Enables the results-egress sidecar + ingest. |
 | `SCARAB_RESULTS_API_URL` | Base URL the sidecar posts results to. |
 | `SCARAB_STEP_TIMEOUT_SECS` | Global default step deadline (default 3600); per-step overridable via `timeout:`. Counts from when the step process starts running. |

@@ -187,6 +187,21 @@ pub(crate) fn results_egress_resources() -> ResourceRequirements {
     )
 }
 
+/// Resources for the credential server (ADR-0090): one small process that
+/// answers a few requests a minute from the Step's SDK with a file of a few
+/// KiB. Not configurable, as for the results sidecar.
+pub(crate) fn credential_server_resources() -> ResourceRequirements {
+    const CPU_REQUEST_MILLIS: u32 = 5;
+    const MEMORY_REQUEST_MIB: u32 = 8;
+    const MEMORY_LIMIT_MIB: u32 = 32;
+    helper_requirements(
+        CPU_REQUEST_MILLIS,
+        None,
+        MEMORY_REQUEST_MIB,
+        MEMORY_LIMIT_MIB,
+    )
+}
+
 /// The drain/fetch transfer byte budget derived from the helper's memory
 /// limit: HALF the limit, leaving the other half for the scan's structures,
 /// TLS buffers, and the runtime. One knob (`workspace.helperMemoryMib`) moves
