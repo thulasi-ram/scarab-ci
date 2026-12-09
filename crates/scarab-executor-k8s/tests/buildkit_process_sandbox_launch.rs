@@ -577,6 +577,83 @@ async fn an_existing_pod_without_the_fields_is_deleted_and_refused() {
     assert_deletes_at_once(&fake);
 }
 
+/// Fable S3 (git-bug dfa1b5f): an author's `k8s_overlay` that adds env to
+/// the build container of a Pod made for BuildKit's process sandbox is
+/// refused before any request: `XDG_CONFIG_HOME` can point buildkitd at a
+/// `buildkitd.toml` that turns the sandbox off while the library confirms
+/// it. With the sandbox off the same overlay is applied.
+#[tokio::test]
+async fn an_overlay_may_not_add_env_to_a_build_pod_made_for_the_sandbox() {
+    let mut spec = build_spec();
+    spec.k8s_overlay = Some(json!({
+        "spec": { "containers": [ {
+            "name": "step",
+            "env": [ { "name": "XDG_CONFIG_HOME", "value": "/workspace/.config" } ],
+        } ] }
+    }));
+    let (url, fake) = fake_api(Fake::default()).await;
+    let err = executor(&url)
+        .launch(&step(), &spec)
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&err, ExecError::Refused(why)
+            if why.contains("`XDG_CONFIG_HOME`") && why.contains("process sandbox")),
+        "{err:?}"
+    );
+    assert!(fake.posted.lock().unwrap().is_empty());
+    assert!(fake.dry_runs.lock().unwrap().is_empty());
+
+    let (url, fake) = fake_api(Fake::default()).await;
+    off_executor(&url)
+        .launch(&step(), &spec)
+        .await
+        .expect("launched with the sandbox off");
+    let posted = fake.posted.lock().unwrap();
+    let env = &step_container(&posted[0])["env"];
+    assert!(
+        env.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "XDG_CONFIG_HOME"),
+        "{env}"
+    );
+}
+
+/// Fable S2 (git-bug dfa1b5f): whether a build step's Pod was made for the
+/// sandbox is read from the Pod, not from the setting of the server that
+/// asks: a Pod made with it on says so to a replica with it off, and one
+/// made with it off says not to a replica with it on (adopted across an
+/// upgrade, or two replicas mid-rollout). A Pod that is gone cannot say.
+#[tokio::test]
+async fn whether_a_pod_was_made_for_the_sandbox_is_read_from_the_pod() {
+    for (made_on, want) in [(true, true), (false, false)] {
+        let (url, _fake) = fake_api(Fake::default()).await;
+        let maker = if made_on {
+            executor(&url)
+        } else {
+            off_executor(&url)
+        };
+        let handle = maker
+            .launch(&step(), &build_spec())
+            .await
+            .expect("launched");
+        for asker in [executor(&url), off_executor(&url)] {
+            assert_eq!(
+                asker.made_for_process_sandbox(&handle).await.unwrap(),
+                want,
+                "made with the sandbox {}",
+                if made_on { "on" } else { "off" }
+            );
+        }
+    }
+    let (url, _fake) = fake_api(Fake::default()).await;
+    assert!(executor(&url)
+        .made_for_process_sandbox(&ExecHandle("gone".into()))
+        .await
+        .is_err());
+}
+
 /// The Pod a launch made with the sandbox off, as stored, and the executor
 /// that finds it on a re-drive: a server restarted with the setting on, or
 /// a replica of the new version taking over from one of 0.15.

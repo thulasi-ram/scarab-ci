@@ -228,6 +228,7 @@ fn merge_layer(
                 return Err(refused.join("; "));
             }
             author_overlay::refuse_existing_volumes(pod_value, layer)?;
+            author_overlay::refuse_env_on_process_sandbox(pod_value, layer)?;
             Some(pod_value.clone())
         }
         None => None,

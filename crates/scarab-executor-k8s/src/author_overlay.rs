@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::names::STEP_CONTAINER;
+use crate::names::{ANNOTATION_BUILDKIT_SUBID, STEP_CONTAINER};
 use crate::strategic_merge::{list_merge, ListMerge, MergeAt};
 
 /// Every field an author's `k8s_overlay` may set, with the reason it is safe.
@@ -83,7 +83,8 @@ pub const AUTHOR_OVERLAY_FIELDS: &[(&str, &str)] = &[
     ),
     (
         "spec.containers[step].env[].name",
-        "names a variable the overlay adds; not `SCARAB_BUILDKIT_PROCESS_SANDBOX`",
+        "names a variable the overlay adds; not `SCARAB_BUILDKIT_PROCESS_SANDBOX`, and none on \
+         a build step's Pod made for BuildKit's process sandbox",
     ),
     (
         "spec.containers[step].env[].value",
@@ -554,6 +555,50 @@ fn check_volumes_and_mounts(overlay: &Value, out: &mut Vec<String>) {
 /// profile's), or the same name twice. Volumes merge by name, so an item
 /// `{name, emptyDir: {}}` would merge into the operator's volume and leave it
 /// as it was, and the overlay's mount would then reach that volume.
+/// Refuse an author's overlay that adds env to the step container of a Pod
+/// made for BuildKit's process sandbox (git-bug dfa1b5f; `before` is the Pod
+/// before the overlay, carrying the sandbox's annotation). The build script
+/// and `buildctl-daemonless.sh` read variables (`HOME`, `XDG_CONFIG_HOME`
+/// for a `buildkitd.toml`, `BUILDKITD`, `ROOTLESSKIT`, `PATH`, `LD_PRELOAD`)
+/// that can start BuildKit without the sandbox while the library confirms
+/// it did, so no variable is let through rather than a list of them.
+pub(crate) fn refuse_env_on_process_sandbox(before: &Value, overlay: &Value) -> Result<(), String> {
+    let made_for_sandbox = before
+        .pointer("/metadata/annotations")
+        .and_then(Value::as_object)
+        .is_some_and(|a| a.contains_key(ANNOTATION_BUILDKIT_SUBID));
+    if !made_for_sandbox {
+        return Ok(());
+    }
+    let names: Vec<String> = overlay
+        .pointer("/spec/containers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("name").and_then(Value::as_str) == Some(STEP_CONTAINER))
+        .flat_map(|c| {
+            c.get("env")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|v| {
+            v.get("name")
+                .and_then(Value::as_str)
+                .map_or("(no name)".to_string(), |n| format!("`{n}`"))
+        })
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "`k8s_overlay` may not add env ({}) to the `{STEP_CONTAINER}` container of a build \
+         step's Pod made for BuildKit's process sandbox: a variable the build reads can start \
+         BuildKit without the sandbox",
+        names.join(", ")
+    ))
+}
+
 pub(crate) fn refuse_existing_volumes(before: &Value, overlay: &Value) -> Result<(), String> {
     let names = |v: &Value| -> Vec<String> {
         v.pointer("/spec/volumes")

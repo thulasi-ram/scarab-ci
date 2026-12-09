@@ -450,9 +450,12 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
     // The baseline, and an author overlay that keeps to its own fields.
     let mut spec = sandboxed_build_spec();
     spec.k8s_overlay = Some(serde_json::json!({
-        "spec": { "containers": [
-            { "name": "step", "env": [ { "name": "EXTRA", "value": "1" } ] }
-        ] }
+        "spec": {
+            "volumes": [ { "name": "scratch", "emptyDir": {} } ],
+            "containers": [
+                { "name": "step", "volumeMounts": [ { "name": "scratch", "mountPath": "/scratch" } ] }
+            ]
+        }
     }));
     let pod = launch(&spec, &placement).expect("placed");
     assert_eq!(process_sandbox_refusal(&pod, SandboxCheck::Placed), None);
@@ -477,9 +480,12 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
             .and_then(|sc| sc.proc_mount.as_deref()),
         Some("Unmasked")
     );
-    for name in ["TZ", "EXTRA"] {
-        assert!(step.env.iter().flatten().any(|e| e.name == name), "{name}");
-    }
+    assert!(step.env.iter().flatten().any(|e| e.name == "TZ"));
+    assert!(step
+        .volume_mounts
+        .iter()
+        .flatten()
+        .any(|m| m.mount_path == "/scratch"));
     assert_eq!(
         step_env(&pod, scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV).as_deref(),
         Some("true")
