@@ -514,6 +514,49 @@ fn oidc_issuer_without_signing_key_refuses() {
     assert_eq!(oidc.signing_key_file, "/etc/scarab/oidc.pem");
 }
 
+/// Cloud identities take all four settings or none: three of four names
+/// the missing one, and the issuer must be `https://`. Kills: a server that
+/// boots with tokens but no CA (a certificate identity would fail at
+/// launch, not at boot).
+#[test]
+fn cloud_identities_take_all_four_settings_or_none() {
+    const ALL: &[(&str, &str)] = &[
+        ("SCARAB_CLOUD_IDENTITY_ISSUER", "https://scarab.example"),
+        (
+            "SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE",
+            "/keys/token-key.pem",
+        ),
+        ("SCARAB_CLOUD_IDENTITY_CA_FILE", "/keys/ca.pem"),
+        ("SCARAB_CLOUD_IDENTITY_CA_KEY_FILE", "/keys/ca-key.pem"),
+    ];
+    const HTTP: &[(&str, &str)] = &[
+        ("SCARAB_CLOUD_IDENTITY_ISSUER", "http://scarab.example"),
+        (
+            "SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE",
+            "/keys/token-key.pem",
+        ),
+        ("SCARAB_CLOUD_IDENTITY_CA_FILE", "/keys/ca.pem"),
+        ("SCARAB_CLOUD_IDENTITY_CA_KEY_FILE", "/keys/ca-key.pem"),
+    ];
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(ALL)).unwrap();
+    let ci = cfg.cloud_identity.expect("on");
+    assert_eq!(ci.issuer, "https://scarab.example");
+    assert_eq!(ci.ca_key_file, "/keys/ca-key.pem");
+
+    let err =
+        Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(&ALL[..3])).unwrap_err();
+    assert_eq!(
+        err,
+        ConfigError::PartialCloudIdentity("SCARAB_CLOUD_IDENTITY_CA_KEY_FILE".into())
+    );
+
+    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(HTTP)).unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidCloudIdentityIssuer(_)));
+
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(&[])).unwrap();
+    assert!(cfg.cloud_identity.is_none());
+}
+
 #[test]
 fn an_explicit_object_dir_resolves_to_a_local_store_and_no_optional_features() {
     // `cli()` passes --object-dir explicitly; that is the ONLY way a

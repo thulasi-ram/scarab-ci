@@ -44,6 +44,10 @@
 //! | `SCARAB_OIDC_AUDIENCE` | env | `aud` of minted per-run tokens (ADR-0015); default `scarab` |
 //! | `SCARAB_OIDC_TOKEN_MAX_TTL_SECS` | env | the longest a step OIDC token lives; a token lives for its step's timeout, at most this long, and this long for a step with no timeout. Default 3600, from 60 to 43200 (12h, the longest AWS session) |
 //! | `SCARAB_OIDC_PUBLIC_KEYS` | env | further RSA public keys (SPKI PEM blocks) the JWKS lists beside the signing key: the previous and the next key of a key change. Never signed with |
+//! | `SCARAB_CLOUD_IDENTITY_ISSUER` | env | the `iss` of every cloud identity token (ADR-0090): an `https://` URL naming the install. Nothing fetches it; a cloud is given the JWKS. Set all four `SCARAB_CLOUD_IDENTITY_*` settings or none; with none, cloud identities are off and a Run that asks for one is refused. A partial set refuses boot |
+//! | `SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE` | env | RSA private keys (PEM, at least 2048 bits) that sign cloud identity tokens: the first signs, every one is in the JWKS, so a key change lists the next key second, then first. Separate from `SCARAB_OIDC_SIGNING_KEY_FILE`. `scarab-server identity keygen` writes one |
+//! | `SCARAB_CLOUD_IDENTITY_CA_FILE` | env | CA certificates (PEM) for cloud identity certificates: the first signs, every one is published. Each must be `CA:true`; boot refuses one that is not |
+//! | `SCARAB_CLOUD_IDENTITY_CA_KEY_FILE` | env | the first CA certificate's private key (PKCS#8 PEM); boot refuses a key that is not that certificate's |
 //! | `SCARAB_MASTER_KEYS` | env | comma-separated base64 32-byte KEKs for envelope encryption; **first = active writer**, the rest decrypt-only (rotation, git-bug f37463a). Authoritative when set |
 //! | `SCARAB_MASTER_KEY` | env | legacy single KEK ≡ a one-key list (ADR-0014) — one of the two is **required** unless `SCARAB_DEV_INSECURE=1`. When both are set the list wins; a legacy key that is not a list member refuses to boot |
 //! | `SCARAB_DEV_INSECURE` | env | `1`/`true`: downgrade the **security** hard-fails (KEK, auth) to loud boot warnings — dev only, never relaxes the Postgres requirement |
@@ -99,6 +103,7 @@
 
 mod cli;
 mod client_address;
+mod cloud_identity;
 mod connections;
 mod error;
 mod oauth;
@@ -107,8 +112,11 @@ mod report;
 mod sandbox_notice;
 mod stores;
 
-pub use cli::{AdminCommand, Cli, ExecutorKind, RepairCommand, Role, ServerCommand};
+pub use cli::{
+    AdminCommand, Cli, ExecutorKind, IdentityCommand, RepairCommand, Role, ServerCommand,
+};
 pub use client_address::ClientAddresses;
+pub use cloud_identity::CloudIdentityConfig;
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
@@ -252,6 +260,9 @@ pub struct Config {
     pub forgejo_webhook_secret: Option<Vec<u8>>,
     pub gate_token_secret: Option<Vec<u8>>,
     pub oidc: Option<OidcConfig>,
+    /// The cloud identity signing keys (ADR-0090). `None`: cloud
+    /// identities are off.
+    pub cloud_identity: Option<CloudIdentityConfig>,
     /// The envelope-encryption KEKs (`SCARAB_MASTER_KEYS`, first = active
     /// writer, rest decrypt-only; legacy `SCARAB_MASTER_KEY` ≡ a one-key
     /// list). `None` only under `SCARAB_DEV_INSECURE=1` — the composition
@@ -600,6 +611,8 @@ impl Config {
             None => None,
         };
 
+        let cloud_identity = CloudIdentityConfig::resolve(&env)?;
+
         // OAuth/OIDC login (ADR-0049 C1). All five knobs or none: a partial
         // provider is a misconfiguration, never silently ignored. The optional
         // `SCARAB_OAUTH_ISSUER` (ADR-0049 amendment) is a *mode* on top of those
@@ -897,6 +910,7 @@ impl Config {
             forgejo_webhook_secret: hmac_secret(env("SCARAB_FORGEJO_WEBHOOK_SECRET")),
             gate_token_secret: hmac_secret(env("SCARAB_GATE_TOKEN_SECRET")),
             oidc,
+            cloud_identity,
             master_keys,
             master_key_warnings,
             dev_insecure,

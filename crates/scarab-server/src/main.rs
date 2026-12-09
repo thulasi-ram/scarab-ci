@@ -111,6 +111,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // Cloud identity signing keys (ADR-0090): write a new set and exit. No
+    // database, no configuration: run it once per install, then mount the
+    // files and point the SCARAB_CLOUD_IDENTITY_* settings at them.
+    if let Some(scarab_server::config::ServerCommand::Identity {
+        command: scarab_server::config::IdentityCommand::Keygen { dir, name },
+    }) = &cli.command
+    {
+        match scarab_server::base::cloud_identity_keys::keygen(std::path::Path::new(dir), name) {
+            Ok(files) => {
+                println!(
+                    "wrote the cloud identity signing keys (mode 0600):\n\
+                     SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE={}\n\
+                     SCARAB_CLOUD_IDENTITY_CA_FILE={}\n\
+                     SCARAB_CLOUD_IDENTITY_CA_KEY_FILE={}\n\
+                     Set SCARAB_CLOUD_IDENTITY_ISSUER too, then `scarab identity export` \
+                     prints what each cloud is given.",
+                    files.token_key.display(),
+                    files.ca.display(),
+                    files.ca_key.display(),
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("scarab-server identity keygen: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // Operator break-glass (ADR-0073 §10): straight at the database, before
     // the config gate — it needs nothing but the database URL, and it never
     // migrates. There is no route for this, and no `scarab` CLI command.
@@ -724,6 +753,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(Arc::new(issuer))
         }
+        None => None,
+    };
+
+    // The cloud identity signing keys (ADR-0090): three files, read once
+    // here. A file that cannot be read, a weak key or a CA that is not a CA
+    // (or whose key is another's) is a boot failure. Separate from the OIDC
+    // issuer above, which a later change removes.
+    let cloud_identity_signer = match &config.cloud_identity {
+        Some(c) => Some(Arc::new(
+            scarab_server::base::cloud_identity_keys::load_signer(c)?,
+        )),
         None => None,
     };
 
@@ -1543,6 +1583,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(issuer) = oidc_issuer.clone() {
         state = state.with_oidc(issuer);
         tracing::info!("OIDC issuer enabled (persistent signing key)");
+    }
+    if let Some(signer) = cloud_identity_signer {
+        state = state.with_cloud_identity_signer(signer);
+        tracing::info!("cloud identities on (ADR-0090)");
     }
     // The embedded web UI (ADR-0054): served when the baked dist exists
     // (the production image sets SCARAB_UI_DIR); dev stays API-only.

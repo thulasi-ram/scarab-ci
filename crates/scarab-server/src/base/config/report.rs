@@ -267,6 +267,13 @@ impl Config {
                 ),
                 None => "oidc issuer: disabled".to_string(),
             },
+            match &self.cloud_identity {
+                Some(c) => format!(
+                    "cloud identities: ON (issuer {}; token keys {}; CA {}; CA key {})",
+                    c.issuer, c.token_key_file, c.ca_file, c.ca_key_file
+                ),
+                None => "cloud identities: off".to_string(),
+            },
             if self.plugins.enabled {
                 format!(
                     "plugins: ON (ADR-0072) — broker {}, namespace {}; \

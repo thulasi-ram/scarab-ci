@@ -189,6 +189,11 @@ pub struct AppState {
     /// Cloud identities (ADR-0090). `None` disables
     /// `/v1/orgs/{org}/cloud-identities` (404).
     pub cloud_identities: Option<Arc<dyn scarab_cloud_identity::CloudIdentityStore>>,
+    /// The cloud identity signing keys (ADR-0090), loaded from the
+    /// `SCARAB_CLOUD_IDENTITY_*` files. `None`: cloud identities are off,
+    /// `GET /v1/cloud-identities/trust` answers 404, and a Run that asks for
+    /// an identity is refused.
+    pub cloud_identity_signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
     /// HMAC secret for the fence-scoped step-results ingest token (ADR-0042).
     /// `None` disables the results-ingest endpoint (rejects with 404). Shared with
     /// the k8s executor, which mints the per-step token the egress sidecar presents.
@@ -384,6 +389,7 @@ impl AppState {
             gate_token_secret: None,
             secrets: None,
             cloud_identities: None,
+            cloud_identity_signer: None,
             results_token_secret: None,
             artifact_store: None,
             workspace_cas: None,
@@ -564,6 +570,16 @@ impl AppState {
     /// Enable the secrets management endpoints, backed by `secrets`.
     pub fn with_secrets(mut self, secrets: Arc<dyn scarab_secrets::SecretProvider>) -> Self {
         self.secrets = Some(secrets);
+        self
+    }
+
+    /// Turn cloud identities on: sign their credentials with `signer` and
+    /// export its public material.
+    pub fn with_cloud_identity_signer(
+        mut self,
+        signer: Arc<scarab_cloud_identity::signing::CloudIdentitySigner>,
+    ) -> Self {
+        self.cloud_identity_signer = Some(signer);
         self
     }
 

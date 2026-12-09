@@ -83,6 +83,21 @@ pub enum ConfigError {
     MissingOidcSigningKey,
 
     #[error(
+        "cloud identities are partially configured (ADR-0090) — missing: {0}. Set \
+         SCARAB_CLOUD_IDENTITY_ISSUER, _TOKEN_KEY_FILE, _CA_FILE and _CA_KEY_FILE \
+         together (`scarab-server identity keygen <dir>` writes the three files), or \
+         none to turn cloud identities off."
+    )]
+    PartialCloudIdentity(String),
+
+    #[error(
+        "SCARAB_CLOUD_IDENTITY_ISSUER {0:?} is not an `https://` URL without spaces. \
+         It is every cloud identity token's `iss`; nothing fetches it, so it names the \
+         install, e.g. `https://scarab.example.com`."
+    )]
+    InvalidCloudIdentityIssuer(String),
+
+    #[error(
         "no authenticator configured (ADR-0048 auth default-deny). A server that can \
          authenticate no one must not pretend to be up. Configure OAuth/OIDC login \
          (SCARAB_OAUTH_CLIENT_ID/CLIENT_SECRET/AUTHORIZE_URL/TOKEN_URL/USERINFO_URL, \

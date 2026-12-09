@@ -34,6 +34,9 @@ flate2 = { workspace = true }
 tokio-stream = { workspace = true }
 jsonwebtoken = { workspace = true }
 rsa = { workspace = true }
+# `scarab-server identity keygen` makes the cloud identity CA's P-256 key
+# (ADR-0090); scarab-cloud-identity signs with it through the same crate.
+rcgen = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 base64 = { workspace = true }

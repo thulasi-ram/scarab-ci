@@ -3148,6 +3148,7 @@ dependencies = [
  "libc",
  "proptest",
  "rand 0.8.7",
+ "rcgen",
  "reqwest",
  "rsa",
  "rustls",
