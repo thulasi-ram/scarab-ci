@@ -21912,7 +21912,7 @@
         "properties": {
           "cause": {
             "type": "string",
-            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code`.\n(`no_environment` is said only of a Run created before Run creation\nrefused such Steps.) Other values may follow."
+            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code` |\n`form_not_served` | `no_longer_admitted`. (`no_environment` is said\nonly of a Run created before Run creation refused such Steps.) Other\nvalues may follow."
           },
           "kind": {
             "type": "string",
