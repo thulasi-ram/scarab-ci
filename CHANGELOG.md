@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
 ### Breaking changes
 
 - **A Forgejo connection declared in configuration now records its account, and sign-ins
@@ -4184,7 +4186,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.2...v0.14.0
 [0.13.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.1...v0.13.2
