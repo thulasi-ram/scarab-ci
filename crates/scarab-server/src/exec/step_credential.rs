@@ -27,7 +27,6 @@
 //! broker needs the certificate core issued to match the plugin's request
 //! against.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -35,10 +34,11 @@ use base64::Engine;
 
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, unseen_string_count, CloudIdentity, StepCredentialExchange,
-    StepCredentialExchangeStore, MIN_TRACKED_STRING_BYTES, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
+    exchange_token_sha256, CarriedStrings, CloudIdentity, StepCredentialExchange,
+    StepCredentialExchangeStore, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
 };
 use scarab_engine::Clock;
+use scarab_engine::MIN_DOCUMENT_STRING_BYTES;
 use scarab_plugin::{
     InstallationState, PluginInstallation, PluginStore, StepCredentialAnswer,
     StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
@@ -249,7 +249,7 @@ impl StepCredentialExchanger {
 fn check_answer(
     answer: &StepCredentialAnswer,
     now: i64,
-    carried: &HashSet<String>,
+    carried: &CarriedStrings,
 ) -> Result<ExchangedCredential, String> {
     let document = base64::engine::general_purpose::STANDARD
         .decode(&answer.credential_document)
@@ -265,10 +265,10 @@ fn check_answer(
         .filter(serde_json::Value::is_object)
         .ok_or("the credential document is not a JSON object")?;
     // The count only: the strings are credentials.
-    let unseen = unseen_string_count(&json, carried);
+    let unseen = carried.unseen_in(&json);
     if unseen > 0 {
         return Err(format!(
-            "the credential document holds {unseen} string(s) of {MIN_TRACKED_STRING_BYTES} bytes \
+            "the credential document holds {unseen} string(s) of {MIN_DOCUMENT_STRING_BYTES} bytes \
              or more that no response of this exchange carried; a plugin returns only what the \
              cloud answered it"
         ));
@@ -299,8 +299,8 @@ mod tests {
         }
     }
 
-    fn none() -> HashSet<String> {
-        HashSet::new()
+    fn none() -> CarriedStrings {
+        CarriedStrings::default()
     }
 
     /// Kills: a plugin that returns a credential it got in another
@@ -309,9 +309,9 @@ mod tests {
     fn a_document_holds_only_long_strings_the_exchange_carried() {
         let now = 1_000_000;
         let response = serde_json::json!({"session": {"secret": "s3cr3t-from-the-cloud"}});
-        let carried: HashSet<String> = scarab_cloud_identity::tracked_string_sha256s(&response)
+        let carried = CarriedStrings::of_response(&response)
             .into_iter()
-            .collect();
+            .collect::<CarriedStrings>();
         let ok = br#"{"Key":"AKID","Secret":"s3cr3t-from-the-cloud","Version":1}"#;
         assert!(check_answer(&answer(ok, now + 900), now, &carried).is_ok());
         let smuggled = br#"{"Key":"AKID","Secret":"s3cr3t-of-another-identity"}"#;

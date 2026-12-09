@@ -70,7 +70,7 @@ pub use logstore::{
     MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead, PendingReadCursor,
     PendingReads, PurgeCandidate, SealedGeneration, LEDGER_REVOKE_BACKOFF_MAX_MS,
     LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS, MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS,
-    PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
+    MIN_DOCUMENT_STRING_BYTES, PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
     Clock, Db, Executor, IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState,

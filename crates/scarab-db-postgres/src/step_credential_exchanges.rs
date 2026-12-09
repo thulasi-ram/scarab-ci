@@ -1,12 +1,10 @@
 //! [`StepCredentialExchangeStore`] on Postgres (migration 0138): one row per
 //! open exchange, keyed by the SHA-256 of its token.
 
-use std::collections::HashSet;
-
 use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
-    CloudIdentityError, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
+    CarriedStrings, CloudIdentityError, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
     StepCredentialExchangeStore, MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_project::EnvironmentId;
@@ -187,7 +185,7 @@ impl StepCredentialExchangeStore for PostgresDb {
     async fn end_exchange(
         &self,
         token_sha256: &str,
-    ) -> Result<Option<HashSet<String>>, CloudIdentityError> {
+    ) -> Result<Option<CarriedStrings>, CloudIdentityError> {
         let strings: Option<Vec<String>> = sqlx::query_scalar(
             "DELETE FROM step_credential_exchanges WHERE token_sha256 = $1
              RETURNING response_strings",

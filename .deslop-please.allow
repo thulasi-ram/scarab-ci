@@ -16,6 +16,12 @@ shallow-module scarab_forge
 # DiagnosisStore and EnvironmentGovernanceStore methods, which the server
 # calls and scarab-db-postgres implements.
 shallow-module scarab_project
+# scarab_cloud_identity is one too: the CloudIdentityStore and
+# StepCredentialExchangeStore methods, which the server calls and
+# scarab-db-postgres implements, and the vocabulary they take (the id, name
+# and service newtypes, CarriedStrings). Its signing and the long-string
+# hashing stay inside.
+shallow-module scarab_cloud_identity
 
 # The forge registry's Postgres stores (connections, GitHub Apps,
 # Diagnoses). Their entry points are trait methods, which the check does not

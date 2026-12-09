@@ -6,8 +6,9 @@
 use crate::common::fresh_db;
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
-    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
+    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName,
+    StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
+    MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_db_postgres::PostgresDb;
 
@@ -67,11 +68,12 @@ async fn an_exchange_keeps_the_strings_its_responses_carried() {
         .await
         .unwrap();
     let kept = db.end_exchange(&token).await.unwrap().expect("open");
-    assert_eq!(kept.len(), MAX_EXCHANGE_RESPONSE_STRINGS);
-    assert!(kept.contains(&hash(0)) && kept.contains(&hash(1)));
-    assert!(!kept.contains(&hash(10_000)), "another installation's");
-    assert!(!kept.contains(&hash(10_001)), "after expiry");
-    assert!(!kept.contains(&hash(MAX_EXCHANGE_RESPONSE_STRINGS)));
+    let all: Vec<String> = (0..MAX_EXCHANGE_RESPONSE_STRINGS).map(hash).collect();
+    assert_eq!(
+        kept,
+        all.into_iter().collect::<CarriedStrings>(),
+        "the first 256, each once"
+    );
     assert!(db.end_exchange(&token).await.unwrap().is_none(), "gone");
     tdb.cleanup().await;
 }

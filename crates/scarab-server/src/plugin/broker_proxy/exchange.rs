@@ -25,7 +25,7 @@
 //! refused, is journaled: destination path, rule and status, never a body.
 //!
 //! When the response is JSON, the hashes of its long strings are recorded on
-//! the exchange ([`tracked_string_sha256s`]): the credential document the
+//! the exchange ([`CarriedStrings::of_response`]): the credential document the
 //! plugin returns may hold no other long string.
 
 use std::net::IpAddr;
@@ -40,7 +40,7 @@ use axum::Extension;
 use base64::Engine;
 use tokio::time::Instant;
 
-use scarab_cloud_identity::{exchange_token_sha256, tracked_string_sha256s, MAX_EXCHANGE_CALLS};
+use scarab_cloud_identity::{exchange_token_sha256, CarriedStrings, MAX_EXCHANGE_CALLS};
 use scarab_plugin::{
     match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, MAX_EXCHANGE_BODY_BYTES,
     PLUGIN_EXCHANGE_TOKEN_HEADER,
@@ -338,7 +338,7 @@ impl BrokerProxy {
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
             return;
         };
-        let sha256s = tracked_string_sha256s(&json);
+        let sha256s = CarriedStrings::of_response(&json);
         if sha256s.is_empty() {
             return;
         }

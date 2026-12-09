@@ -12,11 +12,10 @@
 //! deleted when core has the plugin's answer.
 //!
 //! The row also records the long strings the exchange's passthrough
-//! responses carried ([`tracked_string_sha256s`]), as hashes. The plugin's
-//! credential document may hold no other long string
-//! ([`unseen_string_count`]), so a plugin cannot hand a Step a credential
-//! it obtained in another exchange, for another identity. Core knows no
-//! cloud's field names: every string counts, object keys included.
+//! responses carried ([`CarriedStrings`]), as hashes. The plugin's
+//! credential document may hold no other long string, so a plugin cannot
+//! hand a Step a credential it obtained in another exchange, for another
+//! identity.
 
 use std::collections::HashSet;
 
@@ -37,62 +36,74 @@ pub const STEP_CREDENTIAL_EXCHANGE_TTL_MS: i64 = 60_000;
 /// token cannot drive many calls with the certificate core issued.
 pub const MAX_EXCHANGE_CALLS: i32 = 5;
 
-/// A string in a JSON document that an exchange tracks: this many bytes or
-/// more, decoded. A credential (a secret key, a session token) is longer;
-/// shorter strings are field values such as a region or a version.
-pub const MIN_TRACKED_STRING_BYTES: usize = 16;
-
-/// The most tracked strings one exchange records from its passthrough
+/// The most long strings one exchange records from its passthrough
 /// responses. Strings past it are not recorded, so a document holding one
 /// is refused.
 pub const MAX_EXCHANGE_RESPONSE_STRINGS: usize = 256;
 
-/// SHA-256 (lowercase hex) of every string in `value` of
-/// [`MIN_TRACKED_STRING_BYTES`] or more, object keys included, each once, in
-/// the order they appear.
-pub fn tracked_string_sha256s(value: &Value) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    visit_tracked_strings(value, &mut |s| {
-        let hash = sha256_hex(s);
-        if seen.insert(hash.clone()) {
-            out.push(hash);
-        }
-    });
-    out
+/// The long strings one exchange's passthrough responses carried, kept as
+/// SHA-256 hashes (lowercase hex). The broker records those of each JSON
+/// response ([`CarriedStrings::of_response`]), and core refuses a
+/// credential document holding a long string not among them
+/// ([`CarriedStrings::unseen_in`]). A string is long at
+/// [`MIN_DOCUMENT_STRING_BYTES`] bytes or more, decoded: a credential (a
+/// secret key, a session token) is longer, a region or a version shorter.
+/// Core knows no cloud's field names, so every string counts, object keys
+/// included.
+///
+/// [`MIN_DOCUMENT_STRING_BYTES`]: scarab_engine::MIN_DOCUMENT_STRING_BYTES
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CarriedStrings(HashSet<String>);
+
+impl CarriedStrings {
+    /// The hashes of the long strings in `response`, each once, in the
+    /// order they appear: what the broker records of one response.
+    pub fn of_response(response: &Value) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        visit_long_strings(response, &mut |s| {
+            let hash = sha256_hex(s);
+            if seen.insert(hash.clone()) {
+                out.push(hash);
+            }
+        });
+        out
+    }
+
+    /// How many long strings of `document` are not among these, each
+    /// counted once. Zero is the only answer core accepts.
+    pub fn unseen_in(&self, document: &Value) -> usize {
+        Self::of_response(document)
+            .iter()
+            .filter(|sha256| !self.0.contains(*sha256))
+            .count()
+    }
 }
 
-/// How many tracked strings of `document` ([`tracked_string_sha256s`]) are
-/// not in `seen`, the hashes an exchange's passthrough responses carried.
-/// Zero is the only answer core accepts.
-pub fn unseen_string_count(document: &Value, seen: &HashSet<String>) -> usize {
-    let mut unseen = 0;
-    visit_tracked_strings(document, &mut |s| {
-        if !seen.contains(&sha256_hex(s)) {
-            unseen += 1;
-        }
-    });
-    unseen
+/// The strings an exchange recorded, from the hashes the store keeps.
+impl FromIterator<String> for CarriedStrings {
+    fn from_iter<I: IntoIterator<Item = String>>(sha256s: I) -> Self {
+        Self(sha256s.into_iter().collect())
+    }
 }
 
-fn visit_tracked_strings(value: &Value, f: &mut impl FnMut(&str)) {
-    let mut tracked = |s: &str| {
-        if s.len() >= MIN_TRACKED_STRING_BYTES {
-            f(s);
-        }
-    };
+/// Call `f` with each string in `value` of
+/// [`scarab_engine::MIN_DOCUMENT_STRING_BYTES`] or more, object keys
+/// included, in the order they appear.
+fn visit_long_strings(value: &Value, f: &mut impl FnMut(&str)) {
+    let long = |s: &str| s.len() >= scarab_engine::MIN_DOCUMENT_STRING_BYTES;
     match value {
-        Value::String(s) => tracked(s),
-        Value::Array(items) => items.iter().for_each(|v| visit_tracked_strings(v, f)),
+        Value::String(s) if long(s) => f(s),
+        Value::Array(items) => items.iter().for_each(|v| visit_long_strings(v, f)),
         Value::Object(map) => {
             for (key, v) in map {
-                if key.len() >= MIN_TRACKED_STRING_BYTES {
+                if long(key) {
                     f(key);
                 }
-                visit_tracked_strings(v, f);
+                visit_long_strings(v, f);
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        _ => {}
     }
 }
 
@@ -169,7 +180,7 @@ pub trait StepCredentialExchangeStore: Send + Sync {
         now: i64,
     ) -> Result<bool, CloudIdentityError>;
 
-    /// Add `sha256s` ([`tracked_string_sha256s`] of one passthrough
+    /// Add `sha256s` ([`CarriedStrings::of_response`] of one passthrough
     /// response) to the strings that exchange's responses carried, each
     /// once, keeping the first [`MAX_EXCHANGE_RESPONSE_STRINGS`]. Nothing
     /// changes when it was started with another installation, is gone or
@@ -188,7 +199,7 @@ pub trait StepCredentialExchangeStore: Send + Sync {
     async fn end_exchange(
         &self,
         token_sha256: &str,
-    ) -> Result<Option<HashSet<String>>, CloudIdentityError>;
+    ) -> Result<Option<CarriedStrings>, CloudIdentityError>;
 }
 
 #[cfg(test)]
@@ -196,35 +207,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Kills: a short field value (a region, a version) that must match, or
+    /// a long string, key or value, that slips past.
     #[test]
-    fn long_strings_and_keys_are_tracked_once_short_ones_are_not() {
+    fn long_strings_and_keys_count_once_short_ones_do_not() {
         let response = json!({
             "a-key-of-sixteen": ["sixteen-bytes-ok", "short", 12345678901234567u64],
             "nested": {"x": "sixteen-bytes-ok", "y": "fifteen-bytes!!"}
         });
-        let tracked = tracked_string_sha256s(&response);
         assert_eq!(
-            tracked,
+            CarriedStrings::of_response(&response),
             [
                 sha256_hex("a-key-of-sixteen"),
                 sha256_hex("sixteen-bytes-ok")
             ]
         );
-        let seen: HashSet<String> = tracked.into_iter().collect();
+        let carried = CarriedStrings::of_response(&response)
+            .into_iter()
+            .collect::<CarriedStrings>();
+        assert_eq!(carried.unseen_in(&json!({"k": "sixteen-bytes-ok"})), 0);
         assert_eq!(
-            unseen_string_count(&json!({"k": "sixteen-bytes-ok"}), &seen),
-            0
-        );
-        assert_eq!(
-            unseen_string_count(&json!({"k": "short", "n": 1}), &seen),
+            carried.unseen_in(&json!({"k": "short", "n": 1})),
             0,
-            "short strings and numbers are not tracked"
+            "short strings and numbers do not count"
         );
         assert_eq!(
-            unseen_string_count(
-                &json!({"k": "another-identitys-key", "a-new-key-of-sixteen": 1}),
-                &seen
-            ),
+            carried.unseen_in(&json!({"k": "another-identitys-key", "a-new-key-of-sixteen": 1})),
             2
         );
     }
