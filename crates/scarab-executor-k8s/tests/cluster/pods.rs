@@ -927,7 +927,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
         name: "deploy".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,
-        token: "eyJ.vap.sig".into(),
+        credential: scarab_engine::AdmittedCredential::Token("eyJ.vap.sig".into()),
         expires_at: 4_102_444_800,
     }];
     exec.launch(&admitted_step, &credentialed)

@@ -421,7 +421,7 @@ async fn each_launch_admits_or_withholds_each_identity() {
     assert_eq!(admitted[0].name, "sccache");
     assert_eq!(admitted[0].id, sccache.id.to_string());
     assert_eq!(admitted[0].environment, None);
-    assert!(!admitted[0].token.is_empty());
+    assert!(!admitted[0].token().unwrap().is_empty());
 
     // An Environment-governed Run: admitted, naming the Environment's id.
     let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
@@ -472,7 +472,7 @@ async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
     let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
     let admitted = s.launch(&run).await;
     let token = &admitted[0];
-    let c = claims(&token.token);
+    let c = claims(&token.token().unwrap());
     assert_eq!(c["sub"], token.id.as_str());
     assert_eq!(c["aud"], "sts.example");
     assert_eq!(c["iss"], "https://scarab.example");
@@ -484,14 +484,16 @@ async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
     assert_eq!(c["scarab"]["project"], "web");
     assert_eq!(c["scarab"]["run_id"], run.0.as_str());
     assert_eq!(c["scarab"]["step_id"], "build");
-    let stored = s.printed(&run, &format!("TOKEN={}\n", token.token)).await;
+    let stored = s
+        .printed(&run, &format!("TOKEN={}\n", token.token().unwrap()))
+        .await;
     assert_eq!(stored, "TOKEN=***\n");
 
     // An Environment-governed Run: the Environment's id, and its name
     // beside it.
     let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
     let admitted = s.launch(&run).await;
-    let c = claims(&admitted[0].token);
+    let c = claims(&admitted[0].token().unwrap());
     assert_eq!(
         c["scarab"]["environment"],
         environment_id_for("acme", "prod").as_str()
@@ -555,7 +557,7 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
     assert_eq!(written.len(), 1, "{written:?}");
     let renewed = &written[0][0];
     assert_eq!(renewed.name, "sccache");
-    assert_ne!(renewed.token, launched[0].token);
+    assert_ne!(renewed.token().unwrap(), launched[0].token().unwrap());
     assert_eq!(renewed.expires_at, launched[0].expires_at + 300);
     assert_eq!(
         refreshed,
@@ -563,7 +565,9 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
             expires_at: renewed.expires_at
         }
     );
-    let stored = s.printed(&run, &format!("NEW={}\n", renewed.token)).await;
+    let stored = s
+        .printed(&run, &format!("NEW={}\n", renewed.token().unwrap()))
+        .await;
     assert_eq!(stored, "NEW=***\n");
 
     // Deleted since: not renewed, and the Step says why.

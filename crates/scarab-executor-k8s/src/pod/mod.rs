@@ -340,18 +340,29 @@ pub fn build_pod(
         });
     }
 
-    // Cloud identity tokens (ADR-0090): the per-Pod identity Secret as a
-    // whole volume on the Step container only, so the kubelet writes each
-    // refreshed token into the running container, and one pointer env var
-    // per identity. A token never rides in env or argv.
+    // Cloud identity credentials (ADR-0090): the per-Pod identity Secret as
+    // a whole volume on the Step container only, so the kubelet writes each
+    // refreshed credential into the running container. A `token` identity
+    // gets one pointer env var; a `certificate` identity the variables its
+    // plugin's manifest binds, resolved by the server (an address, a file,
+    // a setting). A credential never rides in env or argv.
     let mut identity_vol: Option<Volume> = None;
     if !spec.admitted_identities.is_empty() {
         for a in &spec.admitted_identities {
-            env.push(EnvVar {
-                name: scarab_pipeline::cloud_identity_token_env(&a.name),
-                value: Some(scarab_pipeline::cloud_identity_token_file(&a.name)),
-                value_from: None,
-            });
+            if a.token().is_some() {
+                env.push(EnvVar {
+                    name: scarab_pipeline::cloud_identity_token_env(&a.name),
+                    value: Some(scarab_pipeline::cloud_identity_token_file(&a.name)),
+                    value_from: None,
+                });
+            }
+            for (name, value) in a.env() {
+                env.push(EnvVar {
+                    name: name.clone(),
+                    value: Some(value.clone()),
+                    value_from: None,
+                });
+            }
         }
         step_mounts.push(VolumeMount {
             name: IDENTITY_VOLUME.to_string(),

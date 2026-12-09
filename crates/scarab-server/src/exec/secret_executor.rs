@@ -669,6 +669,21 @@ impl SecretInjectingExecutor {
         self
     }
 
+    /// Serve `certificate` cloud identities (ADR-0090) through `exchanger`,
+    /// which asks the plugin that serves each for the Step's credential.
+    /// Without it, every one is withheld. Call after
+    /// [`with_cloud_identities`](Self::with_cloud_identities).
+    pub fn with_step_credentials(
+        mut self,
+        exchanger: Arc<crate::plugin::step_credential::StepCredentialExchanger>,
+    ) -> Self {
+        self.cloud_identities = self
+            .cloud_identities
+            .take()
+            .map(|launch| launch.with_step_credentials(exchanger));
+        self
+    }
+
     /// Count an approval at a timer release only while its approver holds
     /// Write on the Project (a binding in `rbac`, or one of the `owners`
     /// entries by id or handle) and has not left the org since approving
@@ -751,12 +766,14 @@ impl SecretInjectingExecutor {
                     admission.environment.as_ref(),
                 )
                 .await?;
-                crate::exec::cloud_identity::sign_admitted(
+                crate::exec::cloud_identity::admit_credentials(
                     self.cloud_identities.as_ref(),
                     decisions,
                     now.0 / 1000,
+                    &spec.env,
                     &mut withheld,
-                )?
+                )
+                .await?
             }
             Err(ExecError::Refused(_)) => {
                 withheld.extend(names.iter().map(|n| {
@@ -1111,12 +1128,14 @@ impl Executor for SecretInjectingExecutor {
             admission.environment.as_ref(),
         )
         .await?;
-        let admitted = crate::exec::cloud_identity::sign_admitted(
+        let admitted = crate::exec::cloud_identity::admit_credentials(
             self.cloud_identities.as_ref(),
             decisions,
             self.clock.now().await.0 / 1000,
+            &spec.env,
             &mut withheld,
-        )?;
+        )
+        .await?;
         if !admitted.is_empty() {
             base.get_or_insert_with(|| spec.clone()).admitted_identities = admitted;
         }

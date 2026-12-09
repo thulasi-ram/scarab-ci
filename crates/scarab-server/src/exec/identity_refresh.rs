@@ -1,11 +1,14 @@
-//! Renewing the cloud identity tokens of running Steps (ADR-0090).
+//! Renewing the cloud identity credentials of running Steps (ADR-0090).
 //!
-//! A token lives 10 minutes; a Step may run for hours. While an Attempt
-//! runs, the token of each identity it holds is replaced at half its life
-//! through [`Executor::refresh_identity_tokens`], which passes the same
-//! layers a launch does: the launch decorator decides each identity again
-//! and signs a new token, the ledger layer records it, and the backend
-//! replaces the Pod's identity Secret (never creating it).
+//! A token lives 10 minutes, a `certificate` identity's credential document
+//! as long as its cloud says; a Step may run for hours. While an Attempt
+//! runs, the credential of each identity it holds is replaced at half its
+//! remaining life ([`next_refresh_in_ms`]) through
+//! [`Executor::refresh_identity_tokens`], which passes the same layers a
+//! launch does: the launch decorator decides each identity again and signs
+//! a new token or runs a new exchange with the plugin, the ledger layer
+//! records it, and the backend replaces the Pod's identity Secret (never
+//! creating it).
 //!
 //! # Which Attempts
 //!
@@ -49,8 +52,26 @@ use scarab_engine::{
     StepSpec, StepStatus, Timestamp,
 };
 
-/// How long after a token is written the next one is: half its life.
+/// How long after a token is written the next one is: half its life. Also
+/// when an Attempt's first refresh is due, counted from its start, when
+/// this replica knows nothing of it.
 pub const REFRESH_EVERY_MS: i64 = TOKEN_LIFETIME_SECS * 1000 / 2;
+
+/// The shortest time between two refreshes of one Attempt.
+pub const MIN_REFRESH_EVERY_MS: i64 = 60_000;
+
+/// The longest time between two refreshes of one Attempt: within its
+/// lease's TTL less two passes, so the holder renews the lease before a
+/// peer may take it.
+pub const MAX_REFRESH_EVERY_MS: i64 = LEASE_TTL_MS - 2 * (PASS_EVERY.as_secs() as i64) * 1000;
+
+/// How long after a refresh at `now` (unix ms) that wrote credentials of
+/// which the first expires at `expires_at` (unix seconds) the next one is
+/// due: half their remaining life, at least [`MIN_REFRESH_EVERY_MS`] and at
+/// most [`MAX_REFRESH_EVERY_MS`]. A token's is [`REFRESH_EVERY_MS`].
+pub fn next_refresh_in_ms(now: i64, expires_at: i64) -> i64 {
+    ((expires_at.saturating_mul(1000) - now) / 2).clamp(MIN_REFRESH_EVERY_MS, MAX_REFRESH_EVERY_MS)
+}
 
 /// How long after a refresh that wrote nothing the next try is.
 pub const RETRY_AFTER_MS: i64 = 60_000;
@@ -211,7 +232,7 @@ impl IdentityRefresher {
         let outcome = self.executor.refresh_identity_tokens(&fenced, spec).await;
         match outcome {
             Ok(IdentityRefresh::Replaced { expires_at }) => {
-                known.next_at = now + REFRESH_EVERY_MS;
+                known.next_at = now + next_refresh_in_ms(now, expires_at);
                 known.expires_at = Some(expires_at);
                 known.failing = false;
             }
@@ -292,6 +313,9 @@ impl IdentityRefresher {
     }
 }
 
+const _: () = assert!(MIN_REFRESH_EVERY_MS <= REFRESH_EVERY_MS);
+const _: () = assert!(REFRESH_EVERY_MS <= MAX_REFRESH_EVERY_MS);
+
 /// Run [`IdentityRefresher::pass`] every [`PASS_EVERY`] until `stop`
 /// resolves: a task of its own, so a cluster that does not answer never
 /// holds the driver's cycle.
@@ -316,4 +340,35 @@ pub fn spawn_identity_refresher(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_refresh_is_at_half_the_remaining_life_within_bounds() {
+        let now = 1_000_000_000;
+        // A token written now: half its 10 minutes.
+        assert_eq!(
+            next_refresh_in_ms(now, now / 1000 + TOKEN_LIFETIME_SECS),
+            REFRESH_EVERY_MS
+        );
+        // A 15-minute credential document: capped below the lease's TTL.
+        assert_eq!(
+            next_refresh_in_ms(now, now / 1000 + 900),
+            MAX_REFRESH_EVERY_MS
+        );
+        // Nearly expired, or expired: no sooner than a minute.
+        assert_eq!(
+            next_refresh_in_ms(now, now / 1000 + 30),
+            MIN_REFRESH_EVERY_MS
+        );
+        assert_eq!(
+            next_refresh_in_ms(now, now / 1000 - 30),
+            MIN_REFRESH_EVERY_MS
+        );
+        // Four minutes left: two.
+        assert_eq!(next_refresh_in_ms(now, now / 1000 + 240), 120_000);
+    }
 }

@@ -995,6 +995,60 @@ fn a_registry_auth_step_gets_the_credential_as_a_file_never_env() {
     );
 }
 
+/// A `certificate` identity's credential document is the file
+/// `<name>/credentials.json` of the same volume, and the Step container gets
+/// the variables its plugin binds, as the server resolved them, and no token
+/// pointer. Kills: the document in env; the document under `token`; the
+/// plugin's variables dropped.
+#[test]
+fn a_certificate_identity_is_a_credentials_file_and_its_bound_variables() {
+    let step = step_with_attempt("run-1", "deploy", "a1");
+    let mut spec = busybox();
+    spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        name: "deploy-aws".into(),
+        id: "ci0123456789abcdefghijklmnop".into(),
+        environment: None,
+        credential: scarab_engine::AdmittedCredential::Document {
+            document: br#"{"Token":"sekret-session"}"#.to_vec(),
+            env: vec![("CLOUD_REGION".into(), "eu-west-1".into())],
+        },
+        expires_at: 1_700_000_600,
+    }];
+    let pod = build_pod(
+        "scarab-x",
+        "ns",
+        &step,
+        &spec,
+        None,
+        DEFAULT_STEP_TIMEOUT_SECS,
+        false,
+        None,
+    );
+    let ps = pod.spec.as_ref().unwrap();
+    let c = ps.containers.iter().find(|c| c.name == "step").unwrap();
+    let env = c.env.as_ref().unwrap();
+    assert!(env
+        .iter()
+        .any(|e| e.name == "CLOUD_REGION" && e.value.as_deref() == Some("eu-west-1")));
+    assert!(env
+        .iter()
+        .all(|e| e.name != "SCARAB_IDENTITY_DEPLOY_AWS_TOKEN_FILE"));
+    assert!(env
+        .iter()
+        .all(|e| !e.value.as_deref().unwrap_or("").contains("sekret-session")));
+    let v = ps
+        .volumes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|v| v.name == "scarab-identity")
+        .unwrap();
+    let items = v.secret.as_ref().unwrap().items.as_ref().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "deploy-aws.credentials");
+    assert_eq!(items[0].path, "deploy-aws/credentials.json");
+}
+
 /// ADR-0090: each admitted cloud identity's token is a file under
 /// `/scarab/identity/<name>/token` in the Step container only, from the
 /// per-Pod identity Secret mounted as a whole volume (no `subPath`, so the
@@ -1014,7 +1068,9 @@ fn cloud_identity_tokens_are_files_the_kubelet_can_replace() {
         name: "deploy-aws".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,
-        token: "eyJhbGciOi.sekret-identity-jwt.sig".into(),
+        credential: scarab_engine::AdmittedCredential::Token(
+            "eyJhbGciOi.sekret-identity-jwt.sig".into(),
+        ),
         expires_at: 1_700_000_600,
     }];
     let pod = build_pod(
@@ -1335,7 +1391,7 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
         name: "sccache".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,
-        token: "jwt".into(),
+        credential: scarab_engine::AdmittedCredential::Token("jwt".into()),
         expires_at: 1,
     }];
     spec.secrets = vec!["TOKEN".into()];

@@ -1046,6 +1046,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // ADR-0090: the cloud identities a Step asks for, decided
                     // again at each launch.
                     .with_cloud_identities(pg.clone(), cloud_identity_signer.clone());
+                    // ADR-0090: a `certificate` identity's credential comes
+                    // from the plugin that serves it, which runs only with
+                    // plugins on.
+                    if config.plugins.enabled {
+                        secret_exec = secret_exec.with_step_credentials(Arc::new(
+                            scarab_server::plugin::step_credential::StepCredentialExchanger::new(
+                                pg.clone(),
+                                pg.clone(),
+                                config.plugins.namespace.clone(),
+                                clock.clone(),
+                            ),
+                        ));
+                    }
                     // flow audit 0.14.0 L9: at a timer release an approval
                     // counts only while its approver holds Write on the
                     // Project and has not left the org since. With
@@ -1229,6 +1242,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_secrets(secrets.clone())
         // Cloud identities (ADR-0090): their admin API.
         .with_cloud_identities(pg.clone())
+        // Open step credential exchanges (ADR-0090), which the broker's sign
+        // and passthrough routes read.
+        .with_step_credential_exchanges(pg.clone())
         // Artifact list/download (ADR-0052), served from the object store.
         .with_artifact_store(store.clone())
         // Read-only workspace browser (ADR-0029): serves a step's output
@@ -1686,6 +1702,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             state
                 .clone()
                 .with_broker_plugin_store(broker_db.clone())
+                .with_step_credential_exchanges(broker_db.clone())
                 .with_delegated_calls(broker_db),
         );
         let listener = tokio::net::TcpListener::bind(&config.plugins.broker_addr).await?;

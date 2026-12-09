@@ -280,7 +280,7 @@ impl Executor for RedactionLedgerExecutor {
             .record_launch_values(
                 &unit,
                 handle.as_ref().map(|h| h.0.as_str()),
-                spec.identity_token_values(),
+                spec.identity_credential_values(),
                 now,
             )
             .await

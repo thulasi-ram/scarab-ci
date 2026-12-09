@@ -234,17 +234,28 @@ pub(crate) fn registry_secret(
     })
 }
 
-/// Where a Step's cloud identity tokens are mounted (ADR-0090): the per-Pod
-/// identity Secret as a whole volume (tmpfs on the node, no `subPath`, so
-/// the kubelet writes a refreshed token into the running container), on the
-/// Step container only. Each token is the file `<name>/token`.
+/// Where a Step's cloud identity credentials are mounted (ADR-0090): the
+/// per-Pod identity Secret as a whole volume (tmpfs on the node, no
+/// `subPath`, so the kubelet writes a refreshed credential into the running
+/// container), on the Step container only. A `token` identity's token is the
+/// file `<name>/token`; a `certificate` identity's credential document is
+/// `<name>/credentials.json`.
 pub(crate) const IDENTITY_MOUNT_PATH: &str = scarab_pipeline::CLOUD_IDENTITY_DIR;
 
 pub(crate) const IDENTITY_VOLUME: &str = "scarab-identity";
 
-/// The key of identity `name`'s token in the identity Secret.
-fn identity_token_key(name: &str) -> String {
-    format!("{name}.token")
+/// The key of `a`'s credential in the identity Secret, and the file it is
+/// under [`IDENTITY_MOUNT_PATH`].
+fn identity_key_and_path(a: &scarab_engine::AdmittedCloudIdentity) -> (String, String) {
+    match a.credential {
+        scarab_engine::AdmittedCredential::Token(_) => {
+            (format!("{}.token", a.name), format!("{}/token", a.name))
+        }
+        scarab_engine::AdmittedCredential::Document { .. } => (
+            format!("{}.credentials", a.name),
+            format!("{}/credentials.json", a.name),
+        ),
+    }
 }
 
 /// The data of the identity Secret for `spec`'s admitted identities, one
@@ -257,8 +268,8 @@ pub(crate) fn identity_secret_data(
         .iter()
         .map(|a| {
             (
-                identity_token_key(&a.name),
-                k8s_openapi::ByteString(a.token.clone().into_bytes()),
+                identity_key_and_path(a).0,
+                k8s_openapi::ByteString(a.credential_bytes().to_vec()),
             )
         })
         .collect()
@@ -283,7 +294,8 @@ pub(crate) fn identity_secret(
 }
 
 /// The volume at [`IDENTITY_MOUNT_PATH`] for `spec`'s admitted identities:
-/// key `<name>.token` of the identity Secret as the file `<name>/token`.
+/// key `<name>.token` of the identity Secret as the file `<name>/token`, and
+/// key `<name>.credentials` as `<name>/credentials.json`.
 pub(crate) fn identity_volume(pod_name: &str, spec: &StepSpec) -> Volume {
     use k8s_openapi::api::core::v1::{KeyToPath, SecretVolumeSource};
     Volume {
@@ -293,10 +305,13 @@ pub(crate) fn identity_volume(pod_name: &str, spec: &StepSpec) -> Volume {
             items: Some(
                 spec.admitted_identities
                     .iter()
-                    .map(|a| KeyToPath {
-                        key: identity_token_key(&a.name),
-                        path: format!("{}/token", a.name),
-                        mode: None,
+                    .map(|a| {
+                        let (key, path) = identity_key_and_path(a);
+                        KeyToPath {
+                            key,
+                            path,
+                            mode: None,
+                        }
                     })
                     .collect(),
             ),
@@ -717,7 +732,7 @@ mod tests {
             name: "deploy-aws".into(),
             id: "ci0123456789abcdefghijklmnop".into(),
             environment: Some("env0123456789abcdefghijklmn".into()),
-            token: "eyJ.identity.sig".into(),
+            credential: scarab_engine::AdmittedCredential::Token("eyJ.identity.sig".into()),
             expires_at: 1_700_000_600,
         }];
         spec.services = vec![scarab_pipeline::ServiceSpec {

@@ -226,20 +226,21 @@ impl ValueSet {
     }
 
     /// The cloud identities the newest generation holding any cloud
-    /// identity token names, each once, with the earliest expiry it
-    /// records for it: the tokens the unit's last launch or refresh
-    /// recorded. An identity a later refresh withheld is not in it.
+    /// identity credential (a token or a credential document) names, each
+    /// once, with the earliest expiry it records for it: the credentials
+    /// the unit's last launch or refresh recorded. An identity a later
+    /// refresh withheld is not in it.
     pub fn newest_identity_tokens(&self) -> Vec<scarab_engine::MountedIdentity> {
-        let newest = self.generations.iter().rev().find(|g| {
-            g.entries
-                .iter()
-                .any(|e| e.kind == scarab_engine::MountedValueKind::CloudIdentityToken)
-        });
+        let newest = self
+            .generations
+            .iter()
+            .rev()
+            .find(|g| g.entries.iter().any(|e| e.kind.is_cloud_identity()));
         let mut out: Vec<scarab_engine::MountedIdentity> = Vec::new();
         for identity in newest
             .into_iter()
             .flat_map(|g| g.entries.iter())
-            .filter(|e| e.kind == scarab_engine::MountedValueKind::CloudIdentityToken)
+            .filter(|e| e.kind.is_cloud_identity())
             .filter_map(|e| e.identity.as_ref())
         {
             match out.iter_mut().find(|o| o.name == identity.name) {

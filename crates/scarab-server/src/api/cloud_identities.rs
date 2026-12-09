@@ -80,8 +80,10 @@ pub struct CreateCloudIdentityRequest {
     #[serde(default)]
     pub plugin: Option<String>,
     /// The plugin's settings (for AWS: the role, profile and trust anchor
-    /// ARNs and the region), a JSON object Scarab does not read. Refused
-    /// for `token` unless empty.
+    /// ARNs and the region), a JSON object of strings. Scarab checks them
+    /// against the settings the plugin's manifest declares (no other key,
+    /// every required one, each value matching its pattern) and reads
+    /// nothing else in them. Refused for `token` unless empty.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub settings: Option<serde_json::Value>,
@@ -194,6 +196,43 @@ impl From<&CloudIdentity> for CloudIdentityDto {
     }
 }
 
+/// A `certificate` identity's settings checked against the settings its
+/// plugin's manifest declares (ADR-0090): the plugin must be installed in
+/// `org` and approved to provide step credentials. A `token` identity has
+/// none to check.
+async fn check_plugin_settings(
+    st: &AppState,
+    org: &str,
+    service: &CloudIdentityService,
+) -> Result<(), ApiError> {
+    let Some(plugin) = service.plugin() else {
+        return Ok(());
+    };
+    let not_serving = || {
+        ApiError::Conflict(format!(
+            "plugin `{plugin}` is not installed in `{org}`, or was not approved to provide step \
+             credentials; install it first, so its settings can be checked"
+        ))
+    };
+    let plugins = st.plugins.as_deref().ok_or_else(not_serving)?;
+    let installation = plugins
+        .installation(org, plugin)
+        .await
+        .map_err(crate::plugin::store::plugin_store_api_error)?;
+    let registration = installation
+        .as_ref()
+        .filter(|i| i.manifest.provides_step_credentials())
+        .and_then(|i| i.manifest.step_credential())
+        .ok_or_else(not_serving)?;
+    let settings = match service.settings() {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    registration
+        .check_identity_settings(&settings)
+        .map_err(|e| ApiError::BadRequest(format!("settings: {e}")))
+}
+
 fn identity_err(e: CloudIdentityError) -> ApiError {
     match e {
         CloudIdentityError::Invalid(m) => ApiError::BadRequest(m),
@@ -303,10 +342,10 @@ pub(crate) async fn list_cloud_identities(
     summary = "Define a cloud identity",
     responses(
         (status = 201, body = CloudIdentityDto, description = "defined"),
-        (status = 400, description = "a name, form, audience, plugin or settings that break their rules"),
+        (status = 400, description = "a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on the scope, or no step-up"),
         (status = 404, description = "cloud identities not configured"),
-        (status = 409, description = "no such Project or Environment, or the scope holds an identity of that name")
+        (status = 409, description = "no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials")
     )
 )]
 pub(crate) async fn create_cloud_identity(
@@ -342,6 +381,7 @@ pub(crate) async fn create_cloud_identity(
     };
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
     let (name, service) = req.parts().map_err(identity_err)?;
+    check_plugin_settings(&st, &org, &service).await?;
     note_org(st.connections.as_deref(), &org).await?;
     let scope = secret_scope(org, project, req.environment)?;
     let now = st.clock.now().await.0;
@@ -420,9 +460,10 @@ pub(crate) async fn get_cloud_identity(
     summary = "Change a cloud identity",
     responses(
         (status = 200, body = CloudIdentityDto, description = "changed"),
-        (status = 400, description = "an audience, plugin or settings its form does not take"),
+        (status = 400, description = "an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on its scope, or no step-up"),
-        (status = 404, description = "no such identity, or not configured")
+        (status = 404, description = "no such identity, or not configured"),
+        (status = 409, description = "the plugin is not installed or does not provide step credentials")
     )
 )]
 pub(crate) async fn update_cloud_identity(
@@ -437,6 +478,7 @@ pub(crate) async fn update_cloud_identity(
     identity.service =
         CloudIdentityService::new(identity.form(), req.audience, req.plugin, req.settings)
             .map_err(identity_err)?;
+    check_plugin_settings(&st, &org, &identity.service).await?;
     identity.updated_at = st.clock.now().await.0;
     let updated = store
         .update_cloud_identity(&org, &identity.id, &identity.service, identity.updated_at)

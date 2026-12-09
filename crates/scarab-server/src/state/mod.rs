@@ -192,6 +192,10 @@ pub struct AppState {
     /// `GET /v1/cloud-identities/trust` answers 404, and a Run that asks for
     /// an identity is refused.
     pub cloud_identity_signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
+    /// Open step credential exchanges (ADR-0090), which the broker's sign
+    /// and passthrough routes read. `None`: both refuse every call.
+    pub step_credential_exchanges:
+        Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
     /// HMAC secret for the fence-scoped step-results ingest token (ADR-0042).
     /// `None` disables the results-ingest endpoint (rejects with 404). Shared with
     /// the k8s executor, which mints the per-step token the egress sidecar presents.
@@ -387,6 +391,7 @@ impl AppState {
             secrets: None,
             cloud_identities: None,
             cloud_identity_signer: None,
+            step_credential_exchanges: None,
             results_token_secret: None,
             artifact_store: None,
             workspace_cas: None,
@@ -677,6 +682,16 @@ impl AppState {
         store: Arc<dyn scarab_cloud_identity::CloudIdentityStore>,
     ) -> Self {
         self.cloud_identities = Some(store);
+        self
+    }
+
+    /// Let the broker's step credential routes read open exchanges from
+    /// `store` (ADR-0090).
+    pub fn with_step_credential_exchanges(
+        mut self,
+        store: Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>,
+    ) -> Self {
+        self.step_credential_exchanges = Some(store);
         self
     }
 

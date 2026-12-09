@@ -456,6 +456,9 @@ pub enum MountedValueKind {
     RegistryCredential,
     /// A cloud identity's token (ADR-0090), at a launch or a refresh.
     CloudIdentityToken,
+    /// A `certificate` cloud identity's credential document (ADR-0090), or
+    /// a string in it, at a launch or a refresh.
+    CloudIdentityCredential,
     /// A kind this server does not mount, read from a stored ledger: the
     /// per-step OIDC token 0.17 and earlier minted (`oidc_token`), or a kind
     /// a newer server records. Its value is redacted like any other. Never
@@ -464,9 +467,20 @@ pub enum MountedValueKind {
     Other,
 }
 
-/// The cloud identity a [`MountedValueKind::CloudIdentityToken`] value is
-/// the token of: which identities a unit holds tokens for, and until when,
-/// is read back from its ledger to refresh them.
+impl MountedValueKind {
+    /// A cloud identity's credential: a token or a credential document.
+    pub fn is_cloud_identity(self) -> bool {
+        matches!(
+            self,
+            MountedValueKind::CloudIdentityToken | MountedValueKind::CloudIdentityCredential
+        )
+    }
+}
+
+/// The cloud identity a [`MountedValueKind::CloudIdentityToken`] or
+/// [`MountedValueKind::CloudIdentityCredential`] value is the credential
+/// of: which identities a unit holds credentials for, and until when, is
+/// read back from its ledger to refresh them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MountedIdentity {
     /// The name the Step asked for it by.
@@ -507,7 +521,7 @@ impl MountedValue {
     /// A later credential kind with an expiry returns it here.
     pub fn expires_at(&self) -> Option<i64> {
         match self.kind {
-            MountedValueKind::CloudIdentityToken => self.identity.as_ref().map(|i| i.expires_at),
+            k if k.is_cloud_identity() => self.identity.as_ref().map(|i| i.expires_at),
             _ => None,
         }
     }
@@ -586,28 +600,77 @@ impl crate::StepSpec {
                 );
             }
         }
-        out.extend(self.identity_token_values());
+        out.extend(self.identity_credential_values());
         out
     }
 
-    /// The cloud identity tokens this spec carries
+    /// The cloud identity credentials this spec carries
     /// ([`admitted_identities`](crate::StepSpec::admitted_identities)), each
-    /// naming its identity: what a refresh records before it writes them.
-    pub fn identity_token_values(&self) -> Vec<MountedValue> {
-        self.admitted_identities
-            .iter()
-            .filter(|a| !a.token.is_empty())
-            .map(|a| MountedValue {
-                kind: MountedValueKind::CloudIdentityToken,
-                value: a.token.clone().into_bytes(),
-                repo: None,
-                minted: None,
-                identity: Some(MountedIdentity {
-                    name: a.name.clone(),
-                    expires_at: a.expires_at,
-                }),
-            })
-            .collect()
+    /// naming its identity and when it expires: what a refresh records
+    /// before it writes them.
+    ///
+    /// A credential document is recorded whole and, when it is JSON, each
+    /// string in it of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes as well:
+    /// a Step that prints one key of the document (an access key, a session
+    /// token) prints a value its log is redacted with. Core does not know
+    /// which strings are secret, so it records each long one.
+    pub fn identity_credential_values(&self) -> Vec<MountedValue> {
+        let mut out = Vec::new();
+        for a in &self.admitted_identities {
+            let identity = MountedIdentity {
+                name: a.name.clone(),
+                expires_at: a.expires_at,
+            };
+            let mut push = |kind: MountedValueKind, value: Vec<u8>| {
+                out.push(MountedValue {
+                    kind,
+                    value,
+                    repo: None,
+                    minted: None,
+                    identity: Some(identity.clone()),
+                })
+            };
+            match &a.credential {
+                crate::AdmittedCredential::Token(t) if !t.is_empty() => {
+                    push(MountedValueKind::CloudIdentityToken, t.clone().into_bytes())
+                }
+                crate::AdmittedCredential::Token(_) => {}
+                crate::AdmittedCredential::Document { document, .. } => {
+                    if document.is_empty() {
+                        continue;
+                    }
+                    push(MountedValueKind::CloudIdentityCredential, document.clone());
+                    let mut strings = Vec::new();
+                    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(document) {
+                        long_strings(&json, &mut strings);
+                    }
+                    for s in strings {
+                        push(MountedValueKind::CloudIdentityCredential, s.into_bytes());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The shortest string of a credential document recorded on its own
+/// ([`StepSpec::identity_credential_values`]): shorter ones (a version, a
+/// type, a date) are not secret and would redact ordinary log text.
+pub const MIN_DOCUMENT_STRING_BYTES: usize = 16;
+
+/// Every string in `value` of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes,
+/// each once, in document order.
+fn long_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(s) if s.len() >= MIN_DOCUMENT_STRING_BYTES => {
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| long_strings(v, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|v| long_strings(v, out)),
+        _ => {}
     }
 }
 

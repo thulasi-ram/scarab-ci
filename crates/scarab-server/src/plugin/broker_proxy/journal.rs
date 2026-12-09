@@ -131,6 +131,13 @@ impl Draft {
         self.note_query(matched.upstream_query.as_deref());
     }
 
+    /// The exchange rule a request matched (`create_session: POST
+    /// /sessions`), and the path it is forwarded to.
+    pub(super) fn note_rule(&mut self, label: &str, upstream_path: &str) {
+        self.rule = Some(bounded(label, MAX_JOURNAL_PATH_CHARS));
+        self.upstream_path = Some(bounded(upstream_path, MAX_JOURNAL_PATH_CHARS));
+    }
+
     pub(super) fn new(
         installation_id: &str,
         slot: &str,
