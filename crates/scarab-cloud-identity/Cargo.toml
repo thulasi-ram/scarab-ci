@@ -1,0 +1,22 @@
+[package]
+name = "scarab-cloud-identity"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# A cloud identity is defined at a secret scope and resolved like a secret
+# (ADR-0090): the scope type and its resolution chain are reused, not copied.
+scarab-secrets = { workspace = true }
+# The alphabet of an identity id is the step key's (lowercase base32).
+scarab-engine = { workspace = true }
+# A certificate identity names the PluginInstallation that serves it; the
+# installation-name rule is the plugin crate's.
+scarab-plugin = { workspace = true }
+# A certificate identity's plugin settings are a JSON object, opaque to core.
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
