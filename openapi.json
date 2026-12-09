@@ -10,24 +10,6 @@
     "version": "0.17.0"
   },
   "paths": {
-    "/.well-known/jwks.json": {
-      "get": {
-        "tags": [
-          "Auth & Identity"
-        ],
-        "summary": "OIDC issuer JWKS",
-        "operationId": "jwks",
-        "responses": {
-          "200": {
-            "description": "the signing keys"
-          },
-          "404": {
-            "description": "issuer disabled"
-          }
-        },
-        "security": []
-      }
-    },
     "/.well-known/oauth-authorization-server": {
       "get": {
         "tags": [
@@ -88,24 +70,6 @@
           },
           "404": {
             "description": "no such endpoint, or the OAuth authorization server is off"
-          }
-        },
-        "security": []
-      }
-    },
-    "/.well-known/openid-configuration": {
-      "get": {
-        "tags": [
-          "Auth & Identity"
-        ],
-        "summary": "OIDC discovery",
-        "operationId": "openid_configuration",
-        "responses": {
-          "200": {
-            "description": "the discovery document"
-          },
-          "404": {
-            "description": "issuer disabled"
           }
         },
         "security": []
@@ -3118,7 +3082,7 @@
           "Environments"
         ],
         "summary": "Duplicate an org Environment, its rules, eligibility, overlays, grants and secrets",
-        "description": "Not copied, and listed in the answer: Policies that select the old\nEnvironment and not the new one, the Projects whose Pipelines name the\nold one (from Run history), and the OIDC subject cloud trust policies\nmatch. Run history, approvals included, and the Cache stay with the old\nEnvironment, which is not changed.\n\nThe secret store is a separate store from the Environment's, so the two\ncannot share a transaction. The secrets are copied first; the\nEnvironment, its eligibility, overlays and grants are then created in\none transaction. If either step fails, the copied secrets are deleted, so\nno partial Environment is left. A crash between the two leaves only\nsecrets under a name no Environment has, which no Run can resolve and\nwhich a retry refuses (409) until an admin deletes them. The new name is\nclaimed throughout: a second Duplicate to it is refused (409) before it\nwrites anything, and so is a create of it by the Environment PUT, so no\nother Environment takes the name while this one's secrets are written.",
+        "description": "Not copied, and listed in the answer: Policies that select the old\nEnvironment and not the new one, the Projects whose Pipelines name the\nold one (from Run history), the cloud identities defined for it, and\nthe Environment id cloud trust rules pin. Run history, approvals included, and the Cache stay with the old\nEnvironment, which is not changed.\n\nThe secret store is a separate store from the Environment's, so the two\ncannot share a transaction. The secrets are copied first; the\nEnvironment, its eligibility, overlays and grants are then created in\none transaction. If either step fails, the copied secrets are deleted, so\nno partial Environment is left. A crash between the two leaves only\nsecrets under a name no Environment has, which no Run can resolve and\nwhich a retry refuses (409) until an admin deletes them. The new name is\nclaimed throughout: a second Duplicate to it is refused (409) before it\nwrites anything, and so is a create of it by the Environment PUT, so no\nother Environment takes the name while this one's secrets are written.",
         "operationId": "duplicate_org_environment",
         "parameters": [
           {
@@ -14122,14 +14086,14 @@
         "required": [
           "policies",
           "projects_with_runs",
-          "old_oidc_subject",
-          "new_oidc_subject",
+          "old_environment_id",
+          "new_environment_id",
           "notes"
         ],
         "properties": {
-          "new_oidc_subject": {
+          "new_environment_id": {
             "type": "string",
-            "description": "The same for the new Environment: a cloud trust policy matching\n`old_oidc_subject` must also match this one before a Run here can\nassume its role."
+            "description": "The id of the new Environment: a cloud trust rule that pins\n`old_environment_id` must also accept this one, and name the cloud\nidentities defined for the new Environment, before a Run here can\nassume its role. Cloud identities are not copied."
           },
           "notes": {
             "type": "array",
@@ -14138,9 +14102,9 @@
             },
             "description": "Other things the copy does not carry, one sentence each."
           },
-          "old_oidc_subject": {
+          "old_environment_id": {
             "type": "string",
-            "description": "The OIDC subject a Run in the old Environment presents\n(`*` for the repository and the ref)."
+            "description": "The id of the old Environment, which its Steps' cloud identity\ncredentials name."
           },
           "policies": {
             "type": "array",
@@ -16754,7 +16718,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The key pipeline YAML and the OIDC subject use. Fixed once created."
+            "description": "The key pipeline YAML uses. Fixed once created."
           },
           "org": {
             "type": "string"
@@ -21916,7 +21880,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "What: `secrets` | `oidc_token` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`. Other\nvalues may follow; show one as it is."
+            "description": "What: `secrets` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`, or\n`oidc_token` on a Run from 0.17 or earlier. Other values may follow;\nshow one as it is."
           },
           "reason": {
             "type": "string",
@@ -22121,7 +22085,7 @@
     },
     {
       "name": "Auth & Identity",
-      "description": "Login/session, issued API tokens, the current principal, OIDC discovery and JWKS, and RBAC role bindings."
+      "description": "Login/session, issued API tokens, the current principal, and RBAC role bindings."
     },
     {
       "name": "System",

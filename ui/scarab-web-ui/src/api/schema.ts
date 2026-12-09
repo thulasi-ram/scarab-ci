@@ -4,23 +4,6 @@
  */
 
 export interface paths {
-    "/.well-known/jwks.json": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** OIDC issuer JWKS */
-        get: operations["jwks"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/.well-known/oauth-authorization-server": {
         parameters: {
             query?: never;
@@ -47,23 +30,6 @@ export interface paths {
         };
         /** OAuth protected resource metadata of a plugin endpoint */
         get: operations["protected_resource_metadata"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/.well-known/openid-configuration": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** OIDC discovery */
-        get: operations["openid_configuration"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1138,8 +1104,8 @@ export interface paths {
          * Duplicate an org Environment, its rules, eligibility, overlays, grants and secrets
          * @description Not copied, and listed in the answer: Policies that select the old
          *     Environment and not the new one, the Projects whose Pipelines name the
-         *     old one (from Run history), and the OIDC subject cloud trust policies
-         *     match. Run history, approvals included, and the Cache stay with the old
+         *     old one (from Run history), the cloud identities defined for it, and
+         *     the Environment id cloud trust rules pin. Run history, approvals included, and the Cache stay with the old
          *     Environment, which is not changed.
          *
          *     The secret store is a separate store from the Environment's, so the two
@@ -4534,18 +4500,19 @@ export interface components {
         /** @description What a duplicate left for an admin to do by hand. */
         DuplicateNotCopiedDto: {
             /**
-             * @description The same for the new Environment: a cloud trust policy matching
-             *     `old_oidc_subject` must also match this one before a Run here can
-             *     assume its role.
+             * @description The id of the new Environment: a cloud trust rule that pins
+             *     `old_environment_id` must also accept this one, and name the cloud
+             *     identities defined for the new Environment, before a Run here can
+             *     assume its role. Cloud identities are not copied.
              */
-            new_oidc_subject: string;
+            new_environment_id: string;
             /** @description Other things the copy does not carry, one sentence each. */
             notes: string[];
             /**
-             * @description The OIDC subject a Run in the old Environment presents
-             *     (`*` for the repository and the ref).
+             * @description The id of the old Environment, which its Steps' cloud identity
+             *     credentials name.
              */
-            old_oidc_subject: string;
+            old_environment_id: string;
             /** @description Policies that apply to the old Environment and not to the new one. */
             policies: components["schemas"]["DuplicatePolicyDto"][];
             /**
@@ -5913,7 +5880,7 @@ export interface components {
              *     credential names.
              */
             id: string;
-            /** @description The key pipeline YAML and the OIDC subject use. Fixed once created. */
+            /** @description The key pipeline YAML uses. Fixed once created. */
             name: string;
             org: string;
             /**
@@ -8686,9 +8653,10 @@ export interface components {
              */
             cause: string;
             /**
-             * @description What: `secrets` | `oidc_token` | `cloud_identity` | `forge_token` |
-             *     `registry_credential` | `results` | `artifacts` | `resources`. Other
-             *     values may follow; show one as it is.
+             * @description What: `secrets` | `cloud_identity` | `forge_token` |
+             *     `registry_credential` | `results` | `artifacts` | `resources`, or
+             *     `oidc_token` on a Run from 0.17 or earlier. Other values may follow;
+             *     show one as it is.
              */
             kind: string;
             /**
@@ -8769,31 +8737,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    jwks: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description the signing keys */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description issuer disabled */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     authorization_server_metadata: {
         parameters: {
             query?: never;
@@ -8843,31 +8786,6 @@ export interface operations {
                 content?: never;
             };
             /** @description no such endpoint, or the OAuth authorization server is off */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    openid_configuration: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description the discovery document */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description issuer disabled */
             404: {
                 headers: {
                     [name: string]: unknown;
