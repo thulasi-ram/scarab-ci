@@ -59,7 +59,7 @@ mod limits;
 mod stream;
 mod upstream;
 
-pub(crate) use exchange::{exchange, exchange_route_path, split_exchange_path};
+pub(crate) use exchange::{exchange_route_path, forward_exchange, split_exchange_path};
 pub use journal::BrokerJournalDrain;
 pub(crate) use upstream::upstream_client;
 

@@ -71,7 +71,7 @@ pub(crate) fn split_exchange_path(path: &str) -> Option<(&str, String)> {
 /// The passthrough route: authenticated with the broker token header,
 /// kill-switch-checked and holding one of the installation's permits
 /// (`broker::authenticate`) before it runs.
-pub(crate) async fn exchange(
+pub(crate) async fn forward_exchange(
     Extension(proxy): Extension<Arc<BrokerProxy>>,
     Extension(PluginCaller(installation)): Extension<PluginCaller>,
     Extension(permit): Extension<ProxyPermit>,
@@ -127,16 +127,6 @@ pub(crate) async fn exchange(
             ),
         );
     }
-    let Some(exchanges) = proxy.exchanges.clone() else {
-        return refuse(
-            &draft,
-            Refusal::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "no exchange store",
-                "broker: no step credential exchange store wired",
-            ),
-        );
-    };
     let Some(token) = req
         .headers()
         .get(PLUGIN_EXCHANGE_TOKEN_HEADER)
@@ -153,34 +143,12 @@ pub(crate) async fn exchange(
         );
     };
     let token_sha256 = exchange_token_sha256(token);
-    let exchange = match exchanges
+    let exchange = match proxy
         .open_exchange(&token_sha256, &installation.id, started_at)
         .await
     {
-        Ok(Some(exchange)) => exchange,
-        Ok(None) => {
-            return refuse(
-                &draft,
-                Refusal::new(
-                    StatusCode::FORBIDDEN,
-                    "no open exchange",
-                    "no open exchange for this token and installation: core starts one per \
-                     request and it lasts a minute",
-                ),
-            )
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "broker: exchange read failed");
-            return refuse(
-                &draft,
-                Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "store busy",
-                    "the broker is busy; retry",
-                )
-                .retry_after(RETRY_AFTER_BUSY_SECS),
-            );
-        }
+        Ok(exchange) => exchange,
+        Err(refusal) => return refuse(&draft, refusal),
     };
 
     let (parts, body) = req.into_parts();
@@ -271,16 +239,16 @@ pub(crate) async fn exchange(
         }
         forward.append(name, value);
     }
-    let (status, response_headers, response_body) = match send(
-        &proxy,
-        &installation.id,
-        &slot_raw,
-        &matched.rule.path,
-        parts.method,
-        forward,
-        body.to_vec(),
-    )
-    .await
+    let (status, response_headers, response_body) = match proxy
+        .send_exchange(
+            &installation.id,
+            &slot_raw,
+            &matched.rule.path,
+            parts.method,
+            forward,
+            body.to_vec(),
+        )
+        .await
     {
         Ok(sent) => sent,
         Err(refusal) => {
@@ -304,122 +272,164 @@ pub(crate) async fn exchange(
     resp
 }
 
-/// Send the request to the passthrough connection bound to `slot` and read
-/// the response whole — or why not.
-async fn send(
-    proxy: &BrokerProxy,
-    installation_id: &str,
-    slot: &str,
-    path: &str,
-    method: axum::http::Method,
-    headers: HeaderMap,
-    body: Vec<u8>,
-) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
-    let connection = match proxy.store.connection(installation_id, slot).await {
-        Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => c,
-        Ok(Some(_)) => {
+impl BrokerProxy {
+    /// The open exchange whose token hashes to `token_sha256`, started with
+    /// `installation_id` and not expired at `now` (unix ms), or the refusal.
+    async fn open_exchange(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        now: i64,
+    ) -> Result<scarab_cloud_identity::StepCredentialExchange, Refusal> {
+        let Some(exchanges) = self.exchanges.as_deref() else {
             return Err(Refusal::new(
-                StatusCode::CONFLICT,
-                "not passthrough",
-                format!("connection `{slot}` is bound with a credential; bind it as passthrough"),
-            ))
-        }
-        Ok(None) => {
-            return Err(Refusal::new(
-                StatusCode::CONFLICT,
-                "not bound",
-                format!(
-                    "connection `{slot}` is not bound: an org admin has not set its destination"
-                ),
-            ))
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "broker: connection read failed");
-            return Err(Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store busy",
-                "the broker is busy; retry",
-            )
-            .retry_after(RETRY_AFTER_BUSY_SECS));
-        }
-    };
-    let url = upstream_url(&connection, path, None).map_err(|e| {
-        Refusal::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "destination",
-            format!("broker: {e}"),
-        )
-    })?;
-    if let Some(ip) = url.host_str().and_then(|h| {
-        h.trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-            .ok()
-    }) {
-        if !upstream_address_allowed(ip, proxy.loopback_allowed) {
-            return Err(denied_destination_refusal(slot));
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no exchange store",
+                "broker: no step credential exchange store wired",
+            ));
+        };
+        match exchanges
+            .open_exchange(token_sha256, installation_id, now)
+            .await
+        {
+            Ok(Some(exchange)) => Ok(exchange),
+            Ok(None) => Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                "no open exchange",
+                "no open exchange for this token and installation: core starts one per request \
+                 and it lasts a minute",
+            )),
+            Err(e) => {
+                tracing::warn!(error = %e, "broker: exchange read failed");
+                Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store busy",
+                    "the broker is busy; retry",
+                )
+                .retry_after(RETRY_AFTER_BUSY_SECS))
+            }
         }
     }
-    let client = proxy.client(connection.ca_pem.as_deref()).map_err(|e| {
-        Refusal::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "client",
-            format!("broker: upstream client for connection `{slot}`: {e}"),
-        )
-    })?;
-    let unreachable = |e: &reqwest::Error| {
-        if denied_destination(e) {
-            return denied_destination_refusal(slot);
-        }
-        tracing::warn!(installation = %installation_id, slot, error = %e,
-            "broker: exchange request failed");
-        Refusal::new(
-            StatusCode::BAD_GATEWAY,
-            "upstream unreachable",
-            format!("connection `{slot}`: the upstream could not be reached"),
-        )
-    };
-    let timeout = || {
-        Refusal::new(
-            StatusCode::GATEWAY_TIMEOUT,
-            "upstream timeout",
-            format!(
-                "connection `{slot}`: the upstream did not answer within {}s",
-                UPSTREAM_HEADERS_TIMEOUT.as_secs()
-            ),
-        )
-    };
-    let read = async {
-        let mut resp = client
-            .request(method, url)
-            .headers(headers)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| unreachable(&e))?;
-        let status =
-            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let mut response_headers = forwardable_response_headers(resp.headers(), &[]);
-        response_headers.remove(header::CONTENT_LENGTH);
-        let mut out = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| unreachable(&e))? {
-            if out.len() + chunk.len() > MAX_EXCHANGE_RESPONSE_BYTES {
+
+    /// Send the request to the passthrough connection bound to `slot` and read
+    /// the response whole — or why not.
+    async fn send_exchange(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        path: &str,
+        method: axum::http::Method,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
+        let connection = match self.store.connection(installation_id, slot).await {
+            Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => c,
+            Ok(Some(_)) => {
                 return Err(Refusal::new(
-                    StatusCode::BAD_GATEWAY,
-                    "response too large",
+                    StatusCode::CONFLICT,
+                    "not passthrough",
                     format!(
-                        "connection `{slot}`: the upstream answered with more than \
-                         {MAX_EXCHANGE_RESPONSE_BYTES} bytes"
+                        "connection `{slot}` is bound with a credential; bind it as passthrough"
                     ),
-                ));
+                ))
             }
-            out.extend_from_slice(&chunk);
+            Ok(None) => {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "not bound",
+                    format!(
+                    "connection `{slot}` is not bound: an org admin has not set its destination"
+                ),
+                ))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "broker: connection read failed");
+                return Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store busy",
+                    "the broker is busy; retry",
+                )
+                .retry_after(RETRY_AFTER_BUSY_SECS));
+            }
+        };
+        let url = upstream_url(&connection, path, None).map_err(|e| {
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "destination",
+                format!("broker: {e}"),
+            )
+        })?;
+        if let Some(ip) = url.host_str().and_then(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .ok()
+        }) {
+            if !upstream_address_allowed(ip, self.loopback_allowed) {
+                return Err(denied_destination_refusal(slot));
+            }
         }
-        Ok((status, response_headers, out))
-    };
-    tokio::time::timeout(UPSTREAM_HEADERS_TIMEOUT, read)
-        .await
-        .map_err(|_| timeout())?
+        let client = self.client(connection.ca_pem.as_deref()).map_err(|e| {
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "client",
+                format!("broker: upstream client for connection `{slot}`: {e}"),
+            )
+        })?;
+        let unreachable = |e: &reqwest::Error| {
+            if denied_destination(e) {
+                return denied_destination_refusal(slot);
+            }
+            tracing::warn!(installation = %installation_id, slot, error = %e,
+            "broker: exchange request failed");
+            Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream unreachable",
+                format!("connection `{slot}`: the upstream could not be reached"),
+            )
+        };
+        let timeout = || {
+            Refusal::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream timeout",
+                format!(
+                    "connection `{slot}`: the upstream did not answer within {}s",
+                    UPSTREAM_HEADERS_TIMEOUT.as_secs()
+                ),
+            )
+        };
+        let read = async {
+            let mut resp = client
+                .request(method, url)
+                .headers(headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| unreachable(&e))?;
+            let status =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut response_headers = forwardable_response_headers(resp.headers(), &[]);
+            response_headers.remove(header::CONTENT_LENGTH);
+            let mut out = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| unreachable(&e))? {
+                if out.len() + chunk.len() > MAX_EXCHANGE_RESPONSE_BYTES {
+                    return Err(Refusal::new(
+                        StatusCode::BAD_GATEWAY,
+                        "response too large",
+                        format!(
+                            "connection `{slot}`: the upstream answered with more than \
+                         {MAX_EXCHANGE_RESPONSE_BYTES} bytes"
+                        ),
+                    ));
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok((status, response_headers, out))
+        };
+        tokio::time::timeout(UPSTREAM_HEADERS_TIMEOUT, read)
+            .await
+            .map_err(|_| timeout())?
+    }
 }
 
 #[cfg(test)]

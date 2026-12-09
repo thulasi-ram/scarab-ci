@@ -1051,7 +1051,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // plugins on.
                     if config.plugins.enabled {
                         secret_exec = secret_exec.with_step_credentials(Arc::new(
-                            scarab_server::plugin::step_credential::StepCredentialExchanger::new(
+                            scarab_server::exec::step_credential::StepCredentialExchanger::new(
                                 pg.clone(),
                                 pg.clone(),
                                 config.plugins.namespace.clone(),

@@ -1243,7 +1243,7 @@ pub struct StepSpec {
 /// A cloud identity one launch of a Step admitted (ADR-0090), with the
 /// credential made for it at that launch or refresh. Its `Debug` leaves the
 /// credential out, so a logged [`StepSpec`] never carries one.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCloudIdentity {
     /// The name the Step asked for it by.
     pub name: String,
@@ -1263,16 +1263,24 @@ pub enum AdmittedCredential {
     /// A `token` identity's signed token (a compact JWT), written to
     /// [`cloud_identity_token_file`](scarab_pipeline::cloud_identity_token_file).
     Token(String),
-    /// A `certificate` identity's credential document, which the plugin
-    /// that serves it got from the cloud, written to
-    /// [`cloud_identity_credentials_file`](scarab_pipeline::cloud_identity_credentials_file);
-    /// and the environment variables the plugin's manifest binds, resolved,
-    /// for the Step container. The certificate and its key are not here:
-    /// they never reach the Step.
+    /// A `certificate` identity's credential document, from the plugin that
+    /// serves it, written to
+    /// [`cloud_identity_credentials_file`](scarab_pipeline::cloud_identity_credentials_file),
+    /// and the variables the plugin's manifest binds, resolved. Never the
+    /// certificate or its key.
     Document {
         document: Vec<u8>,
         env: Vec<(String, String)>,
     },
+}
+
+impl std::fmt::Debug for AdmittedCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AdmittedCredential::Token(_) => f.write_str("Token([elided])"),
+            AdmittedCredential::Document { env, .. } => write!(f, "Document([elided], {env:?})"),
+        }
+    }
 }
 
 impl AdmittedCloudIdentity {
@@ -1284,37 +1292,12 @@ impl AdmittedCloudIdentity {
         }
     }
 
-    /// The credential's bytes, as the Step's file holds them.
-    pub fn credential_bytes(&self) -> &[u8] {
-        match &self.credential {
-            AdmittedCredential::Token(t) => t.as_bytes(),
-            AdmittedCredential::Document { document, .. } => document,
-        }
-    }
-
-    /// The environment variables the credential sets in the Step container.
+    /// The variables the credential sets in the Step container.
     pub fn env(&self) -> &[(String, String)] {
         match &self.credential {
             AdmittedCredential::Token(_) => &[],
             AdmittedCredential::Document { env, .. } => env,
         }
-    }
-}
-
-impl std::fmt::Debug for AdmittedCloudIdentity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let kind = match &self.credential {
-            AdmittedCredential::Token(_) => "token",
-            AdmittedCredential::Document { .. } => "document",
-        };
-        f.debug_struct("AdmittedCloudIdentity")
-            .field("name", &self.name)
-            .field("id", &self.id)
-            .field("environment", &self.environment)
-            .field("credential", &format_args!("[{kind} elided]"))
-            .field("env", &self.env())
-            .field("expires_at", &self.expires_at)
-            .finish()
     }
 }
 

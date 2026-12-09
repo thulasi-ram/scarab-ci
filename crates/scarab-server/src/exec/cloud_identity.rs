@@ -8,7 +8,7 @@
 //! writes it. A `token` identity's credential is a token core signs. A
 //! `certificate` identity's is the credential document the plugin that
 //! serves it returns from an exchange
-//! ([`crate::plugin::step_credential`]), with the environment variables its
+//! ([`crate::exec::step_credential`]), with the environment variables its
 //! manifest binds; it is withheld (`form_not_served`) while that plugin is
 //! not installed, is killed or held, or was not approved to provide step
 //! credentials.
@@ -28,8 +28,8 @@ use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
+use crate::exec::step_credential::{installation_serves, StepCredentialExchanger};
 use crate::exec::withheld;
-use crate::plugin::step_credential::{installation_serves, StepCredentialExchanger};
 
 /// Why every identity of a Run cannot be given, when the server cannot give
 /// any.

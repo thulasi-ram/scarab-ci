@@ -675,7 +675,7 @@ impl SecretInjectingExecutor {
     /// [`with_cloud_identities`](Self::with_cloud_identities).
     pub fn with_step_credentials(
         mut self,
-        exchanger: Arc<crate::plugin::step_credential::StepCredentialExchanger>,
+        exchanger: Arc<crate::exec::step_credential::StepCredentialExchanger>,
     ) -> Self {
         self.cloud_identities = self
             .cloud_identities

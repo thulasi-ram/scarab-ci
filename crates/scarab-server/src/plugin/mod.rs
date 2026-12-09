@@ -22,9 +22,6 @@ pub mod policy;
 pub mod runtime;
 /// What the Plugin handlers read of the server's state.
 pub(crate) mod state;
-/// Step credentials (ADR-0090): asking a plugin for a Step's credential,
-/// and signing the certificate it exchanges.
-pub mod step_credential;
 pub mod store;
 /// How core reaches an installation's own HTTP server, for its endpoint
 /// and its framed UI.

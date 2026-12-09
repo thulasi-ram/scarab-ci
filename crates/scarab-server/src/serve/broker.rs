@@ -82,8 +82,8 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         // A plugin that serves `certificate` cloud identities has its CSR
         // signed for an exchange core started (ADR-0090).
         .route(
-            &crate::plugin::step_credential::sign_route_path(),
-            axum::routing::post(crate::plugin::step_credential::sign),
+            &crate::api::plugin::step_credential::sign_route_path(),
+            axum::routing::post(crate::api::plugin::step_credential::sign),
         )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -119,7 +119,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
             let exchange = Router::new()
                 .route(
                     &broker_proxy::exchange_route_path(),
-                    any(broker_proxy::exchange),
+                    any(broker_proxy::forward_exchange),
                 )
                 .route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),

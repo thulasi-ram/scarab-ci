@@ -1,13 +1,14 @@
-//! Step credentials (ADR-0090): core's two sides of an exchange with a
-//! plugin that serves `certificate` cloud identities.
+//! Step credentials (ADR-0090): asking the plugin that serves a
+//! `certificate` cloud identity for a Step's credential.
 //!
 //! 1. At a Step's launch and at each refresh, [`StepCredentialExchanger`]
 //!    starts an exchange (a [`StepCredentialExchange`] row, single use, about
 //!    a minute) and asks the plugin for the Step's credential: `POST
 //!    /step-credential` on its endpoint port, with the exchange token, the
 //!    identity's id and name and its settings.
-//! 2. The plugin makes a key and sends core a CSR on the broker,
-//!    [`sign`] (`POST /_scarab/plugin/v1/step-credential/sign`): core checks
+//! 2. The plugin makes a key and sends core a CSR on the broker
+//!    ([`crate::api::plugin::step_credential`], `POST
+//!    /_scarab/plugin/v1/step-credential/sign`): core checks
 //!    the token, signs a leaf for the CSR's key (the subject is core's, never
 //!    the CSR's), records it on the exchange and returns it with its issuer.
 //! 3. The plugin sends the cloud its signed request through the broker's
@@ -25,11 +26,8 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
-use axum::{Extension, Json};
 use base64::Engine;
-use serde::{Deserialize, Serialize};
 
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
@@ -42,10 +40,7 @@ use scarab_plugin::{
     StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
 };
 
-use crate::base::error::ApiError;
-use crate::plugin::caller::PluginCaller;
 use crate::plugin::upstream::PluginUpstream;
-use crate::state::AppState;
 
 /// The largest credential document core accepts, decoded.
 pub const MAX_CREDENTIAL_DOCUMENT_BYTES: usize = 16 * 1024;
@@ -57,9 +52,6 @@ pub const MAX_CREDENTIAL_LIFETIME_SECS: i64 = 12 * 3600;
 /// The largest answer core reads from a plugin's `/step-credential`: the
 /// document base64-encoded, and room for the JSON around it.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
-
-/// The largest CSR core reads, DER.
-const MAX_CSR_BYTES: usize = 16 * 1024;
 
 /// Whether `installation` serves `certificate` identities now: installed,
 /// enabled (not killed), not held by the plugin runtime, and approved with
@@ -263,119 +255,6 @@ fn check_answer(answer: &StepCredentialAnswer, now: i64) -> Result<ExchangedCred
         document,
         expires_at: answer.expires_at,
     })
-}
-
-/// `POST /_scarab/plugin/v1/step-credential/sign` body.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SignRequest {
-    exchange_token: String,
-    /// The CSR, DER, base64 (standard alphabet).
-    csr: String,
-}
-
-/// What [`sign`] answers.
-#[derive(Debug, Serialize)]
-pub(crate) struct SignedLeaf {
-    /// The leaf, DER, base64 (standard alphabet): what an exchange rule's
-    /// `issued_certificate` binding holds.
-    certificate: String,
-    /// The CA certificate that signed it, DER, base64.
-    chain: Vec<String>,
-    /// The leaf's notAfter, unix seconds.
-    expires_at: i64,
-}
-
-/// The broker route a plugin signs its CSR at.
-pub(crate) fn sign_route_path() -> String {
-    format!(
-        "{}/step-credential/sign",
-        crate::plugin::caller::BROKER_PREFIX
-    )
-}
-
-/// `POST /_scarab/plugin/v1/step-credential/sign`: the leaf for the key of
-/// the CSR, for the exchange the token names. Only the installation the
-/// exchange was started with may sign, once, before it expires. The leaf's
-/// subject is core's (CN = the identity id, OU = the Environment id or
-/// `none`, O = the org); the CSR proves only that the plugin holds the key.
-pub(crate) async fn sign(
-    State(st): State<AppState>,
-    Extension(PluginCaller(installation)): Extension<PluginCaller>,
-    Json(req): Json<SignRequest>,
-) -> Result<Json<SignedLeaf>, ApiError> {
-    if !installation.manifest.provides_step_credentials() {
-        return Err(ApiError::Denied(format!(
-            "plugin installation `{}` was not approved to provide step credentials",
-            installation.name
-        )));
-    }
-    let signer = st
-        .cloud_identity_signer
-        .as_deref()
-        .ok_or_else(|| ApiError::NotFoundWith("cloud identities are not set up".into()))?;
-    let exchanges = st
-        .step_credential_exchanges
-        .as_deref()
-        .ok_or_else(|| ApiError::NotFoundWith("step credentials are not set up".into()))?;
-    let csr = base64::engine::general_purpose::STANDARD
-        .decode(req.csr.as_bytes())
-        .ok()
-        .filter(|der| !der.is_empty() && der.len() <= MAX_CSR_BYTES)
-        .ok_or_else(|| {
-            ApiError::BadRequest(format!(
-                "`csr` must be base64 of a DER CSR of at most {MAX_CSR_BYTES} bytes"
-            ))
-        })?;
-    let token_sha256 = exchange_token_sha256(&req.exchange_token);
-    let now = st.clock.now().await.0;
-    let no_exchange = || {
-        ApiError::Denied(
-            "no open exchange for this token and installation: core starts one per request and \
-             it lasts a minute"
-                .into(),
-        )
-    };
-    let exchange = exchanges
-        .open_exchange(&token_sha256, &installation.id, now)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or_else(no_exchange)?;
-    if exchange.certificate_der.is_some() {
-        return Err(ApiError::Conflict(
-            "this exchange's CSR is signed already; a token signs once".into(),
-        ));
-    }
-    let serial: [u8; 16] = rand::random();
-    let leaf = signer
-        .sign_exchange_certificate(&exchange, &csr, now / 1000, serial)
-        .map_err(|e| match e {
-            scarab_cloud_identity::signing::SigningError::Refused(m) => ApiError::BadRequest(m),
-            other => ApiError::Internal(other.to_string()),
-        })?;
-    if !exchanges
-        .record_exchange_certificate(&token_sha256, &installation.id, &leaf.der, now)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-    {
-        // Another call signed first, or the exchange ended or expired.
-        return Err(ApiError::Conflict(
-            "this exchange's CSR is signed already, or the exchange ended".into(),
-        ));
-    }
-    tracing::info!(
-        installation = %installation.id,
-        identity = %exchange.identity_id,
-        run = %exchange.step.run_id,
-        step = %exchange.step.step_id,
-        "step credential: signed a certificate for an exchange"
-    );
-    let b64 = |der: &[u8]| base64::engine::general_purpose::STANDARD.encode(der);
-    Ok(Json(SignedLeaf {
-        certificate: b64(&leaf.der),
-        chain: vec![b64(signer.issuer_certificate_der())],
-        expires_at: leaf.expires_at,
-    }))
 }
 
 #[cfg(test)]

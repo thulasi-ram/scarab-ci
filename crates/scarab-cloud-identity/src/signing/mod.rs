@@ -168,19 +168,21 @@ impl CloudIdentitySigner {
         self.ca.sign_leaf(&identity.id, step, csr_der, now, serial)
     }
 
-    /// The certificate of a step credential exchange
-    /// ([`crate::StepCredentialExchange`]), which core started only for a
-    /// `certificate` identity: for the key of the CSR `csr_der`, as
-    /// [`sign_certificate`](Self::sign_certificate) signs one.
-    pub fn sign_exchange_certificate(
+    /// A certificate for `step` as the `certificate` identity `identity`,
+    /// for the key of the CSR `csr_der`, as
+    /// [`sign_certificate`](Self::sign_certificate) signs one. For a step
+    /// credential exchange, which core starts only for a `certificate`
+    /// identity and which holds the identity's id and the Step, not the
+    /// whole identity.
+    pub fn sign_certificate_for(
         &self,
-        exchange: &crate::StepCredentialExchange,
+        identity: &crate::CloudIdentityId,
+        step: &CredentialStep,
         csr_der: &[u8],
         now: i64,
         serial: [u8; 16],
     ) -> Result<SignedCertificate, SigningError> {
-        self.ca
-            .sign_leaf(&exchange.identity_id, &exchange.step, csr_der, now, serial)
+        self.ca.sign_leaf(identity, step, csr_der, now, serial)
     }
 
     /// The CA certificate that signs every leaf, as DER: the chain a

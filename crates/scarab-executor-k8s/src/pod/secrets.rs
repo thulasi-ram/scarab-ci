@@ -269,7 +269,12 @@ pub(crate) fn identity_secret_data(
         .map(|a| {
             (
                 identity_key_and_path(a).0,
-                k8s_openapi::ByteString(a.credential_bytes().to_vec()),
+                k8s_openapi::ByteString(match &a.credential {
+                    scarab_engine::AdmittedCredential::Token(t) => t.clone().into_bytes(),
+                    scarab_engine::AdmittedCredential::Document { document, .. } => {
+                        document.clone()
+                    }
+                }),
             )
         })
         .collect()
