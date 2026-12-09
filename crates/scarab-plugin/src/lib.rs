@@ -147,12 +147,14 @@ pub const PLUGIN_ENV_API_TOKEN_FILE: &str = "SCARAB_API_TOKEN_FILE";
 /// and a NetworkPolicy admits the Scarab server to it and nothing else.
 pub const PLUGIN_ENDPOINT_PORT: u16 = 8080;
 
-/// The variable a Plugin that registers an endpoint or declares UI pages
-/// reads its port from ([`PLUGIN_ENDPOINT_PORT`]). Core sends it a POST to
-/// `/<path>` for each request of a registered endpoint `path`, with the
-/// request's JSON body and the [`PLUGIN_DELEGATED_CALLER_HANDLE_HEADER`],
-/// never the caller's token; and a GET to `/ui/<page>` for each request of
-/// one of its frames, with the [`PLUGIN_FRAME_CONTEXT_HEADER`].
+/// The variable a Plugin that registers an endpoint or a step credential,
+/// or declares UI pages, reads its port from ([`PLUGIN_ENDPOINT_PORT`]).
+/// Core sends it a POST to `/<path>` for each request of a registered
+/// endpoint `path`, with the request's JSON body and the
+/// [`PLUGIN_DELEGATED_CALLER_HANDLE_HEADER`], never the caller's token; a
+/// GET to `/ui/<page>` for each request of one of its frames, with the
+/// [`PLUGIN_FRAME_CONTEXT_HEADER`]; and a POST to
+/// [`/step-credential`](STEP_CREDENTIAL_PATH) for each Step credential.
 pub const PLUGIN_ENV_ENDPOINT_PORT: &str = "SCARAB_ENDPOINT_PORT";
 
 /// The header core passes a Plugin's UI pages their context in: base64url

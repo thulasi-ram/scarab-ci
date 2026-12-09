@@ -131,8 +131,8 @@ impl StepCredentialExchanger {
             .await
             .map_err(|e| format!("plugin store: {e}"))?;
         Ok(
-            installation_serves(plugin, installation.as_ref()).map(|()| {
-                installation.expect("installation_serves admits only an installation that exists")
+            installation_serves(plugin, installation.as_ref()).and_then(|()| {
+                installation.ok_or_else(|| format!("plugin `{plugin}` is not installed"))
             }),
         )
     }
