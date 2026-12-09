@@ -90,6 +90,15 @@ async fn records(s: &Stack) -> i64 {
         .unwrap()
 }
 
+/// The detail of each security event of `kind`, oldest first.
+async fn events(s: &Stack, kind: &str) -> Vec<Value> {
+    sqlx::query_scalar("SELECT detail FROM org_security_events WHERE kind = $1 ORDER BY seq")
+        .bind(kind)
+        .fetch_all(&s.tdb.pool)
+        .await
+        .unwrap()
+}
+
 async fn diagnoses(s: &Stack) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM diagnoses")
         .fetch_one(&s.tdb.pool)
@@ -188,6 +197,12 @@ async fn a_project_moves_to_another_forgejo_connection_with_its_hook() {
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     assert_eq!(s.runs().await, before + 1);
     assert_eq!(records(&s).await, 1);
+    let asked = events(&s, "diagnosis.move_requested").await;
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (&asked[0]["diagnosis"], &asked[0]["opened"]),
+        (&json!(id), &json!(true))
+    );
     s.tdb.cleanup().await;
 }
 
@@ -233,7 +248,7 @@ async fn a_move_the_forge_does_not_confirm_is_not_stored() {
     let (st, v) = check(&s, &b).await;
     assert_eq!(
         (st, &v["code"]),
-        (StatusCode::CONFLICT, &json!("move_refused")),
+        (StatusCode::CONFLICT, &json!("ids_differ")),
         "{v}"
     );
     assert!(v["message"].as_str().unwrap().contains("id 12"), "{v}");
@@ -243,7 +258,7 @@ async fn a_move_the_forge_does_not_confirm_is_not_stored() {
     let (st, v) = check(&s, &b).await;
     assert_eq!(
         (st, &v["code"]),
-        (StatusCode::CONFLICT, &json!("move_refused")),
+        (StatusCode::CONFLICT, &json!("owner_differs")),
         "{v}"
     );
     assert!(v["message"].as_str().unwrap().contains("account 8"), "{v}");
@@ -279,7 +294,7 @@ async fn a_move_the_forge_stops_confirming_before_its_repair_is_refused() {
     let (st, v) = repair(&s, &id, &facts).await;
     assert_eq!(
         (st, &v["code"]),
-        (StatusCode::CONFLICT, &json!("move_refused")),
+        (StatusCode::CONFLICT, &json!("ids_differ")),
         "{v}"
     );
     assert_eq!(
@@ -363,7 +378,6 @@ fn ports(s: &Stack) -> MovePorts<'_> {
     MovePorts {
         connections: s.pg.as_ref(),
         github_apps: Some(s.pg.as_ref()),
-        forge: None,
         adapters: Some(s.registry.as_ref()),
         secrets: Some(s.secrets.as_ref()),
         public_url: PUBLIC_URL,
@@ -491,19 +505,37 @@ async fn an_unchecked_move_stays_marked_until_the_hourly_check_proves_it() {
         .reach_unproven_from
         .is_some());
 
-    let report = RepositoryCheck {
+    // Each pass an hour after the last, so it claims the check's lease.
+    let hourly = |at: i64| RepositoryCheck {
         connections: s.pg.clone(),
         diagnoses: s.pg.clone(),
         leases: s.pg.clone(),
         adapters: s.registry.clone(),
-        clock: Arc::new(FakeClock::new(10_000_000)),
+        clock: Arc::new(FakeClock::new(at)),
         moves: Some(MoveProof {
             secrets: s.secrets.clone(),
             public_url: PUBLIC_URL.into(),
         }),
-    }
-    .pass(false)
-    .await;
+    };
+
+    // The name answers another repository through B (deleted and created
+    // again): no proof of the recorded one, and no hook is put for it.
+    stub.lock().unwrap().repo_ids.insert("acme/app".into(), 12);
+    let report = hourly(10000000).pass(false).await;
+    assert!(report.reach_proven.is_empty(), "{report:?}");
+    assert_eq!(stub.lock().unwrap().made.len(), made, "no hook put");
+    assert_eq!(
+        s.pg.resolve(&app())
+            .await
+            .unwrap()
+            .unwrap()
+            .reach_unproven_from
+            .as_deref(),
+        Some(a.as_str())
+    );
+    stub.lock().unwrap().repo_ids.insert("acme/app".into(), 11);
+
+    let report = hourly(17200000).pass(false).await;
     assert_eq!(
         report.reach_proven,
         vec!["acme/app".to_string()],
@@ -611,6 +643,15 @@ async fn a_project_moves_off_a_connection_declared_in_configuration() {
     let id = v["diagnosis"]["id"].as_str().unwrap().to_string();
     let (st, done) = repair(&s, &id, &v["diagnosis"]["facts"]).await;
     assert_eq!(st, StatusCode::OK, "{done}");
+    let applied = events(&s, "repair.applied").await;
+    assert_eq!(
+        (
+            &applied[0]["from_managed_by_config"],
+            &applied[0]["to_managed_by_config"]
+        ),
+        (&json!(true), &json!(false)),
+        "{applied:?}"
+    );
 
     let again = scarab_server::forge::connections_config::provision(
         s.pg.as_ref(),
@@ -627,5 +668,367 @@ async fn a_project_moves_off_a_connection_declared_in_configuration() {
         s.pg.resolve(&app()).await.unwrap().unwrap().connection.id,
         b
     );
+    s.tdb.cleanup().await;
+}
+
+/// The move A -> B is still open when the Project is disabled on A and
+/// enabled on B, which puts B's hook on the repository. Its Repair is
+/// refused before anything is put on the forge, and B's hook, the
+/// Project's only live one, stays.
+#[tokio::test]
+async fn a_stale_move_leaves_the_hook_of_a_project_bound_through_the_target() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (a, b) = two_connections(&s, &stub, &base).await;
+    let (id, facts) = checked(&s, &b).await;
+    s.pg.unbind_repo(&a, &app()).await.unwrap();
+    s.bind(&b, "acme", "app").await;
+    assert!(hooks_of(&stub, "acme/app")
+        .iter()
+        .any(|h| h.url == endpoint(&b)));
+    let made = stub.lock().unwrap().made.len();
+
+    let (st, v) = repair(&s, &id, &facts).await;
+    assert_eq!(
+        (st, &v["code"]),
+        (StatusCode::CONFLICT, &json!("diagnosis_stale")),
+        "{v}"
+    );
+    assert_eq!(stub.lock().unwrap().made.len(), made, "no hook put");
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().connection.id,
+        b
+    );
+    assert!(
+        hooks_of(&stub, "acme/app")
+            .iter()
+            .any(|h| h.url == endpoint(&b)),
+        "B's hook stays"
+    );
+    s.tdb.cleanup().await;
+}
+
+/// Two Repairs of one move at once (two admins, or a retry): both put B's
+/// hook (held until both have asked), one applies, the other is refused.
+/// The refused one leaves B's hook, which the Project is bound through
+/// now, and its refusal is recorded with the hook kept.
+#[tokio::test]
+async fn two_repairs_of_one_move_leave_the_new_hook() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (_, b) = two_connections(&s, &stub, &base).await;
+    let (id, facts) = checked(&s, &b).await;
+    stub.lock().unwrap().post_gate = Some(PostGate {
+        repo: "acme/app".into(),
+        left: 2,
+        barrier: Arc::new(tokio::sync::Barrier::new(2)),
+        arrived: Arc::new(tokio::sync::Notify::new()),
+    });
+    let (one, two) = tokio::join!(repair(&s, &id, &facts), repair(&s, &id, &facts));
+    let mut statuses = [one.0, two.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{} {}",
+        one.1,
+        two.1
+    );
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().connection.id,
+        b
+    );
+    assert_eq!(
+        hooks_of(&stub, "acme/app")
+            .iter()
+            .map(|h| h.url.clone())
+            .collect::<Vec<_>>(),
+        vec![endpoint(&b)],
+        "B's hook stays, A's is removed"
+    );
+    assert_eq!(records(&s).await, 1);
+    let refused = events(&s, "repair.refused").await;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(
+        (&refused[0]["hook_put"], &refused[0]["hook_withdrawn"]),
+        (&json!(true), &json!(false)),
+        "{refused:?}"
+    );
+    s.tdb.cleanup().await;
+}
+
+/// The production store, answering an error after a Repair committed (the
+/// connection lost at COMMIT).
+struct LostAfterCommit(Arc<scarab_db_postgres::PostgresDb>);
+
+#[async_trait::async_trait]
+impl DiagnosisStore for LostAfterCommit {
+    async fn note(
+        &self,
+        facts: &DiagnosisFacts,
+        at: i64,
+    ) -> Result<scarab_project::repair::Noted, scarab_project::repair::RepairError> {
+        self.0.note(facts, at).await
+    }
+    async fn observe(
+        &self,
+        o: &scarab_project::repair::Observation,
+        at: i64,
+    ) -> Result<Option<String>, scarab_project::repair::RepairError> {
+        self.0.observe(o, at).await
+    }
+    async fn sweep(
+        &self,
+        at: i64,
+    ) -> Result<
+        Vec<(String, scarab_project::repair::ClearedBecause)>,
+        scarab_project::repair::RepairError,
+    > {
+        self.0.sweep(at).await
+    }
+    async fn open_recreated_for(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<Option<scarab_project::repair::Diagnosis>, scarab_project::repair::RepairError>
+    {
+        self.0.open_recreated_for(repo).await
+    }
+    async fn get(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_project::repair::Diagnosis>, scarab_project::repair::RepairError>
+    {
+        DiagnosisStore::get(self.0.as_ref(), id).await
+    }
+    async fn list(
+        &self,
+        org: Option<&str>,
+        closed_limit: u32,
+    ) -> Result<Vec<scarab_project::repair::Diagnosis>, scarab_project::repair::RepairError> {
+        DiagnosisStore::list(self.0.as_ref(), org, closed_limit).await
+    }
+    async fn apply(
+        &self,
+        id: &str,
+        how: &scarab_project::repair::RepairHow,
+        event: &scarab_identity::SecurityEvent,
+        at: i64,
+    ) -> Result<
+        Result<scarab_project::repair::Diagnosis, scarab_project::repair::RepairRefused>,
+        scarab_project::repair::RepairError,
+    > {
+        self.0.apply(id, how, event, at).await?.map_err(|r| {
+            panic!("the Repair was to commit: {r:?}");
+        })?;
+        Err(scarab_project::repair::RepairError(
+            "connection lost after COMMIT".into(),
+        ))
+    }
+}
+
+/// The store answers an error though the Repair committed: the Project is
+/// bound through B, and B's hook stays.
+#[tokio::test]
+async fn a_repair_whose_store_errs_after_the_commit_leaves_the_new_hook() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (_, b) = two_connections(&s, &stub, &base).await;
+    let (id, facts) = checked(&s, &b).await;
+    let app_ = s.app_with(Arc::new(LostAfterCommit(s.pg.clone())));
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/orgs/acme/diagnoses/{id}/repair"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "expect": facts }).to_string()))
+        .unwrap();
+    let resp = app_.oneshot(req).await.unwrap();
+    assert!(resp.status().is_server_error(), "{}", resp.status());
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().connection.id,
+        b
+    );
+    assert!(
+        hooks_of(&stub, "acme/app")
+            .iter()
+            .any(|h| h.url == endpoint(&b)),
+        "B's hook stays"
+    );
+    s.tdb.cleanup().await;
+}
+
+/// A move left a day unapplied expires at its Repair too, not only at the
+/// hourly sweep: the operator's `--forge-unchecked` with no server running
+/// is refused and closes it.
+#[tokio::test]
+async fn a_move_a_day_old_is_refused_at_its_repair() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (a, b) = two_connections(&s, &stub, &base).await;
+    let (id, _) = checked(&s, &b).await;
+    let day = 24 * 60 * 60 * 1000;
+    let done = apply_move(&s.pg, &id, Some("late"), None, &operator(), 1_000 + day + 1)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&done, OperatorMove::Refused(why) if why.contains("expired")),
+        "{done:?}"
+    );
+    let d = DiagnosisStore::get(s.pg.as_ref(), &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        d.cleared_because,
+        Some(scarab_project::repair::ClearedBecause::Expired)
+    );
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().connection.id,
+        a
+    );
+    assert_eq!(records(&s).await, 0);
+    s.tdb.cleanup().await;
+}
+
+/// A second check of the move is the same Diagnosis (200); a move to
+/// another connection replaces it (201). Each is recorded with who asked,
+/// and the replacement names the move it replaced.
+#[tokio::test]
+async fn each_check_is_recorded_with_the_move_it_replaces() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (_, b) = two_connections(&s, &stub, &base).await;
+    let (first, _) = checked(&s, &b).await;
+    let (st, v) = check(&s, &b).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["diagnosis"]["id"], json!(first));
+    let c = s.create("gamma", &base).await;
+    let (st, body) = s
+        .call(
+            "PUT",
+            &format!("/v1/connections/{c}/org"),
+            Some(json!({ "org": "acme" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (second, _) = checked(&s, &c).await;
+    assert_ne!(first, second);
+    let asked = events(&s, "diagnosis.move_requested").await;
+    assert_eq!(
+        asked
+            .iter()
+            .map(|e| (
+                e["diagnosis"].clone(),
+                e["opened"].clone(),
+                e["replaced"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (json!(first), json!(true), Value::Null),
+            (json!(first), json!(false), Value::Null),
+            (json!(second), json!(true), json!(first)),
+        ]
+    );
+    let callers: Vec<String> = sqlx::query_scalar(
+        "SELECT caller FROM org_security_events WHERE kind = 'diagnosis.move_requested'",
+    )
+    .fetch_all(&s.tdb.pool)
+    .await
+    .unwrap();
+    assert!(callers.iter().all(|c| !c.is_empty()), "{callers:?}");
+    s.tdb.cleanup().await;
+}
+
+/// The operator's command reads the forge with the server's configuration
+/// from its environment. Without `SCARAB_PUBLIC_URL` the URL is loopback:
+/// the command refuses (exit 3) and puts no hook; with the server's URL it
+/// moves the Project. nextest runs each test in its own process, so the
+/// environment set here is this test's alone.
+#[tokio::test]
+async fn the_command_refuses_a_loopback_public_url() {
+    use clap::Parser;
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (a, b) = two_connections(&s, &stub, &base).await;
+    let (id, _) = checked(&s, &b).await;
+    // The command reads the wall clock; the API checked the move on the
+    // stack's fake one. Seen now, so it has not expired.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    sqlx::query("UPDATE diagnoses SET last_seen_at = $1")
+        .bind(now)
+        .execute(&s.tdb.pool)
+        .await
+        .unwrap();
+    std::env::set_var("SCARAB_DEV_INSECURE", "1");
+    std::env::set_var(
+        "SCARAB_MASTER_KEY",
+        "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+    );
+    let objects = std::env::temp_dir().join(format!("scarab-repair-{}", std::process::id()));
+    std::env::set_var("SCARAB_OBJECT_DIR", &objects);
+    std::env::remove_var("SCARAB_PUBLIC_URL");
+    let url = s.tdb.url();
+    let run = || async {
+        let cli = scarab_server::config::Cli::try_parse_from([
+            "scarab-server",
+            "--database-url",
+            url.as_str(),
+            "admin",
+            "repair",
+            "apply",
+            id.as_str(),
+        ])
+        .unwrap();
+        let Some(scarab_server::config::ServerCommand::Admin {
+            command: scarab_server::config::AdminCommand::Repair { command },
+        }) = &cli.command
+        else {
+            unreachable!()
+        };
+        scarab_server::step_up::admin::repair::run(&cli, command).await
+    };
+    let made = stub.lock().unwrap().made.len();
+    assert_eq!(run().await, 3);
+    assert_eq!(stub.lock().unwrap().made.len(), made, "no hook put");
+    assert_eq!(
+        s.pg.resolve(&app()).await.unwrap().unwrap().connection.id,
+        a
+    );
+    std::env::set_var("SCARAB_PUBLIC_URL", PUBLIC_URL);
+    assert_eq!(run().await, 0);
+    assert_eq!(
+        hooks_of(&stub, "acme/app")
+            .iter()
+            .map(|h| h.url.clone())
+            .collect::<Vec<_>>(),
+        vec![endpoint(&b)]
+    );
+    s.tdb.cleanup().await;
+}
+
+/// A move reads the forge through the connection it moves to. Without a
+/// per-connection adapter there is none (the repo-routed port would read
+/// through the connection the Project is on): refused, nothing stored.
+#[tokio::test]
+async fn a_move_without_an_adapter_for_the_target_is_refused() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (_, b) = two_connections(&s, &stub, &base).await;
+    let ports = MovePorts {
+        adapters: None,
+        ..ports(&s)
+    };
+    let refused = scarab_server::forge::connection_move::check(ports, "acme", &app(), &b)
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(
+        refused.code,
+        scarab_server::forge::connection_move::RefusalCode::ForgeUnread,
+        "{refused:?}"
+    );
+    assert_eq!(diagnoses(&s).await, 0);
     s.tdb.cleanup().await;
 }

@@ -25,7 +25,7 @@ pub(crate) fn connection_webhook_url(public_url: &str, connection_id: &str) -> S
     )
 }
 
-/// Can only a forge running on *this very host* deliver to `url`?
+/// Can only a forge running on this host deliver to `url`?
 ///
 /// The dev default for `SCARAB_PUBLIC_URL` is loopback, and a forge will happily
 /// register a hook pointing at it — so the deployment looks healthy and the

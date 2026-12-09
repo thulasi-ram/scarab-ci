@@ -220,8 +220,8 @@ pub enum RepairCommand {
     /// not read the forge. For a move to another connection, the Project is
     /// bound through the new connection; the forge is read through it first
     /// with the server's own configuration and secret store (run it where
-    /// the server runs), and refused (exit 3) when it does not confirm the
-    /// move or cannot be read. Recorded in the OrgSecurityEventLog as
+    /// the server runs, with `SCARAB_PUBLIC_URL` set), and refused (exit 3)
+    /// when it does not confirm the move or cannot be read. Recorded in the OrgSecurityEventLog as
     /// `repair.applied` with this host, OS user and reason, in the same
     /// transaction.
     Apply {
@@ -238,7 +238,8 @@ pub enum RepairCommand {
         /// For a move: apply it without reading the forge. The Project's
         /// reach through the new connection is marked unproven, shown on
         /// its Settings tab and in the record, until the hourly repository
-        /// check proves it.
+        /// check proves it. Until then a Forgejo repository's events are
+        /// lost: only the old connection's webhook is on it.
         #[arg(long)]
         forge_unchecked: bool,
     },

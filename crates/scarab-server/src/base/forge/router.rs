@@ -62,6 +62,38 @@ impl RegistryForge {
         }
     }
 
+    /// The forge the server's configuration `config` builds: the
+    /// kind-wide App key (`SCARAB_GITHUB_APP_PEM`, or the file
+    /// `SCARAB_GITHUB_APP_PEM_FILE` names), the config-declared connection
+    /// credentials, and the GitHub Apps Orgs registered in `apps`. The server
+    /// and the operator's `admin repair apply` both build it here, so the
+    /// command reads the forge as the server does. Also the override table,
+    /// which the server's start checks each connection's credential with.
+    /// A key file that cannot be read is an error.
+    pub fn from_config(
+        config: &crate::config::Config,
+        connections: Arc<dyn ForgeConnectionStore>,
+        secrets: Arc<dyn scarab_secrets::SecretProvider>,
+        apps: Arc<dyn scarab_forge::GithubAppStore>,
+    ) -> Result<(Self, Arc<CredentialOverrides>), String> {
+        let pem = match (&config.github_app_pem, &config.github_app_pem_file) {
+            (Some(pem), _) => Some(pem.clone()),
+            (None, Some(path)) => Some(
+                std::fs::read_to_string(path)
+                    .map_err(|e| format!("cannot read SCARAB_GITHUB_APP_PEM_FILE {path}: {e}"))?,
+            ),
+            (None, None) => None,
+        };
+        let overrides = Arc::new(
+            CredentialOverrides::from_specs(&config.connections)
+                .with_github_app_pem(pem.clone(), config.github_app_id.is_some()),
+        );
+        let forge = Self::new(connections, secrets, config.github_app_id.clone(), pem)
+            .with_credential_overrides(overrides.clone())
+            .with_github_apps(apps);
+        Ok((forge, overrides))
+    }
+
     /// The registry of GitHub Apps Orgs registered (git-bug 0765b19).
     pub fn with_github_apps(mut self, apps: Arc<dyn scarab_forge::GithubAppStore>) -> Self {
         self.apps = Some(apps);

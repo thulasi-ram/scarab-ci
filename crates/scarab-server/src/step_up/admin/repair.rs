@@ -18,16 +18,20 @@
 //!
 //! A move to another connection (git-bug ea2fa30): it reads the forge
 //! through the new connection as the org admin's Repair does, with the
-//! credentials the server would use: it resolves the server's own
+//! forge the server builds from its own configuration: it resolves that
 //! configuration from the same flags and environment, and opens the secret
-//! store with its master keys, so it runs where the server runs.
+//! store with its master keys, so it runs where the server runs. It refuses
+//! when the public URL there is loopback (`SCARAB_PUBLIC_URL` not set): a
+//! webhook put with it would post where no forge delivers.
 //! `--forge-unchecked` applies the move without the forge; the binding is
 //! then marked: its reach through the new connection is unproven until the
 //! hourly repository check proves it (a token GitHub mints for the
-//! repository's id, or the new connection's webhook put on a Forgejo
-//! repository). The mark shows on the Project's Settings tab and in the
-//! record; until it is cleared the Forgejo repository has no hook of the new
-//! connection.
+//! repository's id, or, through the new Forgejo connection, the recorded id
+//! read and the connection's webhook put on the repository). The mark shows
+//! on the Project's Settings tab and in the record; until it is cleared a
+//! Forgejo repository's events reach only the old connection's endpoint,
+//! which refuses them. A move refused after the forge was read is recorded
+//! as `repair.refused`.
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::security_event_kind as kind;
@@ -67,21 +71,31 @@ struct ServerForge {
     pg: Arc<PostgresDb>,
     secrets: Arc<dyn scarab_secrets::SecretProvider>,
     registry: Arc<crate::forge::router::RegistryForge>,
-    forge: Arc<dyn scarab_forge::ForgePort>,
     public_url: String,
 }
 
 impl ServerForge {
     /// Resolve the server's configuration from `cli` (its flags and
     /// environment) and open what its forge reads with: the secret store
-    /// under its master keys, the config-declared credentials and the App
-    /// key. Never migrates, never rewraps.
+    /// under its master keys and the forge the server builds from it
+    /// ([`RegistryForge::from_config`](crate::forge::router::RegistryForge::from_config)).
+    /// Never migrates, never rewraps. Refused when the public URL is loopback
+    /// (`SCARAB_PUBLIC_URL` not set here): a webhook put with it would post
+    /// where no forge delivers, and the old one would not be found.
     async fn open(cli: &Cli, pg: Arc<PostgresDb>, url: &str) -> Result<Self, String> {
         let config = Config::resolve(cli).map_err(|e| {
             format!(
-                "the server's configuration does not resolve here ({e}): run the command where                  the server runs, with its environment"
+                "the server's configuration does not resolve here ({e}): run the command where \
+                 the server runs, with its environment"
             )
         })?;
+        if crate::base::forge::hooks::is_loopback_callback(&config.public_url) {
+            return Err(format!(
+                "the public URL here is {}, a loopback address: set SCARAB_PUBLIC_URL to the \
+                 server's, the URL the forge posts webhooks to",
+                config.public_url
+            ));
+        }
         let Some(keys) = config.master_keys.clone() else {
             return Err("the server's master keys are not set here (SCARAB_MASTER_KEY)".into());
         };
@@ -91,33 +105,16 @@ impl ServerForge {
                 .await
                 .map_err(|e| format!("the secret store could not be opened: {e}"))?,
         );
-        let pem = match (&config.github_app_pem, &config.github_app_pem_file) {
-            (Some(pem), _) => Some(pem.clone()),
-            (None, Some(path)) => Some(
-                std::fs::read_to_string(path)
-                    .map_err(|e| format!("cannot read SCARAB_GITHUB_APP_PEM_FILE {path}: {e}"))?,
-            ),
-            (None, None) => None,
-        };
-        let overrides = Arc::new(
-            crate::forge::connections_config::CredentialOverrides::from_specs(&config.connections)
-                .with_github_app_pem(pem.clone(), config.github_app_id.is_some()),
-        );
-        let registry = Arc::new(
-            crate::forge::router::RegistryForge::new(
-                pg.clone(),
-                secrets.clone(),
-                config.github_app_id.clone(),
-                pem,
-            )
-            .with_credential_overrides(overrides)
-            .with_github_apps(pg.clone()),
-        );
+        let (registry, _) = crate::forge::router::RegistryForge::from_config(
+            &config,
+            pg.clone(),
+            secrets.clone(),
+            pg.clone(),
+        )?;
         Ok(Self {
             pg,
             secrets,
-            forge: registry.clone(),
-            registry,
+            registry: Arc::new(registry),
             public_url: config.public_url,
         })
     }
@@ -126,7 +123,6 @@ impl ServerForge {
         MovePorts {
             connections: self.pg.as_ref(),
             github_apps: Some(self.pg.as_ref()),
-            forge: Some(&self.forge),
             adapters: Some(self.registry.as_ref()),
             secrets: Some(self.secrets.as_ref()),
             public_url: &self.public_url,
@@ -481,7 +477,7 @@ pub async fn apply_move(
         kind::REPAIR_APPLIED,
         OPERATOR_REPAIR_CALLER,
         OPERATOR_REPAIR_CALLER.to_string(),
-        None,
+        Some(d.org.clone()),
         now_ms,
     );
     ev.op = Some(crate::step_up::ops::DIAGNOSIS_REPAIR.id.to_string());
@@ -489,12 +485,15 @@ pub async fn apply_move(
         "{}/{} id {}: {} -> {}",
         f.owner, f.name, f.forge_repo_id, f.from_connection_id, f.to_connection_id
     ));
-    ev.detail = serde_json::json!({
-        "reason": reason,
-        "host": operator.host,
-        "os_user": operator.os_user,
-        "forge_unchecked": forge.is_none(),
-    });
+    ev.detail = moves::config_detail(db, f).await;
+    for (k, v) in [
+        ("reason", serde_json::json!(reason)),
+        ("host", serde_json::json!(operator.host)),
+        ("os_user", serde_json::json!(operator.os_user)),
+        ("forge_unchecked", serde_json::json!(forge.is_none())),
+    ] {
+        ev.detail[k] = v;
+    }
     let how = RepairHow {
         by: OPERATOR_REPAIR_CALLER.to_string(),
         confirmed_on_forge: forge.is_some(),
@@ -502,27 +501,53 @@ pub async fn apply_move(
         hook_ready,
     };
     let applied = db.apply(id, &how, &ev, now_ms).await;
-    let follow_up = match forge {
+    let settled = match forge {
         Some(ports) => moves::settle(ports, f, hook_ready, matches!(applied, Ok(Ok(_)))).await,
-        None => Vec::new(),
+        None => moves::Settled::default(),
     };
     let refused = match applied {
         Ok(Ok(d)) => {
             return Ok(OperatorMove::Moved {
                 diagnosis: Box::new(d),
                 confirmed_on_forge: forge.is_some(),
-                follow_up,
+                follow_up: settled.follow_up,
             });
         }
         Ok(Err(refused)) => refused,
-        Err(e) => return Err(e.to_string()),
+        Err(e) => {
+            record_refused(db, ev, id, &e.to_string(), &settled).await;
+            return Err(e.to_string());
+        }
     };
-    Ok(OperatorMove::Refused(match refused {
+    let why = match refused {
         RepairRefused::NotFound => format!("no Diagnosis `{id}` exists"),
         RepairRefused::NotOpen(d) => format!("Diagnosis `{id}` is {} already", d.state),
         RepairRefused::NoLongerHolds(why) => {
             format!("the Project no longer matches Diagnosis `{id}` ({why}); it was closed")
         }
         RepairRefused::Blocked(why) => why,
-    }))
+    };
+    record_refused(db, ev, id, &why, &settled).await;
+    Ok(OperatorMove::Refused(why))
+}
+
+/// Record the operator's move refused after the forge was read, with what
+/// was done to the webhook put for it (`repair.refused`). Best effort: the
+/// command says why on stderr either way.
+async fn record_refused(
+    db: &PostgresDb,
+    mut ev: scarab_identity::SecurityEvent,
+    id: &str,
+    why: &str,
+    settled: &moves::Settled,
+) {
+    ev.kind = kind::REPAIR_REFUSED.to_string();
+    ev.detail["diagnosis"] = serde_json::json!(id);
+    ev.detail["reason"] = serde_json::json!(why);
+    ev.detail["hook_put"] = serde_json::json!(settled.hook_withdrawn.is_some());
+    ev.detail["hook_withdrawn"] = serde_json::json!(settled.hook_withdrawn);
+    ev.detail["follow_up"] = serde_json::json!(settled.follow_up);
+    if let Err(e) = scarab_identity::OrgSecurityEventLog::append(db, &ev).await {
+        tracing::error!(error = %e, diagnosis = %id, "repair.refused could not be recorded");
+    }
 }

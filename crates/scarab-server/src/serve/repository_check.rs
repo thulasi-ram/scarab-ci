@@ -181,7 +181,6 @@ impl RepositoryCheck {
         let ports = MovePorts {
             connections: self.connections.as_ref(),
             github_apps: None,
-            forge: None,
             adapters: Some(self.adapters.as_ref()),
             secrets: Some(proof.secrets.as_ref()),
             public_url: &proof.public_url,
@@ -259,7 +258,7 @@ impl RepositoryCheck {
             // while a Diagnosis of it is open: the forge's NotFound closes
             // it, and nothing else is learnt from it.
             if bound.unreachable_since.is_some()
-                && !matches!(self.diagnoses.open_for_repository(&repo).await, Ok(Some(_)))
+                && !matches!(self.diagnoses.open_recreated_for(&repo).await, Ok(Some(_)))
             {
                 continue;
             }

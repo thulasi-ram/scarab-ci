@@ -24,7 +24,7 @@ use crate::launch::repo_identity::{
 };
 use crate::state::AppState;
 
-pub(crate) use crate::base::forge::hooks::{connection_webhook_url, shared_webhook_url};
+use crate::base::forge::hooks::shared_webhook_url;
 
 /// What registering a Forgejo hook reads and writes.
 pub(crate) struct HookPorts<'a> {

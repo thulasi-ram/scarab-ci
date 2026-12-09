@@ -608,6 +608,7 @@ pub static DIAGNOSIS_REPAIR: Op = op(
     &[
         "path:org",
         "path:id",
+        "body:/expect/kind",
         "body:/expect/owner",
         "body:/expect/name",
         "body:/expect/recorded_id",
@@ -615,6 +616,7 @@ pub static DIAGNOSIS_REPAIR: Op = op(
         "body:/expect/from_connection_id",
         "body:/expect/to_connection_id",
         "body:/expect/forge_repo_id",
+        "body:/expect/account_id",
     ],
 );
 

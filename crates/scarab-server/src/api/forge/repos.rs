@@ -651,7 +651,9 @@ pub(crate) async fn bind_repo(
     // move does (pre-release review 0.14.0 C-7).
     let former_hooks: Vec<String> = existing
         .filter(|e| e.connection.id != id && e.connection.kind == scarab_forge::ForgeKind::Forgejo)
-        .map(|e| crate::api::forge::hooks::connection_webhook_url(&st.public_url, &e.connection.id))
+        .map(|e| {
+            crate::base::forge::hooks::connection_webhook_url(&st.public_url, &e.connection.id)
+        })
         .into_iter()
         .collect();
 

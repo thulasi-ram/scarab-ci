@@ -12,7 +12,7 @@
 /// A Project's move from the server's App to one its Org registered.
 mod connection_moves;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::body::{Body, Bytes};
@@ -79,10 +79,20 @@ struct StubState {
     /// `"METHOD /path"` → a request there signals the first, then waits for
     /// the second before it is answered.
     parked: HashMap<String, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    /// Installation → the repository ids it holds. A token asked for
+    /// repository ids is refused (422) unless the installation holds them
+    /// all; an installation not listed holds every one.
+    reach: HashMap<u64, BTreeSet<u64>>,
+    /// Permissions no installation was granted: a token asking for one is
+    /// refused (422).
+    withheld: Vec<String>,
 }
 
 /// A stub GitHub: scripted replies per `"METHOD /path"`, else the answers
-/// of App 42 with one installation (5, on account `acme`).
+/// of App 42 with one installation (5, on account `acme`), and repository
+/// `acme/app` (id 11, account 7), public. Installation `n` mints
+/// `ghs_inst{n}`, refusing what [`StubState::reach`] and
+/// [`StubState::withheld`] say it was not granted.
 #[derive(Clone)]
 struct GitHub {
     base: String,
@@ -135,11 +145,44 @@ impl GitHub {
                 "GET /app/installations/5" => json(serde_json::json!({
                     "id": 5, "account": { "login": "acme", "id": 7 },
                 })),
-                k if k.starts_with("POST /app/installations/") => (
-                    StatusCode::CREATED,
-                    serde_json::json!({ "token": "ghs_minted" }).to_string(),
-                )
-                    .into_response(),
+                k if k.starts_with("POST /app/installations/") => {
+                    let n: u64 = k
+                        .trim_start_matches("POST /app/installations/")
+                        .trim_end_matches("/access_tokens")
+                        .parse()
+                        .unwrap_or_default();
+                    let asked: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or_default();
+                    let unheld = asked["repository_ids"].as_array().is_some_and(|ids| {
+                        st.reach.get(&n).is_some_and(|held| {
+                            ids.iter()
+                                .any(|id| !held.contains(&id.as_u64().unwrap_or_default()))
+                        })
+                    });
+                    let ungranted = asked["permissions"]
+                        .as_object()
+                        .is_some_and(|p| st.withheld.iter().any(|w| p.contains_key(w)));
+                    if unheld || ungranted {
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            serde_json::json!({ "message": "There is at least one repository that does not exist or is not accessible to the parent installation, or the permissions requested are not granted to this installation." }).to_string(),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::CREATED,
+                        serde_json::json!({ "token": format!("ghs_inst{n}") }).to_string(),
+                    )
+                        .into_response()
+                }
+                "GET /repos/acme/app" | "GET /repositories/11" => json(serde_json::json!({
+                    "id": 11, "name": "app", "full_name": "acme/app",
+                    "owner": { "id": 7, "login": "acme" },
+                })),
+                "DELETE /installation/token" => StatusCode::NO_CONTENT.into_response(),
+                k if k.starts_with("POST /repos/acme/app/statuses/") => {
+                    (StatusCode::CREATED, "{}").into_response()
+                }
                 _ => (StatusCode::NOT_FOUND, "{}").into_response(),
             }
         }
@@ -188,6 +231,24 @@ impl GitHub {
             .parked
             .insert(key.to_string(), pair.clone());
         pair
+    }
+
+    /// Installation `n` holds the repositories `ids` and no other.
+    fn holds(&self, n: u64, ids: &[u64]) {
+        self.state
+            .lock()
+            .unwrap()
+            .reach
+            .insert(n, ids.iter().copied().collect());
+    }
+
+    /// No installation was granted `permission`.
+    fn withhold(&self, permission: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .withheld
+            .push(permission.to_string());
     }
 
     fn seen(&self, key: &str) -> Vec<Seen> {
@@ -787,7 +848,7 @@ async fn an_apps_connection_mints_with_the_apps_key_and_a_replaced_key() {
         .mint_checkout_credential(&acme_app(), true)
         .await
         .expect("mints");
-    assert_eq!(cred.token, "ghs_minted");
+    assert_eq!(cred.token, "ghs_inst5");
     let minted = s.github.seen("POST /app/installations/5/access_tokens");
     assert_eq!(minted.len(), 1, "{minted:?}");
     assert_eq!(jwt_issuer(&minted[0].auth), APP.to_string());

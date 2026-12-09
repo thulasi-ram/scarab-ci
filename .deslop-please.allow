@@ -22,12 +22,6 @@ shallow-module scarab_project
 # count; what it counts as shown are the private row and lock helpers of
 # each file. Nothing outside the module calls them.
 shallow-module scarab_db_postgres::forge
-# The same for the Diagnosis store: its entry points are the DiagnosisStore
-# methods; each kind's precondition and effect live in a child module
-# (recreated, connection_move), which shares the parent's row, lock and
-# error helpers. A child sees its parent's private items, so the check counts
-# them as shown. Nothing outside the store calls them.
-shallow-module scarab_db_postgres::forge::diagnoses
 
 # The storage ports (ObjectStore, Cas) and the content-address vocabulary
 # shared by the three checkout writers: scarab-storage-s3, the workspace
@@ -51,12 +45,6 @@ shallow-module scarab_server::api::auth
 # hides (preset callers, token liveness, the CSRF and session checks) stays
 # private.
 shallow-module scarab_server::auth
-
-# The state layer: AppState's constructor, the accessors the handlers read
-# and the slices it hands each domain, the step route extractor (RunStep)
-# and the converged driver's health that /livez reads. main.rs, the tests,
-# the handlers and the drivers use them by construction.
-shallow-module scarab_server::state
 
 # Wide directories the owner accepts: grouping the crates or these files
 # further would move paths that every recipe, Docker build and CI job names,

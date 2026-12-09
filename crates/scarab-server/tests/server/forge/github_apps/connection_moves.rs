@@ -1,183 +1,48 @@
 //! A Project's move from the server's GitHub App to an App its Org
 //! registered (git-bug ea2fa30), through the API, on Postgres with the
-//! production secret store and forge router, against a stub GitHub.
+//! production secret store and forge router, against the stub GitHub of
+//! this module's parent.
 //!
 //! Before, a Project on the server App's installation could reach the
 //! Org's own App only by being disabled and enabled again. Now the org
 //! admin checks the move and repairs it. A GitHub installation token reads
 //! any public repository, so a read is no proof the new installation has
-//! the repository: GitHub must mint a token on it for the repository's id.
-//! The stub models that refusal: an installation mints a token for the
-//! repository ids it holds, and refuses (422) any other.
+//! the repository: GitHub must mint a token on it for the repository's id,
+//! with the permissions the server uses it for. The stub models that
+//! refusal (`GitHub::holds`, `GitHub::withhold`).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
-
-use axum::body::{Body, Bytes};
-use axum::extract::State;
-use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
+use super::{delivery, keys, GitHub, APP, CI_YAML, SERVER_APP, SERVER_SECRET};
 use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_forge::{
-    github_app_credential_ref, Commit, ForgeConnection, ForgeConnectionStore, ForgeIdRead,
-    ForgeKind, ForgePort, GithubAppStore, RegisteredGithubApp, RepoRef, Status, StatusState,
+    github_app_credential_ref, ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind,
+    ForgePort, GithubAppStore, RegisteredGithubApp, RepoRef,
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::forge::router::RegistryForge;
+use scarab_server::repository_check::{MoveProof, RepositoryCheck};
+use scarab_server::step_up::admin::repair::{apply_move, OperatorMove};
+use scarab_server::step_up::admin::OperatorInfo;
 use scarab_server::{
     router, AppState, LogService, FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF,
 };
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
-const SERVER_APP: u64 = 1;
-const APP: u64 = 42;
-const SERVER_SECRET: &[u8] = b"server-hook-secret";
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tower::ServiceExt;
+
 const APP_SECRET: &[u8] = b"app-42-hook-secret";
-const CI_YAML: &str = r#"
-on:
-  push: {}
-steps:
-  - { id: build, image: busybox, command: ["true"] }
-"#;
-
-/// Two App keys for the binary: 2048-bit keygen is slow.
-fn pems() -> &'static [String; 2] {
-    static KEYS: OnceLock<[String; 2]> = OnceLock::new();
-    KEYS.get_or_init(|| {
-        let one = || {
-            rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048)
-                .unwrap()
-                .to_pkcs8_pem(LineEnding::LF)
-                .unwrap()
-                .to_string()
-        };
-        [one(), one()]
-    })
-}
-
-#[derive(Default)]
-struct Hub {
-    /// Installation id → the repository ids it holds.
-    reach: BTreeMap<u64, BTreeSet<u64>>,
-    /// `"METHOD /path"` with its authorization and body, in order.
-    seen: Vec<(String, String, String)>,
-}
-
-/// A stub GitHub: `acme/app` (id 11, account 7) is public, so every token
-/// reads it; installation `n` mints `ghs_inst{n}`, and for a token bound to
-/// repository ids only when it holds them all.
-#[derive(Clone)]
-struct GitHub {
-    base: String,
-    hub: Arc<Mutex<Hub>>,
-}
-
-impl GitHub {
-    async fn start() -> Self {
-        async fn handle(
-            State(hub): State<Arc<Mutex<Hub>>>,
-            method: Method,
-            uri: Uri,
-            headers: HeaderMap,
-            body: Bytes,
-        ) -> Response {
-            let key = format!("{method} {}", uri.path());
-            let body: String = String::from_utf8_lossy(&body).into_owned();
-            let mut hub = hub.lock().unwrap();
-            let auth = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
-            hub.seen.push((key.clone(), auth, body.clone()));
-            let parts: Vec<&str> = uri.path().trim_start_matches('/').split('/').collect();
-            match (method, parts.as_slice()) {
-                (Method::POST, ["app", "installations", n, "access_tokens"]) => {
-                    let n: u64 = n.parse().unwrap_or_default();
-                    let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                    let held = hub.reach.get(&n).cloned().unwrap_or_default();
-                    let refused = asked["repository_ids"].as_array().is_some_and(|ids| {
-                        ids.iter()
-                            .any(|id| !held.contains(&id.as_u64().unwrap_or_default()))
-                    });
-                    if refused {
-                        return (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            json!({ "message": "There is at least one repository that does not exist or is not accessible to the parent installation." }).to_string(),
-                        )
-                            .into_response();
-                    }
-                    (
-                        StatusCode::CREATED,
-                        json!({ "token": format!("ghs_inst{n}") }).to_string(),
-                    )
-                        .into_response()
-                }
-                (Method::GET, ["repos", "acme", "app"]) => axum::Json(json!({
-                    "id": 11, "name": "app", "full_name": "acme/app",
-                    "owner": { "id": 7, "login": "acme" },
-                }))
-                .into_response(),
-                (Method::DELETE, ["installation", "token"]) => {
-                    StatusCode::NO_CONTENT.into_response()
-                }
-                (Method::POST, ["repos", "acme", "app", "statuses", _]) => {
-                    (StatusCode::CREATED, "{}").into_response()
-                }
-                _ => (StatusCode::NOT_FOUND, "{}").into_response(),
-            }
-        }
-        let hub = Arc::new(Mutex::new(Hub::default()));
-        let app = axum::Router::new().fallback(handle).with_state(hub.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { base, hub }
-    }
-
-    fn holds(&self, installation: u64, ids: &[u64]) {
-        self.hub
-            .lock()
-            .unwrap()
-            .reach
-            .insert(installation, ids.iter().copied().collect());
-    }
-
-    /// The authorization of each request to `key`.
-    fn auth_of(&self, key: &str) -> Vec<String> {
-        self.hub
-            .lock()
-            .unwrap()
-            .seen
-            .iter()
-            .filter(|(k, _, _)| k == key)
-            .map(|(_, a, _)| a.clone())
-            .collect()
-    }
-
-    /// The bodies of the token mints installation `n` was asked for.
-    fn mints(&self, n: u64) -> Vec<Value> {
-        let key = format!("POST /app/installations/{n}/access_tokens");
-        self.hub
-            .lock()
-            .unwrap()
-            .seen
-            .iter()
-            .filter(|(k, _, _)| *k == key)
-            .map(|(_, _, b)| serde_json::from_str(b).unwrap_or(Value::Null))
-            .collect()
-    }
-}
 
 struct Stack {
     tdb: TestDb,
     pg: Arc<PostgresDb>,
+    secrets: Arc<scarab_secrets_postgres::PostgresSecrets>,
     registry: Arc<RegistryForge>,
     app: axum::Router,
     github: GitHub,
@@ -207,6 +72,11 @@ fn conn(id: &str, base: &str, credential_ref: &str, installation: u64) -> ForgeC
 /// recording id 11; App 42 registered for `acme`, its installation 2 on
 /// account 7 assigned to `acme` (`github-install-2`).
 async fn stack() -> Stack {
+    stack_with_app_of("acme").await
+}
+
+/// [`stack`] with App 42 registered for `app_org`.
+async fn stack_with_app_of(app_org: &str) -> Stack {
     let tdb = fresh_db().await.expect("SCARAB_TEST_DATABASE_URL");
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
@@ -216,10 +86,10 @@ async fn stack() -> Stack {
     ));
     secrets.migrate().await.unwrap();
     let github = GitHub::start().await;
-    let [server_pem, app_pem] = pems();
+    let (server_pem, app_pem) = (&keys()[1].0, &keys()[0].0);
     pg.insert_github_app(&RegisteredGithubApp {
         app_id: APP,
-        org: "acme".into(),
+        org: app_org.into(),
         slug: "acme-ci".into(),
         name: "Acme CI".into(),
         owner_login: "acme".into(),
@@ -310,6 +180,7 @@ async fn stack() -> Stack {
     Stack {
         tdb,
         pg,
+        secrets,
         registry,
         app,
         github,
@@ -361,8 +232,8 @@ impl Stack {
     }
 }
 
-/// A push to `acme/app` from installation `installation`, signed with
-/// `secret`, naming App `app` when given.
+/// A push to `acme/app` (id 11) from installation `installation`, signed
+/// with `secret`, naming App `app` when given.
 fn push(app: Option<u64>, installation: u64, id: &str, secret: &[u8]) -> Request<Body> {
     let body = serde_json::to_vec(&json!({
         "ref": "refs/heads/main",
@@ -371,29 +242,30 @@ fn push(app: Option<u64>, installation: u64, id: &str, secret: &[u8]) -> Request
         "installation": { "id": installation },
     }))
     .unwrap();
-    let mut req = Request::builder()
-        .method("POST")
-        .uri("/webhooks/github")
-        .header("content-type", "application/json")
-        .header("x-github-event", "push")
-        .header("x-github-delivery", id)
-        .header(
-            "x-hub-signature-256",
-            scarab_forge_github::sign_hex(secret, &body),
-        );
-    if let Some(app) = app {
-        req = req
-            .header("x-github-hook-installation-target-type", "integration")
-            .header("x-github-hook-installation-target-id", app.to_string());
-    }
-    req.body(Body::from(body)).unwrap()
+    delivery(app, "push", id, &body, secret)
+}
+
+/// The authorization of each request to `key`.
+fn auth_of(github: &GitHub, key: &str) -> Vec<String> {
+    github.seen(key).into_iter().map(|s| s.auth).collect()
+}
+
+/// The bodies of the token mints installation `n` was asked for.
+fn mints(github: &GitHub, n: u64) -> Vec<Value> {
+    github
+        .seen(&format!("POST /app/installations/{n}/access_tokens"))
+        .into_iter()
+        .map(|s| serde_json::from_str(&s.body).unwrap_or(Value::Null))
+        .collect()
 }
 
 /// The feature: the Project moves from the server App to App 42 after
-/// GitHub mints installation 2 a token for repository id 11. Before, the
+/// GitHub mints installation 2 a token for repository id 11, with the
+/// permissions the server uses (contents read, statuses write). Before, the
 /// server App's push starts a Run and App 42's does not; after, App 42's
-/// does and the server App's does not, and a checkout credential and a
-/// commit status for the Project come from installation 2.
+/// does and the server App's does not. The Run started before the move
+/// posts its commit status after it, with installation 2's token, and a
+/// checkout credential comes from installation 2.
 #[tokio::test]
 async fn a_project_moves_from_the_server_app_to_the_orgs_app() {
     let s = stack().await;
@@ -405,7 +277,7 @@ async fn a_project_moves_from_the_server_app_to_the_orgs_app() {
     assert_eq!(s.runs().await, 0);
     let (st, b) = s.send(push(None, 1, "p2", SERVER_SECRET)).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
-    assert_eq!(s.runs().await, 1);
+    assert_eq!(s.runs().await, 1, "a Run in flight across the move");
 
     let (st, checked) = s.check().await;
     assert_eq!(st, StatusCode::CREATED, "{checked}");
@@ -415,12 +287,12 @@ async fn a_project_moves_from_the_server_app_to_the_orgs_app() {
         (&facts["to_installation_id"], &facts["to_github_app_id"]),
         (&json!(2), &json!(APP))
     );
+    let proof = mints(&s.github, 2);
     assert!(
-        s.github
-            .mints(2)
-            .iter()
-            .any(|m| m["repository_ids"] == json!([11])),
-        "the reach is proven with a token bound to id 11"
+        proof.iter().any(|m| m["repository_ids"] == json!([11])
+            && m["permissions"]["statuses"] == json!("write")
+            && m["permissions"]["contents"] == json!("read")),
+        "the reach is proven with a token bound to id 11: {proof:?}"
     );
     let (st, done) = s
         .call(
@@ -437,11 +309,34 @@ async fn a_project_moves_from_the_server_app_to_the_orgs_app() {
     let (st, _) = s.send(push(None, 1, "p3", SERVER_SECRET)).await;
     assert_eq!(st, StatusCode::OK, "the server App no longer reaches it");
     assert_eq!(s.runs().await, 1);
+
+    // The Run started through installation 1 ends now (cancelled), and its
+    // status is posted through the binding: installation 2's token.
+    let run = s.pg.active_runs().await.unwrap()[0].clone();
+    let (st, v) = s
+        .call("POST", &format!("/v1/runs/{}/cancel", run.0), json!({}))
+        .await;
+    assert!(st.is_success(), "{st} {v}");
+    let forge: &dyn ForgePort = s.registry.as_ref();
+    let posted = scarab_server::drain_forge_statuses(
+        forge,
+        &scarab_testkit::InMemoryIdentities::new(),
+        s.pg.as_ref(),
+        "test",
+        100,
+        0,
+        "https://scarab.test",
+    )
+    .await
+    .unwrap();
+    assert!(posted >= 1, "the Run's status is posted");
+    let auth = auth_of(&s.github, "POST /repos/acme/app/statuses/abc123");
+    assert!(!auth.is_empty());
+    assert!(auth.iter().all(|a| a.ends_with("ghs_inst2")), "{auth:?}");
+
     let (st, b) = s.send(push(Some(APP), 2, "p4", APP_SECRET)).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
-    assert_eq!(s.runs().await, 2);
-
-    let forge: &dyn ForgePort = s.registry.as_ref();
+    assert_eq!(s.runs().await, 1, "App 42's push started a Run");
     let credential = forge
         .mint_checkout_credential(&acme_app(), true)
         .await
@@ -450,48 +345,42 @@ async fn a_project_moves_from_the_server_app_to_the_orgs_app() {
         format!("{credential:?}").contains("ghs_inst2"),
         "{credential:?}"
     );
-    forge
-        .set_status(
-            &acme_app(),
-            &Commit {
-                sha: "abc123".into(),
-                message: String::new(),
-            },
-            Status {
-                context: "scarab/build".into(),
-                state: StatusState::Success,
-                target_url: "https://scarab.test/runs/1".into(),
-                description: None,
-            },
-        )
-        .await
-        .unwrap();
-    let auth = s.github.auth_of("POST /repos/acme/app/statuses/abc123");
-    assert_eq!(auth.len(), 1);
-    assert!(auth[0].ends_with("ghs_inst2"), "{auth:?}");
     s.tdb.cleanup().await;
 }
 
-/// Installation 2 reads the public repository but does not hold it: GitHub
-/// refuses it a token for id 11, the move is refused and nothing is stored.
-/// Without the proof the move would go through on the read alone.
+async fn diagnoses(s: &Stack) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM diagnoses")
+        .fetch_one(&s.tdb.pool)
+        .await
+        .unwrap()
+}
+
+/// What GitHub refuses: an installation that reads the public repository
+/// but does not hold it (no token for id 11), and one not granted
+/// `statuses: write`. Each check is refused as `not_reached`, and nothing
+/// is stored. Without the proof the move would go through on the read.
 #[tokio::test]
-async fn a_move_to_an_installation_without_the_repository_is_refused() {
+async fn a_move_github_refuses_the_installation_a_token_for_is_refused() {
     let s = stack().await;
     s.github.holds(1, &[11]);
     s.github.holds(2, &[99]);
     let (st, v) = s.check().await;
     assert_eq!(
         (st, &v["code"]),
-        (StatusCode::CONFLICT, &json!("move_refused")),
+        (StatusCode::CONFLICT, &json!("not_reached")),
         "{v}"
     );
     assert!(v["message"].as_str().unwrap().contains("refused"), "{v}");
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM diagnoses")
-        .fetch_one(&s.tdb.pool)
-        .await
-        .unwrap();
-    assert_eq!(stored, 0);
+
+    s.github.holds(2, &[11]);
+    s.github.withhold("statuses");
+    let (st, v) = s.check().await;
+    assert_eq!(
+        (st, &v["code"]),
+        (StatusCode::CONFLICT, &json!("not_reached")),
+        "{v}"
+    );
+    assert_eq!(diagnoses(&s).await, 0);
     assert_eq!(s.bound_through().await, "github-install-1");
     s.tdb.cleanup().await;
 }
@@ -506,9 +395,82 @@ async fn a_move_to_an_app_whose_webhook_github_has_not_confirmed_is_refused() {
     let (st, v) = s.check().await;
     assert_eq!(
         (st, &v["code"]),
-        (StatusCode::CONFLICT, &json!("move_refused")),
+        (StatusCode::CONFLICT, &json!("app_webhook_unconfirmed")),
         "{v}"
     );
     assert_eq!(s.bound_through().await, "github-install-1");
+    s.tdb.cleanup().await;
+}
+
+/// The target connection's App is registered for another Org: refused at
+/// the check, before GitHub is asked.
+#[tokio::test]
+async fn a_move_to_another_orgs_app_is_refused() {
+    let s = stack_with_app_of("globex").await;
+    s.github.holds(2, &[11]);
+    let (st, v) = s.check().await;
+    assert_eq!(
+        (st, &v["code"]),
+        (StatusCode::CONFLICT, &json!("connection_mismatch")),
+        "{v}"
+    );
+    assert!(
+        v["message"].as_str().unwrap().contains("another Org"),
+        "{v}"
+    );
+    assert!(mints(&s.github, 2).is_empty(), "GitHub was not asked");
+    assert_eq!(diagnoses(&s).await, 0);
+    s.tdb.cleanup().await;
+}
+
+/// An operator's `--forge-unchecked` move marks the binding. The hourly
+/// check clears the mark only when GitHub mints installation 2 a token for
+/// id 11: while it refuses, the mark stays.
+#[tokio::test]
+async fn an_unchecked_move_is_proven_by_a_token_for_the_repository_id() {
+    let s = stack().await;
+    s.github.holds(1, &[11]);
+    s.github.holds(2, &[11]);
+    let (st, checked) = s.check().await;
+    assert_eq!(st, StatusCode::CREATED, "{checked}");
+    let id = checked["diagnosis"]["id"].as_str().unwrap().to_string();
+    let operator = OperatorInfo {
+        host: "ops-1".into(),
+        os_user: "root".into(),
+    };
+    let done = apply_move(&s.pg, &id, Some("GitHub down"), None, &operator, 2_000)
+        .await
+        .unwrap();
+    assert!(matches!(done, OperatorMove::Moved { .. }), "{done:?}");
+    let marked = || async {
+        s.pg.resolve(&acme_app())
+            .await
+            .unwrap()
+            .unwrap()
+            .reach_unproven_from
+    };
+    assert_eq!(marked().await.as_deref(), Some("github-install-1"));
+
+    // Each pass an hour after the last, so it claims the check's lease.
+    let hourly = |at: i64| RepositoryCheck {
+        connections: s.pg.clone(),
+        diagnoses: s.pg.clone(),
+        leases: s.pg.clone(),
+        adapters: s.registry.clone(),
+        clock: Arc::new(FakeClock::new(at)),
+        moves: Some(MoveProof {
+            secrets: s.secrets.clone(),
+            public_url: "https://scarab.test".into(),
+        }),
+    };
+    s.github.holds(2, &[99]);
+    let report = hourly(10000000).pass(false).await;
+    assert!(report.reach_proven.is_empty(), "{report:?}");
+    assert_eq!(marked().await.as_deref(), Some("github-install-1"));
+
+    s.github.holds(2, &[11]);
+    let report = hourly(17200000).pass(false).await;
+    assert_eq!(report.reach_proven, vec!["acme/app".to_string()]);
+    assert_eq!(marked().await, None);
     s.tdb.cleanup().await;
 }

@@ -382,7 +382,7 @@ pub trait DiagnosisStore: Send + Sync {
 
     /// The open Diagnosis of the repository bound as `repo` (created
     /// again), if any.
-    async fn open_for_repository(&self, repo: &RepoRef) -> Result<Option<Diagnosis>, RepairError>;
+    async fn open_recreated_for(&self, repo: &RepoRef) -> Result<Option<Diagnosis>, RepairError>;
 
     async fn get(&self, id: &str) -> Result<Option<Diagnosis>, RepairError>;
 

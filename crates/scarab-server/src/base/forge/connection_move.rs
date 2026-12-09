@@ -27,7 +27,6 @@ use scarab_forge::{
 use scarab_project::repair::ConnectionMove;
 use scarab_secrets::SecretProvider;
 
-use super::connections_config::{connection_adapter, is_config_owned};
 use super::hooks::{connection_webhook_url, put_hook, shared_webhook_url};
 
 /// What a move reads and writes on the forge, and what it reads of the
@@ -37,8 +36,9 @@ pub struct MovePorts<'a> {
     pub connections: &'a dyn ForgeConnectionStore,
     /// The GitHub Apps Orgs registered; `None` where none are kept.
     pub github_apps: Option<&'a dyn GithubAppStore>,
-    /// The repo-routed forge, used when no per-connection factory is wired.
-    pub forge: Option<&'a Arc<dyn ForgePort>>,
+    /// The per-connection adapters. A move reads the forge through the
+    /// connection it moves to, never through the binding's routing (which
+    /// picks the connection it leaves): without them every move is refused.
     pub adapters: Option<&'a dyn ForgeAdapters>,
     /// Where a Forgejo connection's webhook secret is; `None`: no hook can
     /// be put, and a move to a Forgejo connection is refused.
@@ -46,18 +46,63 @@ pub struct MovePorts<'a> {
     pub public_url: &'a str,
 }
 
+/// Why a move is refused, as the API answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCode {
+    /// No such Project or connection in the Org.
+    NotFound,
+    /// The connections are not of one forge and one known account, or the
+    /// target's App is another Org's or not registered.
+    ConnectionMismatch,
+    /// GitHub has not confirmed the target App's webhook.
+    AppWebhookUnconfirmed,
+    /// Through the target the forge answers another repository id.
+    IdsDiffer,
+    /// Through the target the repository's owner is another account.
+    OwnerDiffers,
+    /// The target does not reach the repository (no token for its id, or no
+    /// such repository through it).
+    NotReached,
+    /// The forge or the registry could not be read; nothing is known.
+    ForgeUnread,
+    /// The target's webhook could not be put on the repository.
+    HookFailed,
+    /// The Project or a connection changed since the move was checked.
+    DiagnosisStale,
+}
+
+impl RefusalCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::ConnectionMismatch => "connection_mismatch",
+            Self::AppWebhookUnconfirmed => "app_webhook_unconfirmed",
+            Self::IdsDiffer => "ids_differ",
+            Self::OwnerDiffers => "owner_differs",
+            Self::NotReached => "not_reached",
+            Self::ForgeUnread => "forge_unread",
+            Self::HookFailed => "hook_failed",
+            Self::DiagnosisStale => "diagnosis_stale",
+        }
+    }
+}
+
 /// Why a move is refused; nothing was stored or changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveRefusal {
-    /// `not_found`, `connection_mismatch`, `app_webhook_unconfirmed`,
-    /// `ids_differ`, `owner_differs`, `not_reached`, `forge_unread` or
-    /// `hook_failed`.
-    pub code: &'static str,
+    pub code: RefusalCode,
     pub message: String,
 }
 
-fn refuse<T>(code: &'static str, message: String) -> Result<T, MoveRefusal> {
+fn refuse<T>(code: RefusalCode, message: String) -> Result<T, MoveRefusal> {
     Err(MoveRefusal { code, message })
+}
+
+fn unread(e: scarab_forge::RegistryError) -> MoveRefusal {
+    MoveRefusal {
+        code: RefusalCode::ForgeUnread,
+        message: format!("the registry could not be read: {e}"),
+    }
 }
 
 fn label(repo: &RepoRef) -> String {
@@ -73,28 +118,27 @@ async fn locate(
     repo: &RepoRef,
     to_connection_id: &str,
 ) -> Result<(ResolvedRepo, ForgeConnection), MoveRefusal> {
-    let store = |e: scarab_forge::RegistryError| MoveRefusal {
-        code: "forge_unread",
-        message: format!("the registry could not be read: {e}"),
-    };
     let binding = ports
         .connections
         .resolve(repo)
         .await
-        .map_err(store)?
+        .map_err(unread)?
         .filter(|b| b.org == org);
     let Some(binding) = binding else {
-        return refuse("not_found", format!("{org} has no Project {}", label(repo)));
+        return refuse(
+            RefusalCode::NotFound,
+            format!("{org} has no Project {}", label(repo)),
+        );
     };
     let to = ports
         .connections
         .get_connection(to_connection_id)
         .await
-        .map_err(store)?
+        .map_err(unread)?
         .filter(|c| c.org.as_deref() == Some(org));
     let Some(to) = to else {
         return refuse(
-            "not_found",
+            RefusalCode::NotFound,
             format!("{org} has no connection `{to_connection_id}`"),
         );
     };
@@ -108,7 +152,7 @@ fn same_account(
     from: &ForgeConnection,
     to: &ForgeConnection,
 ) -> Result<u64, MoveRefusal> {
-    let mismatch = |why: String| refuse("connection_mismatch", why);
+    let mismatch = |why: String| refuse(RefusalCode::ConnectionMismatch, why);
     if from.id == to.id {
         return mismatch(format!("the Project is bound through `{}` already", to.id));
     }
@@ -184,21 +228,21 @@ async fn target_app(
     };
     let registered = match ports.github_apps {
         Some(apps) => apps.github_app(app).await.map_err(|e| MoveRefusal {
-            code: "forge_unread",
+            code: RefusalCode::ForgeUnread,
             message: format!("the registered GitHub Apps could not be read: {e}"),
         })?,
         None => None,
     };
     match registered {
         Some(a) if a.org != org => refuse(
-            "connection_mismatch",
+            RefusalCode::ConnectionMismatch,
             format!(
                 "GitHub App {app} of `{}` is registered for another Org",
                 to.id
             ),
         ),
         Some(a) if !a.hook_confirmed => refuse(
-            "app_webhook_unconfirmed",
+            RefusalCode::AppWebhookUnconfirmed,
             format!(
                 "GitHub has not confirmed the webhook of App {app} ({}): its deliveries would \
                  not verify. Rotate its webhook secret in Settings > GitHub Apps first",
@@ -207,27 +251,54 @@ async fn target_app(
         ),
         Some(_) => Ok(()),
         None => refuse(
-            "connection_mismatch",
+            RefusalCode::ConnectionMismatch,
             format!("GitHub App {app} of `{}` is not registered", to.id),
         ),
     }
 }
 
+/// The adapter of connection `conn` itself. Without a per-connection
+/// factory there is none: the repo-routed port would read through the
+/// connection the binding is on, not `conn`.
 async fn adapter(
     ports: MovePorts<'_>,
     conn: &ForgeConnection,
 ) -> Result<Arc<dyn ForgePort>, MoveRefusal> {
-    connection_adapter(ports.forge, ports.adapters, conn)
+    let Some(adapters) = ports.adapters else {
+        return refuse(
+            RefusalCode::ForgeUnread,
+            format!(
+                "this server has no forge adapter per connection, so it cannot read the forge \
+                 through `{}`",
+                conn.id
+            ),
+        );
+    };
+    adapters
+        .adapter_for_connection(conn)
         .await
         .map_err(|e| MoveRefusal {
-            code: "forge_unread",
-            message: match e {
-                crate::base::error::ApiError::BadRequest(why) => {
-                    format!("no forge adapter for connection `{}`: {why}", conn.id)
-                }
-                _ => format!("no forge adapter is wired for connection `{}`", conn.id),
-            },
+            code: RefusalCode::ForgeUnread,
+            message: format!("no forge adapter for connection `{}`: {e}", conn.id),
         })
+}
+
+/// A forge error as a refusal: the forge did not answer, or is limiting
+/// the server's requests.
+fn forge_unread(to: &ForgeConnection, e: ForgeError) -> MoveRefusal {
+    MoveRefusal {
+        code: RefusalCode::ForgeUnread,
+        message: match e {
+            ForgeError::RateLimited {
+                retry_after_secs, ..
+            } => format!(
+                "the forge is limiting the server's requests through `{}`; try again{}",
+                to.id,
+                retry_after_secs.map_or_else(String::new, |s| format!(" in {s} seconds"))
+            ),
+            e => format!("the forge could not be read through `{}`: {e}", to.id),
+        },
+    }
 }
 
 /// Read `repo` through `to`: the id must be `recorded`, the owner
@@ -245,7 +316,7 @@ async fn read_through(
         Ok(a) => a,
         Err(ForgeError::NotFound(_)) => {
             return refuse(
-                "not_reached",
+                RefusalCode::NotReached,
                 format!(
                     "through `{}` the forge has no repository {}",
                     to.id,
@@ -253,16 +324,11 @@ async fn read_through(
                 ),
             )
         }
-        Err(e) => {
-            return refuse(
-                "forge_unread",
-                format!("the forge could not be read through `{}`: {e}", to.id),
-            )
-        }
+        Err(e) => return Err(forge_unread(to, e)),
     };
     if answer.id != recorded {
         return refuse(
-            "ids_differ",
+            RefusalCode::IdsDiffer,
             format!(
                 "through `{}` the forge answers id {} for {}; the Project records {recorded}. If \
                  the repository was deleted and created again, its Diagnosis is on the Repairs \
@@ -275,7 +341,7 @@ async fn read_through(
     }
     if answer.owner_id != Some(account) {
         return refuse(
-            "owner_differs",
+            RefusalCode::OwnerDiffers,
             format!(
                 "through `{}` the forge says {} is owned by {}, not by account {account}, the \
                  one both connections serve",
@@ -293,7 +359,7 @@ async fn read_through(
             Ok(true) => {}
             Ok(false) => {
                 return refuse(
-                    "not_reached",
+                    RefusalCode::NotReached,
                     format!(
                         "GitHub refused `{}` a token for {} (id {recorded}): add the \
                          repository to the App's installation on GitHub, and check the App may \
@@ -305,16 +371,11 @@ async fn read_through(
             }
             Err(ForgeError::Unsupported(why)) => {
                 return refuse(
-                    "not_reached",
+                    RefusalCode::NotReached,
                     format!("`{}` cannot prove it reaches {}: {why}", to.id, label(repo)),
                 )
             }
-            Err(e) => {
-                return refuse(
-                    "forge_unread",
-                    format!("GitHub did not answer through `{}`: {e}", to.id),
-                )
-            }
+            Err(e) => return Err(forge_unread(to, e)),
         }
     }
     Ok(answer.owner_login)
@@ -341,7 +402,7 @@ pub async fn check(
     let (binding, to) = locate(ports, org, repo, to_connection_id).await?;
     let Some(recorded) = binding.forge_repo_id else {
         return refuse(
-            "connection_mismatch",
+            RefusalCode::ConnectionMismatch,
             format!(
                 "the Project {} has no repository id recorded yet; its next delivery or the \
                  hourly repository check records it",
@@ -368,56 +429,74 @@ pub async fn check(
     Ok(Checked { facts, notes })
 }
 
-/// Read `f` on the forge again: the connections still match, and through
-/// the target the forge answers the same id and owner and the reach proof
-/// holds. Changes nothing. The target connection.
+/// Read `f` on the forge again: the Project is still bound through the
+/// connection it moves from, recording the id the move names; the
+/// connections still match; and through the target the forge answers the
+/// same id and owner and the reach proof holds. Changes nothing. The target
+/// connection.
 async fn verify(
     ports: MovePorts<'_>,
     org: &str,
     f: &ConnectionMove,
 ) -> Result<ForgeConnection, MoveRefusal> {
+    let stale = |why: String| refuse(RefusalCode::DiagnosisStale, why);
+    let repo = f.repo();
+    let binding = ports.connections.resolve(&repo).await.map_err(unread)?;
+    match binding {
+        Some(b)
+            if b.org == org
+                && b.connection.id == f.from_connection_id
+                && b.forge_repo_id == Some(f.forge_repo_id) => {}
+        Some(b) if b.org == org && b.connection.id == f.to_connection_id => {
+            return stale(format!(
+                "{} is bound through `{}` already; nothing was changed",
+                label(&repo),
+                f.to_connection_id
+            ))
+        }
+        Some(_) => {
+            return stale(format!(
+                "{} is no longer bound through `{}` with repository id {}; nothing was changed",
+                label(&repo),
+                f.from_connection_id,
+                f.forge_repo_id
+            ))
+        }
+        None => {
+            return stale(format!(
+                "{} is not enabled now; nothing was changed",
+                label(&repo)
+            ))
+        }
+    }
     let read = |id: &str| {
         let id = id.to_string();
-        async move {
-            ports
-                .connections
-                .get_connection(&id)
-                .await
-                .map_err(|e| MoveRefusal {
-                    code: "forge_unread",
-                    message: format!("the registry could not be read: {e}"),
-                })
-        }
+        async move { ports.connections.get_connection(&id).await.map_err(unread) }
     };
     let (Some(from), Some(to)) = (
         read(&f.from_connection_id).await?,
         read(&f.to_connection_id).await?,
     ) else {
-        return refuse(
-            "diagnosis_stale",
-            "a connection of the move is gone; nothing was changed".to_string(),
-        );
+        return stale("a connection of the move is gone; nothing was changed".to_string());
     };
     if to.org.as_deref() != Some(org) {
-        return refuse(
-            "diagnosis_stale",
-            format!("`{}` no longer serves {org}; nothing was changed", to.id),
-        );
+        return stale(format!(
+            "`{}` no longer serves {org}; nothing was changed",
+            to.id
+        ));
     }
     let account = same_account(org, &from, &to).map_err(|r| MoveRefusal {
-        code: "diagnosis_stale",
+        code: RefusalCode::DiagnosisStale,
         message: format!("{}; nothing was changed", r.message),
     })?;
     if account != f.account_id {
-        return refuse(
-            "diagnosis_stale",
+        return stale(
             "the connections serve another account than when the move was checked; check it \
              again"
                 .to_string(),
         );
     }
     target_app(ports, org, &to).await?;
-    let repo = f.repo();
     read_through(ports, &to, &repo, f.forge_repo_id, f.account_id).await?;
     Ok(to)
 }
@@ -437,8 +516,8 @@ pub async fn review(
 /// [`verify`] `f`, for its Repair by an org admin or an operator. For a
 /// Forgejo target the connection's webhook is then put on the repository,
 /// beside the old one, and `true` says so: the binding records it in the
-/// Repair's transaction, and [`finish`] removes the old one once the Repair
-/// is applied ([`withdraw`] removes the new one when it was refused).
+/// Repair's transaction, and [`settle`] removes the old one once the Repair
+/// is applied, or the new one when it was refused.
 pub async fn confirm(
     ports: MovePorts<'_>,
     org: &str,
@@ -449,14 +528,21 @@ pub async fn confirm(
     if to.kind != ForgeKind::Forgejo {
         return Ok(false);
     }
+    let hook_failed = |why: String| {
+        refuse(
+            RefusalCode::HookFailed,
+            format!(
+                "the webhook of `{}` could not be put on {}: {why}. Nothing was changed",
+                to.id,
+                label(&repo)
+            ),
+        )
+    };
     let Some(secrets) = ports.secrets else {
-        return refuse(
-            "hook_failed",
-            "the server has no secret store for the connection's webhook secret".to_string(),
-        );
+        return hook_failed("the server has no secret store for its webhook secret".into());
     };
     let forge = adapter(ports, &to).await?;
-    put_hook(
+    if let Err(why) = put_hook(
         secrets,
         forge.as_ref(),
         ports.public_url,
@@ -465,51 +551,94 @@ pub async fn confirm(
         Vec::new(),
     )
     .await
-    .map_err(|e| MoveRefusal {
-        code: "hook_failed",
-        message: format!(
-            "the webhook of `{}` could not be put on {}: {e}. Nothing was changed",
-            to.id,
-            label(&repo)
-        ),
-    })?;
+    {
+        return hook_failed(why);
+    }
     Ok(true)
 }
 
-/// After the Repair of `f`, whose [`confirm`] answered `hook_put`: when it
+/// What [`settle`] did after a Repair.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settled {
+    /// What is left for a person, one line each.
+    pub follow_up: Vec<String>,
+    /// For a Repair not applied after [`confirm`] put the target's webhook:
+    /// whether that webhook was removed again. `None` when none was put or
+    /// the Repair was applied.
+    pub hook_withdrawn: Option<bool>,
+}
+
+/// After the Repair of `f`, whose [`confirm`] answered `hook_put`. When it
 /// was `applied`, remove the old connection's webhook and say what is left
-/// for a person ([`finish`]); when it was refused, remove the new webhook
-/// [`confirm`] put, whose endpoint refuses the repository ([`withdraw`]).
+/// for a person. When it was not, the new webhook [`confirm`] put is
+/// removed only when the Project is not bound through the target: a
+/// concurrent Repair of the same move, an enable on the target meanwhile,
+/// or a store error after the commit all leave the Project there, and that
+/// webhook is then the one its events arrive through.
 pub async fn settle(
     ports: MovePorts<'_>,
     f: &ConnectionMove,
     hook_put: bool,
     applied: bool,
-) -> Vec<String> {
-    match (applied, hook_put) {
-        (true, _) => finish(ports, f).await,
-        (false, true) => {
-            withdraw(ports, f).await;
-            Vec::new()
-        }
-        (false, false) => Vec::new(),
+) -> Settled {
+    if applied {
+        return Settled {
+            follow_up: finish(ports, f).await,
+            hook_withdrawn: None,
+        };
+    }
+    if !hook_put {
+        return Settled::default();
+    }
+    let withdrawn = withdraw(ports, f).await;
+    let removed = withdrawn == Ok(true);
+    let follow_up = match withdrawn {
+        Ok(true) => Vec::new(),
+        Ok(false) => vec![format!(
+            "{} is bound through `{}`: its webhook stays on the repository",
+            label(&f.repo()),
+            f.to_connection_id
+        )],
+        Err(why) => vec![format!(
+            "The webhook of `{}` put on {} for this Repair is still there ({why}). Its endpoint \
+             refuses the repository's events while the Project is bound elsewhere; remove it in \
+             the repository's settings on the forge",
+            f.to_connection_id,
+            label(&f.repo())
+        )],
+    };
+    Settled {
+        follow_up,
+        hook_withdrawn: Some(removed),
     }
 }
 
-/// Remove the target's webhook [`confirm`] put on the repository, when the
-/// Repair was refused after it: the binding did not move, so the hook posts
-/// to an endpoint that refuses the repository. Best effort.
-async fn withdraw(ports: MovePorts<'_>, f: &ConnectionMove) {
-    let Ok(Some(to)) = ports.connections.get_connection(&f.to_connection_id).await else {
-        return;
-    };
-    let Ok(forge) = adapter(ports, &to).await else {
-        return;
-    };
-    let url = connection_webhook_url(ports.public_url, &to.id);
-    if let Err(e) = forge.remove_webhooks(&f.repo(), &[url]).await {
-        tracing::warn!(repo = %label(&f.repo()), error = %e, "the webhook put for a refused move was not removed; its endpoint refuses the repository");
+/// Remove the target's webhook [`confirm`] put on the repository, unless
+/// the Project is bound through the target (or that cannot be read):
+/// `Ok(true)` removed, `Ok(false)` kept on purpose.
+async fn withdraw(ports: MovePorts<'_>, f: &ConnectionMove) -> Result<bool, String> {
+    let repo = f.repo();
+    let bound = ports
+        .connections
+        .resolve(&repo)
+        .await
+        .map_err(|e| format!("the registry could not be read: {e}"))?;
+    if bound.is_some_and(|b| b.connection.id == f.to_connection_id) {
+        return Ok(false);
     }
+    let to = ports
+        .connections
+        .get_connection(&f.to_connection_id)
+        .await
+        .map_err(|e| format!("the registry could not be read: {e}"))?
+        .ok_or_else(|| format!("`{}` is gone", f.to_connection_id))?;
+    let forge = adapter(ports, &to).await.map_err(|r| r.message)?;
+    let url = connection_webhook_url(ports.public_url, &to.id);
+    forge
+        .remove_webhooks(&repo, &[url])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// What is left after the Repair of `f` was applied, one line each for a
@@ -549,6 +678,23 @@ async fn finish(ports: MovePorts<'_>, f: &ConnectionMove) -> Vec<String> {
     lines
 }
 
+/// Whether each connection of the move is declared in configuration, for
+/// the move's record.
+pub async fn config_detail(
+    connections: &dyn ForgeConnectionStore,
+    f: &ConnectionMove,
+) -> serde_json::Value {
+    let owned = connections
+        .config_owned_connection_ids()
+        .await
+        .unwrap_or_default();
+    let declared = |id: &str| owned.iter().any(|o| o == id);
+    serde_json::json!({
+        "from_managed_by_config": declared(&f.from_connection_id),
+        "to_managed_by_config": declared(&f.to_connection_id),
+    })
+}
+
 /// What a person should know of the move of `f` beside what it changes:
 /// what stays on the old connection, and what configuration says of either
 /// connection. `applied`: written for after the Repair.
@@ -575,22 +721,20 @@ async fn notes(ports: MovePorts<'_>, f: &ConnectionMove, applied: bool) -> Vec<S
          that a redelivery was to finish is not taken again"
             .to_string(),
     );
-    for (id, side) in [(&f.from_connection_id, "from"), (&f.to_connection_id, "to")] {
-        if is_config_owned(ports.connections, id)
-            .await
-            .unwrap_or(false)
-        {
-            lines.push(match side {
-                "from" => format!(
-                    "`{id}` is declared in configuration: remove {repo} from its `repos:`. Until \
-                     then the server's start warns that it is bound elsewhere"
-                ),
-                _ => format!(
-                    "`{id}` is declared in configuration: add {repo} to its `repos:`. Until then \
-                     only the configuration can disable the Project"
-                ),
-            });
-        }
+    let config = config_detail(ports.connections, f).await;
+    if config["from_managed_by_config"] == true {
+        lines.push(format!(
+            "`{}` is declared in configuration: remove {repo} from its `repos:`. Until then the \
+             server's start warns that it is bound elsewhere",
+            f.from_connection_id
+        ));
+    }
+    if config["to_managed_by_config"] == true {
+        lines.push(format!(
+            "`{}` is declared in configuration: add {repo} to its `repos:`. Until then only the \
+             configuration can disable the Project",
+            f.to_connection_id
+        ));
     }
     if applied {
         let left = ports
@@ -610,10 +754,12 @@ async fn notes(ports: MovePorts<'_>, f: &ConnectionMove, applied: bool) -> Vec<S
 }
 
 /// Prove that a binding an operator moved without reading the forge is
-/// reached by its connection, and clear its mark when it is: a token GitHub
-/// mints for the repository's id, or the connection's webhook put on a
-/// Forgejo repository (replacing the old connection's). `Ok(false)`: the
-/// forge refused; the mark stays.
+/// reached by its connection, and clear its mark when it is. GitHub: a
+/// token minted for the repository's id. Forgejo: through the connection
+/// the forge answers the recorded id (a repository created again under the
+/// name is no proof), owned by the connection's account when it is known;
+/// then the connection's webhook is put on the repository, replacing the
+/// old connection's. `Ok(false)`: the forge refused; the mark stays.
 pub async fn prove_moved_reach(ports: MovePorts<'_>, u: &UnprovenReach) -> Result<bool, String> {
     let Some(conn) = ports
         .connections
@@ -626,6 +772,19 @@ pub async fn prove_moved_reach(ports: MovePorts<'_>, u: &UnprovenReach) -> Resul
     let forge = adapter(ports, &conn).await.map_err(|r| r.message)?;
     let reached = match conn.kind {
         ForgeKind::Forgejo => {
+            let answer = match forge.repository_identity(&u.repo).await {
+                Ok(a) => a,
+                Err(ForgeError::NotFound(_)) => return Ok(false),
+                Err(e) => return Err(e.to_string()),
+            };
+            let owner_holds = match (conn.account_id, answer.owner_id) {
+                (Some(account), Some(owner)) => account == owner,
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+            if answer.id != u.forge_repo_id || !owner_holds {
+                return Ok(false);
+            }
             let Some(secrets) = ports.secrets else {
                 return Err("no secret store for the connection's webhook secret".into());
             };
