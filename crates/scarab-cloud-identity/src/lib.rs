@@ -66,12 +66,14 @@ impl CloudIdentityId {
 
     /// `s` as an id, when it has an id's shape.
     pub fn parse(s: &str) -> Result<Self, CloudIdentityError> {
-        let shaped = s.strip_prefix(CLOUD_IDENTITY_ID_PREFIX).is_some_and(|random| {
-            random.len() == CLOUD_IDENTITY_ID_RANDOM_CHARS
-                && random
-                    .bytes()
-                    .all(|b| scarab_engine::STEP_KEY_ALPHABET.contains(&b))
-        });
+        let shaped = s
+            .strip_prefix(CLOUD_IDENTITY_ID_PREFIX)
+            .is_some_and(|random| {
+                random.len() == CLOUD_IDENTITY_ID_RANDOM_CHARS
+                    && random
+                        .bytes()
+                        .all(|b| scarab_engine::STEP_KEY_ALPHABET.contains(&b))
+            });
         if shaped {
             Ok(Self(s.to_string()))
         } else {
@@ -318,8 +320,10 @@ impl CloudIdentity {
 pub trait CloudIdentityStore: Send + Sync {
     /// Insert `identity`. `Ok(false)` when its scope holds an identity of
     /// its name already: nothing changes.
-    async fn insert_cloud_identity(&self, identity: &CloudIdentity)
-        -> Result<bool, CloudIdentityError>;
+    async fn insert_cloud_identity(
+        &self,
+        identity: &CloudIdentity,
+    ) -> Result<bool, CloudIdentityError>;
 
     /// The identity of `org` with id `id`.
     async fn cloud_identity(
@@ -336,8 +340,10 @@ pub trait CloudIdentityStore: Send + Sync {
     ) -> Result<Option<CloudIdentity>, CloudIdentityError>;
 
     /// Every identity of `org`, by scope key and then name.
-    async fn cloud_identities_of(&self, org: &str)
-        -> Result<Vec<CloudIdentity>, CloudIdentityError>;
+    async fn cloud_identities_of(
+        &self,
+        org: &str,
+    ) -> Result<Vec<CloudIdentity>, CloudIdentityError>;
 
     /// The identities at exactly `scope`, by name.
     async fn cloud_identities_at(

@@ -76,9 +76,8 @@ async fn a_project_is_matched_ignoring_case_and_the_most_specific_scope_wins() {
         .insert_cloud_identity(&identity(4, prod, "orgenv"))
         .await
         .unwrap());
-    let audience = |found: Option<CloudIdentity>| {
-        found.unwrap().service.audience().unwrap().to_string()
-    };
+    let audience =
+        |found: Option<CloudIdentity>| found.unwrap().service.audience().unwrap().to_string();
     let resolve = |project: &'static str, env: Option<&'static str>| {
         let db = &db;
         let name = &name;

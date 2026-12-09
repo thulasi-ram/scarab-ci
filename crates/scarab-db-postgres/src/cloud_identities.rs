@@ -34,11 +34,15 @@ fn identity_from_row(row: sqlx::postgres::PgRow) -> Result<CloudIdentity, CloudI
     let id: String = row.try_get("id").map_err(store_err)?;
     let org: String = row.try_get("org").map_err(store_err)?;
     let scope_key: String = row.try_get("scope").map_err(store_err)?;
-    let scope = SecretScope::of_scope_key(&scope_key, &org)
-        .ok_or_else(|| corrupt(format!("`{id}` whose scope `{scope_key}` is not of `{org}`")))?;
+    let scope = SecretScope::of_scope_key(&scope_key, &org).ok_or_else(|| {
+        corrupt(format!(
+            "`{id}` whose scope `{scope_key}` is not of `{org}`"
+        ))
+    })?;
     let name: String = row.try_get("name").map_err(store_err)?;
     let form: String = row.try_get("form").map_err(store_err)?;
-    let unreadable = |e: CloudIdentityError| corrupt(format!("`{id}` this server cannot read: {e}"));
+    let unreadable =
+        |e: CloudIdentityError| corrupt(format!("`{id}` this server cannot read: {e}"));
     let service = CloudIdentityService::new(
         CloudIdentityForm::parse(&form).map_err(unreadable)?,
         row.try_get("audience").map_err(store_err)?,
