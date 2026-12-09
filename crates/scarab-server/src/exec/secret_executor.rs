@@ -1140,6 +1140,7 @@ impl Executor for SecretInjectingExecutor {
         let occasion = Occasion::Launch {
             names: &spec.identities,
             step_env: &spec.env,
+            secrets: &spec.secrets,
         };
         let decisions = crate::exec::cloud_identity::decide_cloud_identities(
             self.cloud_identities.as_ref(),

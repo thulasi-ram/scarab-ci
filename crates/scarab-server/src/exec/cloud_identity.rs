@@ -164,10 +164,12 @@ impl CloudIdentityLaunch {
 /// What the identities are decided for.
 pub(crate) enum Occasion<'a> {
     /// A launch of a Step that asks for `names`, whose own `env:` is
-    /// `step_env`.
+    /// `step_env` and whose secrets are `secrets` (each with `env: true`
+    /// sets the variable of its name).
     Launch {
         names: &'a [String],
         step_env: &'a [(String, String)],
+        secrets: &'a [scarab_pipeline::SecretRef],
     },
     /// A refresh of `held`, the identities the unit holds a credential
     /// for, each with the id it was made for. It writes no environment:
@@ -180,6 +182,24 @@ impl Occasion<'_> {
         match self {
             Occasion::Launch { names, .. } => names.iter().map(String::as_str).collect(),
             Occasion::Refresh { held } => held.iter().map(|h| h.name.as_str()).collect(),
+        }
+    }
+
+    /// The environment variables the Step sets itself at a launch: its
+    /// `env:` and each secret it reads as a variable. `None` at a refresh,
+    /// which sets no variable.
+    fn step_env_names(&self) -> Option<Vec<&str>> {
+        match self {
+            Occasion::Launch {
+                step_env, secrets, ..
+            } => Some(
+                step_env
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .chain(secrets.iter().filter(|s| s.env).map(|s| s.name.as_str()))
+                    .collect(),
+            ),
+            Occasion::Refresh { .. } => None,
         }
     }
 
@@ -435,8 +455,10 @@ pub(crate) async fn decide_cloud_identities(
 /// A credential that cannot be made (a token not signed, an exchange that
 /// fails) fails the launch, or the refresh, as an infrastructure failure,
 /// before anything is written: the launch can be retried. At a launch, a
-/// variable that two identities, or an identity and the Step's own `env:`,
-/// both set refuses the launch: the author must choose. A refresh does not
+/// variable that two identities, or an identity and the Step's own `env:`
+/// or a secret it reads as a variable, both set refuses the launch: the
+/// author must choose (the backend writes identity variables last, so the
+/// identity's would win without a word). A refresh does not
 /// check it: it sets no variable, and a refusal there would be retried
 /// until the Attempt ends.
 pub(crate) async fn admit_credentials(
@@ -479,13 +501,9 @@ pub(crate) async fn admit_credentials(
                 else {
                     continue;
                 };
-                let step_env = match occasion {
-                    Occasion::Launch { step_env, .. } => Some(*step_env),
-                    Occasion::Refresh { .. } => None,
-                };
-                if let Some(name) = step_env.and_then(|step_env| {
+                if let Some(name) = occasion.step_env_names().and_then(|step_env| {
                     env.iter().map(|(n, _)| n).find(|n| {
-                        step_env.iter().any(|(s, _)| s == *n)
+                        step_env.contains(&n.as_str())
                             || admitted
                                 .iter()
                                 .any(|a| a.env().iter().any(|(e, _)| e == *n))
@@ -493,7 +511,8 @@ pub(crate) async fn admit_credentials(
                 }) {
                     return Err(ExecError::Refused(format!(
                         "cloud identity `{}` sets the environment variable `{name}`, which the \
-                         step's `env:` or another of its cloud identities sets too",
+                         step's `env:`, one of its secrets or another of its cloud identities \
+                         sets too",
                         identity.name
                     )));
                 }
@@ -580,5 +599,31 @@ fn certificate_env(
             ));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Occasion;
+    use scarab_pipeline::SecretRef;
+
+    /// Kills: a secret read as a variable left out of the names a
+    /// plugin-bound variable is checked against, which let the identity's
+    /// value replace the secret's in the Pod.
+    #[test]
+    fn a_launch_checks_identity_variables_against_env_and_env_secrets() {
+        let names = Vec::new();
+        let step_env = vec![("REGION".to_string(), "eu".to_string())];
+        let secrets = vec![
+            SecretRef::file_and_env("AWS_PROFILE"),
+            SecretRef::file("ONLY_A_FILE"),
+        ];
+        let launch = Occasion::Launch {
+            names: &names,
+            step_env: &step_env,
+            secrets: &secrets,
+        };
+        assert_eq!(launch.step_env_names(), Some(vec!["REGION", "AWS_PROFILE"]));
+        assert_eq!(Occasion::Refresh { held: &[] }.step_env_names(), None);
     }
 }
