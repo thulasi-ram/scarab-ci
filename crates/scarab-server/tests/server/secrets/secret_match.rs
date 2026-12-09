@@ -226,6 +226,7 @@ async fn put(secrets: &FakeSecrets, scope: SecretScope, key: &str, value: &str) 
 
 async fn environment(pg: &PostgresDb, org: &str, name: &str) {
     pg.put_org_environment(&OrgEnvironment {
+        id: scarab_testkit::environment_id_for(org, name),
         org: org.into(),
         name: name.into(),
         display_name: None,

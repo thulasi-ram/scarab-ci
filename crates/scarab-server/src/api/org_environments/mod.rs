@@ -43,9 +43,10 @@ use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
 use scarab_project::{
-    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment, WritePrecondition,
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentId,
+    EnvironmentNameClaim, EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant,
+    EnvironmentProtectionRules, ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment,
+    WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -113,9 +114,21 @@ pub(crate) async fn while_environment_exists<T>(
     written
 }
 
+/// A new Environment's id, from the OS RNG.
+pub(crate) fn new_environment_id() -> EnvironmentId {
+    let mut bytes = [0u8; scarab_project::ENVIRONMENT_ID_RANDOM_CHARS];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    EnvironmentId::from_random_bytes(bytes)
+}
+
 /// An org-level Environment in its minimal shape (MMP step 1).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct OrgEnvironmentDto {
+    /// The Environment's id (`en` + 24 characters of `a-z2-7`): given when
+    /// it is created, never changed, and new for an Environment created
+    /// again under an old name. The Environment a cloud identity's
+    /// credential names.
+    pub id: String,
     pub org: String,
     /// The key pipeline YAML and the OIDC subject use. Fixed once created.
     pub name: String,
@@ -139,6 +152,7 @@ pub struct OrgEnvironmentDto {
 impl From<&OrgEnvironment> for OrgEnvironmentDto {
     fn from(e: &OrgEnvironment) -> Self {
         Self {
+            id: e.id.to_string(),
             org: e.org.clone(),
             name: e.name.clone(),
             display_name: e.display_name.clone(),
@@ -546,6 +560,8 @@ pub(crate) async fn put_org_environment(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let now = st.clock.now().await.0;
     let environment = OrgEnvironment {
+        // Used only on create; a replace keeps the stored one.
+        id: new_environment_id(),
         org,
         name: env,
         display_name: normalize_display_name(body.display_name.as_deref()),

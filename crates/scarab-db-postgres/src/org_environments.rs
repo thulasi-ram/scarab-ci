@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use scarab_project::{
-    ApprovalGateRules, EnvironmentProjectEligibility, EnvironmentProtectionRules, MissingGateMode,
-    OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition,
+    ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility, EnvironmentProtectionRules,
+    MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition,
 };
 
 use crate::PostgresDb;
@@ -36,6 +36,8 @@ pub(crate) fn org_environment_from_row(
     eligible_project_patterns: Vec<String>,
 ) -> Result<OrgEnvironment, OrgEnvironmentError> {
     let name: String = row.get("name");
+    let id = EnvironmentId::parse(&row.get::<String, _>("id"))
+        .map_err(|_| OrgEnvironmentError::Store(format!("`{name}` holds an unreadable id")))?;
     let protection = baseline_rules_from_row(row, &name)?;
     // The flag wins over any list: the eligibility write clears the list
     // when it sets the flag, so both present is a hand-edited row, and
@@ -46,6 +48,7 @@ pub(crate) fn org_environment_from_row(
         EnvironmentProjectEligibility::Projects(eligible_project_patterns)
     };
     Ok(OrgEnvironment {
+        id,
         org: row.get("org"),
         name,
         display_name: row.get("display_name"),
@@ -108,7 +111,7 @@ pub(crate) fn baseline_rules_from_row(
 }
 
 pub(crate) const ORG_ENVIRONMENT_COLUMNS: &str =
-    "org, name, display_name, description, created_at, updated_at, updated_by, \
+    "id, org, name, display_name, description, created_at, updated_at, updated_by, \
      approvers, allowed_refs, wait_timer_s, require_reason, eligible_all_projects, \
      missing_gate_mode, added_gate_expiry_s, required_approvals, max_approval_age_s";
 
@@ -143,7 +146,8 @@ impl OrgEnvironmentStore for PostgresDb {
         // The server validates too; checking here keeps the store's contract
         // ("refuses an invalid env") true for every caller.
         env.validate()?;
-        // `created_at` is not in the SET: a replace keeps the original. Nor
+        // `id` and `created_at` are not in the SET: a replace keeps the
+        // originals. Nor
         // are the baseline and eligibility (ADR-0071 §1, §2): a create takes
         // the column defaults (permissive, no eligible Project), a replace
         // keeps what is stored — this is the c-min whole-Environment form,
@@ -194,8 +198,8 @@ impl OrgEnvironmentStore for PostgresDb {
         };
         let stored_row = sqlx::query(&format!(
             "INSERT INTO org_environments
-                 (org, name, display_name, description, created_at, updated_at, updated_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 (org, name, display_name, description, created_at, updated_at, updated_by, id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (org, name) {on_conflict}
              RETURNING {ORG_ENVIRONMENT_COLUMNS}"
         ))
@@ -206,6 +210,7 @@ impl OrgEnvironmentStore for PostgresDb {
         .bind(env.created_at)
         .bind(env.updated_at)
         .bind(&env.updated_by)
+        .bind(env.id.as_str())
         .fetch_optional(&mut *tx)
         .await
         .map_err(org_environment_store_err)?

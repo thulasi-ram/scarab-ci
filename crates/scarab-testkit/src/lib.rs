@@ -13,7 +13,7 @@
 /// An in-memory `EnvironmentGovernanceStore` (ADR-0071), with a helper that
 /// seeds one Project's overlay.
 mod environment_governance;
-pub use environment_governance::InMemoryEnvironmentGovernance;
+pub use environment_governance::{environment_id_for, InMemoryEnvironmentGovernance};
 
 /// An in-memory `PolicyStore` (ADR-0075) with the Postgres adapter's
 /// versioning, name and concurrency rules.

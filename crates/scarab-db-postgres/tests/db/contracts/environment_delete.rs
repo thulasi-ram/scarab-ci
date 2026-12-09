@@ -14,10 +14,11 @@ use scarab_project::{
     ImageGrant, NewEnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentError,
     OrgEnvironmentStore,
 };
-use scarab_testkit::InMemoryEnvironmentGovernance;
+use scarab_testkit::{environment_id_for, InMemoryEnvironmentGovernance};
 
 fn environment(name: &str) -> OrgEnvironment {
     OrgEnvironment {
+        id: environment_id_for("acme", name),
         org: "acme".into(),
         name: name.into(),
         display_name: None,

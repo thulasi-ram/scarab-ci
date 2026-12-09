@@ -411,6 +411,7 @@ async fn duplicate_org_environment_holding(
             &org,
             &env,
             &new_name,
+            &super::new_environment_id(),
             Some(&display_name),
             &principal.subject,
             now,

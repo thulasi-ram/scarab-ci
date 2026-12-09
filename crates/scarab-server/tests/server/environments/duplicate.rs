@@ -171,6 +171,7 @@ async fn fixture(
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.put_org_environment(&OrgEnvironment {
+        id: scarab_testkit::environment_id_for("acme", "prod"),
         org: "acme".into(),
         name: "prod".into(),
         display_name: Some("Production".into()),
@@ -749,6 +750,7 @@ async fn a_name_taken_after_the_secrets_are_copied_removes_them() {
         async {
             paused.notified().await;
             f.pg.put_org_environment(&OrgEnvironment {
+                id: scarab_testkit::environment_id_for("acme", "prod-eu"),
                 org: "acme".into(),
                 name: "prod-eu".into(),
                 display_name: None,

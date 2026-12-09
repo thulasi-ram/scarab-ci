@@ -14,10 +14,11 @@ use async_trait::async_trait;
 use scarab_forge::project_name_key;
 use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
-    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
+    EnvironmentGovernanceStore, EnvironmentId, EnvironmentNameClaim, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
     EnvironmentProtectionRules, ImageGrant, NewEnvironmentProjectEligibility,
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
+    ENVIRONMENT_ID_RANDOM_CHARS,
 };
 
 type EnvironmentKey = (String, String);
@@ -102,6 +103,25 @@ fn not_found(org: &str, environment: &str) -> OrgEnvironmentError {
     }
 }
 
+/// A test's id for Environment `name` of `org`: the same for the same
+/// Environment, and a different one for each other Environment, so a test
+/// that writes an Environment twice compares equal values and two
+/// Environments never share an id. Not random: the server's ids are.
+pub fn environment_id_for(org: &str, name: &str) -> EnvironmentId {
+    let mut bytes = [0u8; ENVIRONMENT_ID_RANDOM_CHARS];
+    // FNV-1a over `org`, a NUL and `name`, once per 8 bytes with a
+    // different start each time.
+    for (lane, chunk) in bytes.chunks_mut(8).enumerate() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ lane as u64;
+        for b in org.bytes().chain([0]).chain(name.bytes()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        chunk.copy_from_slice(&h.to_le_bytes());
+    }
+    EnvironmentId::from_random_bytes(bytes)
+}
+
 /// A new Environment as the API creates one: permissive baseline.
 fn new_environment(
     org: &str,
@@ -109,6 +129,7 @@ fn new_environment(
     eligibility: EnvironmentProjectEligibility,
 ) -> OrgEnvironment {
     OrgEnvironment {
+        id: environment_id_for(org, name),
         org: org.to_string(),
         name: name.to_string(),
         display_name: None,
@@ -511,6 +532,7 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
         org: &str,
         from: &str,
         to: &NewOrgEnvironmentName,
+        id: &EnvironmentId,
         display_name: Option<&OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
@@ -524,6 +546,7 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
             .ok_or_else(|| not_found(org, from))?
             .clone();
         let copy = OrgEnvironment {
+            id: id.clone(),
             name: to.to_string(),
             display_name: display_name.map(|d| d.to_string()),
             created_at: updated_at,

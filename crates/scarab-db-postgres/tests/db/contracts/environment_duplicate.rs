@@ -16,10 +16,11 @@ use scarab_project::{
 use scarab_project::{
     EnvironmentGovernanceChange, NewOrgEnvironmentName, OrgEnvironmentDisplayName,
 };
-use scarab_testkit::InMemoryEnvironmentGovernance;
+use scarab_testkit::{environment_id_for, InMemoryEnvironmentGovernance};
 
 fn environment(name: &str) -> OrgEnvironment {
     OrgEnvironment {
+        id: environment_id_for("acme", name),
         org: "acme".into(),
         name: name.into(),
         display_name: Some("Production".into()),
@@ -132,6 +133,7 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
             "acme",
             "prod",
             &new_name("prod-eu"),
+            &environment_id_for("acme", "prod-eu"),
             Some(
                 &OrgEnvironmentDisplayName::for_duplicate(Some("Production (EU)"), &before)
                     .unwrap(),
@@ -144,6 +146,7 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
     assert_eq!(
         copy,
         OrgEnvironment {
+            id: environment_id_for("acme", "prod-eu"),
             name: "prod-eu".into(),
             display_name: Some("Production (EU)".into()),
             created_at: 99,
@@ -152,6 +155,10 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
             ..before.clone()
         },
         "the baseline, eligibility and description are the source's"
+    );
+    assert_ne!(
+        copy.id, before.id,
+        "the copy has its own id, never the source's"
     );
     assert_eq!(
         copy.protection.approval_gate,
@@ -207,9 +214,17 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
 
 async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGovernanceStore) {
     seed(s).await;
-    s.duplicate_environment("acme", "prod", &new_name("staging"), None, "amy", 10)
-        .await
-        .unwrap();
+    s.duplicate_environment(
+        "acme",
+        "prod",
+        &new_name("staging"),
+        &environment_id_for("acme", "staging"),
+        None,
+        "amy",
+        10,
+    )
+    .await
+    .unwrap();
     // Make the existing target differ from the source, so a copy over it
     // would show.
     s.change_environment_governance(
@@ -240,6 +255,7 @@ async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGov
             "acme",
             "prod",
             &new_name("staging"),
+            &environment_id_for("acme", "staging-again"),
             Some(&other),
             "amy",
             12,
@@ -256,7 +272,15 @@ async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGov
     );
 
     let missing = s
-        .duplicate_environment("acme", "nope", &new_name("fresh"), None, "amy", 13)
+        .duplicate_environment(
+            "acme",
+            "nope",
+            &new_name("fresh"),
+            &environment_id_for("acme", "fresh"),
+            None,
+            "amy",
+            13,
+        )
         .await;
     assert!(
         matches!(missing, Err(OrgEnvironmentError::NotFound { .. })),

@@ -29,6 +29,67 @@ pub const DUPLICATE_DISPLAY_NAME_SUFFIX: &str = " (copy)";
 /// installation the way Kubernetes names a label).
 pub const MAX_INSTALLATION_NAME_CHARS: usize = 63;
 
+/// What an Environment id starts with.
+pub const ENVIRONMENT_ID_PREFIX: &str = "en";
+
+/// How many random characters follow [`ENVIRONMENT_ID_PREFIX`]: 24
+/// characters of lowercase base32, 120 random bits.
+pub const ENVIRONMENT_ID_RANDOM_CHARS: usize = 24;
+
+/// An Environment's id: [`ENVIRONMENT_ID_PREFIX`] and
+/// [`ENVIRONMENT_ID_RANDOM_CHARS`] random characters of lowercase base32
+/// (`en` + `[a-z2-7]{24}`, 26 ASCII characters).
+///
+/// Given when the Environment is created and never changed. An Environment
+/// deleted and created again under its name gets a new id, so a cloud's
+/// trust rule that pins the id (ADR-0090) does not trust the new one. A
+/// Duplicate gets a new id too. The id names nothing and cannot be guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EnvironmentId(String);
+
+impl EnvironmentId {
+    /// The id for 24 random bytes: each byte's low 5 bits pick one
+    /// character of the step key's alphabet, as a cloud identity id's do.
+    /// The caller draws the bytes from a CSPRNG (this crate does no I/O);
+    /// 256 is a multiple of 32, so a uniform byte gives a uniform character.
+    pub fn from_random_bytes(bytes: [u8; ENVIRONMENT_ID_RANDOM_CHARS]) -> Self {
+        let random: String = bytes
+            .iter()
+            .map(|b| scarab_engine::STEP_KEY_ALPHABET[usize::from(b & 31)] as char)
+            .collect();
+        Self(format!("{ENVIRONMENT_ID_PREFIX}{random}"))
+    }
+
+    /// `s` as an id, when it has an id's shape.
+    pub fn parse(s: &str) -> Result<Self, OrgEnvironmentError> {
+        let shaped = s.strip_prefix(ENVIRONMENT_ID_PREFIX).is_some_and(|random| {
+            random.len() == ENVIRONMENT_ID_RANDOM_CHARS
+                && random
+                    .bytes()
+                    .all(|b| scarab_engine::STEP_KEY_ALPHABET.contains(&b))
+        });
+        if shaped {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(OrgEnvironmentError::Invalid(format!(
+                "`{}` is not an environment id: `{ENVIRONMENT_ID_PREFIX}` and \
+                 {ENVIRONMENT_ID_RANDOM_CHARS} characters of `a-z` and `2-7`",
+                s.escape_debug()
+            )))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for EnvironmentId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// An org-level Environment (ADR-0071 §1). Per-Project overlays and privilege
 /// grants are not part of it — they belong to one Project each and are read
 /// with it only through
@@ -36,6 +97,10 @@ pub const MAX_INSTALLATION_NAME_CHARS: usize = 63;
 /// it is not yet called `Environment`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrgEnvironment {
+    /// Given by the caller of the create and kept from then on:
+    /// [`OrgEnvironmentStore::put_org_environment`] uses it only when it
+    /// creates the Environment, and a replace keeps the stored one.
+    pub id: EnvironmentId,
     pub org: String,
     /// The Environment's name, the key per-Project Environments share
     /// (exact, case-sensitive).
@@ -327,8 +392,8 @@ impl OrgEnvironmentError {
 #[async_trait]
 pub trait OrgEnvironmentStore: Send + Sync {
     /// Create `env`, or replace the one with its `(org, name)` — its display
-    /// name and description. On a replace the stored `created_at` is kept and
-    /// `env.created_at` ignored. `env.protection` and `env.eligibility` are
+    /// name and description. On a replace the stored `id` and `created_at`
+    /// are kept and `env.id` and `env.created_at` ignored. `env.protection` and `env.eligibility` are
     /// **ignored** too: a new Environment starts permissive and with no
     /// eligible Project, a replace keeps what is stored, and the returned
     /// value carries the stored ones (they have their own writes on
@@ -630,6 +695,7 @@ mod tests {
 
     fn env(name: &str) -> OrgEnvironment {
         OrgEnvironment {
+            id: EnvironmentId::from_random_bytes([0; ENVIRONMENT_ID_RANDOM_CHARS]),
             org: "acme".into(),
             name: name.into(),
             display_name: None,
@@ -639,6 +705,29 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             updated_by: "amy".into(),
+        }
+    }
+
+    /// An id is the prefix and 24 base32 characters; anything else is
+    /// refused. Kills: a parser that accepts `none` (the claim a Step with
+    /// no Environment gets) or characters outside `[a-z0-9]`, which a
+    /// certificate OU and a token claim carry.
+    #[test]
+    fn an_environment_id_is_the_prefix_and_24_base32_characters() {
+        let id = EnvironmentId::from_random_bytes([255; ENVIRONMENT_ID_RANDOM_CHARS]);
+        assert_eq!(id.as_str(), format!("en{}", "7".repeat(24)));
+        assert_eq!(EnvironmentId::parse(id.as_str()).unwrap(), id);
+        for bad in [
+            "",
+            "none",
+            "en",
+            &format!("en{}", "a".repeat(23)),
+            &format!("en{}", "a".repeat(25)),
+            &format!("ci{}", "a".repeat(24)),
+            &format!("en{}1", "a".repeat(23)),
+            &format!("en{}A", "a".repeat(23)),
+        ] {
+            assert!(EnvironmentId::parse(bad).is_err(), "{bad}");
         }
     }
 

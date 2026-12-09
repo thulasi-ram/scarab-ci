@@ -1123,6 +1123,7 @@ async fn the_run_names_its_environment_with_its_display_name() {
             "acme",
             "prod",
             &scarab_project::NewOrgEnvironmentName::parse("prod-eu").unwrap(),
+            &scarab_testkit::environment_id_for("acme", "prod-eu"),
             Some(
                 &scarab_project::OrgEnvironmentDisplayName::for_duplicate(
                     Some("Production (EU)"),

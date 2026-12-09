@@ -2976,6 +2976,7 @@ version = "0.17.0"
 dependencies = [
  "async-trait",
  "proptest",
+ "scarab-engine",
  "scarab-forge",
  "scarab-identity",
  "serde",

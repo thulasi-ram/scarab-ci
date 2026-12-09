@@ -182,6 +182,7 @@ impl World {
         let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
         pg.migrate().await.unwrap();
         pg.put_org_environment(&OrgEnvironment {
+            id: scarab_testkit::environment_id_for(ORG, ENV),
             org: ORG.into(),
             name: ENV.into(),
             display_name: None,
