@@ -38,6 +38,13 @@ export const identityColumn = (identity: CloudIdentity) => identity.environment 
 export const identityScopeLabel = (identity: CloudIdentity) =>
   scopeLabel(identityColumn(identity), !identity.project);
 
+/** May a caller change or delete `identity`: one that names an Environment
+ *  needs an org admin (`orgAdmin`), because an Environment+Project identity
+ *  wins over the Environment's own in that Environment's Runs. A Project's
+ *  own identity needs only the repository's admin, who can see this page. */
+export const mayChange = (identity: Pick<CloudIdentity, "environment">, orgAdmin: boolean) =>
+  orgAdmin || !identity.environment;
+
 /** The scope a new identity is created at: the page's level, and the
  *  Environment picked (`""` for none). */
 export function createScope(project: string | undefined, environment: string): CloudIdentityScope {

@@ -2,10 +2,14 @@
 //! deleting the named cloud roles a Step may ask for.
 //!
 //! An identity lives at a secret scope (the Org, an Environment, a Project,
-//! or one Project in one Environment) and is administered like a secret
-//! there: every route needs Administer on that scope, and a write needs a
-//! step-up. The one exception is `GET /v1/cloud-identities/trust`, the
-//! install's public signing material, which any signed-in caller reads.
+//! or one Project in one Environment). Reading one needs Administer on its
+//! Project (on the Org when it has none). Defining, changing or deleting one
+//! needs a step-up and Administer on its Project for Project scope, or on
+//! the Org for any scope that names an Environment: the Org admin governs
+//! Environments, and an Environment+Project identity wins over the
+//! Environment's own in that Environment's Runs. The one exception is
+//! `GET /v1/cloud-identities/trust`, the install's public signing material,
+//! which any signed-in caller reads.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -247,15 +251,46 @@ fn new_identity_id() -> CloudIdentityId {
     CloudIdentityId::from_random_bytes(bytes)
 }
 
-/// Identity `id` of `org`, once the caller holds `action` on its scope. An
-/// id the org has no identity for (or that is no id) is 404 to a caller
-/// with `action` on the Org, and 403 to anyone else, so a caller with a role
-/// on one Project learns nothing about other ids. With no store wired the
-/// same caller gets 404.
+/// What a caller does with an identity, which decides where it needs
+/// Administer.
+#[derive(Clone, Copy)]
+enum IdentityAccess {
+    /// Read it: Administer on its Project, or on the Org when it has none.
+    Read,
+    /// Define, change or delete it: as [`IdentityAccess::Read`], except that
+    /// a scope naming an Environment needs Administer on the Org. A Project
+    /// admin must not define an Environment+Project identity, which wins over
+    /// the Environment's own, and send an approved deploy to an account they
+    /// own.
+    Write,
+}
+
+impl IdentityAccess {
+    /// The RBAC scope whose Administer this access needs, for an identity of
+    /// `org` at `project` (if any), in an Environment when
+    /// `names_environment`.
+    fn rbac_scope(
+        self,
+        org: &str,
+        project: Option<&str>,
+        names_environment: bool,
+    ) -> scarab_identity::Scope {
+        match self {
+            IdentityAccess::Write if names_environment => rbac_scope(org, None),
+            _ => rbac_scope(org, project),
+        }
+    }
+}
+
+/// Identity `id` of `org`, once the caller holds Administer where `access`
+/// needs it. An id the org has no identity for (or that is no id) is 404 to
+/// a caller with Administer on the Org, and 403 to anyone else, so a caller
+/// with a role on one Project learns nothing about other ids. With no store
+/// wired the same caller gets 404.
 async fn authorized_identity(
     st: &AppState,
     headers: &HeaderMap,
-    action: Action,
+    access: IdentityAccess,
     org: &str,
     id: &str,
 ) -> Result<(CloudIdentity, Principal), ApiError> {
@@ -265,12 +300,22 @@ async fn authorized_identity(
     };
     match found {
         Some(identity) => {
-            let scope = rbac_scope(org, identity.scope.project());
-            let principal = authorize_scoped(st, headers, action, Some(&scope)).await?;
+            let scope = access.rbac_scope(
+                org,
+                identity.scope.project(),
+                identity.scope.environment().is_some(),
+            );
+            let principal = authorize_scoped(st, headers, Action::Administer, Some(&scope)).await?;
             Ok((identity, principal))
         }
         None => {
-            authorize_scoped(st, headers, action, Some(&rbac_scope(org, None))).await?;
+            authorize_scoped(
+                st,
+                headers,
+                Action::Administer,
+                Some(&rbac_scope(org, None)),
+            )
+            .await?;
             Err(ApiError::NotFound)
         }
     }
@@ -323,8 +368,8 @@ pub(crate) async fn list_cloud_identities(
 
 /// Define a cloud identity at a scope: the Org (neither `project` nor
 /// `environment`), an Environment (`environment`), a Project (`project`) or
-/// one Project in one Environment (both). Needs Administer on that scope
-/// and a step-up. The answer carries the new identity's id, which is the
+/// one Project in one Environment (both). Needs a step-up, and Administer
+/// on the Project for Project scope or on the Org for any other. The answer carries the new identity's id, which is the
 /// subject of every credential signed for it.
 ///
 /// Its scope, name and form are fixed once it exists. To move an identity
@@ -343,7 +388,7 @@ pub(crate) async fn list_cloud_identities(
     responses(
         (status = 201, body = CloudIdentityDto, description = "defined"),
         (status = 400, description = "a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept"),
-        (status = 403, description = "no Administer on the scope, or no step-up"),
+        (status = 403, description = "no Administer on the Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "cloud identities not configured"),
         (status = 409, description = "no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials")
     )
@@ -356,7 +401,8 @@ pub(crate) async fn create_cloud_identity(
 ) -> Result<(StatusCode, Json<CloudIdentityDto>), ApiError> {
     // Authorized on the Project as stored, so a role on it covers any
     // spelling of its name; refused only after that, so a caller with no
-    // role there learns nothing about which Projects exist.
+    // role there learns nothing about which Projects exist. A scope naming
+    // an Environment is authorized on the Org.
     let stored = match req.project.as_deref() {
         Some(typed) => Some(stored_project_name(st.connections.as_deref(), &org, typed).await?),
         None => None,
@@ -365,7 +411,7 @@ pub(crate) async fn create_cloud_identity(
         (Some(Some(project)), _) => Some(project.as_str()),
         (_, typed) => typed.as_deref(),
     };
-    let scope = rbac_scope(&org, rbac_project);
+    let scope = IdentityAccess::Write.rbac_scope(&org, rbac_project, req.environment.is_some());
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     refuse_reserved_org(&org, "hold cloud identities")?;
     let project = match stored {
@@ -439,12 +485,13 @@ pub(crate) async fn get_cloud_identity(
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<CloudIdentityDto>, ApiError> {
-    let (identity, _) = authorized_identity(&st, &headers, Action::Administer, &org, &id).await?;
+    let (identity, _) = authorized_identity(&st, &headers, IdentityAccess::Read, &org, &id).await?;
     Ok(Json(CloudIdentityDto::from(&identity)))
 }
 
 /// Change a cloud identity's audience, plugin and settings, under the rules
-/// of its form. Needs Administer on its scope and a step-up.
+/// of its form. Needs a step-up, and Administer on its Project for Project
+/// scope or on the Org for any other.
 ///
 /// Only these three change. Its scope, name and form are fixed: to move
 /// it to another scope, create a new identity there, which gets a new id,
@@ -461,7 +508,7 @@ pub(crate) async fn get_cloud_identity(
     responses(
         (status = 200, body = CloudIdentityDto, description = "changed"),
         (status = 400, description = "an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
-        (status = 403, description = "no Administer on its scope, or no step-up"),
+        (status = 403, description = "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "no such identity, or not configured"),
         (status = 409, description = "the plugin is not installed or does not provide step credentials")
     )
@@ -473,7 +520,7 @@ pub(crate) async fn update_cloud_identity(
     StrictJson(req): StrictJson<UpdateCloudIdentityRequest>,
 ) -> Result<Json<CloudIdentityDto>, ApiError> {
     let (mut identity, _) =
-        authorized_identity(&st, &headers, Action::Administer, &org, &id).await?;
+        authorized_identity(&st, &headers, IdentityAccess::Write, &org, &id).await?;
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
     identity.service =
         CloudIdentityService::new(identity.form(), req.audience, req.plugin, req.settings)
@@ -491,7 +538,8 @@ pub(crate) async fn update_cloud_identity(
     Ok(Json(CloudIdentityDto::from(&identity)))
 }
 
-/// Delete a cloud identity. Needs Administer on its scope and a step-up.
+/// Delete a cloud identity. Needs a step-up, and Administer on its Project
+/// for Project scope or on the Org for any other.
 /// Credentials already signed for it stay valid until they expire.
 #[utoipa::path(
     delete,
@@ -503,7 +551,7 @@ pub(crate) async fn update_cloud_identity(
     summary = "Delete a cloud identity",
     responses(
         (status = 204, description = "deleted"),
-        (status = 403, description = "no Administer on its scope, or no step-up"),
+        (status = 403, description = "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "no such identity, or not configured")
     )
 )]
@@ -512,7 +560,8 @@ pub(crate) async fn delete_cloud_identity(
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let (identity, _) = authorized_identity(&st, &headers, Action::Administer, &org, &id).await?;
+    let (identity, _) =
+        authorized_identity(&st, &headers, IdentityAccess::Write, &org, &id).await?;
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
     if store
         .delete_cloud_identity(&org, &identity.id)

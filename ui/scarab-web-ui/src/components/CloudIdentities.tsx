@@ -16,11 +16,14 @@ import {
   CLOUD_IDENTITIES_DOCS,
   identityScopeLabel,
   jwksText,
+  mayChange,
   orgLevel,
   pageScopes,
   sortIdentities,
 } from "../cloud-identities";
 import { absTime, relTime } from "../fmt";
+import { me } from "../session";
+import { administers } from "../settings-nav";
 import CloudIdentityDialog from "./CloudIdentityDialog";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Icon from "./Icon";
@@ -68,6 +71,9 @@ export default function CloudIdentities(props: {
   project?: string;
 }) {
   const isOrg = () => props.project === undefined;
+  // Only an org admin defines, changes or deletes an identity in an
+  // Environment; the server refuses anyone else.
+  const orgAdmin = () => administers(me(), props.org);
   const [environments] = createResource(
     () => ({ org: props.org, project: props.project }),
     (k) => pageEnvironments(k.org, k.project).catch(() => [] as string[]),
@@ -128,6 +134,7 @@ export default function CloudIdentities(props: {
               <IdentityTable
                 label={isOrg() ? `Cloud identities of ${props.org}` : "Cloud identities"}
                 rows={rows()}
+                orgAdmin={orgAdmin()}
                 onEdit={setEditing}
                 onDelete={setDeleting}
               />
@@ -146,7 +153,8 @@ export default function CloudIdentities(props: {
         <CloudIdentityDialog
           org={props.org}
           project={props.project}
-          environments={environments() ?? []}
+          environments={orgAdmin() ? (environments() ?? []) : []}
+          environmentsWithheld={!orgAdmin() && (environments() ?? []).length > 0}
           onClose={() => setCreating(false)}
           onSaved={() => void refetch()}
         />
@@ -189,10 +197,12 @@ export default function CloudIdentities(props: {
   );
 }
 
-/** One row per identity: name, form, what it serves, scope, id, last change. */
+/** One row per identity: name, form, what it serves, scope, id, last change.
+ *  A row in an Environment offers edit and delete to an org admin only. */
 function IdentityTable(props: {
   label: string;
   rows: readonly CloudIdentity[];
+  orgAdmin: boolean;
   onEdit: (i: CloudIdentity) => void;
   onDelete: (i: CloudIdentity) => void;
 }) {
@@ -235,22 +245,27 @@ function IdentityTable(props: {
                   {relTime(i.updated_at)}
                 </td>
                 <td class="nw">
-                  <button
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    aria-label={`Edit ${i.name}`}
-                    onClick={() => props.onEdit(i)}
+                  <Show
+                    when={mayChange(i, props.orgAdmin)}
+                    fallback={<span class="subtle" title="Only an org admin changes an identity in an Environment.">org admin</span>}
                   >
-                    edit
-                  </button>
-                  <button
-                    class="btn btn-danger btn-sm"
-                    type="button"
-                    aria-label={`Delete ${i.name}`}
-                    onClick={() => props.onDelete(i)}
-                  >
-                    Delete
-                  </button>
+                    <button
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      aria-label={`Edit ${i.name}`}
+                      onClick={() => props.onEdit(i)}
+                    >
+                      edit
+                    </button>
+                    <button
+                      class="btn btn-danger btn-sm"
+                      type="button"
+                      aria-label={`Delete ${i.name}`}
+                      onClick={() => props.onDelete(i)}
+                    >
+                      Delete
+                    </button>
+                  </Show>
                 </td>
               </tr>
             )}

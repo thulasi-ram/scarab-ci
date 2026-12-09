@@ -36,6 +36,9 @@ export default function CloudIdentityDialog(props: {
   project?: string;
   /** The Environments a new identity can be defined in. */
   environments: readonly string[];
+  /** The page has Environments, but only an org admin defines an identity
+   *  in one: say so where the Scope field would be. */
+  environmentsWithheld?: boolean;
   /** Edit this identity; none creates one. */
   identity?: CloudIdentity;
   onClose: () => void;
@@ -149,6 +152,12 @@ export default function CloudIdentityDialog(props: {
                     <For each={props.environments}>{(e) => <option value={e}>{e}</option>}</For>
                   </Select>
                 </Field>
+              </Show>
+              <Show when={props.environmentsWithheld}>
+                <p class="f-help">
+                  It is defined for the repository. Only an org admin can define one for an
+                  Environment.
+                </p>
               </Show>
             </>
           }

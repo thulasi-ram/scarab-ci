@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nameError, pageScopes, settingError, settingRules } from "./cloud-identities";
+import { mayChange, nameError, pageScopes, settingError, settingRules } from "./cloud-identities";
 
 describe("settingRules", () => {
   // The lines the server's install review shows for a step_credential
@@ -55,5 +55,11 @@ describe("names and scopes", () => {
       { project: "scarab", environment: "production" },
       { project: "scarab", environment: "qa" },
     ]);
+  });
+
+  it("leaves an identity in an Environment to an org admin", () => {
+    expect(mayChange({ environment: null }, false)).toBe(true);
+    expect(mayChange({ environment: "production" }, false)).toBe(false);
+    expect(mayChange({ environment: "production" }, true)).toBe(true);
   });
 });

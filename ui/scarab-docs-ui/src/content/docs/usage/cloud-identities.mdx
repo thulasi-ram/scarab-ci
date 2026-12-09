@@ -75,7 +75,21 @@ curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
 - `project` and `environment` set the scope; leave both out for the org.
 - `form` is `token`, and `audience` is the token's `aud`, which the cloud checks.
 
-It needs Administer on the scope and a passkey confirmation. With an API token, the call is
+Who may create, change or delete an identity depends on its scope:
+
+| Scope | Needs |
+|---|---|
+| Org | Administer on the org |
+| Project | Administer on the Project |
+| Environment | Administer on the org |
+| Environment and Project | Administer on the org |
+
+An identity at Environment and Project scope wins over the Environment's own in that
+Environment's Runs, so a Project admin who could define one could send an approved deploy to an
+account they own. Any scope that names an Environment is the org admin's, as the Environment is.
+A Project admin can still read the identities of their Project, Environment scopes included.
+
+Every write also needs a passkey confirmation. With an API token, the call is
 refused with `403 step_up_required` and a link to a confirmation request, and the identity is
 created once you confirm it with your passkey. Then `GET /v1/orgs/acme/cloud-identities` lists
 it with its `id`. The id is the token's subject (`sub`): it reveals no repository or ref and cannot
