@@ -263,6 +263,10 @@ values or neither: the chart refuses half, and so does the server. The issuer mu
 `https://` (GCP requires that form). The server reads the keys at boot and does not start when a
 file is missing, a key is under 2048 bits, or the CA key is not the CA's.
 
+A Step that reads a certificate identity's credential document through the credential server
+gets that server as a sidecar in its Pod, listening on `127.0.0.1:29090`. Its image is
+`scarab.credentialServerImage`; pin it like the server's.
+
 `scarab identity export --jwks` then prints the JWKS to give the cloud, and `--ca` the CA bundle.
 To change keys without a gap, put the next key second in the file and give the cloud the new
 JWKS, then move it first: the first key signs, and every key in the file is published.
@@ -1164,6 +1168,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.s3.*` | — | object store; set `bucket` to enable S3/MinIO |
 | `scarab.oauth.*` | — | OAuth/OIDC login: `clientId`, `authorizeUrl`, `tokenUrl`, `userinfoUrl`, `scopes`, `owners`, `issuer` (above) |
 | `scarab.cloudIdentity.issuer` / `.keysSecret` | `""` = off | cloud identities: the `https://` issuer and the Secret holding `token-key.pem`, `ca.pem` and `ca-key.pem` (above) |
+| `scarab.credentialServerImage` | `ghcr.io/thulasi-ram/scarab-credential-server:edge` | the credential server a Step Pod runs for a certificate identity read through it (`SCARAB_CREDENTIAL_SERVER_IMAGE`); pin a tag or digest |
 | `scarab.clientIpHeader` | `""` = the connection's address | a header your proxy writes the client's address into (`SCARAB_CLIENT_IP_HEADER`), e.g. `X-Real-IP` or `X-Forwarded-For`; per-client limits (the plugin frame routes) read its last entry on a connection from `scarab.trustedProxies`. Only name a header your proxy overwrites or appends to; `Forwarded:` is not read. Needs `scarab.trustedProxies`, else the server does not start. Empty: behind a proxy every viewer shares one count |
 | `scarab.trustedProxies` | `[]` | the address ranges (CIDR) your ingress controller connects to the server from (`SCARAB_TRUSTED_PROXIES`), as a list or one comma-separated string; `scarab.clientIpHeader` is read only on connections from them. List the ingress controller's range only: a range that also holds step Pods lets a step write the header and pick its own address |
 | `scarab.devInsecure` | `false` | ⚠ dev/eval only — no auth; mutually exclusive with `scarab.oauth` |

@@ -26,7 +26,8 @@
 # binary changed. `just stack reload` is the short path for that alone.
 #
 # What it does, in order:
-#   1. build scarab-server and scarab-wsfetch for Linux on the host
+#   1. build scarab-server, scarab-wsfetch and scarab-credential-server for
+#      Linux on the host
 #      (cargo-zigbuild against bookworm's glibc on macOS; on Linux too when
 #      cargo-zigbuild is installed, plain cargo otherwise);
 #   2. stage them, and the web UI's dist when there is one, in deploy/kind/.mount;
@@ -145,7 +146,8 @@ platform="linux/$docker_arch"
 profile="${SCARAB_KIND_PROFILE:-dev}"
 case "$profile" in dev) profile_dir=debug ;; *) profile_dir="$profile" ;; esac
 target_dir="$(cargo_target_dir)"
-bins=(-p scarab-server --bin scarab-server -p scarab-workspace-client --bin scarab-wsfetch)
+bins=(-p scarab-server --bin scarab-server -p scarab-workspace-client --bin scarab-wsfetch
+  -p scarab-credential-server --bin scarab-credential-server)
 
 if [ "${SCARAB_KIND_SKIP_BUILD:-0}" = 1 ]; then
   echo "==> SCARAB_KIND_SKIP_BUILD=1: using the binaries already staged"
@@ -154,13 +156,13 @@ else
     # A native build links against the host's glibc. The runtime image is
     # bookworm (2.36); a newer host glibc can produce a binary that does not
     # start there. cargo-zigbuild pins 2.36 and avoids that.
-    echo "==> building scarab-server + scarab-wsfetch (cargo, $profile; native glibc)"
+    echo "==> building scarab-server + scarab-wsfetch + scarab-credential-server (cargo, $profile; native glibc)"
     ( cd "$root" && cargo build --profile "$profile" "${bins[@]}" )
     out="$target_dir/$profile_dir"
   else
     need cargo-zigbuild
     triple="$triple_arch-unknown-linux-gnu"
-    echo "==> building scarab-server + scarab-wsfetch (cargo zigbuild, $triple, glibc 2.36, $profile)"
+    echo "==> building scarab-server + scarab-wsfetch + scarab-credential-server (cargo zigbuild, $triple, glibc 2.36, $profile)"
     ( cd "$root" && cargo zigbuild --profile "$profile" "${bins[@]}" --target "$triple.2.36" )
     out="$target_dir/$triple/$profile_dir"
   fi
@@ -175,9 +177,11 @@ else
   }
   stage "$out/scarab-server" scarab-server
   stage "$out/scarab-wsfetch" scarab-wsfetch
+  stage "$out/scarab-credential-server" scarab-credential-server
 fi
 [ -x "$mount/bin/scarab-server" ] || die "no staged binary at $mount/bin/scarab-server"
 [ -x "$mount/bin/scarab-wsfetch" ] || die "no staged binary at $mount/bin/scarab-wsfetch"
+[ -x "$mount/bin/scarab-credential-server" ] || die "no staged binary at $mount/bin/scarab-credential-server"
 
 # The web UI: built when it is missing or older than its sources, then staged.
 # Without node the stack runs API-only (the server serves the UI only when
@@ -318,7 +322,9 @@ build -t scarab-runtime:dev "$root/docker/runtime"
 build -t scarab-wsfetch:dev --build-arg BASE=scarab-runtime:dev \
   -f "$root/docker/runtime/wsfetch.Dockerfile" "$mount/bin"
 build -t scarab-results-sidecar:dev "$root/docker/sidecar"
-for img in scarab-runtime:dev scarab-wsfetch:dev scarab-results-sidecar:dev; do
+build -t scarab-credential-server:dev --build-arg BASE=scarab-runtime:dev \
+  -f "$root/docker/runtime/credential-server.Dockerfile" "$mount/bin"
+for img in scarab-runtime:dev scarab-wsfetch:dev scarab-results-sidecar:dev scarab-credential-server:dev; do
   load_image "$img"
 done
 # Third-party images pinned by tag only are loaded from the host's store, so a

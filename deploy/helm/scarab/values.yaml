@@ -393,6 +393,12 @@ scarab:
   cloudIdentity:
     issuer: ""
     keysSecret: ""
+  # The credential server a Step Pod runs when the Step reads a certificate
+  # identity's credential document through it: a sidecar listening on
+  # 127.0.0.1:29090 in that Pod only (SCARAB_CREDENTIAL_SERVER_IMAGE). Pin it
+  # (a tag or digest) in production: the default floats. It has fixed
+  # resources: a 5m CPU request, an 8Mi memory request and a 32Mi memory limit.
+  credentialServerImage: "ghcr.io/thulasi-ram/scarab-credential-server:edge"
 
   # --- OAuth/OIDC login (ADR-0049) ----------------------------------------
   # Real authentication: a forge-agnostic OAuth/OIDC provider (GitHub, Forgejo,

@@ -47,7 +47,8 @@
 #      keysSecret read-only; nothing renders with neither value. Half a
 #      config and an issuer that is not https:// fail the render. A value of
 #      the removed per-step OIDC issuer renders nothing and the install notes
-#      name it.
+#      name it. scarab.credentialServerImage reaches the ConfigMap as
+#      SCARAB_CREDENTIAL_SERVER_IMAGE, with or without scarab.cloudIdentity.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -316,5 +317,11 @@ grep -qF "scarab.oidcIssuer, scarab.oidcPublicKeys is set and not read" <<<"$out
 got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data | keys | map(select(test("OIDC"))) | length' \
   <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.oidcIssuer=https://ci.example.com)")
 [ "$got" = 0 ] || fail "a removed OIDC issuer value renders a setting"
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CREDENTIAL_SERVER_IMAGE' <<<"$plain")
+[ "$got" = "ghcr.io/thulasi-ram/scarab-credential-server:edge" ] \
+  || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got' by default"
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CREDENTIAL_SERVER_IMAGE' \
+  <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.credentialServerImage=ghcr.io/x/cs:pinned)")
+[ "$got" = "ghcr.io/x/cs:pinned" ] || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got', want the pinned value"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement and the cloud identity keys render as expected"
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys and the credential server image render as expected"
