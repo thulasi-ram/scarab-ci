@@ -430,7 +430,8 @@ impl K8sExecutor {
     }
 
     /// Replace the data of `pod_name`'s identity Secret with `spec`'s
-    /// credentials: get it, change its data
+    /// credentials, the key of each identity no longer refreshed emptied:
+    /// get it, change its data
     /// ([`refreshed_identity_data`](crate::pod::secrets::refreshed_identity_data)),
     /// and replace it at the `resourceVersion` it was read at (the chart
     /// grants `update`, not `patch`). A Secret that is not there (404: the
@@ -443,9 +444,9 @@ impl K8sExecutor {
         spec: &StepSpec,
     ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
         use scarab_engine::IdentityRefresh;
-        let Some(expires_at) = spec.admitted_identities.iter().map(|a| a.expires_at).min() else {
-            return Ok(IdentityRefresh::Stopped);
-        };
+        // None admitted: every identity's key is emptied, and nothing more
+        // is refreshed.
+        let expires_at = spec.admitted_identities.iter().map(|a| a.expires_at).min();
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let secrets: Api<k8s_openapi::api::core::v1::Secret> =
             Api::namespaced(client, &self.namespace);
@@ -463,7 +464,10 @@ impl K8sExecutor {
             .replace(&name, &PostParams::default(), &secret)
             .await
         {
-            Ok(_) => Ok(IdentityRefresh::Replaced { expires_at }),
+            Ok(_) => Ok(match expires_at {
+                Some(expires_at) => IdentityRefresh::Replaced { expires_at },
+                None => IdentityRefresh::Stopped,
+            }),
             Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(IdentityRefresh::Gone),
             Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(IdentityRefresh::Failed {
                 error: "the identity Secret changed while it was replaced".to_string(),

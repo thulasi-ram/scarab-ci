@@ -290,14 +290,24 @@ pub(crate) fn identity_secret_data(spec: &StepSpec) -> BTreeMap<String, ByteStri
 
 /// The identity Secret's data after a refresh of `spec`'s identities, from
 /// `existing`, the data it holds: each refreshed identity's key replaced,
-/// and every other key kept, the credential server's token among them (a
-/// refresh carries none, and the Pod's volume names it).
+/// the credential server's token kept (a refresh carries none), and every
+/// other key emptied: an identity the refresh stopped renewing (withheld,
+/// the Step no longer admitted, its name now another identity) must not
+/// keep a credential the Step can still read until it expires. The key
+/// stays, empty, because the Pod's volume names it.
 pub(crate) fn refreshed_identity_data(
-    mut existing: BTreeMap<String, ByteString>,
+    existing: BTreeMap<String, ByteString>,
     spec: &StepSpec,
 ) -> BTreeMap<String, ByteString> {
-    existing.extend(identity_credential_data(spec));
-    existing
+    let mut data: BTreeMap<String, ByteString> = existing
+        .into_iter()
+        .map(|(key, value)| match key.as_str() {
+            CREDENTIAL_SERVER_TOKEN_KEY => (key, value),
+            _ => (key, ByteString(Vec::new())),
+        })
+        .collect();
+    data.extend(identity_credential_data(spec));
+    data
 }
 
 /// The key of the credential server's token in the identity Secret, and
@@ -732,11 +742,12 @@ mod tests {
         assert!(forge_token_secret("scarab-x", "ns", &Pod::default(), &spec).is_none());
     }
 
-    /// A refresh replaces each refreshed identity's key and keeps the rest:
-    /// the credential server's token, which the refresh does not carry and
-    /// the Pod's volume names.
+    /// A refresh replaces each refreshed identity's key, keeps the
+    /// credential server's token, which the refresh does not carry, and
+    /// empties the key of an identity it stopped.
     /// Kills: a replace that writes only the refreshed keys, so the volume
-    /// loses `.server-token`.
+    /// loses `.server-token`; one that leaves a stopped identity's
+    /// credential readable until it expires.
     #[test]
     fn a_refresh_replaces_the_identity_keys_and_keeps_the_server_token() {
         let launched = credentialed_spec();
@@ -752,6 +763,12 @@ mod tests {
             [CREDENTIAL_SERVER_TOKEN_KEY, "deploy-aws.token"]
         );
         assert_eq!(data["deploy-aws.token"].0, b"eyJ.renewed.sig");
+        assert_eq!(data[CREDENTIAL_SERVER_TOKEN_KEY].0, b"server-token");
+
+        // Stopped (no identity left to renew): its key stays, emptied.
+        refreshed.admitted_identities.clear();
+        let data = refreshed_identity_data(data, &refreshed);
+        assert_eq!(data["deploy-aws.token"].0, b"");
         assert_eq!(data[CREDENTIAL_SERVER_TOKEN_KEY].0, b"server-token");
     }
 

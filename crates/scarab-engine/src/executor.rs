@@ -17,9 +17,10 @@ pub enum IdentityRefresh {
     /// The new tokens are written; the first of them to expire does so at
     /// `expires_at`, unix seconds.
     Replaced { expires_at: i64 },
-    /// No token was written, and none will be at a later refresh of this
-    /// Attempt: the unit holds no cloud identity token, or each identity it
-    /// holds one for is withheld now (the Step's withheld list says why).
+    /// No credential was written, and none will be at a later refresh of
+    /// this Attempt: the unit holds no cloud identity credential, or each
+    /// identity it holds one for is withheld now (the Step's withheld list
+    /// says why), and the backend emptied their keys.
     Stopped,
     /// The unit's identity Secret is gone, with its Pod: nothing was written.
     Gone,
@@ -427,7 +428,8 @@ pub trait Executor: Send + Sync {
     /// for again and signs a new token into
     /// [`StepSpec::admitted_identities`]; the ledger layer records the new
     /// tokens before anything writes them; the backend **replaces** the
-    /// data of the unit's identity Secret with them and never creates it,
+    /// data of the unit's identity Secret with them, empties the key of each
+    /// identity `spec` no longer admits, and never creates it,
     /// so a Pod that is gone does not get its Secret back
     /// ([`IdentityRefresh::Gone`]). A backend that stores no identity
     /// Secret answers [`IdentityRefresh::Gone`].

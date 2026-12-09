@@ -812,9 +812,8 @@ impl SecretInjectingExecutor {
                 ))
             })?;
         withheld::record(Some(self.db.as_ref()), step, withheld, now).await;
-        if admitted.is_empty() {
-            return Ok(IdentityRefresh::Stopped);
-        }
+        // Down to the backend even with none admitted: it empties the key
+        // of each stopped identity, and answers Stopped.
         let spec = StepSpec {
             admitted_identities: admitted,
             ..spec.clone()

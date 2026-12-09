@@ -113,8 +113,8 @@ The token is an RS256 JWT that lives 10 minutes. Scarab replaces the file at hal
 as long as the Attempt runs, so a cloud SDK that reads the file again before each exchange always
 finds a valid token. Each replacement admits the identity again. One the step's launch checks no
 longer admit, or whose name now resolves to another identity (deleted and created again, or one of
-the name defined for a narrower scope), is not renewed for the rest of the Attempt, and the Run
-page says why on the step. Its claims:
+the name defined for a narrower scope), is not renewed for the rest of the Attempt: its file is
+emptied, and the Run page says why on the step. Its claims:
 
 | Claim | Value |
 |---|---|
