@@ -46,6 +46,12 @@ pub struct ProjectDto {
     /// Project is kept; its events are ignored and no run can start until
     /// the forge covers it again or an admin disables it.
     pub unreachable_since: Option<i64>,
+    /// Set when an operator moved the Project to its connection without
+    /// reading the forge (`admin repair apply --forge-unchecked`): the
+    /// connection it was moved from. The new connection's reach is
+    /// unproven until the hourly repository check proves it; `null` once it
+    /// has.
+    pub reach_unproven_from: Option<String>,
 }
 
 /// List the registered projects (what the dashboard's
@@ -115,6 +121,7 @@ pub(crate) async fn list_projects(
                 connection_id: resolved.connection.id,
                 last_run_at,
                 unreachable_since: resolved.unreachable_since,
+                reach_unproven_from: resolved.reach_unproven_from,
             });
         }
     }
@@ -269,6 +276,12 @@ pub struct OrgRepoDto {
     /// reached it (the GitHub App's installation stopped covering it), or
     /// `null`. Disable is the only way to remove it.
     pub unreachable_since: Option<i64>,
+    /// Set when an operator moved the Project to its connection without
+    /// reading the forge (`admin repair apply --forge-unchecked`): the
+    /// connection it was moved from. The new connection's reach is
+    /// unproven until the hourly repository check proves it; `null` once it
+    /// has.
+    pub reach_unproven_from: Option<String>,
     /// The connection it is bound through when enabled, else the one that
     /// reaches it: the `{id}` of the bind and unbind endpoints.
     pub connection_id: String,
@@ -441,6 +454,7 @@ pub(crate) async fn org_repos(
                     enabled: true,
                     project: Some(resolved.project),
                     unreachable_since: resolved.unreachable_since,
+                    reach_unproven_from: resolved.reach_unproven_from,
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
@@ -497,6 +511,7 @@ pub(crate) async fn org_repos(
                     enabled: false,
                     project: None,
                     unreachable_since: None,
+                    reach_unproven_from: None,
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),

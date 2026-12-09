@@ -2,32 +2,53 @@
 //! operator's Repair, straight at the database, beside `admin grant` and
 //! `admin reset-passkeys`.
 //!
-//! Like them, it needs only the database URL, never migrates, and trusts
-//! whoever holds the database credentials. It cannot read the forge, so it
-//! applies the stored facts as they are: the Project must still record the
-//! old id, and the new repository's owner must be the connection's known
-//! account. When either is unknown it refuses unless the operator passes
-//! `--owner-unchecked`; the new id is then marked unproven and never counts
-//! as proof of the connection's account. Whether the old repository still
-//! exists under another name is not checked; the org Settings page checks
-//! it. No webhook is registered: a connection declared in configuration
-//! gets it at the server's next start, another one through Register
-//! webhook.
+//! Like them, it never migrates and trusts whoever holds the database
+//! credentials.
+//!
+//! A repository created again: it needs only the database URL and does not
+//! read the forge, so it applies the stored facts as they are: the Project
+//! must still record the old id, and the new repository's owner must be the
+//! connection's known account. When either is unknown it refuses unless the
+//! operator passes `--owner-unchecked`; the new id is then marked unproven
+//! and never counts as proof of the connection's account. Whether the old
+//! repository still exists under another name is not checked; the org
+//! Settings page checks it. No webhook is registered: a connection declared
+//! in configuration gets it at the server's next start, another one through
+//! Register webhook.
+//!
+//! A move to another connection (git-bug ea2fa30): it reads the forge
+//! through the new connection as the org admin's Repair does, with the
+//! credentials the server would use: it resolves the server's own
+//! configuration from the same flags and environment, and opens the secret
+//! store with its master keys, so it runs where the server runs.
+//! `--forge-unchecked` applies the move without the forge; the binding is
+//! then marked: its reach through the new connection is unproven until the
+//! hourly repository check proves it (a token GitHub mints for the
+//! repository's id, or the new connection's webhook put on a Forgejo
+//! repository). The mark shows on the Project's Settings tab and in the
+//! record; until it is cleared the Forgejo repository has no hook of the new
+//! connection.
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::security_event_kind as kind;
+use std::sync::Arc;
+
 use scarab_project::repair::{
     Diagnosis, DiagnosisFacts, DiagnosisState, DiagnosisStore, RepairHow, RepairRefused,
 };
 
 use super::{require_schema, OperatorInfo};
-use crate::config::RepairCommand;
+use crate::base::forge::connection_move::{self as moves, MovePorts};
+use crate::config::{Cli, Config, RepairCommand};
 
 /// The caller and subject an operator's Repair is recorded as.
 pub const OPERATOR_REPAIR_CALLER: &str = "operator:repair";
 
 /// The first migration the commands need (the `diagnoses` table).
 pub const REPAIR_MIN_SCHEMA: i64 = 133;
+
+/// The first migration a move needs (its reach mark, migration 0135).
+pub const MOVE_MIN_SCHEMA: i64 = 135;
 
 /// How many closed Diagnoses `list --all` shows.
 const CLOSED_LISTED: u32 = 50;
@@ -40,11 +61,83 @@ pub enum OperatorRepair {
     Refused(String),
 }
 
-/// Run `command` against the database at `database_url`; the process's
-/// exit code: 0 done, 1 an error, 2 a usage error, 3 refused (nothing
-/// changed).
-pub async fn run(database_url: Option<&str>, command: &RepairCommand) -> i32 {
-    let Some(url) = database_url else {
+/// What the server would read the forge with, opened from its own
+/// configuration.
+struct ServerForge {
+    pg: Arc<PostgresDb>,
+    secrets: Arc<dyn scarab_secrets::SecretProvider>,
+    registry: Arc<crate::forge::router::RegistryForge>,
+    forge: Arc<dyn scarab_forge::ForgePort>,
+    public_url: String,
+}
+
+impl ServerForge {
+    /// Resolve the server's configuration from `cli` (its flags and
+    /// environment) and open what its forge reads with: the secret store
+    /// under its master keys, the config-declared credentials and the App
+    /// key. Never migrates, never rewraps.
+    async fn open(cli: &Cli, pg: Arc<PostgresDb>, url: &str) -> Result<Self, String> {
+        let config = Config::resolve(cli).map_err(|e| {
+            format!(
+                "the server's configuration does not resolve here ({e}): run the command where                  the server runs, with its environment"
+            )
+        })?;
+        let Some(keys) = config.master_keys.clone() else {
+            return Err("the server's master keys are not set here (SCARAB_MASTER_KEY)".into());
+        };
+        let keys = scarab_secrets_postgres::MasterKeySet::new(keys).map_err(|e| e.to_string())?;
+        let secrets: Arc<dyn scarab_secrets::SecretProvider> = Arc::new(
+            scarab_secrets_postgres::PostgresSecrets::connect(url, keys)
+                .await
+                .map_err(|e| format!("the secret store could not be opened: {e}"))?,
+        );
+        let pem = match (&config.github_app_pem, &config.github_app_pem_file) {
+            (Some(pem), _) => Some(pem.clone()),
+            (None, Some(path)) => Some(
+                std::fs::read_to_string(path)
+                    .map_err(|e| format!("cannot read SCARAB_GITHUB_APP_PEM_FILE {path}: {e}"))?,
+            ),
+            (None, None) => None,
+        };
+        let overrides = Arc::new(
+            crate::forge::connections_config::CredentialOverrides::from_specs(&config.connections)
+                .with_github_app_pem(pem.clone(), config.github_app_id.is_some()),
+        );
+        let registry = Arc::new(
+            crate::forge::router::RegistryForge::new(
+                pg.clone(),
+                secrets.clone(),
+                config.github_app_id.clone(),
+                pem,
+            )
+            .with_credential_overrides(overrides)
+            .with_github_apps(pg.clone()),
+        );
+        Ok(Self {
+            pg,
+            secrets,
+            forge: registry.clone(),
+            registry,
+            public_url: config.public_url,
+        })
+    }
+
+    fn ports(&self) -> MovePorts<'_> {
+        MovePorts {
+            connections: self.pg.as_ref(),
+            github_apps: Some(self.pg.as_ref()),
+            forge: Some(&self.forge),
+            adapters: Some(self.registry.as_ref()),
+            secrets: Some(self.secrets.as_ref()),
+            public_url: &self.public_url,
+        }
+    }
+}
+
+/// Run `command` against the database `cli` names; the process's exit
+/// code: 0 done, 1 an error, 2 a usage error, 3 refused (nothing changed).
+pub async fn run(cli: &Cli, command: &RepairCommand) -> i32 {
+    let Some(url) = cli.database_url.as_deref() else {
         eprintln!("scarab-server admin repair: set --database-url or SCARAB_DATABASE_URL");
         return 2;
     };
@@ -76,12 +169,70 @@ pub async fn run(database_url: Option<&str>, command: &RepairCommand) -> i32 {
             id,
             reason,
             owner_unchecked,
+            forge_unchecked,
         } => {
             let operator = OperatorInfo::current();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or_default();
+            let is_move = matches!(
+                DiagnosisStore::get(&pg, id).await,
+                Ok(Some(Diagnosis {
+                    facts: DiagnosisFacts::ConnectionMove(_),
+                    ..
+                }))
+            );
+            if is_move {
+                if *owner_unchecked {
+                    eprintln!(
+                        "scarab-server admin repair apply: --owner-unchecked is for a repository \
+                         created again; a move compares the owner with both connections' account"
+                    );
+                    return 2;
+                }
+                let pg = Arc::new(pg);
+                let forge = if *forge_unchecked {
+                    None
+                } else {
+                    match ServerForge::open(cli, pg.clone(), url).await {
+                        Ok(f) => {
+                            println!(
+                                "repair: reading the forge with the server's configuration and \
+                                 secret store, public URL {}",
+                                f.public_url
+                            );
+                            Some(f)
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "scarab-server admin repair apply: refused, nothing changed: {e}. \
+                                 Pass --forge-unchecked to move the Project without the forge; \
+                                 its reach through the new connection is then unproven until \
+                                 the hourly repository check proves it"
+                            );
+                            return 3;
+                        }
+                    }
+                };
+                let done = apply_move(
+                    &pg,
+                    id,
+                    reason.as_deref(),
+                    forge.as_ref().map(ServerForge::ports),
+                    &operator,
+                    now,
+                )
+                .await;
+                return report_move(done, &operator);
+            }
+            if *forge_unchecked {
+                eprintln!(
+                    "scarab-server admin repair apply: --forge-unchecked is for a move; this \
+                     command does not read the forge for a repository created again"
+                );
+                return 2;
+            }
             match apply(&pg, id, reason.as_deref(), *owner_unchecked, &operator, now).await {
                 Ok(OperatorRepair::Repaired(d)) => {
                     println!(
@@ -126,22 +277,34 @@ pub fn line(d: &Diagnosis) -> String {
         (DiagnosisState::Cleared, Some(why)) => format!("cleared ({why})"),
         (s, _) => s.to_string(),
     };
-    let DiagnosisFacts::RepositoryRecreated(f) = &d.facts;
-    let owner = match (&f.new_owner_login, f.new_owner_id) {
-        (Some(login), Some(id)) => format!("{login} ({id})"),
-        (Some(login), None) => format!("{login} (id unknown)"),
-        (None, Some(id)) => format!("unknown ({id})"),
-        (None, None) => "unknown".to_string(),
-    };
-    format!(
-        "{}  {}  {}  {}  owner {}  created {}",
-        d.id,
-        d.org,
-        state,
-        d.facts.summary(),
-        owner,
-        f.new_created_at.as_deref().unwrap_or("unknown")
-    )
+    match &d.facts {
+        DiagnosisFacts::RepositoryRecreated(f) => {
+            let owner = match (&f.new_owner_login, f.new_owner_id) {
+                (Some(login), Some(id)) => format!("{login} ({id})"),
+                (Some(login), None) => format!("{login} (id unknown)"),
+                (None, Some(id)) => format!("unknown ({id})"),
+                (None, None) => "unknown".to_string(),
+            };
+            format!(
+                "{}  {}  {}  {}  owner {}  created {}",
+                d.id,
+                d.org,
+                state,
+                d.facts.summary(),
+                owner,
+                f.new_created_at.as_deref().unwrap_or("unknown")
+            )
+        }
+        DiagnosisFacts::ConnectionMove(f) => format!(
+            "{}  {}  {}  {}  account {} ({})",
+            d.id,
+            d.org,
+            state,
+            d.facts.summary(),
+            f.account_login.as_deref().unwrap_or("unknown"),
+            f.account_id
+        ),
+    }
 }
 
 /// Apply Diagnosis `id`, recorded as `repair.applied` with this host, OS
@@ -169,11 +332,20 @@ pub async fn apply(
         .await
         .map_err(|e| e.to_string())?
     {
-        let DiagnosisFacts::RepositoryRecreated(f) = &d.facts;
-        ev.target = Some(format!(
-            "{}/{} id {} -> {}",
-            f.owner, f.name, f.recorded_id, f.new_id
-        ));
+        match &d.facts {
+            DiagnosisFacts::RepositoryRecreated(f) => {
+                ev.target = Some(format!(
+                    "{}/{} id {} -> {}",
+                    f.owner, f.name, f.recorded_id, f.new_id
+                ));
+            }
+            DiagnosisFacts::ConnectionMove(_) => {
+                return Ok(OperatorRepair::Refused(format!(
+                    "Diagnosis `{id}` is a move to another connection: apply it without \
+                     --owner-unchecked"
+                )))
+            }
+        }
     }
     ev.detail = serde_json::json!({
         "reason": reason,
@@ -184,6 +356,7 @@ pub async fn apply(
         by: OPERATOR_REPAIR_CALLER.to_string(),
         confirmed_on_forge: false,
         owner_unchecked,
+        hook_ready: false,
     };
     match db
         .apply(id, &how, &ev, now_ms)
@@ -209,4 +382,147 @@ pub async fn apply(
         }
         Err(RepairRefused::Blocked(why)) => Ok(OperatorRepair::Refused(why)),
     }
+}
+
+/// How a move ended, when it did not fail: the Diagnosis and what is left
+/// for a person, or why it was refused.
+#[derive(Debug)]
+pub enum OperatorMove {
+    Moved {
+        diagnosis: Box<Diagnosis>,
+        /// The forge was read (and for Forgejo, the hook put); `false`:
+        /// `--forge-unchecked`, the reach is marked unproven.
+        confirmed_on_forge: bool,
+        follow_up: Vec<String>,
+    },
+    /// Refused; nothing of the Project changed.
+    Refused(String),
+}
+
+fn report_move(done: Result<OperatorMove, String>, operator: &OperatorInfo) -> i32 {
+    match done {
+        Ok(OperatorMove::Moved {
+            diagnosis,
+            confirmed_on_forge,
+            follow_up,
+        }) => {
+            println!(
+                "repair: {} Repaired; recorded as repair.applied (host {}, user {}).",
+                diagnosis.facts.summary(),
+                operator.host,
+                operator.os_user
+            );
+            if !confirmed_on_forge {
+                println!(
+                    "repair: the forge was not read: the Project's reach through the new \
+                     connection is marked unproven until the hourly repository check proves it."
+                );
+            }
+            for line in follow_up {
+                println!("repair: {line}");
+            }
+            0
+        }
+        Ok(OperatorMove::Refused(why)) => {
+            eprintln!("scarab-server admin repair apply: refused, nothing changed: {why}");
+            3
+        }
+        Err(e) => {
+            eprintln!("scarab-server admin repair apply: {e}");
+            1
+        }
+    }
+}
+
+/// Apply the move Diagnosis `id`, recorded as `repair.applied` with this
+/// host, OS user and `reason`. With `forge` it is confirmed on the forge
+/// first, as an org admin's Repair is (for a Forgejo target the new
+/// connection's webhook is put on the repository); without it
+/// (`--forge-unchecked`) the binding's reach is marked unproven.
+pub async fn apply_move(
+    db: &PostgresDb,
+    id: &str,
+    reason: Option<&str>,
+    forge: Option<MovePorts<'_>>,
+    operator: &OperatorInfo,
+    now_ms: i64,
+) -> Result<OperatorMove, String> {
+    require_schema(
+        db,
+        MOVE_MIN_SCHEMA,
+        "a Project's move to another connection",
+    )
+    .await?;
+    let Some(d) = DiagnosisStore::get(db, id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(OperatorMove::Refused(format!("no Diagnosis `{id}` exists")));
+    };
+    let DiagnosisFacts::ConnectionMove(f) = &d.facts else {
+        return Ok(OperatorMove::Refused(format!(
+            "Diagnosis `{id}` is not a move to another connection"
+        )));
+    };
+    if d.state != DiagnosisState::Open {
+        return Ok(OperatorMove::Refused(format!(
+            "Diagnosis `{id}` is {} already",
+            d.state
+        )));
+    }
+    let hook_ready = match forge {
+        Some(ports) => match moves::confirm(ports, &d.org, f).await {
+            Ok(ready) => ready,
+            Err(r) => return Ok(OperatorMove::Refused(r.message)),
+        },
+        None => false,
+    };
+    let mut ev = crate::step_up::event(
+        kind::REPAIR_APPLIED,
+        OPERATOR_REPAIR_CALLER,
+        OPERATOR_REPAIR_CALLER.to_string(),
+        None,
+        now_ms,
+    );
+    ev.op = Some(crate::step_up::ops::DIAGNOSIS_REPAIR.id.to_string());
+    ev.target = Some(format!(
+        "{}/{} id {}: {} -> {}",
+        f.owner, f.name, f.forge_repo_id, f.from_connection_id, f.to_connection_id
+    ));
+    ev.detail = serde_json::json!({
+        "reason": reason,
+        "host": operator.host,
+        "os_user": operator.os_user,
+        "forge_unchecked": forge.is_none(),
+    });
+    let how = RepairHow {
+        by: OPERATOR_REPAIR_CALLER.to_string(),
+        confirmed_on_forge: forge.is_some(),
+        owner_unchecked: false,
+        hook_ready,
+    };
+    let applied = db.apply(id, &how, &ev, now_ms).await;
+    let follow_up = match forge {
+        Some(ports) => moves::settle(ports, f, hook_ready, matches!(applied, Ok(Ok(_)))).await,
+        None => Vec::new(),
+    };
+    let refused = match applied {
+        Ok(Ok(d)) => {
+            return Ok(OperatorMove::Moved {
+                diagnosis: Box::new(d),
+                confirmed_on_forge: forge.is_some(),
+                follow_up,
+            });
+        }
+        Ok(Err(refused)) => refused,
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(OperatorMove::Refused(match refused {
+        RepairRefused::NotFound => format!("no Diagnosis `{id}` exists"),
+        RepairRefused::NotOpen(d) => format!("Diagnosis `{id}` is {} already", d.state),
+        RepairRefused::NoLongerHolds(why) => {
+            format!("the Project no longer matches Diagnosis `{id}` ({why}); it was closed")
+        }
+        RepairRefused::Blocked(why) => why,
+    }))
 }

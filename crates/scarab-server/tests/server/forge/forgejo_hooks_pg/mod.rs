@@ -38,6 +38,7 @@ use scarab_server::forgejo_hook_move::{
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
+mod connection_moves;
 mod endpoints;
 mod identity;
 mod moves;
@@ -92,6 +93,8 @@ struct StubState {
     org_id: Option<u64>,
     /// `owner/name` → the owner id its answer names, when not [`OWNER_ID`].
     owner_ids: BTreeMap<String, u64>,
+    /// Every hook create is answered 500.
+    refuse_hooks: bool,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -208,6 +211,9 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                         .map(|h| json!({ "id": h.id, "url": h.url }))
                         .collect();
                     axum::Json(listed).into_response()
+                }
+                (Method::POST, ["repos", _, _, "hooks"]) if st.refuse_hooks => {
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
                 }
                 (Method::POST, ["repos", o, n, "hooks"]) => {
                     let repo = format!("{o}/{n}");

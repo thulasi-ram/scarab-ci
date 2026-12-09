@@ -310,6 +310,20 @@ impl ForgePort for RegistryForge {
         self.adapter_for(repo).await?.webhook_urls(repo).await
     }
 
+    async fn remove_webhooks(&self, repo: &RepoRef, urls: &[String]) -> Result<(), ForgeError> {
+        self.adapter_for(repo)
+            .await?
+            .remove_webhooks(repo, urls)
+            .await
+    }
+
+    async fn prove_reach(&self, repo: &RepoRef, forge_repo_id: u64) -> Result<bool, ForgeError> {
+        self.adapter_for(repo)
+            .await?
+            .prove_reach(repo, forge_repo_id)
+            .await
+    }
+
     async fn repository_owner(
         &self,
         repo: &RepoRef,

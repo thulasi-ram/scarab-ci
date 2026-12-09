@@ -1,3 +1,4 @@
+mod connection_moves;
 mod db;
 mod diagnoses;
 mod environment_delete;

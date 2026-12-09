@@ -9,6 +9,9 @@
 //! the registry is the InMemoryDb, the secret store FakeSecrets, the clock a
 //! FakeClock.
 
+/// A Project's move from the server's App to one its Org registered.
+mod connection_moves;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 

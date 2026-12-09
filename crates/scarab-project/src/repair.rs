@@ -15,6 +15,12 @@
 //! per kind and subject (for a repository, its `owner/name`): seeing the same condition again (the same
 //! [`fingerprint`](DiagnosisFacts::fingerprint)) refreshes it, another
 //! condition for the subject replaces it.
+//!
+//! Two kinds: a repository created again under a Project's name (found by
+//! the server), and a move of a Project to another connection of its Org
+//! (found when an org admin asks for it: the forge answered, through that
+//! connection, the repository id the Project records and the account both
+//! connections serve).
 
 use std::fmt;
 use std::str::FromStr;
@@ -31,6 +37,49 @@ pub enum DiagnosisFacts {
     /// Project's name: the forge answers another id for the name than the
     /// one the Project records.
     RepositoryRecreated(RepositoryRecreated),
+    /// A Project that can move to another connection of its Org on the same
+    /// forge and account: an org admin asked, and the forge answered through
+    /// that connection the id the Project records, owned by that account.
+    ConnectionMove(ConnectionMove),
+}
+
+/// The facts of a Project's move to another connection (git-bug ea2fa30).
+/// Every field is what the database and the forge said when an org admin
+/// asked; the Repair applies them only while they all still hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionMove {
+    /// The repository's owner and name, as the binding stores them.
+    pub owner: String,
+    pub name: String,
+    /// The connection the Project is bound through.
+    pub from_connection_id: String,
+    /// The connection it moves to.
+    pub to_connection_id: String,
+    /// The forge id the Project records, and the one the forge answered
+    /// for the name through the target connection.
+    pub forge_repo_id: u64,
+    /// The account both connections serve, and the owner of the repository
+    /// as the forge answered through the target connection.
+    pub account_id: u64,
+    /// That account's login, as the forge answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_login: Option<String>,
+    /// GitHub: the target connection's installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_installation_id: Option<u64>,
+    /// GitHub: the registered App the target connection mints with; `None`
+    /// for the server's App (and for Forgejo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_github_app_id: Option<u64>,
+}
+
+impl ConnectionMove {
+    pub fn repo(&self) -> RepoRef {
+        RepoRef {
+            owner: self.owner.clone(),
+            name: self.name.clone(),
+        }
+    }
 }
 
 /// The facts of a repository created again under a Project's name.
@@ -68,6 +117,22 @@ impl RepositoryRecreated {
 }
 
 impl DiagnosisFacts {
+    /// The kind, as stored and as the API names it (the serde tag).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RepositoryRecreated(_) => "repository_recreated",
+            Self::ConnectionMove(_) => "connection_move",
+        }
+    }
+
+    /// The repository the Diagnosis is about: its subject.
+    pub fn repo(&self) -> RepoRef {
+        match self {
+            Self::RepositoryRecreated(f) => f.repo(),
+            Self::ConnectionMove(f) => f.repo(),
+        }
+    }
+
     /// The condition seen, without the details that describe it: two
     /// detections with one fingerprint are the same Diagnosis.
     pub fn fingerprint(&self) -> String {
@@ -78,6 +143,19 @@ impl DiagnosisFacts {
                 Some(owner) => format!("{}->{}@{owner}", f.recorded_id, f.new_id),
                 None => format!("{}->{}", f.recorded_id, f.new_id),
             },
+            // The same move to a connection whose App or installation
+            // changed is another decision.
+            Self::ConnectionMove(f) => format!(
+                "{}->{}#{}@{}/{}/{}",
+                f.from_connection_id,
+                f.to_connection_id,
+                f.forge_repo_id,
+                f.account_id,
+                f.to_github_app_id
+                    .map_or_else(|| "server".to_string(), |a| a.to_string()),
+                f.to_installation_id
+                    .map_or_else(|| "-".to_string(), |i| i.to_string()),
+            ),
         }
     }
 
@@ -88,6 +166,18 @@ impl DiagnosisFacts {
                 "{}/{} was deleted and created again on the forge (id {} when it was enabled, \
                  {} now)",
                 f.owner, f.name, f.recorded_id, f.new_id
+            ),
+            Self::ConnectionMove(f) => format!(
+                "{}/{} can move from connection {} to connection {} (repository id {}, account \
+                 {})",
+                f.owner,
+                f.name,
+                f.from_connection_id,
+                f.to_connection_id,
+                f.forge_repo_id,
+                f.account_login
+                    .clone()
+                    .unwrap_or_else(|| f.account_id.to_string())
             ),
         }
     }
@@ -143,6 +233,8 @@ pub enum ClearedBecause {
     ProjectMoved,
     /// The forge has no repository of that name for the connection any more.
     RepositoryGone,
+    /// A move an org admin asked for was not applied within a day.
+    Expired,
 }
 
 impl fmt::Display for ClearedBecause {
@@ -153,6 +245,7 @@ impl fmt::Display for ClearedBecause {
             Self::ProjectDisabled => "project_disabled",
             Self::ProjectMoved => "project_moved",
             Self::RepositoryGone => "repository_gone",
+            Self::Expired => "expired",
         })
     }
 }
@@ -167,6 +260,7 @@ impl FromStr for ClearedBecause {
             "project_disabled" => Self::ProjectDisabled,
             "project_moved" => Self::ProjectMoved,
             "repository_gone" => Self::RepositoryGone,
+            "expired" => Self::Expired,
             _ => return Err(UnknownName(s.to_string())),
         })
     }
@@ -222,15 +316,22 @@ pub struct RepairHow {
     /// Who applies it: a Principal id, or `operator:repair`.
     pub by: String,
     /// Whether the forge confirmed the stored facts just now, while a
-    /// person acted (the API reads the forge again; the operator command
-    /// cannot). Only then, and only when the new repository's owner is the
+    /// person acted. For a repository created again, only the API reads it
+    /// again; only then, and only when the new repository's owner is the
     /// connection's known account, does the new id count as read by an
-    /// admin for the Forgejo account proof.
+    /// admin for the Forgejo account proof. For a move, the API and the
+    /// operator command read it (the target connection reaches the
+    /// repository); a move applied without it (`--forge-unchecked`) marks
+    /// the binding's reach unproven until the repository check proves it.
     pub confirmed_on_forge: bool,
     /// Apply even when the new repository's owner cannot be compared with
     /// the connection's account (either is unknown). The new id is then
     /// marked unproven: no later read makes it proof of the account.
     pub owner_unchecked: bool,
+    /// For a move to a Forgejo connection: its webhook was put on the
+    /// repository before the Repair, so the binding records it as the
+    /// connection's own. Ignored by the other kind.
+    pub hook_ready: bool,
 }
 
 /// Why a Repair was refused. Nothing of the Project changed.

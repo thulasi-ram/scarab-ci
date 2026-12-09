@@ -1151,6 +1151,27 @@ impl ForgePort for ForgejoForge {
         Ok(())
     }
 
+    async fn remove_webhooks(&self, repo: &RepoRef, urls: &[String]) -> Result<(), ForgeError> {
+        let hooks_path = format!("/repos/{}/{}/hooks", repo.owner, repo.name);
+        let hooks_url = self.url(&hooks_path);
+        let hooks = self.get_all_pages(&hooks_path).await?;
+        let doomed: Vec<u64> = hooks
+            .iter()
+            .filter(|h| hook_callback_url(h).is_some_and(|url| urls.iter().any(|u| u == url)))
+            .filter_map(|h| h.get("id").and_then(Value::as_u64))
+            .collect();
+        for id in doomed {
+            let hook_url = format!("{hooks_url}/{id}");
+            let resp = self.send(|| self.client.delete(&hook_url)).await?;
+            let status = resp.status();
+            // Gone already (a concurrent delete) is what was wanted.
+            if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
+                return Err(refused_answer(resp).await);
+            }
+        }
+        Ok(())
+    }
+
     async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {
         let hooks = self
             .get_all_pages(&format!("/repos/{}/{}/hooks", repo.owner, repo.name))

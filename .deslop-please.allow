@@ -22,6 +22,12 @@ shallow-module scarab_project
 # count; what it counts as shown are the private row and lock helpers of
 # each file. Nothing outside the module calls them.
 shallow-module scarab_db_postgres::forge
+# The same for the Diagnosis store: its entry points are the DiagnosisStore
+# methods; each kind's precondition and effect live in a child module
+# (recreated, connection_move), which shares the parent's row, lock and
+# error helpers. A child sees its parent's private items, so the check counts
+# them as shown. Nothing outside the store calls them.
+shallow-module scarab_db_postgres::forge::diagnoses
 
 # The storage ports (ObjectStore, Cas) and the content-address vocabulary
 # shared by the three checkout writers: scarab-storage-s3, the workspace

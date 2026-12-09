@@ -256,9 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         command: scarab_server::config::AdminCommand::Repair { command },
     }) = &cli.command
     {
-        std::process::exit(
-            scarab_server::step_up::admin::repair::run(cli.database_url.as_deref(), command).await,
-        );
+        std::process::exit(scarab_server::step_up::admin::repair::run(&cli, command).await);
     }
 
     // The startup gate: refuse to boot on invalid configuration, before any
@@ -810,6 +808,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "startup: the `connections:` config declares a repository whose other spelling \
                  is enabled; a repository's name is matched ignoring case, so it is left \
                  unbound. Declare it as it is enabled, or take the other spelling out first"
+            );
+        }
+        for (declared, bound) in &provisioned.declared_elsewhere {
+            tracing::warn!(
+                declared = %declared,
+                bound_through = %bound,
+                "startup: the `connections:` config declares a repository that is bound through \
+                 another connection of its Org (it was moved); it stays where it is. Take it out \
+                 of this connection's `repos:`, or move it back on the Repairs page"
             );
         }
         for rows in &provisioned.twice_bound {
@@ -1765,6 +1772,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         leases: pg.clone(),
         adapters: registry_forge.clone(),
         clock: state.clock.clone(),
+        moves: Some(scarab_server::repository_check::MoveProof {
+            secrets: secrets.clone(),
+            public_url: config.public_url.clone(),
+        }),
     }
     .spawn();
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the

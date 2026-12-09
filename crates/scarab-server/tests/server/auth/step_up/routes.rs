@@ -744,6 +744,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ("GET", "/v1/orgs/{org}/diagnoses/{id}", "settings.read", "READ"),
     (
         "POST",
+        "/v1/orgs/{org}/diagnoses/moves",
+        "diagnosis.move.check",
+        "NG",
+    ),
+    (
+        "POST",
         "/v1/orgs/{org}/diagnoses/{id}/repair",
         "diagnosis.repair",
         "CJ-A",
@@ -1465,6 +1471,9 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
             "kind": "repository_recreated", "connection_id": "c", "owner": "acme",
             "name": "web", "recorded_id": 1, "new_id": 2,
         }})),
+        ("POST", "/v1/orgs/{org}/diagnoses/moves") => {
+            Some(json!({"owner": "acme", "name": "web", "to_connection_id": "c"}))
+        }
         ("PUT", "/v1/connections/{id}/org") => Some(json!({"org": "acme"})),
         ("POST", "/v1/orgs/{org}/library-installations") => {
             Some(json!({"name": "acme::libs::deploy", "content_hash": "a".repeat(64)}))
@@ -1554,6 +1563,32 @@ async fn min_role_is_exactly_the_lowest_role_the_handler_accepts() {
             r.path
         );
     }
+}
+
+/// A member cannot ask for a Project's move to another connection: the
+/// check reads the forge through the Org's connections and records a
+/// Diagnosis. Not a step-up: the handler refuses the role.
+#[tokio::test]
+async fn a_member_cannot_check_a_move() {
+    let h = harness();
+    h.grant("mia", Scope::Org("acme".into()), Role::Member)
+        .await;
+    let s = h.browser_session(scoped("mia")).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            "/v1/orgs/acme/diagnoses/moves",
+            Some(json!({"owner": "acme", "name": "web", "to_connection_id": "c"})),
+            &s,
+        )
+        .await;
+    assert_eq!(
+        (st, b),
+        (
+            StatusCode::FORBIDDEN,
+            Value::String("insufficient role".into())
+        )
+    );
 }
 
 /// (f) Tightenings and ungoverned routes never answer `step_up_required`.

@@ -6,6 +6,12 @@
 //! repository of the name, and closes those whose Project was disabled or
 //! moved.
 //!
+//! The same pass proves the reach of each binding an operator moved to
+//! another connection without reading the forge (`--forge-unchecked`,
+//! git-bug ea2fa30), and clears its mark when the forge confirms it: a
+//! token GitHub mints for the repository's id, or the new connection's
+//! webhook put on a Forgejo repository. A read of the id is no such proof.
+//!
 //! The same pass records the Forgejo account of each connection declared in
 //! configuration while it is unknown
 //! ([`AccountProof::DeclaredInConfiguration`]). That step also runs at each
@@ -27,6 +33,7 @@ use scarab_forge::{
 };
 use scarab_project::repair::DiagnosisStore;
 
+use crate::base::forge::connection_move::{prove_moved_reach, MovePorts};
 use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
 use crate::launch::repo_identity::{pin_repo_identity, IdentityPorts, RepoIdentity};
 
@@ -59,6 +66,16 @@ pub struct RepositoryCheckReport {
     /// The Diagnoses closed because their Project was disabled or moved, or
     /// records another id now.
     pub swept: Vec<String>,
+    /// The moved Projects (`owner/name`) whose reach through their new
+    /// connection was proven, and their mark cleared.
+    pub reach_proven: Vec<String>,
+}
+
+/// What proving a moved binding's reach needs beside the registry: where a
+/// Forgejo connection's webhook secret is, and where its hooks post.
+pub struct MoveProof {
+    pub secrets: Arc<dyn scarab_secrets::SecretProvider>,
+    pub public_url: String,
 }
 
 /// What the repository check reads and writes.
@@ -69,6 +86,8 @@ pub struct RepositoryCheck {
     pub leases: Arc<dyn LeaseStore>,
     pub adapters: Arc<dyn ForgeAdapters>,
     pub clock: Arc<dyn Clock>,
+    /// `None`: moved bindings' reach is not proven by this check.
+    pub moves: Option<MoveProof>,
 }
 
 impl RepositoryCheck {
@@ -136,6 +155,7 @@ impl RepositoryCheck {
         for conn in &connections {
             self.check_connection(conn, &mut report).await;
         }
+        self.prove_moves(&mut report).await;
         match self.diagnoses.sweep(at).await {
             Ok(swept) => report.swept = swept.into_iter().map(|(id, _)| id).collect(),
             Err(e) => {
@@ -143,6 +163,44 @@ impl RepositoryCheck {
             }
         }
         report
+    }
+
+    /// Prove the reach of each binding moved without the forge, through its
+    /// new connection.
+    async fn prove_moves(&self, report: &mut RepositoryCheckReport) {
+        let Some(proof) = &self.moves else {
+            return;
+        };
+        let unproven = match self.connections.repos_with_unproven_reach().await {
+            Ok(all) => all,
+            Err(e) => {
+                tracing::warn!(error = %e, "repository check: the moved repositories could not be read");
+                return;
+            }
+        };
+        let ports = MovePorts {
+            connections: self.connections.as_ref(),
+            github_apps: None,
+            forge: None,
+            adapters: Some(self.adapters.as_ref()),
+            secrets: Some(proof.secrets.as_ref()),
+            public_url: &proof.public_url,
+        };
+        for u in unproven {
+            let label = format!("{}/{}", u.repo.owner, u.repo.name);
+            match prove_moved_reach(ports, &u).await {
+                Ok(true) => {
+                    tracing::info!(repo = %label, connection = %u.connection_id, "repository check: the moved Project's reach through its connection is proven");
+                    report.reach_proven.push(label);
+                }
+                Ok(false) => {
+                    tracing::warn!(repo = %label, connection = %u.connection_id, "repository check: the forge refused the moved Project's connection; its reach stays unproven")
+                }
+                Err(e) => {
+                    tracing::warn!(repo = %label, connection = %u.connection_id, error = %e, "repository check: the moved Project's reach could not be proven; tried again within the hour")
+                }
+            }
+        }
     }
 
     /// Record the Forgejo account config-declared connection `conn` serves.
