@@ -171,6 +171,28 @@ pub struct ResolvedRepo {
     /// [`ForgeConnectionStore::prove_repo_forge_id`].
     #[serde(default)]
     pub forge_repo_id_unproven: bool,
+    /// The connection the binding moved off, when an operator moved it here
+    /// without reading the forge (`admin repair apply --forge-unchecked`,
+    /// git-bug ea2fa30): nobody has proven that this connection reaches the
+    /// repository, so its events may not arrive and its statuses may not
+    /// post. Cleared only by a proof of reach through this connection
+    /// ([`ForgeConnectionStore::prove_repo_reach`]), which the hourly
+    /// repository check makes. `None` otherwise.
+    #[serde(default)]
+    pub reach_unproven_from: Option<String>,
+}
+
+/// A binding whose connection nobody proved reaches its repository
+/// ([`ForgeConnectionStore::repos_with_unproven_reach`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnprovenReach {
+    /// The connection the repository is bound through.
+    pub connection_id: String,
+    pub repo: RepoRef,
+    /// The forge id the binding records.
+    pub forge_repo_id: u64,
+    /// The connection it moved off.
+    pub moved_from: String,
 }
 
 /// What a repository's forge id was read for (pre-release verification
@@ -551,6 +573,28 @@ pub trait ForgeConnectionStore: Send + Sync {
         repo: &RepoRef,
         forge_repo_id: u64,
     ) -> Result<bool, RegistryError>;
+
+    /// Every binding moved by an operator without reading the forge
+    /// ([`ResolvedRepo::reach_unproven_from`]): its connection, the
+    /// repository, the id it records and the connection it moved off. The
+    /// hourly repository check proves each one's reach. A store that keeps
+    /// no such mark has none.
+    async fn repos_with_unproven_reach(&self) -> Result<Vec<UnprovenReach>, RegistryError> {
+        Ok(Vec::new())
+    }
+
+    /// Clear the mark [`ResolvedRepo::reach_unproven_from`] of `repo`,
+    /// bound through `connection_id` and recording `forge_repo_id`: that
+    /// connection was just proven to reach the repository with that id.
+    /// `true` when a mark was cleared.
+    async fn prove_repo_reach(
+        &self,
+        _connection_id: &str,
+        _repo: &RepoRef,
+        _forge_repo_id: u64,
+    ) -> Result<bool, RegistryError> {
+        Ok(false)
+    }
 
     /// The repos bound through a connection of `kind` whose recorded forge
     /// id is `forge_repo_id` ([`record_repo_forge_id`](Self::record_repo_forge_id)):

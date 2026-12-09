@@ -15,6 +15,13 @@
 // offers Register webhook: the retry for when enabling could not register it.
 // GitHub delivers every repository's events to the App, so there is none.
 //
+// Move to another connection, for an org admin when the org has another
+// connection to the same forge: the server reads the repository through
+// that connection and records the move on the Repairs page, and the review
+// dialog opens here to apply it with a passkey. A repository an operator
+// moved without reading the forge says so until the hourly repository check
+// proves the new connection reaches it.
+//
 // Access is one table: the repository's own role bindings, each with where it
 // came from (granted in Scarab, or seeded from the forge's collaborators by a
 // re-sync) and Revoke, then, under a "Through their org role" group row and
@@ -30,6 +37,7 @@
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
 import {
+  checkMove,
   grantRole,
   importFromForge,
   listBindings,
@@ -37,8 +45,11 @@ import {
   registerRepoWebhook,
   revokeRole,
   type Binding,
+  type Connection,
   type Project,
 } from "../api/client";
+import { moveCandidates } from "../repairs";
+import { RepairReview } from "./Repairs";
 import { me } from "../session";
 import { administers } from "../settings-nav";
 import { repoAccessRows, resyncDiff, type ResyncChange, type RoleSource } from "../identities";
@@ -64,19 +75,21 @@ export default function RepoSettings(props: {
   repo: string;
   /** The repository's project from `GET /v1/repos`; null when it has none. */
   project: Project | null;
+  /** The Project changed here (moved to another connection): read it again. */
+  onProjectChanged: () => void;
 }) {
   const canAdmin = () => administers(me(), props.org);
   // Connections are listed to org admins only. A failed list is said, not
   // read as "no connection": that would hide Disable and Register webhook.
-  const [loaded] = createResource(
+  const [loaded, { refetch: refetchConnections }] = createResource(
     () => (canAdmin() && props.project ? { org: props.org, id: props.project.connection_id } : false),
     async (k) => {
       try {
         const list = await listConnections(k.org);
-        return { connection: list.find((c) => c.id === k.id) ?? null, error: null };
+        return { connection: list.find((c) => c.id === k.id) ?? null, all: list, error: null };
       } catch (e) {
         const why = e instanceof Error ? e.message : "the server did not answer";
-        return { connection: null, error: why };
+        return { connection: null, all: [] as Connection[], error: why };
       }
     },
   );
@@ -93,6 +106,13 @@ export default function RepoSettings(props: {
   };
   const [disabling, setDisabling] = createSignal(false);
   const navigate = useNavigate();
+  // Where the Project may move: the org's other connections to its forge.
+  const candidates = () => {
+    const c = connection();
+    return c ? moveCandidates(loaded()?.all ?? [], c) : [];
+  };
+  const [moving, setMoving] = createSignal(false);
+  const [reviewing, setReviewing] = createSignal<string | null>(null);
 
   const [hookNote, setHookNote] = createSignal<string | null>(null);
   const hook = useAction(async (b: DisableTarget) => {
@@ -187,6 +207,23 @@ export default function RepoSettings(props: {
               </div>
             )}
           </Show>
+          <Show when={props.project?.reach_unproven_from}>
+            {(from) => (
+              <p class="repo-unreachable-note">
+                <Icon icon="alert-triangle" size={12} /> An operator moved this repository here from{" "}
+                <span class="mono">{from()}</span> without reading the forge. Nobody has checked yet that
+                this connection reaches it; the hourly repository check does, and this note goes once it
+                has.
+              </p>
+            )}
+          </Show>
+          <Show when={candidates().length > 0 && props.project}>
+            <div class="repo-move">
+              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setMoving(true)}>
+                Move to another connection
+              </button>
+            </div>
+          </Show>
           <Show when={hookNote()}>
             <p class="subtle"><small>{hookNote()}</small></p>
           </Show>
@@ -195,6 +232,33 @@ export default function RepoSettings(props: {
           </Show>
         </div>
       </div>
+      <Show when={moving() && props.project}>
+        {(p) => (
+          <MoveRepository
+            org={props.org}
+            project={p()}
+            candidates={candidates()}
+            onClose={() => setMoving(false)}
+            onChecked={(id) => {
+              setMoving(false);
+              setReviewing(id);
+            }}
+          />
+        )}
+      </Show>
+      <Show when={reviewing()}>
+        {(id) => (
+          <RepairReview
+            org={props.org}
+            id={id()}
+            onClose={() => setReviewing(null)}
+            onChanged={() => {
+              props.onProjectChanged();
+              void refetchConnections();
+            }}
+          />
+        )}
+      </Show>
       <Show when={disabling() ? binding() : null}>
         {(r) => (
           <DisableRepository
@@ -236,6 +300,63 @@ export default function RepoSettings(props: {
         title="Plugin policies"
       />
     </>
+  );
+}
+
+/** Pick the connection to move to; the server checks the move on the forge
+ *  and records it, and the caller opens its review. */
+function MoveRepository(props: {
+  org: string;
+  project: Project;
+  candidates: Connection[];
+  onClose: () => void;
+  onChecked: (diagnosis: string) => void;
+}) {
+  const [to, setTo] = createSignal(props.candidates[0]?.id ?? "");
+  const check = useAction(async () => {
+    const d = await checkMove(props.org, props.project.owner, props.project.name, to());
+    props.onChecked(d.diagnosis.id);
+  });
+  return (
+    <Modal
+      title="Move to another connection"
+      purpose={`${props.project.owner}/${props.project.name} is bound through ${props.project.connection_id}. The server reads it through the connection you pick: it must answer the same repository id, owned by the same account. Nothing moves until you apply the Repair.`}
+      busy={check.busy()}
+      onClose={props.onClose}
+      footer={
+        <>
+          <Show when={check.failure()}>
+            <ModalMessage>{check.failure()}</ModalMessage>
+          </Show>
+          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={check.busy()}>
+            Cancel
+          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={check.busy()}
+            busyLabel="Reading the forge…"
+            disabled={!to()}
+            onClick={() => void check.run()}
+          >
+            Check the move
+          </BusyButton>
+        </>
+      }
+    >
+      <Field label="Connection" help="The org's other connections to the same forge and account.">
+        <Select mono value={to()} onValue={setTo}>
+          <For each={props.candidates}>
+            {(c) => (
+              <option value={c.id}>
+                {c.id}
+                {c.account_login ? ` (${c.account_login})` : ""}
+              </option>
+            )}
+          </For>
+        </Select>
+      </Field>
+    </Modal>
   );
 }
 

@@ -1,13 +1,14 @@
 // Org settings › Repairs: what the server found wrong with this org's
-// Projects, and the Repair of each. Today one kind: a repository deleted and
-// created again on the forge under a Project's name. Its pushes, dispatches
+// Projects, and the Repair of each. Two kinds: a repository deleted and
+// created again on the forge under a Project's name (its pushes, dispatches
 // and schedules are refused until an admin repairs it, which hands the
-// Project (its secrets, grants, role bindings and history) to the new
-// repository. The server reads the forge again before it applies a Repair,
-// and every Repair asks for a passkey.
+// Project to the new repository), and a Project's move to another
+// connection of the org, which an admin asks for from the repository's
+// Settings tab. The server reads the forge again before it applies a
+// Repair, and every Repair asks for a passkey.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { getDiagnosis, listDiagnoses, repairDiagnosis, type Diagnosis } from "../api/client";
-import { factRows, repairBlocked, stateLabel } from "../repairs";
+import { factRows, repairBlocked, reviewCopy, stateLabel } from "../repairs";
 import BusyButton, { useBusy } from "./BusyButton";
 import Modal, { ModalMessage } from "./Modal";
 
@@ -22,9 +23,10 @@ export default function Repairs(props: { org: string }) {
         </div>
         <div class="secrets-body">
           <p class="f-help">
-            A repository listed here was deleted and created again on the forge, or another
-            repository was renamed onto its name. Nothing of it runs until it is repaired or the
-            Project is disabled. Review one to see what the forge says now.
+            A repository created again on the forge (or another repository renamed onto its name)
+            runs nothing until it is repaired or the Project is disabled. A move to another
+            connection, asked for on a repository's Settings tab, waits here for its Repair; one
+            not applied within a day is closed. Review one to see what the forge says now.
           </p>
           <Show when={data.error}>
             <p class="f-help">{data.error instanceof Error ? data.error.message : "Could not list the Diagnoses."}</p>
@@ -81,7 +83,7 @@ export default function Repairs(props: { org: string }) {
   );
 }
 
-function RepairReview(props: { org: string; id: string; onClose: () => void; onChanged: () => void }) {
+export function RepairReview(props: { org: string; id: string; onClose: () => void; onChanged: () => void }) {
   const [detail] = createResource(() => [props.org, props.id] as const, ([org, id]) => getDiagnosis(org, id));
   const busy = useBusy();
   const [error, setError] = createSignal<string | null>(null);
@@ -104,10 +106,16 @@ function RepairReview(props: { org: string; id: string; onClose: () => void; onC
         props.onChanged();
       }
     });
+  const copy = () => {
+    const d = detail.latest;
+    return d
+      ? reviewCopy(d.diagnosis.facts)
+      : { title: "Repair", purpose: "", caution: "", action: "Repair", busyAction: "Repairing…" };
+  };
   return (
     <Modal
-      title="Repository created again"
-      purpose="The new repository takes over the Project: its secrets, grants, role bindings and history."
+      title={copy().title}
+      purpose={copy().purpose}
       busy={busy.any()}
       onClose={props.onClose}
       footer={
@@ -123,11 +131,11 @@ function RepairReview(props: { org: string; id: string; onClose: () => void; onC
               class="btn btn-danger"
               type="button"
               busy={busy.busy("repair")}
-              busyLabel="Repairing…"
+              busyLabel={copy().busyAction}
               disabled={blocked() !== null}
               onClick={() => void repair()}
             >
-              Repair
+              {copy().action}
             </BusyButton>
           </Show>
         </>
@@ -150,10 +158,10 @@ function RepairReview(props: { org: string; id: string; onClose: () => void; onC
               </For>
             </dl>
             <Show when={done()} fallback={
-              <p class="dlg-text">
-                {blocked() ??
-                  "Repair only if your org deleted the repository and created it again. Anyone who can create a repository of this name could have done so, and the Project's secrets would reach their code."}
-              </p>
+              <>
+                <p class="dlg-text">{blocked() ?? copy().caution}</p>
+                <For each={d().review?.notes ?? []}>{(line) => <p class="dlg-text">{line}</p>}</For>
+              </>
             }>
               {(lines) => (
                 <For each={lines()}>{(line) => <p class="dlg-text">{line}</p>}</For>

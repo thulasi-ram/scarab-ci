@@ -454,8 +454,12 @@ impl Config {
         Self::resolve_from(cli, |key| std::env::var(key).ok())
     }
 
-    /// [`resolve`](Self::resolve) with an injectable environment (tests).
-    fn resolve_from(cli: &Cli, env: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+    /// [`resolve`](Self::resolve) with `env` in place of the process
+    /// environment (tests, and the operator's commands run in one).
+    pub fn resolve_from(
+        cli: &Cli,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
         // Postgres first: mandatory for EVERY role, and deliberately NOT
         // relaxed by the dev escape hatch (ADR-0048). The ADR-0061 workspace
         // carve-out ended with ADR-0067 part 2 — the Depot now connects to the

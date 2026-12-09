@@ -65,6 +65,7 @@ fn admin() -> RepairHow {
         by: "p_admin".into(),
         confirmed_on_forge: true,
         owner_unchecked: false,
+        hook_ready: false,
     }
 }
 
@@ -572,6 +573,7 @@ async fn an_operator_repair_with_a_matching_owner_is_not_unproven() {
         by: "operator:repair".into(),
         confirmed_on_forge: false,
         owner_unchecked: false,
+        hook_ready: false,
     };
     db.apply(&id, &operator, &event(), 50)
         .await

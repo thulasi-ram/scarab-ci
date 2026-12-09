@@ -246,6 +246,35 @@ pub trait ForgePort: Send + Sync {
         hook: &HookRegistration,
     ) -> Result<(), ForgeError>;
 
+    /// Remove `repo`'s hooks that post to one of `urls`, leaving every
+    /// other hook. A hook already gone is what was wanted. What a move of a
+    /// Project to another connection does to the hook of the connection it
+    /// left, once the new one's hook is on the repository (git-bug ea2fa30).
+    /// Defaults to [`Unsupported`](ForgeError::Unsupported) (a GitHub App's
+    /// hooks are not per repository).
+    async fn remove_webhooks(&self, _repo: &RepoRef, _urls: &[String]) -> Result<(), ForgeError> {
+        Err(ForgeError::Unsupported(
+            "removing a repository's webhooks".into(),
+        ))
+    }
+
+    /// Prove that this connection reaches the repository with forge id
+    /// `forge_repo_id` the way the server uses it (git-bug ea2fa30): reading
+    /// a repository is not enough, since any credential reads a public one.
+    /// `Ok(true)` when the forge granted it, `Ok(false)` when the forge
+    /// refused (the repository is outside what the credential covers, or a
+    /// permission the server needs is missing), an error when it did not
+    /// answer. `repo` names the repository for adapters that need a name to
+    /// route. A GitHub App connection mints a token on its installation
+    /// limited to that repository id. Defaults to
+    /// [`Unsupported`](ForgeError::Unsupported): a Forgejo connection proves
+    /// reach by putting its webhook on the repository.
+    async fn prove_reach(&self, _repo: &RepoRef, _forge_repo_id: u64) -> Result<bool, ForgeError> {
+        Err(ForgeError::Unsupported(
+            "proving a connection reaches a repository".into(),
+        ))
+    }
+
     /// Every repo this connection's credential can reach, as the forge reports
     /// it *now* (ADR-0060).
     ///

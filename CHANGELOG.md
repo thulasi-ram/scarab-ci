@@ -18,6 +18,42 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-09
+
+### Breaking changes
+
+- **Upgrade every replica before you move a Project to another connection.** This release adds
+  migration 0135. A 0.16 server still running beside it cannot read a move's Diagnosis, or one
+  closed as `expired`: with one in the database its Repairs page fails to list, and its hourly
+  check stops closing Diagnoses. A 0.16 server restarted after the migration refuses to start, as
+  it does for any newer schema. Finish the rolling upgrade, then move Projects. To go back to
+  0.16, scale the servers to zero and run `rollback/0135_revert.sql`; it deletes the moves'
+  Diagnoses and leaves moved Projects where they are.
+
+### Features
+
+- **Move a Project to another connection.** An org admin moves a Project to another connection
+  of the org on the same forge and account, from the repository's Settings tab: for example
+  from the server's GitHub App to the org's own. Scarab reads the repository through the new
+  connection first (for a GitHub App, GitHub must give the installation a token for the
+  repository's id), records the move as a Diagnosis, and moves the Project when the admin applies
+  it with a passkey. Secrets, grants, role bindings and history stay. Operators can apply a move
+  from the command line. See
+  [Moving a Project to another connection](https://thulasi-ram.github.io/scarab-ci/usage/repairs/#moving-a-project-to-another-connection).
+
+### Enhancement
+
+- A repository listed in a configuration-declared connection's `repos:` but bound through
+  another connection of its org no longer stops the server's start: the start warns and leaves
+  the binding where it is.
+
+### Tests
+
+- The web UI's Playwright specs load the dev server once before the first spec, so a cold Vite
+  start no longer makes `boot.spec.ts` time out on a loaded runner (ececbff49).
+- `just test` runs the Rust suite and the browser specs under `caffeinate -i` on macOS, so an
+  idle sleep does not freeze a run (aed27964d).
+
 ## [0.16.0] - 2026-12-09
 
 ### Breaking changes
@@ -4186,7 +4222,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.2...v0.14.0

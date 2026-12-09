@@ -218,7 +218,7 @@ export default function RepoView() {
   );
 
   // This repo's Project, for whether its forge connection still reaches it.
-  const [project] = createResource(
+  const [project, { refetch: refetchProject }] = createResource(
     () => ({ org: org(), repo: repo() }),
     (k) =>
       listProjects()
@@ -817,7 +817,12 @@ export default function RepoView() {
 
       {/* ---- Settings ---- */}
       <Show when={tab() === "settings"}>
-        <RepoSettings org={org()} repo={repo()} project={project() ?? null} />
+        <RepoSettings
+          org={org()}
+          repo={repo()}
+          project={project() ?? null}
+          onProjectChanged={() => void refetchProject()}
+        />
       </Show>
 
       <Show when={envDialog() !== undefined}>

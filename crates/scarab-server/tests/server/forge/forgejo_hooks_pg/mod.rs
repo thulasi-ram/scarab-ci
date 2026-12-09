@@ -38,6 +38,7 @@ use scarab_server::forgejo_hook_move::{
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
+mod connection_moves;
 mod endpoints;
 mod identity;
 mod moves;
@@ -92,6 +93,8 @@ struct StubState {
     org_id: Option<u64>,
     /// `owner/name` → the owner id its answer names, when not [`OWNER_ID`].
     owner_ids: BTreeMap<String, u64>,
+    /// Every hook create is answered 500.
+    refuse_hooks: bool,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -208,6 +211,9 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                         .map(|h| json!({ "id": h.id, "url": h.url }))
                         .collect();
                     axum::Json(listed).into_response()
+                }
+                (Method::POST, ["repos", _, _, "hooks"]) if st.refuse_hooks => {
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
                 }
                 (Method::POST, ["repos", o, n, "hooks"]) => {
                     let repo = format!("{o}/{n}");
@@ -367,6 +373,12 @@ impl SecretProvider for CountingSecrets {
 }
 
 impl Stack {
+    /// The server over the stack's stores with `diagnoses` as its Diagnosis
+    /// store.
+    fn app_with(&self, diagnoses: Arc<dyn scarab_project::repair::DiagnosisStore>) -> axum::Router {
+        router(state(&self.pg, self.secrets.clone(), &self.registry).with_diagnoses(diagnoses))
+    }
+
     async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let status = resp.status();
@@ -457,6 +469,33 @@ impl Stack {
     }
 }
 
+/// The server's state over the stack's stores, before its Diagnosis store
+/// is set.
+fn state(
+    pg: &Arc<PostgresDb>,
+    secrets: Arc<dyn SecretProvider>,
+    registry: &Arc<RegistryForge>,
+) -> AppState {
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    // `.scarab/` and a tag's commit are read through a fake (an external);
+    // hooks go through the real adapter to the stub. Tag `v1` names a commit:
+    // a tag delivery resolves it before it starts a Run.
+    let fake = FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML);
+    fake.set_commit("refs/tags/v1", "c".repeat(40));
+    let reads: Arc<dyn ForgePort> = Arc::new(fake);
+    AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), logs)
+        .with_public_url(PUBLIC_URL)
+        .with_forgejo_webhook_secret(SHARED_SECRET.to_vec())
+        .with_forge_connections(pg.clone())
+        .with_secrets(secrets)
+        .with_forge(reads)
+        .with_forge_adapters(registry.clone())
+        .with_security_events(pg.clone())
+}
+
 async fn stack() -> Option<Stack> {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
@@ -470,16 +509,6 @@ async fn stack() -> Option<Stack> {
     ));
     secrets.migrate().await.unwrap();
     let registry = Arc::new(RegistryForge::new(pg.clone(), secrets.clone(), None, None));
-    let logs = Arc::new(LogService::new(
-        Arc::new(InMemoryObjectStore::new()),
-        pg.clone(),
-    ));
-    // `.scarab/` and a tag's commit are read through a fake (an external);
-    // hooks go through the real adapter to the stub. Tag `v1` names a commit:
-    // a tag delivery resolves it before it starts a Run.
-    let fake = FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML);
-    fake.set_commit("refs/tags/v1", &"c".repeat(40));
-    let reads: Arc<dyn ForgePort> = Arc::new(fake);
     let hook_secret_reads = Arc::new(AtomicUsize::new(0));
     let secret_race = Arc::new(SecretRace::default());
     let counted = Arc::new(CountingSecrets {
@@ -487,16 +516,7 @@ async fn stack() -> Option<Stack> {
         hook_secret_reads: hook_secret_reads.clone(),
         race: secret_race.clone(),
     });
-    let app = router(
-        AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), logs)
-            .with_public_url(PUBLIC_URL)
-            .with_forgejo_webhook_secret(SHARED_SECRET.to_vec())
-            .with_forge_connections(pg.clone())
-            .with_secrets(counted)
-            .with_forge(reads)
-            .with_forge_adapters(registry.clone())
-            .with_diagnoses(pg.clone()),
-    );
+    let app = router(state(&pg, counted, &registry).with_diagnoses(pg.clone()));
     Some(Stack {
         tdb,
         app,

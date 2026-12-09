@@ -23,6 +23,13 @@ const TOKEN_REFRESH_SLACK_SECS: i64 = 300;
 /// The lifetime we advertise on minted checkout credentials (tokens last 1h;
 /// stay conservative rather than parsing the response timestamp).
 const CHECKOUT_CRED_TTL_SECS: i64 = 55 * 60;
+
+/// What a token minted to prove reach asks for: what the server does with a
+/// repository through a connection (read its code and metadata, post
+/// commit statuses). An App without one of them cannot serve the Project.
+fn reach_permissions() -> Value {
+    serde_json::json!({ "contents": "read", "metadata": "read", "statuses": "write" })
+}
 /// How the adapter authenticates.
 enum Auth {
     /// A fixed token (PAT / pre-minted installation token) — dev and tests.
@@ -1265,6 +1272,60 @@ impl ForgePort for GithubForge {
             read_only: false,
             minted: true,
         })
+    }
+
+    /// App mode, pinned to an installation: mint a token on that
+    /// installation for the repository with id `forge_repo_id` only, with
+    /// the permissions the server uses (git-bug ea2fa30). GitHub refuses the
+    /// mint for a repository the installation does not include, or for a
+    /// permission the App lacks; a refusal is `Ok(false)`. It names the
+    /// repository by id, so a repository renamed onto the name, or a public
+    /// one any token reads, does not pass. The token is revoked at once.
+    /// An unpinned App connection or a fixed token proves nothing:
+    /// [`Unsupported`](ForgeError::Unsupported).
+    async fn prove_reach(&self, repo: &RepoRef, forge_repo_id: u64) -> Result<bool, ForgeError> {
+        let (Auth::App { app, .. }, Some(installation_id)) = (&self.auth, self.installation) else {
+            return Err(ForgeError::Unsupported(
+                "only a GitHub App connection pinned to an installation can prove it reaches a repository"
+                    .into(),
+            ));
+        };
+        self.check_owner(repo)?;
+        let jwt = sign_app_jwt(app, now_unix_secs())?;
+        let url = self.url(&format!(
+            "/app/installations/{installation_id}/access_tokens"
+        ));
+        let body = serde_json::json!({
+            "repository_ids": [forge_repo_id],
+            "permissions": reach_permissions(),
+        });
+        let resp = self
+            .send(|| self.client.post(&url).json(&body), &jwt)
+            .await?;
+        let status = resp.status();
+        if matches!(status.as_u16(), 403 | 404 | 422) {
+            // A secondary rate limit GitHub sent without `Retry-After` is a
+            // 403 too: it says nothing of the repository, so it is no
+            // refusal.
+            let body = error_text(resp).await;
+            if status.as_u16() == 403 && body.to_ascii_lowercase().contains("rate limit") {
+                return Err(ForgeError::RateLimited {
+                    retry_after_secs: None,
+                    detail: format!("{status}: {body}"),
+                });
+            }
+            return Ok(false);
+        }
+        let token = ok_json(resp)
+            .await?
+            .get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ForgeError::Api("access_tokens.token missing".into()))?
+            .to_string();
+        // Not revoked (GitHub did not answer): it expires within the hour,
+        // and nothing holds it.
+        let _ = self.revoke_credential(repo, &token).await;
+        Ok(true)
     }
 
     /// App mode: `DELETE /installation/token`, authenticated with the token

@@ -214,6 +214,7 @@ async fn the_repository_check_runs_once_an_hour_and_keeps_diagnoses_current() {
         leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock,
+        moves: None,
     };
     let first = check(clock.clone()).pass(false).await;
     assert!(first.ran);
@@ -327,6 +328,7 @@ async fn a_config_connection_records_the_account_that_owns_its_repositories() {
         leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock: Arc::new(FakeClock::new(10_000_000)),
+        moves: None,
     };
     let account = || async {
         s.pg.get_connection("forgejo-cfg")
@@ -464,6 +466,7 @@ async fn the_check_closes_the_diagnosis_of_an_unreachable_repository_that_is_gon
         leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock: Arc::new(FakeClock::new(10_000_000)),
+        moves: None,
     };
     check.pass(false).await;
     let (_, b) = s
@@ -517,6 +520,7 @@ async fn a_config_connection_bound_to_unconfirmed_repositories_records_no_accoun
         leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock: Arc::new(FakeClock::new(10_000_000)),
+        moves: None,
     };
     let report = check.pass(true).await;
     assert!(report.accounts_recorded.is_empty(), "{report:?}");
@@ -557,6 +561,7 @@ async fn the_check_proves_an_unchecked_repair_once_the_account_is_known() {
         leases: s.pg.clone(),
         adapters: s.registry.clone(),
         clock: Arc::new(FakeClock::new(10_000_000)),
+        moves: None,
     };
     check.pass(false).await;
     assert!(

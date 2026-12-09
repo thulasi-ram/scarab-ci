@@ -398,8 +398,9 @@ impl InMemoryState {
                             .forge_repo_ids
                             .get(&(repo.owner.clone(), repo.name.clone()))
                             .is_some_and(|(_, by_admin)| *by_admin),
-                        // No in-memory Repair sets the mark.
+                        // No in-memory Repair sets the marks.
                         forge_repo_id_unproven: false,
+                        reach_unproven_from: None,
                     })
             }))
     }

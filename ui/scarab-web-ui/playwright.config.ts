@@ -16,6 +16,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   reporter: "list",
+  // Runs after the web server is up: transforms the app's modules once, so the
+  // first specs do not wait on a cold dev server (e2e/warm-server.ts).
+  globalSetup: "./e2e/warm-server.ts",
   use: {
     baseURL: `http://localhost:${PORT}`,
   },

@@ -256,9 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         command: scarab_server::config::AdminCommand::Repair { command },
     }) = &cli.command
     {
-        std::process::exit(
-            scarab_server::step_up::admin::repair::run(cli.database_url.as_deref(), command).await,
-        );
+        std::process::exit(scarab_server::step_up::admin::repair::run(&cli, command).await);
     }
 
     // The startup gate: refuse to boot on invalid configuration, before any
@@ -729,20 +727,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
-    // Bootstrap-free App PEM (enh 245a99c): env/file OVERRIDES the DB-stored
-    // `_forge` credential so a fresh DB (or a GitOps deploy) needs no reseed PUT.
-    // Inline `SCARAB_GITHUB_APP_PEM` wins; a bad `..._FILE` path is a boot
-    // failure (ADR-0048), mirroring the OIDC signing key above.
-    let github_app_pem: Option<String> = match (&config.github_app_pem, &config.github_app_pem_file)
-    {
-        (Some(pem), _) => Some(pem.clone()),
-        (None, Some(path)) => Some(
-            std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read SCARAB_GITHUB_APP_PEM_FILE {path}: {e}"))?,
-        ),
-        (None, None) => None,
-    };
-
     // Operator placement config (ADR-0055): the cluster baseline + named
     // PlacementProfile registry, one gitops-managed file. A bad path/parse is a
     // boot failure (ADR-0048), mirroring the files above. Empty when unset.
@@ -769,12 +753,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // enricher and webhook resolution need no special case), and a connection
     // declared in config that already exists as a DB-owned row is a single-owner
     // collision that REFUSES the boot rather than picking a winner.
-    let credential_overrides = Arc::new(
-        scarab_server::forge::connections_config::CredentialOverrides::from_specs(
-            &config.connections,
-        )
-        .with_github_app_pem(github_app_pem.clone(), config.github_app_id.is_some()),
-    );
+    // The production forge (ADR-0046) and the deployment's credential
+    // overrides: the App PEM from env/file OVERRIDES the DB-stored `_forge`
+    // credential (enh 245a99c), so a fresh DB (or a GitOps deploy) needs no
+    // reseed PUT; a bad `..._FILE` path is a boot failure (ADR-0048).
+    let (registry_forge, credential_overrides) =
+        scarab_server::forge::router::RegistryForge::from_config(
+            &config,
+            pg.clone(),
+            secrets.clone(),
+            pg.clone(),
+        )?;
     {
         let provisioned = scarab_server::forge::connections_config::provision(
             pg.as_ref(),
@@ -810,6 +799,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "startup: the `connections:` config declares a repository whose other spelling \
                  is enabled; a repository's name is matched ignoring case, so it is left \
                  unbound. Declare it as it is enabled, or take the other spelling out first"
+            );
+        }
+        for (declared, bound) in &provisioned.declared_elsewhere {
+            tracing::warn!(
+                declared = %declared,
+                bound_through = %bound,
+                "startup: the `connections:` config declares a repository that is bound through \
+                 another connection of its Org (it was moved); it stays where it is. Take it out \
+                 of this connection's `repos:`, or move it back on the Repairs page"
             );
         }
         for rows in &provisioned.twice_bound {
@@ -863,16 +861,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and the connection-scoped `ForgeAdapters` the ADR-0060 onboarding endpoints
     // need (a connection with nothing bound yet has no repo to route through).
     // They share the adapter cache by construction.
-    let registry_forge = Arc::new(
-        scarab_server::forge::router::RegistryForge::new(
-            pg.clone(),
-            secrets.clone(),
-            config.github_app_id.clone(),
-            github_app_pem.clone(),
-        )
-        .with_credential_overrides(credential_overrides.clone())
-        .with_github_apps(pg.clone()),
-    );
+    let registry_forge = Arc::new(registry_forge);
     let forge: Arc<dyn scarab_forge::ForgePort> = registry_forge.clone();
     // Startup validation (ADR-0046): every registered connection's credential
     // must resolve. A credential the DEPLOYMENT supplies (a config-declared
@@ -1765,6 +1754,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         leases: pg.clone(),
         adapters: registry_forge.clone(),
         clock: state.clock.clone(),
+        moves: Some(scarab_server::repository_check::MoveProof {
+            secrets: secrets.clone(),
+            public_url: config.public_url.clone(),
+        }),
     }
     .spawn();
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the

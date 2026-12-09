@@ -13,7 +13,6 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::auth::me::administrable_orgs;
-use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
 use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::{authenticate, Caller};
@@ -888,7 +887,7 @@ pub(crate) async fn resync_connection(
                         // Its hook posts to the connection it left, whose
                         // endpoint now refuses it (flow audit A1).
                         if conn.kind == scarab_forge::ForgeKind::Forgejo {
-                            let former = forgejo_hooks::connection_webhook_url(
+                            let former = crate::base::forge::hooks::connection_webhook_url(
                                 &st.public_url,
                                 &existing.connection.id,
                             );

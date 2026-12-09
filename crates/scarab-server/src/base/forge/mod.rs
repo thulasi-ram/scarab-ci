@@ -6,9 +6,14 @@
 //! the GitHub Apps Orgs registered ([`github_apps`]), both kept in the
 //! forge scope of the secret store ([`secret_store`]).
 
+/// A Project's move to another connection of its Org: what the forge must
+/// confirm through the new connection, before and after the Repair.
+pub mod connection_move;
 pub mod connections_config;
 /// The GitHub Apps Orgs registered: their secrets and the App client.
 pub(crate) mod github_apps;
+/// The forge side of a Forgejo connection's webhooks.
+pub(crate) mod hooks;
 pub mod router;
 /// The forge scope of the secret store.
 pub(crate) mod secret_store;

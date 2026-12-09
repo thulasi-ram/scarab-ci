@@ -12,7 +12,8 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::api::forge::hooks::{connection_webhook_url, register_hook, HookPorts};
+use crate::api::forge::hooks::{register_hook, HookPorts};
+use crate::base::forge::hooks::connection_webhook_url;
 use crate::base::forge::webhook_secrets::ensure_webhook_secret;
 use crate::launch::repo_identity::{pin_repo_identity, IdentityPorts};
 

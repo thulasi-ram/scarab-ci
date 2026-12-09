@@ -212,12 +212,16 @@ pub enum RepairCommand {
         #[arg(long)]
         all: bool,
     },
-    /// Apply Diagnosis <ID>'s Repair: for a repository created again on the
+    /// Apply Diagnosis <ID>'s Repair. For a repository created again on the
     /// forge, the new repository takes over the Project (its secrets,
-    /// grants, role bindings and history stay). Refused (exit 3) when the
+    /// grants, role bindings and history stay); refused (exit 3) when the
     /// Diagnosis is closed, the Project no longer records the old id, or
-    /// the new repository is another Project's or another account's. Does
-    /// not read the forge. Recorded in the OrgSecurityEventLog as
+    /// the new repository is another Project's or another account's; does
+    /// not read the forge. For a move to another connection, the Project is
+    /// bound through the new connection; the forge is read through it first
+    /// with the server's own configuration and secret store (run it where
+    /// the server runs, with `SCARAB_PUBLIC_URL` set), and refused (exit 3)
+    /// when it does not confirm the move or cannot be read. Recorded in the OrgSecurityEventLog as
     /// `repair.applied` with this host, OS user and reason, in the same
     /// transaction.
     Apply {
@@ -231,5 +235,12 @@ pub enum RepairCommand {
         /// the Repair; the new id never counts as proof of the account.
         #[arg(long)]
         owner_unchecked: bool,
+        /// For a move: apply it without reading the forge. The Project's
+        /// reach through the new connection is marked unproven, shown on
+        /// its Settings tab and in the record, until the hourly repository
+        /// check proves it. Until then a Forgejo repository's events are
+        /// lost: only the old connection's webhook is on it.
+        #[arg(long)]
+        forge_unchecked: bool,
     },
 }

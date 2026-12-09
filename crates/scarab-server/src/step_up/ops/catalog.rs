@@ -592,13 +592,14 @@ pub static FORK_RUN_APPROVAL_PUT: Op = op(
 .browser_only();
 
 // A Repair (git-bug 38f1443): a repository created again on the forge
-// takes over a Project, with its secrets, grants and role bindings. Always
-// asks: rare, and it hands a Project to another repository. The body's
+// takes over a Project, with its secrets, grants and role bindings, or a
+// Project moves to another connection (git-bug ea2fa30). Always asks:
+// rare, and it changes which repository or credential a Project is. The body's
 // `expect` (the facts the admin saw) is in the digest the passkey confirms,
 // and its ids are in the record's target.
 pub static DIAGNOSIS_REPAIR: Op = op(
     "diagnosis.repair",
-    "Repair a Diagnosis (a new repository takes over a Project)",
+    "Repair a Diagnosis (a new repository takes over a Project, or a Project moves to another connection)",
     Class::CrownJewel(A),
     "§3 ForgeConnection edits (which repository a Project is)",
     ADMIN,
@@ -607,10 +608,34 @@ pub static DIAGNOSIS_REPAIR: Op = op(
     &[
         "path:org",
         "path:id",
+        "body:/expect/kind",
         "body:/expect/owner",
         "body:/expect/name",
         "body:/expect/recorded_id",
         "body:/expect/new_id",
+        "body:/expect/from_connection_id",
+        "body:/expect/to_connection_id",
+        "body:/expect/forge_repo_id",
+        "body:/expect/account_id",
+    ],
+);
+
+// A move's check (git-bug ea2fa30): reads the forge through the new
+// connection and records what it found as an open Diagnosis. The binding
+// moves only when that Diagnosis is repaired, under `diagnosis.repair`.
+pub static DIAGNOSIS_MOVE_CHECK: Op = op(
+    "diagnosis.move.check",
+    "Check a Project's move to another connection",
+    Class::NotGoverned("reads the forge and records a Diagnosis for review; moves nothing"),
+    "§3 ForgeConnection edits: the move itself is diagnosis.repair",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &[
+        "path:org",
+        "body:/owner",
+        "body:/name",
+        "body:/to_connection_id",
     ],
 );
 
@@ -1523,7 +1548,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 118] = [
+pub static ALL: [&Op; 119] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1574,6 +1599,7 @@ pub static ALL: [&Op; 118] = [
     &LEAK_CHECK_LIMITS_PUT,
     &FORK_RUN_APPROVAL_PUT,
     &DIAGNOSIS_REPAIR,
+    &DIAGNOSIS_MOVE_CHECK,
     &ENVIRONMENT_DELETE,
     &ENVIRONMENT_DUPLICATE,
     &OVERLAY_DELETE,

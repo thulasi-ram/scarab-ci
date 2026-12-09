@@ -421,6 +421,55 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(cleared.rows_affected() == 1)
     }
 
+    async fn repos_with_unproven_reach(
+        &self,
+    ) -> Result<Vec<scarab_forge::UnprovenReach>, RegistryError> {
+        let rows = sqlx::query(
+            "SELECT connection_id, owner, name, forge_repo_id, reach_unproven_from
+             FROM forge_repos
+             WHERE reach_unproven_from IS NOT NULL AND forge_repo_id IS NOT NULL
+             ORDER BY connection_id, owner, name",
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(scarab_forge::UnprovenReach {
+                    connection_id: r.get("connection_id"),
+                    repo: RepoRef {
+                        owner: r.get("owner"),
+                        name: r.get("name"),
+                    },
+                    forge_repo_id: u64::try_from(r.get::<i64, _>("forge_repo_id")).ok()?,
+                    moved_from: r.get("reach_unproven_from"),
+                })
+            })
+            .collect())
+    }
+
+    async fn prove_repo_reach(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        forge_repo_id: u64,
+    ) -> Result<bool, RegistryError> {
+        let cleared = sqlx::query(
+            "UPDATE forge_repos SET reach_unproven_from = NULL
+             WHERE connection_id = $1 AND owner = $2 AND name = $3 AND forge_repo_id = $4
+               AND reach_unproven_from IS NOT NULL",
+        )
+        .bind(connection_id)
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .bind(forge_repo_id as i64)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(cleared.rows_affected() == 1)
+    }
+
     async fn repos_with_forge_id(
         &self,
         kind: ForgeKind,
@@ -503,6 +552,7 @@ impl ForgeConnectionStore for PostgresDb {
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,
                     c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since,
                     r.hook, r.forge_repo_id, r.forge_repo_id_by_admin, r.forge_repo_id_unproven,
+                    r.reach_unproven_from,
                     CASE WHEN r.hook = 'own' THEN {NOW_MS} - r.hook_moved_at END AS hook_moved_age_ms
              FROM forge_repos r JOIN forge_connections c ON c.id = r.connection_id
              WHERE r.owner = $1 AND r.name = $2",
@@ -525,6 +575,7 @@ impl ForgeConnectionStore for PostgresDb {
                     .and_then(|i| u64::try_from(i).ok()),
                 forge_repo_id_by_admin: r.get::<bool, _>("forge_repo_id_by_admin"),
                 forge_repo_id_unproven: r.get::<bool, _>("forge_repo_id_unproven"),
+                reach_unproven_from: r.get::<Option<String>, _>("reach_unproven_from"),
                 connection: connection_from_row(r)?,
             })
         })
@@ -818,7 +869,7 @@ fn connection_from_row(r: sqlx::postgres::PgRow) -> Result<ForgeConnection, Regi
 /// takes (git-bug 19b0a45): an assign of a connection to it and a bind of a
 /// repo into it. They then run one after the other, so a check one of them
 /// makes cannot be undone by the other before it writes.
-async fn lock_org(
+pub(super) async fn lock_org(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
 ) -> Result<(), RegistryError> {

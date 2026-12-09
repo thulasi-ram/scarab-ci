@@ -4929,6 +4929,7 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 /* The repository Settings tab: Disable, with the unreachable line beside it. */
 .repo-disable { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
 .repo-disable .repo-unreachable-note { margin: 0; }
+.repo-move { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
 
 /* The Run page's Policies decisions, opened from the notices card. */
 .run-pol-list { padding: 12px 14px; }

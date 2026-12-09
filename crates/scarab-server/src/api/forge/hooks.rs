@@ -14,60 +14,17 @@
 //! re-sync) goes through [`try_register_webhook`].
 
 use scarab_forge::{
-    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgePort, HookRegistration, RepoHook,
-    RepoRef,
+    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgePort, RepoHook, RepoRef,
 };
 use scarab_secrets::SecretProvider;
 
 use crate::base::forge::connections_config::connection_adapter;
-use crate::base::forge::webhook_secrets::ensure_webhook_secret;
 use crate::launch::repo_identity::{
     pin_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
 };
 use crate::state::AppState;
 
-/// The shared endpoint hooks posted to before each connection had its own.
-pub(crate) fn shared_webhook_url(public_url: &str) -> String {
-    format!("{}/webhooks/forgejo", public_url.trim_end_matches('/'))
-}
-
-/// Where `connection_id`'s hooks post.
-pub(crate) fn connection_webhook_url(public_url: &str, connection_id: &str) -> String {
-    format!(
-        "{}/{}",
-        shared_webhook_url(public_url),
-        scarab_forge::encode_url_component(connection_id)
-    )
-}
-
-/// Can only a forge running on *this very host* deliver to `url`?
-///
-/// The dev default for `SCARAB_PUBLIC_URL` is loopback, and a forge will happily
-/// register a hook pointing at it — so the deployment looks healthy and the
-/// deliveries go to the forge's own localhost forever. Worth a warning at the
-/// moment the hook is created, which is the last point anyone is watching.
-pub(crate) fn is_loopback_callback(url: &str) -> bool {
-    let authority = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    // Strip userinfo, then the port — but not the colons inside a bracketed v6
-    // literal (`[::1]:8080`).
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.split(':').next().unwrap_or(""),
-    };
-    host.eq_ignore_ascii_case("localhost")
-        || host.eq_ignore_ascii_case("ip6-localhost")
-        || host == "::1"
-        || host
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
+use crate::base::forge::hooks::shared_webhook_url;
 
 /// What registering a Forgejo hook reads and writes.
 pub(crate) struct HookPorts<'a> {
@@ -120,32 +77,16 @@ pub(crate) async fn register_hook(
             "its events are refused and no webhook was registered",
         ));
     }
-    let secret = ensure_webhook_secret(ports.secrets, &conn.id)
-        .await
-        .map_err(|e| format!("the connection's webhook secret could not be read or stored: {e}"))?;
-    let callback = connection_webhook_url(ports.public_url, &conn.id);
-    if is_loopback_callback(&callback) {
-        tracing::warn!(
-            callback = %callback,
-            repo = %format!("{}/{}", repo.owner, repo.name),
-            "registering a webhook whose callback is loopback: only a forge on \
-             this host can ever deliver to it. Set SCARAB_PUBLIC_URL to the URL \
-             the forge reaches Scarab on."
-        );
-    }
     replaces.push(shared_webhook_url(ports.public_url));
-    ports
-        .forge
-        .register_webhook(
-            repo,
-            &HookRegistration {
-                callback_url: callback,
-                secret: Some(secret),
-                replaces,
-            },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+    crate::base::forge::hooks::put_hook(
+        ports.secrets,
+        ports.forge,
+        ports.public_url,
+        &conn.id,
+        repo,
+        replaces,
+    )
+    .await?;
     ports
         .connections
         .set_repo_hook(&conn.id, repo, RepoHook::Own)

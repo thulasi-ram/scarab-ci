@@ -749,6 +749,21 @@ pub mod security_event_kind {
     /// ids; the detail holds the Diagnosis's id and facts, and for an
     /// operator the host, OS user and reason.
     pub const REPAIR_APPLIED: &str = "repair.applied";
+    /// A Repair of a move an org admin or an operator asked for was refused
+    /// while it was checked again (git-bug ea2fa30): the Project, the
+    /// connections or the forge no longer matched (a Project or connections
+    /// changed closes the move), the webhook could not be put, the move was
+    /// closed already, or it was blocked. The target is the
+    /// Project; the detail holds the Diagnosis's id, the reason, and for a
+    /// move to a Forgejo connection whether the new connection's webhook was
+    /// put on the repository and removed again.
+    pub const REPAIR_REFUSED: &str = "repair.refused";
+    /// An org admin asked for a Project's move to another connection and the
+    /// forge confirmed it (git-bug ea2fa30): an open Diagnosis records it.
+    /// The target is the Project and both connections; the detail holds the
+    /// Diagnosis's id, whether it is new or was open already, and the id of
+    /// the open move it replaced, if any.
+    pub const MOVE_REQUESTED: &str = "diagnosis.move_requested";
 
     /// The Org-less kinds an Org's log shows about its members: the human's
     /// own confirmations and passkey lifecycle. Org-less operations,

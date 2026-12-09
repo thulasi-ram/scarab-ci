@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.16.0"
+    "version": "0.17.0"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -2253,6 +2253,75 @@
         ]
       }
     },
+    "/v1/orgs/{org}/diagnoses/moves": {
+      "post": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "Check a Project's move to another connection, for review (admin)",
+        "operationId": "check_move",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the same move was open already; it is the one shown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosisDetailDto"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "a new open move",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosisDetailDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an admin of the org"
+          },
+          "404": {
+            "description": "no such Project or connection in the org"
+          },
+          "409": {
+            "description": "JSON `{code, message}`: `connection_mismatch`, `app_webhook_unconfirmed`, `ids_differ`, `owner_differs`, `not_reached` or `forge_unread` (see the Repair's answer), `repair_blocked` (the Project has an open Diagnosis of a repository created again) or `diagnosis_stale` (the Project changed while it was checked). Nothing was recorded"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/diagnoses/{id}": {
       "get": {
         "tags": [
@@ -2373,7 +2442,7 @@
             "description": "no such Diagnosis in the org"
           },
           "409": {
-            "description": "JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account) or `forge_unread` (the forge could not be read). Nothing changed"
+            "description": "JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account, or a move waits for a Diagnosis of a repository created again); for a move, `connection_mismatch` (the connections are not of one forge and one known account, or the target's GitHub App is another Org's or not registered), `app_webhook_unconfirmed` (GitHub has not confirmed the target App's webhook), `ids_differ` (through the new connection the forge answers another repository id), `owner_differs` (another account owns the repository), `not_reached` (the new connection does not reach the repository: GitHub refused its installation a token for the repository's id), `hook_failed` (the new connection's webhook could not be put on the repository) or `forge_unread` (the forge or the registry could not be read, or the forge is limiting requests). Nothing changed"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -13190,7 +13259,7 @@
               "string",
               "null"
             ],
-            "description": "Why it was cleared: `condition_gone`, `superseded`,\n`project_disabled`, `project_moved` or `repository_gone`."
+            "description": "Why it was cleared: `condition_gone`, `superseded`,\n`project_disabled`, `project_moved`, `repository_gone` or `expired`\n(a move nobody applied within a day)."
           },
           "closed_at": {
             "type": [
@@ -13308,6 +13377,78 @@
                 "minimum": 0
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A Project's move to another connection of its Org, on the same forge\nand account, checked on the forge through the new connection.",
+            "required": [
+              "owner",
+              "name",
+              "from_connection_id",
+              "to_connection_id",
+              "forge_repo_id",
+              "account_id",
+              "kind"
+            ],
+            "properties": {
+              "account_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The account both connections serve, and that owns the repository.",
+                "minimum": 0
+              },
+              "account_login": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "That account's login, when the forge reported it."
+              },
+              "forge_repo_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The forge id the Project records; through the new connection the\nforge answered the same.",
+                "minimum": 0
+              },
+              "from_connection_id": {
+                "type": "string",
+                "description": "The connection the Project is bound through now."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "connection_move"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "to_connection_id": {
+                "type": "string",
+                "description": "The connection it moves to."
+              },
+              "to_github_app_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The registered GitHub App the new connection uses.",
+                "minimum": 0
+              },
+              "to_installation_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The GitHub installation the new connection uses.",
+                "minimum": 0
+              }
+            }
           }
         ],
         "description": "What a Diagnosis saw, by kind."
@@ -13353,6 +13494,13 @@
             "format": "int64",
             "description": "The id the forge answers for the name now; absent when it could not\nbe read.",
             "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What to know beside what the Repair changes, one line each (for a\nmove: what stays with the old connection, configuration to edit)."
           },
           "recorded_repository_now": {
             "type": [
@@ -15965,6 +16113,29 @@
           "refuse"
         ]
       },
+      "MoveRequest": {
+        "type": "object",
+        "description": "`POST …/diagnoses/moves` body: the Project and the connection it is to\nbe bound through.",
+        "required": [
+          "owner",
+          "name",
+          "to_connection_id"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string",
+            "description": "The Project's repository owner (the Org's name on the forge)."
+          },
+          "to_connection_id": {
+            "type": "string",
+            "description": "A connection of the Org, on the same forge and account."
+          }
+        },
+        "additionalProperties": false
+      },
       "OpSummary": {
         "type": "object",
         "description": "What a human is asked to confirm: the server-rendered, redacted\ndescription of one operation (shown in the 403, on the confirm page and\nin the event log).",
@@ -16286,6 +16457,13 @@
               "null"
             ],
             "description": "The Project's name when enabled (the repo name)."
+          },
+          "reach_unproven_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when an operator moved the Project to its connection without\nreading the forge (`admin repair apply --forge-unchecked`): the\nconnection it was moved from. The new connection's reach is\nunproven until the hourly repository check proves it; `null` once it\nhas."
           },
           "repo_url": {
             "type": "string",
@@ -18437,6 +18615,13 @@
           "project": {
             "type": "string"
           },
+          "reach_unproven_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when an operator moved the Project to its connection without\nreading the forge (`admin repair apply --forge-unchecked`): the\nconnection it was moved from. The new connection's reach is\nunproven until the hourly repository check proves it; `null` once it\nhas."
+          },
           "repo_url": {
             "type": "string",
             "description": "The forge WEB base for this repo (e.g. `https://github.com/owner/name`) —\nwhat the UI appends `/commit/<sha>` or `/pull/<n>` to for deep links.\nDerived from the connection's kind + base_url (the stored base is the API\nhost, which differs from the web host on GitHub)."
@@ -18970,7 +19155,7 @@
             "items": {
               "type": "string"
             },
-            "description": "What is left for a person to do, one line each (a webhook that could\nnot be registered on the new repository)."
+            "description": "What is left for a person to do, one line each (a webhook that could\nnot be registered or removed, configuration to edit)."
           }
         }
       },
@@ -20092,7 +20277,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [

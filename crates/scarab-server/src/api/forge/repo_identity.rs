@@ -72,7 +72,7 @@ pub(crate) async fn after_refused_delivery(
     delivered_id: Option<u64>,
 ) -> Option<String> {
     let store = st.diagnoses.clone()?;
-    match store.open_for_repository(repo).await {
+    match store.open_recreated_for(repo).await {
         Ok(Some(d)) => return Some(d.id),
         Ok(None) => {}
         Err(e) => {

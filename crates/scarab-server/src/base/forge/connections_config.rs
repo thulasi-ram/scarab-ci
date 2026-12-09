@@ -220,6 +220,11 @@ pub struct Provisioned {
     /// L29): `(declared, enabled)`, each `owner/name`. Only a binding that
     /// does not exist yet is refused; the start goes on and warns.
     pub refused_spellings: Vec<(String, String)>,
+    /// Declared repositories bound through another connection of their Org,
+    /// as a move leaves them (git-bug ea2fa30): `(declared, connection)`.
+    /// The binding is left where it is; the start goes on and warns, until
+    /// the repository is taken out of this connection's `repos:`.
+    pub declared_elsewhere: Vec<(String, String)>,
     /// Repositories bound under two or more spellings in their Org, on any
     /// connection, rows from before a second spelling was refused
     /// (pre-release review 0.14.0 C-2): each group holds every spelling.
@@ -378,6 +383,12 @@ pub async fn provision(
                 // stop every new server on a block the API cannot repair.
                 Err(scarab_forge::RegistryError::SpelledOtherwise { bound, .. }) => {
                     out.refused_spellings.push((declared, bound))
+                }
+                // Moved to another connection: the move is the newer
+                // decision, and refusing the start would leave the operator
+                // no server to move it back with.
+                Err(scarab_forge::RegistryError::BoundElsewhere { connection, .. }) => {
+                    out.declared_elsewhere.push((declared, connection))
                 }
                 Err(e) => return Err(store_err(&spec.id)(e)),
             }

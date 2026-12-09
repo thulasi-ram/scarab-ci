@@ -437,6 +437,12 @@ fn route_list(routes: Routes) -> Routes {
         )
         .strict_body::<crate::api::repairs::RepairRequest>()
         .post(
+            "/v1/orgs/{org}/diagnoses/moves",
+            &ops::DIAGNOSIS_MOVE_CHECK,
+            crate::api::repairs::connection_move::check_move,
+        )
+        .strict_body::<crate::api::repairs::MoveRequest>()
+        .post(
             "/v1/orgs/{org}/members/{id}/passkeys/reset",
             &ops::PASSKEY_RESET,
             crate::api::step_up::admin::reset_member_passkeys,
