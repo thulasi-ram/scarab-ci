@@ -186,6 +186,9 @@ pub struct AppState {
     /// Secret store (envelope-encrypted, ADR-0014). `None` disables the secrets
     /// management endpoints.
     pub secrets: Option<Arc<dyn scarab_secrets::SecretProvider>>,
+    /// Cloud identities (ADR-0090). `None` disables
+    /// `/v1/orgs/{org}/cloud-identities` (404).
+    pub cloud_identities: Option<Arc<dyn scarab_cloud_identity::CloudIdentityStore>>,
     /// HMAC secret for the fence-scoped step-results ingest token (ADR-0042).
     /// `None` disables the results-ingest endpoint (rejects with 404). Shared with
     /// the k8s executor, which mints the per-step token the egress sidecar presents.
@@ -380,6 +383,7 @@ impl AppState {
             oidc: None,
             gate_token_secret: None,
             secrets: None,
+            cloud_identities: None,
             results_token_secret: None,
             artifact_store: None,
             workspace_cas: None,
@@ -654,6 +658,15 @@ impl AppState {
             identities: self.identities.as_deref(),
             providers: &self.oauth_providers,
         }
+    }
+
+    /// Enable the cloud identity endpoints (ADR-0090).
+    pub fn with_cloud_identities(
+        mut self,
+        store: Arc<dyn scarab_cloud_identity::CloudIdentityStore>,
+    ) -> Self {
+        self.cloud_identities = Some(store);
+        self
     }
 
     /// Enable the org-level Environment endpoints (ADR-0071).
@@ -1072,6 +1085,7 @@ impl FromRef<AppState> for GovernState {
             environment_governance: st.environment_governance.clone(),
             org_environments: st.org_environments.clone(),
             secrets: st.secrets.clone(),
+            cloud_identities: st.cloud_identities.clone(),
             policies: st.policies.clone(),
         }
     }

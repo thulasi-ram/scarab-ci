@@ -25,8 +25,8 @@ pub(crate) mod duplicate;
 pub(crate) mod governance;
 
 pub use delete::{
-    DeleteOrgEnvironmentQuery, EnvironmentDeleteBlockersDto, EnvironmentProjectSecretKeysDto,
-    OrphanedSecretsDto,
+    DeleteOrgEnvironmentQuery, EnvironmentCloudIdentityDto, EnvironmentDeleteBlockersDto,
+    EnvironmentProjectSecretKeysDto, OrphanedSecretsDto,
 };
 pub use duplicate::{
     DuplicateCopiedDto, DuplicateNotCopiedDto, DuplicateOrgEnvironmentRequest,
@@ -64,6 +64,53 @@ pub(crate) async fn release_claim(claim: Option<EnvironmentNameClaim>) {
     if let Some(claim) = claim {
         claim.release().await;
     }
+}
+
+/// Run `write`, a write at `scope`, while the scope's Environment exists:
+/// a value at an Environment scope lives only while its Environment does
+/// (git-bug 52964b4). The check and the write hold the Environment name's
+/// claim, which a delete and a Duplicate take too, so neither can
+/// interleave (git-bug 1a81c63); it is released before this returns. A
+/// scope with no Environment just runs `write`. `what` ends the 409 for a
+/// missing Environment: "create it before {what}".
+pub(crate) async fn while_environment_exists<T>(
+    governance: Option<&dyn scarab_project::EnvironmentGovernanceStore>,
+    environments: Option<&dyn scarab_project::OrgEnvironmentStore>,
+    scope: &scarab_secrets::SecretScope,
+    what: &str,
+    write: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    let Some((org, environment)) = scope.environment() else {
+        return write.await;
+    };
+    let claim = match governance {
+        Some(governance) => Some(
+            governance
+                .claim_environment_name(org, environment)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::Conflict(format!(
+                        "environment `{environment}` is being changed (created, duplicated or \
+                         deleted); try again"
+                    ))
+                })?,
+        ),
+        None => None,
+    };
+    let written = async {
+        if let Some(envs) = environments {
+            if envs.get_org_environment(org, environment).await?.is_none() {
+                return Err(ApiError::Conflict(format!(
+                    "environment `{environment}` does not exist in `{org}`: create it before \
+                     {what}"
+                )));
+            }
+        }
+        write.await
+    }
+    .await;
+    release_claim(claim).await;
+    written
 }
 
 /// An org-level Environment in its minimal shape (MMP step 1).

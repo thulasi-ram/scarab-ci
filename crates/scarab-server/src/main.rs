@@ -1212,6 +1212,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_schedules(pg.clone())
         // /v1/secrets management with the secrets store built above (ADR-0014).
         .with_secrets(secrets.clone())
+        // Cloud identities (ADR-0090): their admin API.
+        .with_cloud_identities(pg.clone())
         // Artifact list/download (ADR-0052), served from the object store.
         .with_artifact_store(store.clone())
         // Read-only workspace browser (ADR-0029): serves a step's output

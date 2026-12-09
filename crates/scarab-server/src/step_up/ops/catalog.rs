@@ -527,6 +527,48 @@ pub static SECRET_DELETE: Op = op(
 )
 .in_project(ProjectOf::Query("repo"));
 
+pub static CLOUD_IDENTITY_CREATE: Op = op(
+    "cloud_identity.create",
+    "Define a cloud identity",
+    Class::CrownJewel(W),
+    "ADR-0090: a cloud identity is Environment authority, changed like a secret",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &[
+        "path:org",
+        "body:/project",
+        "body:/environment",
+        "body:/name",
+    ],
+)
+.in_project(ProjectOf::Body("/project"));
+
+// The Project of an identity addressed by id is in the stored record, which
+// the guard does not read: these two stay at the Org. A token scoped to the
+// identity's Project cannot raise a step-up request for them.
+pub static CLOUD_IDENTITY_UPDATE: Op = op(
+    "cloud_identity.update",
+    "Change a cloud identity",
+    Class::CrownJewel(W),
+    "ADR-0090: a cloud identity is Environment authority, changed like a secret",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static CLOUD_IDENTITY_DELETE: Op = op(
+    "cloud_identity.delete",
+    "Delete a cloud identity",
+    Class::CrownJewel(W),
+    "ADR-0090: a cloud identity is Environment authority; irreversible destruction",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
 pub static SECRET_MATCH: Op = op(
     "secret.match",
     "Check a value against secrets",
@@ -1548,7 +1590,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 119] = [
+pub static ALL: [&Op; 122] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1595,6 +1637,9 @@ pub static ALL: [&Op; 119] = [
     &BINDINGS_IMPORT,
     &SECRET_PUT,
     &SECRET_DELETE,
+    &CLOUD_IDENTITY_CREATE,
+    &CLOUD_IDENTITY_UPDATE,
+    &CLOUD_IDENTITY_DELETE,
     &SECRET_MATCH,
     &LEAK_CHECK_LIMITS_PUT,
     &FORK_RUN_APPROVAL_PUT,

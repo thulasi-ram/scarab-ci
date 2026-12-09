@@ -362,6 +362,8 @@ async fn duplicate_org_environment_holding(
         }
         None => Vec::new(),
     };
+    // Cloud identities are not copied: a copy would get a new id, which no
+    // cloud trusts until its trust rule is changed on purpose (ADR-0090).
     let policies = match st.policies.as_deref() {
         Some(policies) => policies
             .list_in_org(&org)

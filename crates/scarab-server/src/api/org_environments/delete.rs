@@ -1,6 +1,6 @@
-//! Deleting an org Environment: what still holds it (secrets, overlays,
-//! grants, policies), the refusal that names them, the delete itself, and
-//! the secrets an earlier delete left behind.
+//! Deleting an org Environment: what still holds it (secrets, cloud
+//! identities, overlays, grants, policies), the refusal that names them,
+//! the delete itself, and the secrets an earlier delete left behind.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -29,8 +29,8 @@ use crate::api::org_environments::release_claim;
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteOrgEnvironmentQuery {
-    /// `true`: delete every Project's overlay, privilege grant and secret
-    /// in the Environment with it. Without it a delete is refused (409)
+    /// `true`: delete every Project's overlay, privilege grant, secret and
+    /// cloud identity in the Environment with it. Without it a delete is refused (409)
     /// while any exists, and the refusal lists them.
     #[serde(default)]
     pub cascade: bool,
@@ -41,6 +41,16 @@ pub struct DeleteOrgEnvironmentQuery {
 pub struct EnvironmentProjectSecretKeysDto {
     pub project: String,
     pub keys: Vec<String>,
+}
+
+/// A cloud identity defined at one of an Environment's scopes.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct EnvironmentCloudIdentityDto {
+    pub id: String,
+    pub name: String,
+    /// The Project of an Environment+Project identity; `null` for the org's
+    /// own.
+    pub project: Option<String>,
 }
 
 /// Why a plain delete was refused (409): what the Environment still holds.
@@ -62,16 +72,21 @@ pub struct EnvironmentDeleteBlockersDto {
     pub secrets: Vec<EnvironmentProjectSecretKeysDto>,
     /// The org's own values for it (every Project's), by key.
     pub org_secrets: Vec<String>,
+    pub cloud_identity_count: usize,
+    /// The cloud identities defined at its scopes, the org's and each
+    /// Project's.
+    pub cloud_identities: Vec<EnvironmentCloudIdentityDto>,
 }
 
 /// What hangs off an Environment: the Projects holding an overlay or a
-/// privilege grant in it, and its secrets by Project.
+/// privilege grant in it, its secrets by Project, and its cloud identities.
 #[derive(Debug, Default)]
 struct EnvironmentHoldings {
     overlays: Vec<String>,
     privilege_grants: Vec<String>,
     secrets: Vec<EnvironmentProjectSecretKeysDto>,
     org_secrets: Vec<String>,
+    cloud_identities: Vec<scarab_cloud_identity::CloudIdentity>,
 }
 
 impl EnvironmentHoldings {
@@ -80,7 +95,21 @@ impl EnvironmentHoldings {
     }
 
     fn is_empty(&self) -> bool {
-        self.overlays.is_empty() && self.privilege_grants.is_empty() && self.secret_count() == 0
+        self.overlays.is_empty()
+            && self.privilege_grants.is_empty()
+            && self.secret_count() == 0
+            && self.cloud_identities.is_empty()
+    }
+
+    fn cloud_identity_dtos(&self) -> Vec<EnvironmentCloudIdentityDto> {
+        self.cloud_identities
+            .iter()
+            .map(|i| EnvironmentCloudIdentityDto {
+                id: i.id.to_string(),
+                name: i.name.to_string(),
+                project: i.scope.project().map(str::to_string),
+            })
+            .collect()
     }
 
     fn blockers(self, env: &str) -> EnvironmentDeleteBlockersDto {
@@ -89,11 +118,12 @@ impl EnvironmentHoldings {
             n => format!("{n} {many}"),
         };
         let secret_count = self.secret_count();
+        let cloud_identities = self.cloud_identity_dtos();
         EnvironmentDeleteBlockersDto {
             code: "environment_in_use".into(),
             message: format!(
-                "environment `{env}` still has {}, {} and {}: delete them first, or delete \
-                 them with the environment (`?cascade=true`)",
+                "environment `{env}` still has {}, {}, {} and {}: delete them first, or \
+                 delete them with the environment (`?cascade=true`)",
                 count(self.overlays.len(), "project overlay", "project overlays"),
                 count(
                     self.privilege_grants.len(),
@@ -101,6 +131,11 @@ impl EnvironmentHoldings {
                     "privilege grants"
                 ),
                 count(secret_count, "secret", "secrets"),
+                count(
+                    self.cloud_identities.len(),
+                    "cloud identity",
+                    "cloud identities"
+                ),
             ),
             overlay_count: self.overlays.len(),
             privilege_grant_count: self.privilege_grants.len(),
@@ -109,6 +144,8 @@ impl EnvironmentHoldings {
             privilege_grants: self.privilege_grants,
             secrets: self.secrets,
             org_secrets: self.org_secrets,
+            cloud_identity_count: cloud_identities.len(),
+            cloud_identities,
         }
     }
 }
@@ -146,6 +183,20 @@ async fn environment_holdings(
             .collect();
         holdings.org_secrets = org_keys;
     }
+    if let Some(store) = st.cloud_identities.as_deref() {
+        holdings.cloud_identities = store
+            .cloud_identities_of(org)
+            .await
+            .map_err(|e| {
+                ApiError::Conflict(format!(
+                    "cannot check environment `{env}` for cloud identities, so it is not \
+                     deleted: {e}"
+                ))
+            })?
+            .into_iter()
+            .filter(|i| i.scope.environment().is_some_and(|(_, e)| e == env))
+            .collect();
+    }
     Ok(holdings)
 }
 
@@ -156,14 +207,16 @@ async fn environment_holdings(
 /// it (those are never dropped as a side effect), and while
 /// any Project holds a secret in it (git-bug 52964b4): a secret never
 /// outlives its Environment, and is never dropped as a side effect either.
-/// The refusal's JSON body lists them, with a count per kind.
+/// A cloud identity at one of its scopes holds it the same way. The
+/// refusal's JSON body lists them, with a count per kind.
 ///
 /// With `?cascade=true` the admin asks for them to go too (git-bug
 /// a144fb1): every Project's overlay and privilege grant, deleted with the
 /// Environment and its eligibility in one transaction, and the
-/// Environment's secrets. The secret store cannot share that transaction,
-/// so the secrets are deleted first, under the Environment's name claim
-/// (no secret write into the Environment can land meanwhile). If a secret
+/// Environment's secrets and cloud identities. Their stores cannot share
+/// that transaction, so they are deleted first, under the Environment's
+/// name claim (no secret or identity write into the Environment can land
+/// meanwhile). If a secret
 /// delete or the transaction fails, the Environment stays, and a retry
 /// deletes what is left. What was deleted, by name, is recorded on the
 /// operation's `op.completed` event in the OrgSecurityEventLog.
@@ -175,12 +228,12 @@ async fn environment_holdings(
         ("env" = String, Path, description = "environment name"),
         DeleteOrgEnvironmentQuery
     ),
-    summary = "Delete an org Environment, with its overlays, grants and secrets when asked",
+    summary = "Delete an org Environment, with its overlays, grants, secrets and cloud identities when asked",
     responses(
         (status = 204, description = "deleted"),
         (status = 403, description = "not an org admin, or no step-up"),
         (status = 404, description = "no such Environment, or not configured"),
-        (status = 409, body = EnvironmentDeleteBlockersDto, description = "project overlays, grants or secrets still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed")
+        (status = 409, body = EnvironmentDeleteBlockersDto, description = "project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed")
     )
 )]
 pub(crate) async fn delete_org_environment(
@@ -275,6 +328,20 @@ async fn delete_org_environment_holding(
             })?;
         }
     }
+    if let Some(store) = st.cloud_identities.as_deref() {
+        for held in &holdings.cloud_identities {
+            store
+                .delete_cloud_identity(&org, &held.id)
+                .await
+                .map_err(|e| {
+                    ApiError::Db(DbError::Other(format!(
+                    "could not delete cloud identity `{}` ({}), so environment `{env}` was not \
+                     deleted; retry to delete what is left: {e}",
+                    held.name, held.id
+                )))
+                })?;
+        }
+    }
     let deleted = governance
         .delete_environment_cascade(&org, &env)
         .await?
@@ -286,7 +353,8 @@ async fn delete_org_environment_holding(
         overlays = deleted.overlays.len(),
         privilege_grants = deleted.privilege_grants.len(),
         secrets = secret_count,
-        "environment deleted with its overlays, privilege grants and secrets"
+        cloud_identities = holdings.cloud_identities.len(),
+        "environment deleted with its overlays, privilege grants, secrets and cloud identities"
     );
     if let Some(guard) = guard {
         guard.note_completed(
@@ -300,6 +368,8 @@ async fn delete_org_environment_holding(
                 "privilege_grants": deleted.privilege_grants,
                 "secrets": holdings.secrets,
                 "org_secrets": holdings.org_secrets,
+                "cloud_identity_count": holdings.cloud_identities.len(),
+                "cloud_identities": holdings.cloud_identity_dtos(),
             }),
         );
     }

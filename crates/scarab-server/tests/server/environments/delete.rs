@@ -145,7 +145,8 @@ async fn fixture() -> Option<Fixture> {
     let (pg_envs, app_secrets) = (pg.clone(), secrets.clone());
     let h = harness_with(move |st| {
         st.with_org_environments(pg_envs.clone())
-            .with_environment_governance(pg_envs)
+            .with_environment_governance(pg_envs.clone())
+            .with_cloud_identities(pg_envs)
             .with_secrets(app_secrets)
     });
     Some(Fixture {
@@ -399,5 +400,70 @@ async fn a_create_over_leftover_secrets_of_the_name_is_refused() {
         .cookie("PUT", PROD, Some(json!({ "description": "live" })), &s)
         .await;
     assert!(st.is_success(), "{st} {b}");
+    f.tdb.cleanup().await;
+}
+
+/// A cloud identity at one of an Environment's scopes holds it as a secret
+/// does: a plain delete names it, a cascade deletes it, and an identity of
+/// another Environment stays.
+/// Kills: a delete that leaves an Environment's identities behind, to be
+/// served again by an Environment created later under the same name.
+#[tokio::test]
+async fn a_cloud_identity_holds_its_environment_and_a_cascade_deletes_it() {
+    use scarab_cloud_identity::{
+        CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
+        CloudIdentityStore,
+    };
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let identity = |seed: u8, scope: SecretScope| CloudIdentity {
+        id: CloudIdentityId::from_random_bytes([seed; 24]),
+        scope,
+        name: CloudIdentityName::parse("deploy").unwrap(),
+        service: CloudIdentityService::new(
+            CloudIdentityForm::Token,
+            Some("sts.example".into()),
+            None,
+            None,
+        )
+        .unwrap(),
+        created_at: 1,
+        updated_at: 1,
+        created_by: "seed".into(),
+    };
+    let org_prod = SecretScope::OrgEnvironment {
+        org: "acme".into(),
+        environment: "prod".into(),
+    };
+    for (seed, scope) in [
+        (1, org_prod),
+        (2, env_scope("web", "prod")),
+        (3, env_scope("web", "staging")),
+    ] {
+        assert!(f
+            .pg
+            .insert_cloud_identity(&identity(seed, scope))
+            .await
+            .unwrap());
+    }
+    let h = &f.h;
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let s = h.browser_session(owner("amy")).await;
+    let mut soft = passkey();
+    h.enroll(&s, &mut soft, "Laptop").await;
+    h.open_window(&s, &mut soft).await;
+
+    let (st, b) = h.cookie("DELETE", PROD, None, &s).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["cloud_identity_count"], 2, "{b}");
+
+    let (st, b) = h
+        .cookie("DELETE", &format!("{PROD}?cascade=true"), None, &s)
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let left = f.pg.cloud_identities_of("acme").await.unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].scope, env_scope("web", "staging"));
     f.tdb.cleanup().await;
 }

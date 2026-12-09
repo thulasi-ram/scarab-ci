@@ -55,6 +55,8 @@ scarab-pipeline = { workspace = true }
 scarab-forge = { workspace = true }
 scarab-identity = { workspace = true }
 scarab-secrets = { workspace = true }
+# ADR-0090: cloud identities and their store port.
+scarab-cloud-identity = { workspace = true }
 scarab-storage = { workspace = true }
 scarab-project = { workspace = true }
 # ADR-0075: the policy engine and its PolicyStore port, consulted at run.create.

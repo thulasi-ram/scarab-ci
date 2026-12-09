@@ -22,6 +22,7 @@ use axum::http::Method;
 use axum::routing::MethodRouter;
 use axum::Router;
 
+use crate::api::cloud_identities as ci;
 use crate::api::libraries as lib;
 use crate::api::org_environments as oe;
 use crate::api::policies as pol;
@@ -656,6 +657,34 @@ fn route_list(routes: Routes) -> Routes {
         .get("/v1/secrets", &ops::SECRET_NAMES_READ, list_secrets)
         .delete("/v1/secrets", &ops::SECRET_DELETE, delete_secret)
         .strict_query::<crate::api::secrets::SecretScopeQuery>()
+        .get(
+            "/v1/orgs/{org}/cloud-identities",
+            &ops::SETTINGS_READ,
+            ci::list_cloud_identities,
+        )
+        .strict_query::<ci::CloudIdentityScopeQuery>()
+        .post(
+            "/v1/orgs/{org}/cloud-identities",
+            &ops::CLOUD_IDENTITY_CREATE,
+            ci::create_cloud_identity,
+        )
+        .strict_body::<ci::CreateCloudIdentityRequest>()
+        .get(
+            "/v1/orgs/{org}/cloud-identities/{id}",
+            &ops::SETTINGS_READ,
+            ci::get_cloud_identity,
+        )
+        .put(
+            "/v1/orgs/{org}/cloud-identities/{id}",
+            &ops::CLOUD_IDENTITY_UPDATE,
+            ci::update_cloud_identity,
+        )
+        .strict_body::<ci::UpdateCloudIdentityRequest>()
+        .delete(
+            "/v1/orgs/{org}/cloud-identities/{id}",
+            &ops::CLOUD_IDENTITY_DELETE,
+            ci::delete_cloud_identity,
+        )
         .get(
             "/v1/repos/{org}/{repo}/environments",
             &ops::SETTINGS_READ,

@@ -2,6 +2,8 @@
 //! them; nothing below this layer calls them.
 
 pub mod auth;
+/// Cloud identities (ADR-0090): the named cloud roles a Step may ask for.
+pub mod cloud_identities;
 pub mod forge;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;

@@ -3029,6 +3029,7 @@ dependencies = [
  "reqwest",
  "rsa",
  "rustls",
+ "scarab-cloud-identity",
  "scarab-db-postgres",
  "scarab-engine",
  "scarab-executor-k8s",

@@ -319,6 +319,36 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ("DELETE", "/v1/secrets", "secret.delete", "CJ-W"),
     (
         "GET",
+        "/v1/orgs/{org}/cloud-identities",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/cloud-identities",
+        "cloud_identity.create",
+        "CJ-W",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/cloud-identities/{id}",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/cloud-identities/{id}",
+        "cloud_identity.update",
+        "CJ-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/cloud-identities/{id}",
+        "cloud_identity.delete",
+        "CJ-W",
+    ),
+    (
+        "GET",
         "/v1/repos/{org}/{repo}/environments",
         "settings.read",
         "READ",
@@ -1451,6 +1481,10 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("POST", "/v1/repos/{org}/{repo}/bindings/import") => Some(json!({"subjects": []})),
         ("POST", "/v1/secrets") => Some(json!({"org": "acme", "name": "X", "value": "v"})),
         ("DELETE", "/v1/secrets") => return ("/v1/secrets?org=acme&name=X".into(), None),
+        ("POST", "/v1/orgs/{org}/cloud-identities") => {
+            Some(json!({"name": "deploy", "form": "token", "audience": "sts.example"}))
+        }
+        ("PUT", "/v1/orgs/{org}/cloud-identities/{id}") => Some(json!({"audience": "sts.example"})),
         ("POST", "/v1/orgs/{org}/plugins") => Some(json!({
             "name": "argo",
             "image": "img@sha256:00",
