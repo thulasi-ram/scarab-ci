@@ -63,6 +63,7 @@ const CAUSE_WORDS: Record<string, string> = {
  *  were not delivered are not the forge's doing. */
 const KIND_CAUSE_WORDS: Record<string, Record<string, string>> = {
   results: { unavailable: "not delivered to the server" },
+  process_sandbox: { not_collected: "this server collects no results, so the confirmation is not read" },
 };
 
 export function withheldNoun(kind: string, cause?: string): string {

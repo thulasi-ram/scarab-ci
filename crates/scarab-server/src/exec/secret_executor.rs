@@ -1488,8 +1488,8 @@ impl Executor for SecretInjectingExecutor {
         self.inner.collects_artifacts()
     }
 
-    fn buildkit_process_sandbox(&self) -> bool {
-        self.inner.buildkit_process_sandbox()
+    async fn made_for_process_sandbox(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        self.inner.made_for_process_sandbox(handle).await
     }
 
     async fn results_delivery_failure(

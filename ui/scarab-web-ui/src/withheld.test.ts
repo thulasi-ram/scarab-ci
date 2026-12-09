@@ -90,6 +90,9 @@ describe("wording", () => {
       "BuildKit's process sandbox: the build library did not confirm it (build)",
     );
     expect(withheldLabel("process_sandbox")).toBe("Process sandbox");
+    expect(withheldEntryText({ kind: "process_sandbox", cause: "not_collected" })).toBe(
+      "BuildKit's process sandbox: this server collects no results, so the confirmation is not read",
+    );
   });
 
   it("names the steps of a step entry, and none for an entry about the run", () => {

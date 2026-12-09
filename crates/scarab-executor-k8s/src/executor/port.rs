@@ -942,14 +942,25 @@ impl Executor for K8sExecutor {
         }
     }
 
+    /// Whether the Pod was made for BuildKit's process sandbox: its
+    /// annotation, set by the server that made it (git-bug dfa1b5f). A Pod
+    /// that is gone cannot say.
+    async fn made_for_process_sandbox(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        match self
+            .pods()?
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Launch(e.to_string()))?
+        {
+            Some(pod) => Ok(crate::names::made_for_process_sandbox(&pod)),
+            None => Err(ExecError::Launch(format!("pod {} is gone", handle.0))),
+        }
+    }
+
     /// The artifacts the step published (ADR-0052), from the Pod annotation
     /// the harvest recorded (durable with the Pod across restarts).
     /// Only with an artifact store: without one nothing the step writes to
     /// /scarab/artifacts is published.
-    fn buildkit_process_sandbox(&self) -> bool {
-        self.buildkit_process_sandbox
-    }
-
     fn collects_artifacts(&self) -> bool {
         self.artifact_store.is_some()
     }

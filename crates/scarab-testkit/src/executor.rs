@@ -149,9 +149,9 @@ impl FakeExecutor {
         }
     }
 
-    /// Whether this backend makes a `rootless-buildkit` Step's Pod for
-    /// BuildKit's process sandbox, as the k8s executor with
-    /// `scarab.build.processSandbox` on does (default `false`).
+    /// Whether this backend's units are made for BuildKit's process
+    /// sandbox, as the k8s executor's build Pods are with
+    /// `scarab.build.processSandbox` on (default `false`).
     pub fn set_buildkit_process_sandbox(&self, on: bool) {
         self.buildkit_process_sandbox
             .store(on, std::sync::atomic::Ordering::SeqCst);
@@ -538,9 +538,10 @@ impl Default for FakeExecutor {
 
 #[async_trait]
 impl Executor for FakeExecutor {
-    fn buildkit_process_sandbox(&self) -> bool {
-        self.buildkit_process_sandbox
-            .load(std::sync::atomic::Ordering::SeqCst)
+    async fn made_for_process_sandbox(&self, _handle: &ExecHandle) -> Result<bool, ExecError> {
+        Ok(self
+            .buildkit_process_sandbox
+            .load(std::sync::atomic::Ordering::SeqCst))
     }
 
     async fn launch(&self, step: &StepRun, spec: &StepSpec) -> Result<ExecHandle, ExecError> {
