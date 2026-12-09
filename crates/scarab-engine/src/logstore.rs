@@ -500,6 +500,8 @@ pub struct AdmittedCloudIdentity {
     /// no Environment, which a credential names as `none`.
     pub environment: Option<String>,
     pub credential: AdmittedCredential,
+    /// When the credential was made, unix seconds.
+    pub issued_at: i64,
     /// When the credential expires, unix seconds.
     pub expires_at: i64,
 }
@@ -580,9 +582,18 @@ pub struct MountedIdentity {
     /// The identity's id when the credential was made: a refresh renews
     /// the credential only while the name still resolves to this id.
     pub id: String,
-    /// When the token expires, unix seconds.
+    /// When the credential was made, unix seconds.
+    pub issued_at: i64,
+    /// When the credential expires, unix seconds: for a credential
+    /// document, what the plugin that served it reported.
     pub expires_at: i64,
 }
+
+/// The longest a `certificate` identity's credential document may live
+/// (ADR-0090), counted from when it was issued: core refuses a plugin's
+/// answer that expires later. A document's value stays in its unit's
+/// redaction set this long ([`MountedValue::redacted_until`]).
+pub const MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS: i64 = 12 * 3600;
 
 /// A repository a forge token is for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -617,6 +628,26 @@ impl MountedValue {
     pub fn expires_at(&self) -> Option<i64> {
         match self.kind {
             k if k.is_cloud_identity() => self.identity.as_ref().map(|i| i.expires_at),
+            _ => None,
+        }
+    }
+
+    /// Until when, unix seconds, a log is redacted with the value; `None`
+    /// for always. A token core signed: its expiry, which core set. A
+    /// credential document, and each string recorded from it: when it was
+    /// issued plus [`MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS`], the latest
+    /// expiry core accepts. Its declared expiry is the plugin's word, and a
+    /// plugin that reports one too early would otherwise leave cloud
+    /// credentials that still work unredacted; that expiry only ends the
+    /// value's count toward the size cap ([`Self::expires_at`]).
+    pub fn redacted_until(&self) -> Option<i64> {
+        let identity = self.identity.as_ref();
+        match self.kind {
+            MountedValueKind::CloudIdentityToken => identity.map(|i| i.expires_at),
+            MountedValueKind::CloudIdentityCredential => identity.map(|i| {
+                i.issued_at
+                    .saturating_add(MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS)
+            }),
             _ => None,
         }
     }
@@ -723,6 +754,7 @@ impl crate::StepSpec {
             let identity = MountedIdentity {
                 name: a.name.clone(),
                 id: a.id.clone(),
+                issued_at: a.issued_at,
                 expires_at: a.expires_at,
             };
             let mut push = |kind: MountedValueKind, value: Vec<u8>| {

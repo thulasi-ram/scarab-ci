@@ -848,6 +848,7 @@ mod tests {
             id: "ci0123456789abcdefghijklmnop".into(),
             environment: Some("env0123456789abcdefghijklmn".into()),
             credential: scarab_engine::AdmittedCredential::Token("eyJ.identity.sig".into()),
+            issued_at: 1_700_000_000,
             expires_at: 1_700_000_600,
         }];
         spec.services = vec![scarab_pipeline::ServiceSpec {

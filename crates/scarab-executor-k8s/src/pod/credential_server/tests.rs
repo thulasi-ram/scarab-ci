@@ -19,6 +19,7 @@ fn certificate(name: &str, served: bool) -> AdmittedCloudIdentity {
             env: vec![],
             served,
         },
+        issued_at: 1_700_000_000,
         expires_at: 1_700_000_600,
     }
 }

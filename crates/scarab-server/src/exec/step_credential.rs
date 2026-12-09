@@ -46,8 +46,10 @@ use crate::plugin::upstream::PluginUpstream;
 pub const MAX_CREDENTIAL_DOCUMENT_BYTES: usize = 16 * 1024;
 
 /// The furthest in the future a credential document may expire: a document
-/// that lives longer than a day's Step is not one core refreshes.
-pub const MAX_CREDENTIAL_LIFETIME_SECS: i64 = 12 * 3600;
+/// that lives longer than a day's Step is not one core refreshes. The
+/// document stays in its unit's redaction set this long whatever expiry
+/// the plugin reports ([`scarab_engine::MountedValue::redacted_until`]).
+pub const MAX_CREDENTIAL_LIFETIME_SECS: i64 = scarab_engine::MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS;
 
 /// The largest answer core reads from a plugin's `/step-credential`: the
 /// document base64-encoded, and room for the JSON around it.

@@ -263,7 +263,8 @@ and the variables the plugin's manifest binds. Scarab replaces the document at h
 life (at least a minute and at most 6.5 minutes apart) while the Attempt runs, counted from the
 step's start for the first replacement. Each document, and each string of 16 bytes or more in it,
 is recorded in the step's value ledger before it is written, so a step that prints one stores
-`***`.
+`***`. These stay redacted for 12 hours after the document was issued, whatever expiry the plugin
+reports: the plugin's expiry only ends their count toward the 256 KiB of values.
 
 ### The credential server
 

@@ -528,6 +528,7 @@ pub(crate) async fn admit_credentials(
             id: identity.id.to_string(),
             environment: step.environment.map(|e| e.id.to_string()),
             credential,
+            issued_at: now,
             expires_at,
         });
     }

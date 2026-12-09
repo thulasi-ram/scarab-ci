@@ -23,7 +23,7 @@ pub struct ValueSet {
     /// that has not expired.
     pub(super) values: Vec<Vec<u8>>,
     generations: Vec<LedgerGeneration>,
-    /// The bytes of `values`, added up.
+    /// The bytes of the `values` that count toward the cap, added up.
     value_bytes: usize,
     /// The redaction automata while a reader holds them, shared with a
     /// later load of the same generation ([`ValueSet::keep_automata_of`]).
@@ -166,15 +166,23 @@ impl ValueSet {
     /// The set of `generations` at generation `gen`, as loaded at `now`
     /// (unix seconds).
     ///
-    /// A value whose expiry ([`MountedValue::expires_at`]) passed more than
-    /// [`EXPIRED_VALUE_GRACE_SECS`] before `now` is left out of the values
-    /// a log is redacted with, and so out of the size [`MAX_VALUE_BYTES`]
-    /// checks. Every refresh of a cloud identity adds a generation with a
-    /// new token, so a Step that runs for hours would otherwise pass the
-    /// cap and lose the rest of its log. An expired token cannot be used,
-    /// and its claims (identity id, Run, Step) are not secret, so printing
-    /// it reveals nothing a reader could use. Its entry is kept: which
-    /// identities a unit holds is read from the entries.
+    /// A value is redacted until [`MountedValue::redacted_until`] plus
+    /// [`EXPIRED_VALUE_GRACE_SECS`], and counts toward the size
+    /// [`MAX_VALUE_BYTES`] checks until its expiry
+    /// ([`MountedValue::expires_at`]) plus the same grace. Every refresh of
+    /// a cloud identity adds a generation with a new credential, so a Step
+    /// that runs for hours would otherwise pass the cap and lose the rest
+    /// of its log. An expired token cannot be used, and its claims
+    /// (identity id, Run, Step) are not secret, so printing it reveals
+    /// nothing a reader could use: it leaves the set at its expiry. A
+    /// credential document's expiry is the plugin's word: the document
+    /// stops counting then, and stays redacted for the longest life core
+    /// accepts, so a plugin that reports too early leaves no working cloud
+    /// credential unredacted. Every entry is kept: which identities a unit
+    /// holds is read from the entries.
+    ///
+    /// [`MountedValue::redacted_until`]: scarab_engine::MountedValue::redacted_until
+    /// [`MountedValue::expires_at`]: scarab_engine::MountedValue::expires_at
     pub(super) fn from_generations(
         gen: i64,
         generations: Vec<LedgerGeneration>,
@@ -185,22 +193,33 @@ impl ValueSet {
             .iter()
             .flat_map(|g| g.entries.iter().cloned())
             .collect();
-        // One pass with a set (a `contains` per value was quadratic: 87,381
+        // One pass with a map (a `contains` per value was quadratic: 87,381
         // distinct 3-byte values took about 30 s on an async worker). The
         // size the cap checks is known here, before any automaton work.
-        let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
-        let mut values: Vec<Vec<u8>> = Vec::new();
-        let expired = |e: &MountedValue| {
-            e.expires_at()
-                .is_some_and(|at| at.saturating_add(EXPIRED_VALUE_GRACE_SECS) < now)
+        let past = |at: Option<i64>| {
+            at.is_some_and(|at| at.saturating_add(EXPIRED_VALUE_GRACE_SECS) < now)
         };
+        let mut seen: std::collections::HashMap<&[u8], usize> = std::collections::HashMap::new();
+        let mut values: Vec<Vec<u8>> = Vec::new();
+        let mut counted: Vec<bool> = Vec::new();
         for e in &entries {
-            if !e.value.is_empty() && !expired(e) && seen.insert(e.value.as_slice()) {
-                values.push(e.value.clone());
+            if e.value.is_empty() || past(e.redacted_until()) {
+                continue;
             }
+            let i = *seen.entry(e.value.as_slice()).or_insert_with(|| {
+                values.push(e.value.clone());
+                counted.push(false);
+                values.len() - 1
+            });
+            counted[i] |= !past(e.expires_at());
         }
         drop(seen);
-        let value_bytes = values.iter().map(Vec::len).sum();
+        let value_bytes = values
+            .iter()
+            .zip(&counted)
+            .filter(|(_, counted)| **counted)
+            .map(|(v, _)| v.len())
+            .sum();
         Self {
             gen,
             entries,
@@ -220,7 +239,8 @@ impl ValueSet {
         }
     }
 
-    /// The bytes of every value, added up.
+    /// The bytes of every value that counts toward the cap, added up (see
+    /// [`Self::from_generations`]).
     pub fn value_bytes(&self) -> usize {
         self.value_bytes
     }
@@ -509,6 +529,7 @@ mod tests {
             identity: Some(scarab_engine::MountedIdentity {
                 name: "deploy".into(),
                 id: "cideploy".into(),
+                issued_at: expires_at - 600,
                 expires_at,
             }),
         };
@@ -541,5 +562,46 @@ mod tests {
         );
         assert_eq!(s.value_bytes(), 4 + 4 + 7);
         assert_eq!(s.entries().len(), 4);
+    }
+
+    /// A credential document stays redacted until 12 hours after it was
+    /// issued, whatever expiry its plugin reported; past that expiry it
+    /// only stops counting toward the cap.
+    /// Kills: a plugin that reports an early expiry and leaves live cloud
+    /// credentials unredacted.
+    #[test]
+    fn a_credential_document_is_redacted_for_its_longest_life() {
+        let now = 100_000;
+        let document = |v: &str, issued_at, expires_at| MountedValue {
+            kind: MountedValueKind::CloudIdentityCredential,
+            value: v.as_bytes().to_vec(),
+            repo: None,
+            minted: None,
+            identity: Some(scarab_engine::MountedIdentity {
+                name: "aws".into(),
+                id: "ciaws".into(),
+                issued_at,
+                expires_at,
+            }),
+        };
+        let max = scarab_engine::MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS;
+        let s = ValueSet::from_generations(
+            1,
+            vec![LedgerGeneration {
+                gen: 1,
+                revoked_at: None,
+                entries: vec![
+                    // Reported expired long ago, issued an hour ago.
+                    document("early", now - 3600, now - 3000),
+                    document("live", now - 60, now + 840),
+                    // Issued more than 12 hours (and the grace) ago.
+                    document("old", now - max - EXPIRED_VALUE_GRACE_SECS - 1, now - max),
+                ],
+            }],
+            Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+            now,
+        );
+        assert_eq!(s.values(), &[b"early".to_vec(), b"live".to_vec()]);
+        assert_eq!(s.value_bytes(), 4, "only `live` counts toward the cap");
     }
 }

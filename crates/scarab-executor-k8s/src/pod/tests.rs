@@ -1014,6 +1014,7 @@ fn a_certificate_identity_is_a_credentials_file_and_its_bound_variables() {
             env: vec![("CLOUD_REGION".into(), "eu-west-1".into())],
             served: false,
         },
+        issued_at: 1_700_000_000,
         expires_at: 1_700_000_600,
     }];
     let pod = build_pod(
@@ -1073,6 +1074,7 @@ fn cloud_identity_tokens_are_files_the_kubelet_can_replace() {
         credential: scarab_engine::AdmittedCredential::Token(
             "eyJhbGciOi.sekret-identity-jwt.sig".into(),
         ),
+        issued_at: 1_700_000_000,
         expires_at: 1_700_000_600,
     }];
     let pod = build_pod(
@@ -1394,6 +1396,7 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,
         credential: scarab_engine::AdmittedCredential::Token("jwt".into()),
+        issued_at: 1_700_000_000,
         expires_at: 1,
     }];
     spec.secrets = vec!["TOKEN".into()];
