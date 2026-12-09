@@ -149,8 +149,9 @@ not by the local executor. Every process in the step container can read it.
 
 Each token is recorded in the step's value ledger before it is written, so a step that prints it
 stores `***`. Five minutes after a token expires it is no longer redacted: it cannot be used, and
-its claims are not secret. This keeps a step that runs for hours under the 256 KiB of values a
-log is checked against (see [Run logs](/scarab-ci/usage/run-logs/)).
+its claims are not secret. A token that a replacement has replaced stays redacted until then but
+no longer counts toward the 256 KiB of values a log is checked against (see
+[Run logs](/scarab-ci/usage/run-logs/)), so a step that runs for hours stays under it.
 
 ## Runs with an Environment
 
@@ -281,7 +282,9 @@ life (at least a minute and at most 6.5 minutes apart) while the Attempt runs, c
 step's start for the first replacement. Each document, and each string of 16 bytes or more in it,
 is recorded in the step's value ledger before it is written, so a step that prints one stores
 `***`. These stay redacted for 12 hours after the document was issued, whatever expiry the plugin
-reports: the plugin's expiry only ends their count toward the 256 KiB of values.
+reports. A document counts toward the 256 KiB of values a log is redacted with until the next
+replacement, or until the plugin's expiry if that comes first, so a step that runs for hours keeps
+its log.
 
 ### The credential server
 

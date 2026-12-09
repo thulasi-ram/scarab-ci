@@ -134,6 +134,15 @@ impl LedgerGeneration {
     }
 }
 
+/// The id of the cloud identity whose credential `e` is (a token, a
+/// document, or a string recorded from one); `None` for any other value.
+fn credential_identity_id(e: &MountedValue) -> Option<&str> {
+    e.identity
+        .as_ref()
+        .filter(|_| e.kind.is_cloud_identity())
+        .map(|i| i.id.as_str())
+}
+
 fn minted_once(entries: &[MountedValue]) -> Vec<&MountedValue> {
     let mut out: Vec<&MountedValue> = Vec::new();
     for e in entries {
@@ -169,10 +178,13 @@ impl ValueSet {
     /// A value is redacted until [`MountedValue::redacted_until`] plus
     /// [`EXPIRED_VALUE_GRACE_SECS`], and counts toward the size
     /// [`MAX_VALUE_BYTES`] checks until its expiry
-    /// ([`MountedValue::expires_at`]) plus the same grace. Every refresh of
-    /// a cloud identity adds a generation with a new credential, so a Step
-    /// that runs for hours would otherwise pass the cap and lose the rest
-    /// of its log. An expired token cannot be used, and its claims
+    /// ([`MountedValue::expires_at`]) plus the same grace. A cloud identity
+    /// credential (a token, a document, a string recorded from one) also
+    /// stops counting once a newer generation holds a credential of the
+    /// same identity (by id): the refresh replaced it in the Pod. Every
+    /// refresh of a cloud identity adds a generation with a new credential,
+    /// so a Step that runs for hours would otherwise pass the cap and lose
+    /// the rest of its log. An expired token cannot be used, and its claims
     /// (identity id, Run, Step) are not secret, so printing it reveals
     /// nothing a reader could use: it leaves the set at its expiry. A
     /// credential document's expiry is the plugin's word: the document
@@ -193,6 +205,17 @@ impl ValueSet {
             .iter()
             .flat_map(|g| g.entries.iter().cloned())
             .collect();
+        // The newest generation holding a credential of each identity id.
+        let mut newest: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+        for g in &generations {
+            for id in g.entries.iter().filter_map(credential_identity_id) {
+                let at = newest.entry(id).or_insert(g.gen);
+                *at = (*at).max(g.gen);
+            }
+        }
+        let superseded = |gen: i64, e: &MountedValue| {
+            credential_identity_id(e).is_some_and(|id| newest.get(id).is_some_and(|n| *n > gen))
+        };
         // One pass with a map (a `contains` per value was quadratic: 87,381
         // distinct 3-byte values took about 30 s on an async worker). The
         // size the cap checks is known here, before any automaton work.
@@ -202,7 +225,10 @@ impl ValueSet {
         let mut seen: std::collections::HashMap<&[u8], usize> = std::collections::HashMap::new();
         let mut values: Vec<Vec<u8>> = Vec::new();
         let mut counted: Vec<bool> = Vec::new();
-        for e in &entries {
+        for (gen, e) in generations
+            .iter()
+            .flat_map(|g| g.entries.iter().map(move |e| (g.gen, e)))
+        {
             if e.value.is_empty() || past(e.redacted_until()) {
                 continue;
             }
@@ -211,9 +237,10 @@ impl ValueSet {
                 counted.push(false);
                 values.len() - 1
             });
-            counted[i] |= !past(e.expires_at());
+            counted[i] |= !past(e.expires_at()) && !superseded(gen, e);
         }
         drop(seen);
+        drop(newest);
         let value_bytes = values
             .iter()
             .zip(&counted)
@@ -603,5 +630,58 @@ mod tests {
         );
         assert_eq!(s.values(), &[b"early".to_vec(), b"live".to_vec()]);
         assert_eq!(s.value_bytes(), 4, "only `live` counts toward the cap");
+    }
+
+    /// Kills: a Step that runs for hours losing its log because every
+    /// refresh's credential counted toward the cap until it expired.
+    #[test]
+    fn a_refreshed_credential_stops_counting_but_stays_redacted() {
+        let now = 100_000;
+        let doc_bytes = 4 * 1024;
+        let credential = |kind, id: &str, n: i64| MountedValue {
+            kind,
+            // Each generation's credential differs.
+            value: format!("{id}-{n:0>width$}", width = doc_bytes).into_bytes(),
+            repo: None,
+            minted: None,
+            identity: Some(scarab_engine::MountedIdentity {
+                name: id.into(),
+                id: id.into(),
+                issued_at: now - 60 * (200 - n),
+                // Every one declares an hour of life left.
+                expires_at: now + 3600,
+            }),
+        };
+        // 200 refreshes, each a document of `ciaws` and a token of `cigcp`,
+        // and in the first generation only, a document of `ciold`.
+        let mut generations: Vec<LedgerGeneration> = (1..=200)
+            .map(|n| LedgerGeneration {
+                gen: n,
+                revoked_at: None,
+                entries: vec![
+                    credential(MountedValueKind::CloudIdentityCredential, "ciaws", n),
+                    credential(MountedValueKind::CloudIdentityToken, "cigcp", n),
+                ],
+            })
+            .collect();
+        generations[0].entries.push(credential(
+            MountedValueKind::CloudIdentityCredential,
+            "ciold",
+            1,
+        ));
+        let s = ValueSet::from_generations(
+            200,
+            generations,
+            Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+            now,
+        );
+        // Only the newest of each identity counts, and `ciold`, which no
+        // later generation replaced.
+        let one = "ciaws-".len() + doc_bytes;
+        assert_eq!(s.value_bytes(), 3 * one);
+        assert!(s.check_size().is_ok());
+        // Every document within its 12 hours is still redacted. The tokens
+        // are redacted until their declared expiry, which is ahead.
+        assert_eq!(s.values().len(), 2 * 200 + 1);
     }
 }
