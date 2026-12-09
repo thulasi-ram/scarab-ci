@@ -1072,7 +1072,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // recorded once per Attempt.
                     .with_policies(pg.clone())
                     // ADR-0080 §3: a recorded approver set compares as ids.
-                    .with_identities(pg.clone());
+                    .with_identities(pg.clone())
+                    // ADR-0090: the cloud identities a Step asks for, decided
+                    // again at each launch.
+                    .with_cloud_identities(pg.clone(), cloud_identity_signer.clone());
                     // flow audit 0.14.0 L9: at a timer release an approval
                     // counts only while its approver holds Write on the
                     // Project and has not left the org since. With

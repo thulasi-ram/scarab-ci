@@ -1,6 +1,6 @@
 //! What a Step was given less of than its Pipeline declared (git-bug
-//! 869e9e3): secrets it declares, an OIDC token's Environment, forge write
-//! access, a registry credential, results or artifacts it wrote that were
+//! 869e9e3): secrets it declares, an OIDC token's Environment, a cloud
+//! identity it asks for, forge write access, a registry credential, results or artifacts it wrote that were
 //! not collected, `resources:` the operator's config replaced, BuildKit's
 //! process sandbox its build library did not confirm. Scarab never does this silently: the launch
 //! logs a warning naming the Run and the Step, and the Run page shows the
@@ -39,6 +39,8 @@ pub enum WithheldKind {
     Secrets,
     /// The Step's OIDC token, or the Environment in its subject.
     OidcToken,
+    /// A cloud identity the Step asks for in `identities:` (ADR-0090).
+    CloudIdentity,
     /// The access the Step's `forge_token:` asks for.
     ForgeToken,
     /// The registry credential of a `registry_auth` Step.
@@ -58,6 +60,7 @@ impl WithheldKind {
         match self {
             Self::Secrets => "secrets",
             Self::OidcToken => "oidc_token",
+            Self::CloudIdentity => "cloud_identity",
             Self::ForgeToken => "forge_token",
             Self::RegistryCredential => "registry_credential",
             Self::Results => "results",
@@ -112,6 +115,12 @@ pub enum WithheldCause {
     /// What the Step was given is not confirmed: its build library did not
     /// say that BuildKit ran with the process sandbox its Pod was made for.
     NotConfirmed,
+    /// This server is not set up to give it: it has no cloud identity
+    /// signing keys.
+    NotSetUp,
+    /// The Run, which names no Environment, may not build the repository's
+    /// own code: a comment started it, or it recorded no trigger or tenant.
+    NotRepositoryCode,
 }
 
 impl WithheldCause {
@@ -132,6 +141,8 @@ impl WithheldCause {
             Self::Overridden => "overridden",
             Self::TooLarge => "too_large",
             Self::NotConfirmed => "not_confirmed",
+            Self::NotSetUp => "not_set_up",
+            Self::NotRepositoryCode => "not_repository_code",
         }
     }
 
@@ -144,6 +155,7 @@ impl WithheldCause {
             Self::Unavailable
                 | Self::NotTrusted
                 | Self::NotSet
+                | Self::NotSetUp
                 | Self::Skipped
                 | Self::NoMatch
                 | Self::Unreadable
@@ -206,6 +218,8 @@ impl Withheld {
             Overridden,
             TooLarge,
             NotConfirmed,
+            NotSetUp,
+            NotRepositoryCode,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

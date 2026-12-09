@@ -48,6 +48,12 @@ pub struct AdmissionPorts<'a> {
     /// Each org's Fork Run approval setting (ADR-0086 §9). `None`: every
     /// org has the default, `agent_started`.
     pub fork_run_approval: Option<&'a dyn scarab_identity::ForkRunApprovalStore>,
+    /// Cloud identities (ADR-0090), resolved for each Step that asks for
+    /// one. `None`: a Run whose Steps ask for any is refused.
+    pub cloud_identities: Option<&'a dyn scarab_cloud_identity::CloudIdentityStore>,
+    /// The cloud identity signer. `None` (no signing keys on this server):
+    /// a Run whose Steps ask for an identity is refused.
+    pub cloud_identity_signer: Option<&'a scarab_cloud_identity::signing::CloudIdentitySigner>,
 }
 
 /// The stores that resolve a webhook actor to a Principal (ADR-0069): the
@@ -155,6 +161,8 @@ impl<'a> AdmissionPorts<'a> {
             author_overlay: None,
             placement: None,
             fork_run_approval: None,
+            cloud_identities: None,
+            cloud_identity_signer: None,
         }
     }
 
@@ -213,6 +221,11 @@ pub(crate) enum AdmissionRefusal {
     /// asks for the registry credential, which it never receives (flow
     /// audit R2), a PolicyInvariant like the sandbox.
     RegistryCredential { messages: Vec<String> },
+    /// A Step asks for a cloud identity the Run can never have (ADR-0090):
+    /// one that resolves to nothing for its org, Project and Environment,
+    /// one whose plugin is not installed, or any on a server that has no
+    /// cloud identity signer. Each message names the Step.
+    CloudIdentity { messages: Vec<String> },
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment, which has approvers, refuses such a Run instead
     /// of adding a gate (missing-gate mode `refuse`, ADR-0078 §3).
@@ -395,6 +408,14 @@ impl RunGovernance {
         }
     }
 
+    /// The name of the Environment that governs the run, if one does.
+    pub(crate) fn environment(&self) -> Option<&str> {
+        match self {
+            RunGovernance::Governed { environment, .. } => Some(environment),
+            RunGovernance::Ungoverned => None,
+        }
+    }
+
     /// Whether a fork PR is locked out of the target environment's secrets and,
     /// by extension, its governed privilege grants (ADR-0039).
     pub(crate) fn locked_out(&self) -> bool {
@@ -505,6 +526,9 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::Sandbox { messages } => Refusal::Sandbox(messages).to_string(),
         AdmissionRefusal::RegistryCredential { messages } => {
             Refusal::RegistryCredential(messages).to_string()
+        }
+        AdmissionRefusal::CloudIdentity { messages } => {
+            Refusal::CloudIdentity(messages).to_string()
         }
         AdmissionRefusal::MissingApprovalGate { messages } => messages.join("; "),
     }

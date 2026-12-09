@@ -75,6 +75,9 @@ pub struct SecretInjectingExecutor {
     /// `None` (authentication off, or a hand-built executor) counts every
     /// approval of an approver on the list.
     approver_standing: Option<ApproverStandingStores>,
+    /// Cloud identities (ADR-0090). `None` (a hand-built executor) withholds
+    /// every identity a Step asks for.
+    cloud_identities: Option<crate::exec::cloud_identity::CloudIdentityLaunch>,
 }
 
 /// The stores [`ApproverStanding`](crate::base::approval_standing::ApproverStanding)
@@ -86,7 +89,7 @@ struct ApproverStandingStores {
 }
 
 /// What the launch decorators learn from a Step's admission.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StepAdmission {
     /// No Environment approval gate upstream of the Step admits it now, in
     /// an Environment with approvers (none released, or none that did is
@@ -94,6 +97,11 @@ pub(crate) struct StepAdmission {
     /// a ref still allowed), or the Run's ref is no longer allowed in an
     /// Environment with none: its OIDC subject is `env=none` (ADR-0075 §3).
     pub(crate) before_approval: bool,
+    /// The id of the Environment that admitted the Step, read with the
+    /// rules it was admitted by: what a cloud identity's credential names
+    /// (ADR-0090). `None` in a Run no Environment governs, and where the
+    /// Environment is not checked at launch (no governance store).
+    pub(crate) environment: Option<scarab_project::EnvironmentId>,
 }
 
 /// Why `spec` may not launch with the privileges Run creation admitted into
@@ -205,7 +213,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
                 crate::base::people::canonical_protection(identities, &g.effective_protection())
                     .await;
             let tenant = (ctx.org.as_str(), ctx.project.as_str());
-            return step_admit(
+            let admission = step_admit(
                 db,
                 policies,
                 identities,
@@ -214,7 +222,11 @@ pub(crate) async fn ensure_deploy_still_admitted(
                 step,
                 now_ms,
             )
-            .await;
+            .await?;
+            return Ok(StepAdmission {
+                environment: Some(g.environment.id.clone()),
+                ..admission
+            });
         }
         Some(_) => format!(
             "project `{}` is no longer eligible to deploy to environment `{}` in org `{}`; \
@@ -350,6 +362,7 @@ async fn step_admit(
     };
     let admission = StepAdmission {
         before_approval: check.before_approval,
+        environment: None,
     };
     let Some(policies) = policies.filter(|_| check.result.is_some() || !stored.is_empty()) else {
         return match check.refusal {
@@ -430,6 +443,7 @@ async fn step_admit(
     // the first launch had. A record from before the field fell back to this
     // launch's own check.
     let admission = StepAdmission {
+        environment: None,
         before_approval: acted
             .results
             .iter()
@@ -622,7 +636,22 @@ impl SecretInjectingExecutor {
             policies: None,
             identities: None,
             approver_standing: None,
+            cloud_identities: None,
         }
+    }
+
+    /// Decide at every launch the cloud identities a Step asks for
+    /// (ADR-0090), resolved in `store`. With no `signer`, every one is
+    /// withheld.
+    pub fn with_cloud_identities(
+        mut self,
+        store: Arc<dyn scarab_cloud_identity::CloudIdentityStore>,
+        signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
+    ) -> Self {
+        self.cloud_identities = Some(crate::exec::cloud_identity::CloudIdentityLaunch::new(
+            store, signer,
+        ));
+        self
     }
 
     /// Count an approval at a timer release only while its approver holds
@@ -942,7 +971,7 @@ impl SecretInjectingExecutor {
         step: &StepRun,
         timeout_seconds: Option<u32>,
         ctx: Option<&scarab_engine::DeployContext>,
-        admission: StepAdmission,
+        admission: &StepAdmission,
         now_ms: i64,
         withheld: &mut Vec<Withheld>,
     ) -> Result<Option<String>, ExecError> {
@@ -1115,96 +1144,48 @@ fn log_no_token(step: &StepRun, why: &NoToken) {
 }
 
 /// The subject and ref of a token for a Step whose Run is bound to no
-/// Environment: `scarab:org/<owner>/repo/<repo>/ref/<protection ref>`, from
-/// the Run's tenant and its recorded trigger. Fails closed: a Run with no
-/// tenant, no trigger, a comment trigger, a ref that is unknown or `HEAD`, or
-/// one that is fork code or may be, gets [`NoToken`]. A failed read of the
-/// tenant or of an upstream Run's trigger is an error, which fails the
-/// launch.
+/// Environment: `scarab:org/<owner>/repo/<repo>/ref/<protection ref>`, for
+/// a Run that builds the repository's own code
+/// ([`own_code_run`](crate::base::run_facts::own_code_run), whose rules a
+/// cloud identity in such a Run uses too). Any other Run gets [`NoToken`].
+/// A failed read of the tenant or of an upstream Run's trigger is an error,
+/// which fails the launch.
 async fn subject_without_environment(
     db: &dyn Db,
     step: &StepRun,
     trigger: Option<&serde_json::Value>,
 ) -> Result<Result<(String, String), NoToken>, ExecError> {
-    let read_failed = |what: &str, e: scarab_engine::DbError| {
-        ExecError::Other(format!("reading the Run's {what}: {e}"))
-    };
-    let Some((org, repo)) = db
-        .run_tenant(&step.run)
-        .await
-        .map_err(|e| read_failed("tenant", e))?
-    else {
-        return Ok(Err(NoToken::NotEligible("the Run has no tenant")));
-    };
-    let Some(trigger) = trigger else {
-        return Ok(Err(NoToken::NotEligible("the Run recorded no trigger")));
-    };
-    if trigger["kind"].as_str() == Some("comment") {
-        return Ok(Err(NoToken::NotEligible("a comment-triggered Run")));
-    }
-    let Some(git_ref) = trigger_protection_ref(trigger) else {
-        return Ok(Err(NoToken::Withheld(withheld::oidc(
-            WithheldCause::NoRef,
-            "the run names no branch or tag, so this step gets no OIDC token",
-        ))));
-    };
-    if !builds_repository_code(db, trigger)
-        .await
-        .map_err(|e| read_failed("upstream chain", e))?
+    use crate::base::run_facts::{own_code_run, NotOwnCode};
+    let run =
+        match own_code_run(db, &step.run, trigger)
+            .await
+            .map_err(ExecError::Other)?
+        {
+            Ok(run) => run,
+            Err(NotOwnCode::NoRef) => {
+                return Ok(Err(NoToken::Withheld(withheld::oidc(
+                    WithheldCause::NoRef,
+                    "the run names no branch or tag, so this step gets no OIDC token",
+                ))))
+            }
+            Err(NotOwnCode::ForkCode) => return Ok(Err(NoToken::Withheld(withheld::oidc(
+                WithheldCause::ForkCode,
+                "the run is treated as code from a fork and names no Environment, so this step \
+                 gets no OIDC token",
+            )))),
+            Err(why) => return Ok(Err(NoToken::NotEligible(why.as_str()))),
+        };
+    if let Some(reason) =
+        scarab_identity::Claims::subject_refusal(&run.org, &run.project, None, &run.git_ref)
     {
-        return Ok(Err(NoToken::Withheld(withheld::oidc(
-            WithheldCause::ForkCode,
-            "the run is treated as code from a fork and names no Environment, so this step gets \
-             no OIDC token",
-        ))));
-    }
-    if let Some(reason) = scarab_identity::Claims::subject_refusal(&org, &repo, None, &git_ref) {
         return Ok(Err(NoToken::Refused(reason)));
     }
-    let subject = scarab_identity::Claims::run_subject_without_environment(&org, &repo, &git_ref);
-    Ok(Ok((subject, git_ref)))
-}
-
-/// The symbolic ref a recorded trigger runs on, as `Event::protection_ref`
-/// gives it at Run creation: the branch or tag ref, `refs/pull/<n>/head` for
-/// a pull request. `None` for a comment, an unknown kind, an empty ref,
-/// `HEAD` (the ref a Run with no ref of its own falls back to) and
-/// `refs/heads/HEAD` (a dispatch at `HEAD`, recorded as a branch name; it
-/// names no branch).
-fn trigger_protection_ref(trigger: &serde_json::Value) -> Option<String> {
-    let field = |name: &str| trigger[name].as_str().filter(|v| !v.is_empty());
-    let git_ref = match trigger["kind"].as_str()? {
-        "push" | "tag" | "manual" | "api" | "cron" | "upstream" => field("ref")?.to_string(),
-        "release" => format!("refs/tags/{}", field("tag")?),
-        "pull_request" => format!("refs/pull/{}/head", trigger["number"].as_u64()?),
-        _ => return None,
-    };
-    (git_ref != "HEAD" && git_ref != "refs/heads/HEAD").then_some(git_ref)
-}
-
-/// Whether a recorded trigger says its Run builds the repository's own code
-/// (ADR-0086 §9), for a step OIDC token. A push, tag, release or cron trigger
-/// does. A pull request, manual or api trigger does only when its recorded
-/// `fork` is `false`; a dispatch recorded before the flag was stored has
-/// none, so it counts as fork code. A follow-up (`upstream`) builds its
-/// upstream Run's commit, so the chain is followed to the Run that started
-/// it ([`crate::base::run_facts::trigger_chain_root`]). Anything else does not, a comment
-/// trigger included: unlike [`crate::base::run_facts::trigger_is_fork_code`], which counts a
-/// comment as the repository's own code for follow-ups and the forge token,
-/// a token is minted only for a trigger that names the code it builds.
-async fn builds_repository_code(
-    db: &dyn Db,
-    trigger: &serde_json::Value,
-) -> Result<bool, scarab_engine::DbError> {
-    Ok(
-        match crate::base::run_facts::trigger_chain_root(db, trigger).await? {
-            Some(root) => {
-                root["kind"].as_str() != Some("comment")
-                    && !crate::base::run_facts::root_trigger_is_fork_code(&root)
-            }
-            None => false,
-        },
-    )
+    let subject = scarab_identity::Claims::run_subject_without_environment(
+        &run.org,
+        &run.project,
+        &run.git_ref,
+    );
+    Ok(Ok((subject, run.git_ref)))
 }
 
 #[async_trait]
@@ -1252,7 +1233,7 @@ impl Executor for SecretInjectingExecutor {
                 step,
                 spec.timeout_seconds,
                 ctx.as_ref(),
-                admission,
+                &admission,
                 now_ms,
                 &mut withheld,
             )
@@ -1286,6 +1267,24 @@ impl Executor for SecretInjectingExecutor {
                     );
                 }
             }
+        }
+        // The cloud identities the Step asks for (ADR-0090), resolved and
+        // admitted again at this launch: each admitted one rides the launch
+        // copy, which is where its credential is signed and delivered from;
+        // each withheld one is on the Step's withheld list.
+        let decisions = crate::exec::cloud_identity::decide_cloud_identities(
+            self.cloud_identities.as_ref(),
+            self.db.as_ref(),
+            step,
+            &spec.identities,
+            ctx.as_ref(),
+            admission.before_approval,
+            admission.environment.as_ref(),
+        )
+        .await?;
+        let admitted = crate::exec::cloud_identity::admitted_for_launch(decisions, &mut withheld);
+        if !admitted.is_empty() {
+            base.get_or_insert_with(|| spec.clone()).admitted_identities = admitted;
         }
         let spec = base.as_ref().unwrap_or(spec);
         // A Step of a Run locked out of its Environment (fork code) gets

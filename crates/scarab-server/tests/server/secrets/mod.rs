@@ -1,5 +1,6 @@
 mod api;
 mod cloud_identities;
+mod cloud_identity_admission;
 mod inherited_keys;
 mod injection;
 mod matrix_editor;

@@ -642,6 +642,8 @@ impl AppState {
             author_overlay: Some(&self.author_overlay),
             placement: self.placement.as_deref(),
             fork_run_approval: self.fork_run_approval.as_deref(),
+            cloud_identities: self.cloud_identities.as_deref(),
+            cloud_identity_signer: self.cloud_identity_signer.as_deref(),
         }
     }
 
@@ -663,6 +665,8 @@ impl AppState {
             author_overlay: self.author_overlay.clone(),
             placement: self.placement.clone(),
             fork_run_approval: self.fork_run_approval.clone(),
+            cloud_identities: self.cloud_identities.clone(),
+            cloud_identity_signer: self.cloud_identity_signer.clone(),
             diagnoses: self.diagnoses.clone(),
         }
     }

@@ -36,8 +36,8 @@ pub struct RefusedRunDto {
     pub title: Option<String>,
     /// `compile`, `when` (a `when:` that could not be decided), `yanked`,
     /// `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
-    /// `registry_credential`, `approval_gate`, `schedule` or `upstream` (a
-    /// loop or too long a chain of follow-ups).
+    /// `registry_credential`, `cloud_identity`, `approval_gate`, `schedule`
+    /// or `upstream` (a loop or too long a chain of follow-ups).
     pub reason_kind: String,
     pub message: String,
     /// Each error: for `compile` with its fields, otherwise its message.

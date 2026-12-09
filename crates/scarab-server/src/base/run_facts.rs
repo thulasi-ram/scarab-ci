@@ -1,5 +1,6 @@
 //! Facts read back from a stored Run: what triggered it, whether that was
-//! fork code, and the wire names of run and step statuses.
+//! fork code, whether it builds the repository's own code, and the wire
+//! names of run and step statuses.
 
 use scarab_engine::{Db, DbError, RunId, RunStatus, StepStatus};
 
@@ -72,8 +73,8 @@ pub(crate) fn root_trigger_is_fork_code(root: &serde_json::Value) -> bool {
 /// - a push, tag, release, cron or comment trigger is not;
 /// - any other kind is fork code.
 ///
-/// The step OIDC token reads the same chain but also refuses a comment
-/// trigger (`secret_executor::builds_repository_code`).
+/// [`own_code_run`] reads the same chain but also refuses a comment
+/// trigger ([`builds_repository_code`]).
 pub async fn trigger_is_fork_code(
     db: &dyn Db,
     trigger: &serde_json::Value,
@@ -81,6 +82,121 @@ pub async fn trigger_is_fork_code(
     Ok(match trigger_chain_root(db, trigger).await? {
         Some(root) => root_trigger_is_fork_code(&root),
         None => true,
+    })
+}
+
+/// A Run bound to no Environment that builds the repository's own code
+/// ([`own_code_run`]): its tenant and the symbolic ref it runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnCodeRun {
+    pub(crate) org: String,
+    pub(crate) project: String,
+    /// The ref as [`trigger_protection_ref`] gives it.
+    pub(crate) git_ref: String,
+}
+
+/// Why a Run is not one [`own_code_run`] admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotOwnCode {
+    /// The Run has no tenant.
+    NoTenant,
+    /// The Run recorded no trigger.
+    NoTrigger,
+    /// A comment started the Run: it names no code of its own.
+    Comment,
+    /// The Run names no branch or tag (or names `HEAD`).
+    NoRef,
+    /// The Run builds fork code, or may: a fork's pull request, a dispatch
+    /// that recorded no fork flag, a follow-up of such a Run, or a chain
+    /// that cannot be followed.
+    ForkCode,
+}
+
+impl NotOwnCode {
+    /// Why, for a log line.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            NotOwnCode::NoTenant => "the Run has no tenant",
+            NotOwnCode::NoTrigger => "the Run recorded no trigger",
+            NotOwnCode::Comment => "a comment-triggered Run",
+            NotOwnCode::NoRef => "the Run names no branch or tag",
+            NotOwnCode::ForkCode => "the Run is treated as code from a fork",
+        }
+    }
+}
+
+/// Whether a Step of Run `run`, bound to no Environment, may act as the
+/// repository: the rules the step OIDC token's subject without an
+/// Environment used, and that a cloud identity in a Run with no Environment
+/// uses (ADR-0090). Fails closed: a Run with no tenant, no recorded
+/// `trigger`, a comment trigger, a ref that is unknown or `HEAD`, or one that
+/// is fork code or may be ([`builds_repository_code`]) is [`NotOwnCode`]. A
+/// failed read of the tenant or of an upstream Run's trigger is an error.
+pub(crate) async fn own_code_run(
+    db: &dyn Db,
+    run: &RunId,
+    trigger: Option<&serde_json::Value>,
+) -> Result<Result<OwnCodeRun, NotOwnCode>, String> {
+    let Some((org, project)) = db
+        .run_tenant(run)
+        .await
+        .map_err(|e| format!("reading the Run's tenant: {e}"))?
+    else {
+        return Ok(Err(NotOwnCode::NoTenant));
+    };
+    let Some(trigger) = trigger else {
+        return Ok(Err(NotOwnCode::NoTrigger));
+    };
+    if trigger["kind"].as_str() == Some("comment") {
+        return Ok(Err(NotOwnCode::Comment));
+    }
+    let Some(git_ref) = trigger_protection_ref(trigger) else {
+        return Ok(Err(NotOwnCode::NoRef));
+    };
+    if !builds_repository_code(db, trigger)
+        .await
+        .map_err(|e| format!("reading the Run's upstream chain: {e}"))?
+    {
+        return Ok(Err(NotOwnCode::ForkCode));
+    }
+    Ok(Ok(OwnCodeRun {
+        org,
+        project,
+        git_ref,
+    }))
+}
+
+/// The symbolic ref a recorded trigger runs on, as `Event::protection_ref`
+/// gives it at Run creation: the branch or tag ref, `refs/pull/<n>/head` for
+/// a pull request. `None` for a comment, an unknown kind, an empty ref,
+/// `HEAD` (the ref a Run with no ref of its own falls back to) and
+/// `refs/heads/HEAD` (a dispatch at `HEAD`, recorded as a branch name; it
+/// names no branch).
+fn trigger_protection_ref(trigger: &serde_json::Value) -> Option<String> {
+    let field = |name: &str| trigger[name].as_str().filter(|v| !v.is_empty());
+    let git_ref = match trigger["kind"].as_str()? {
+        "push" | "tag" | "manual" | "api" | "cron" | "upstream" => field("ref")?.to_string(),
+        "release" => format!("refs/tags/{}", field("tag")?),
+        "pull_request" => format!("refs/pull/{}/head", trigger["number"].as_u64()?),
+        _ => return None,
+    };
+    (git_ref != "HEAD" && git_ref != "refs/heads/HEAD").then_some(git_ref)
+}
+
+/// Whether a recorded trigger says its Run builds the repository's own code
+/// (ADR-0086 §9). A push, tag, release or cron trigger does. A pull request,
+/// manual or api trigger does only when its recorded `fork` is `false`; a
+/// dispatch recorded before the flag was stored has none, so it counts as
+/// fork code. A follow-up (`upstream`) builds its upstream Run's commit, so
+/// the chain is followed to the Run that started it ([`trigger_chain_root`]).
+/// Anything else does not, a comment trigger included: unlike
+/// [`trigger_is_fork_code`], which counts a comment as the repository's own
+/// code for follow-ups and the forge token, only a trigger that names the
+/// code it builds counts.
+async fn builds_repository_code(db: &dyn Db, trigger: &serde_json::Value) -> Result<bool, DbError> {
+    Ok(match trigger_chain_root(db, trigger).await? {
+        Some(root) => root["kind"].as_str() != Some("comment") && !root_trigger_is_fork_code(&root),
+        None => false,
     })
 }
 

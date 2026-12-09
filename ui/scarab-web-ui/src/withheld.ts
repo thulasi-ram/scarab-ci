@@ -19,6 +19,7 @@ export const FORK_CODE = "fork_code";
 const KIND_NOUN: Record<string, string> = {
   secrets: "secrets",
   oidc_token: "the OIDC token",
+  cloud_identity: "a cloud identity",
   forge_token: "the forge token",
   registry_credential: "the registry credential",
   results: "results",
@@ -32,6 +33,7 @@ const KIND_NOUN: Record<string, string> = {
 const KIND_LABEL: Record<string, string> = {
   secrets: "Secrets withheld",
   oidc_token: "OIDC token",
+  cloud_identity: "Cloud identity",
   forge_token: "Forge token",
   registry_credential: "Registry credential",
   results: "Results",
@@ -56,6 +58,8 @@ const CAUSE_WORDS: Record<string, string> = {
   overridden: "replaced by the operator's placement config",
   too_large: "too large",
   not_confirmed: "the build library did not confirm it",
+  not_set_up: "this server is not set up to give it",
+  not_repository_code: "the run may not build the repository's own code",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 

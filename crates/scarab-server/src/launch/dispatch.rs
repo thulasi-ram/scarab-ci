@@ -142,6 +142,9 @@ pub enum DispatchError {
     /// audit R2).
     #[error("{}", Refusal::RegistryCredential(.0))]
     RegistryCredential(Vec<String>),
+    /// A Step asks for a cloud identity the Run cannot have (ADR-0090).
+    #[error("{}", Refusal::CloudIdentity(.0))]
+    CloudIdentity(Vec<String>),
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment refuses such a Run (ADR-0078 §3).
     #[error("{}", .0.join("; "))]
@@ -176,6 +179,7 @@ impl From<DispatchError> for ApiError {
             | DispatchError::ForgeToken(_)
             | DispatchError::Sandbox(_)
             | DispatchError::RegistryCredential(_)
+            | DispatchError::CloudIdentity(_)
             | DispatchError::MissingApprovalGate(_)) => ApiError::Denied(refused.to_string()),
             other => ApiError::BadRequest(other.to_string()),
         }
@@ -733,6 +737,7 @@ pub async fn dispatch_run_via(
         AdmissionRefusal::RegistryCredential { messages } => {
             DispatchError::RegistryCredential(messages)
         }
+        AdmissionRefusal::CloudIdentity { messages } => DispatchError::CloudIdentity(messages),
         AdmissionRefusal::MissingApprovalGate { messages } => {
             DispatchError::MissingApprovalGate(messages)
         }

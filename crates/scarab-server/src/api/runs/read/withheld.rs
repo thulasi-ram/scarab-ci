@@ -15,16 +15,16 @@ use crate::exec::withheld as stored;
 /// One thing a Step was given less of than its Pipeline declares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct WithheldDto {
-    /// What: `secrets` | `oidc_token` | `forge_token` |
+    /// What: `secrets` | `oidc_token` | `cloud_identity` | `forge_token` |
     /// `registry_credential` | `results` | `artifacts` | `resources`. Other
     /// values may follow; show one as it is.
     pub kind: String,
     /// Why, as a token: `fork_code` | `no_environment` | `before_approval` |
     /// `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
     /// `skipped` | `no_match` | `unreadable` | `not_collected` |
-    /// `overridden` | `too_large`. (`no_environment` is said only of a Run
-    /// created before Run creation refused such Steps.) Other values may
-    /// follow.
+    /// `overridden` | `too_large` | `not_set_up` | `not_repository_code`.
+    /// (`no_environment` is said only of a Run created before Run creation
+    /// refused such Steps.) Other values may follow.
     pub cause: String,
     /// The sentence the Run page shows. It names only what the Pipeline
     /// file names (secrets, steps, the Environment).
