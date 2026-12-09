@@ -1,6 +1,9 @@
 # `just test [<recipe>]`: the test tiers. Recipes run from the repository root.
 set working-directory := '..'
 
+# macOS: keep the machine awake while a suite runs (see `rust` below).
+awake := if os() == "macos" { "caffeinate -i " } else { "" }
+
 # `just test` with no recipe: the workspace suite (`just test rust`), then the
 # UI no-DOM suite (vitest). Stops at the first red suite.
 [default]
@@ -17,6 +20,8 @@ default: rust _vitest
 # name (`-E 'test(~<filter>)'`), or cargo test's name filter without nextest.
 # `SCARAB_NO_FAIL_FAST=1 just test rust` runs every test past a failure, to
 # list all failures at once.
+# On macOS the suites run under `caffeinate -i`: an idle sleep in the middle of
+# a run froze every Playwright worker for 15 minutes (git-bug 6a94897).
 [doc('The Rust workspace suite (compose Postgres + MinIO); optional nextest filter')]
 rust filter="":
     #!/usr/bin/env bash
@@ -24,7 +29,7 @@ rust filter="":
     . deploy/test-services/env.sh
     filter="{{filter}}"
     if command -v cargo-nextest >/dev/null 2>&1; then
-      cargo nextest run --workspace ${SCARAB_NO_FAIL_FAST:+--no-fail-fast} ${filter:+-E "test(~$filter)"}
+      {{awake}}cargo nextest run --workspace ${SCARAB_NO_FAIL_FAST:+--no-fail-fast} ${filter:+-E "test(~$filter)"}
     else
       echo "warning: cargo-nextest not installed (https://nexte.st) — falling back to cargo test" >&2
       cargo test --workspace ${filter:+-- "$filter"}
@@ -45,7 +50,7 @@ _vitest:
 [doc('UI vitest suite, then the Playwright browser specs against mock mode')]
 ui: _vitest
     npx --prefix ui/scarab-web-ui playwright install chromium
-    npm --prefix ui/scarab-web-ui run test:e2e
+    {{awake}}npm --prefix ui/scarab-web-ui run test:e2e
 
 # Every live suite (test-strategy Phase 2) against the kind release in its e2e
 # mode: own database `scarab_e2e` and bucket `scarab-e2e`, plugins on, and a
