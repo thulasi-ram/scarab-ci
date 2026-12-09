@@ -356,9 +356,11 @@ extensions:
 - **`exchange`**: the passthrough connection and every request the plugin may send there, by
   name. Each is an **exchange rule**: a method (`POST`, `PUT` or `GET`), a literal path, and every
   header and top-level JSON body field, each bound to `setting: <name>`, `issued_certificate`
-  (base64 of the DER of the certificate Scarab issued for this exchange), `constant: <value>` or
-  `pattern: <regex>` for a value that cannot be known in advance, such as a signature or a date.
-  The broker refuses a request with any other header or field, a field twice, a value its binding
+  (base64 of the DER of the certificate Scarab issued for this exchange) or `constant: <value>`.
+  A header may also be bound to `pattern: <regex>`, for a value that cannot be known in advance,
+  such as a signature or a date; a body field may not. The plugin chooses a pattern-bound value,
+  so the install review flags each one, and Scarab refuses a pattern that matches the empty
+  string or a random string (`.*`, `.+` and the like). The broker refuses a request with any other header or field, a field twice, a value its binding
   does not admit, or a query. `host`, `content-length` and the other hop headers are set by the
   broker and may not be declared.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,

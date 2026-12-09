@@ -163,6 +163,60 @@ fn a_header_constant_is_a_string_and_a_pattern_compiles() {
     assert!(reg.validate(&[passthrough("sessions")]).is_err());
 }
 
+/// Kills: a body field the Plugin fills as it likes (the role, the
+/// account), which the ADR binds to a setting, the certificate or a
+/// constant.
+#[test]
+fn a_body_field_is_never_bound_to_a_pattern() {
+    let mut reg = registration();
+    reg.exchange
+        .requests
+        .get_mut("create_session")
+        .unwrap()
+        .body
+        .insert(
+            "signature".into(),
+            ValueBinding::Pattern("[0-9a-f]{64}".into()),
+        );
+    let err = reg.validate(&[passthrough("sessions")]).unwrap_err();
+    assert!(
+        err.to_string().contains("a pattern binds a header only"),
+        "{err}"
+    );
+}
+
+/// Kills: a header pattern that pins nothing, so a Plugin could put any
+/// value (another account's signature scope, a second credential) in it.
+#[test]
+fn a_header_pattern_that_admits_any_value_is_refused() {
+    for loose in [
+        ".*",
+        ".+",
+        "^.*$",
+        "^.+$",
+        "(?s).*",
+        "[ -~]{1,300}",
+        "[^\\n]{1,500}",
+        "[0-9]*",
+        "x?",
+    ] {
+        let mut reg = registration();
+        reg.exchange
+            .requests
+            .get_mut("create_session")
+            .unwrap()
+            .headers
+            .insert("x-loose".into(), ValueBinding::Pattern(loose.into()));
+        let err = reg.validate(&[passthrough("sessions")]).unwrap_err();
+        assert!(
+            err.to_string().contains("admits any value"),
+            "{loose}: {err}"
+        );
+    }
+    // The fixture's own: a date and a signature.
+    assert!(registration().validate(&[passthrough("sessions")]).is_ok());
+}
+
 #[test]
 fn an_exchange_path_is_literal_and_cannot_be_read_two_ways() {
     for bad in [
@@ -428,4 +482,11 @@ fn the_registration_describes_every_binding() {
     assert!(lines
         .iter()
         .any(|l| l == "env CLOUD_TOKEN_FILE = the credential server's token file"));
+    assert_eq!(
+        registration().plugin_chosen_values(),
+        [
+            "exchange create_session: header authorization",
+            "exchange create_session: header x-date"
+        ]
+    );
 }

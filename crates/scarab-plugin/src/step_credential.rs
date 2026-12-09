@@ -17,10 +17,10 @@
 //! - the **exchange rules**: every request the Plugin may send on its
 //!   passthrough connection, with its method, path, and every header and
 //!   JSON body field, each bound to one identity setting, the certificate
-//!   core issued for this exchange, a constant, or a pattern
-//!   ([`match_exchange_request`]). The destination host alone does not pin
-//!   the cloud account, so the bindings are what stop a Plugin sending a
-//!   credential to another account;
+//!   core issued for this exchange or a constant, and a header also to a
+//!   pattern ([`match_exchange_request`]). The destination host alone does
+//!   not pin the cloud account, so the bindings are what stop a Plugin
+//!   sending a credential to another account;
 //! - the **environment variables** the Step gets, each bound to an identity
 //!   setting or a value core supplies ([`EnvBinding`]). The Plugin never
 //!   chooses a value, and a name that would let it run code in, or redirect,
@@ -163,7 +163,10 @@ pub enum ValueBinding {
     /// number or boolean.
     Constant(Value),
     /// A string the pattern matches whole (core anchors it), for a value
-    /// that cannot be known in advance: a signature, a date.
+    /// that cannot be known in advance: a signature, a date. A header's
+    /// only: the Plugin chooses the value, so a body field, which carries
+    /// what the cloud acts on, is never one. A pattern that admits any
+    /// value is refused.
     Pattern(String),
 }
 
@@ -540,6 +543,22 @@ impl StepCredentialRegistration {
         Ok(out)
     }
 
+    /// The values the Plugin chooses, one line each: every header bound to
+    /// a pattern, as `exchange <request>: header <name>`. The approval
+    /// screen flags them, since core checks only that each matches.
+    pub fn plugin_chosen_values(&self) -> Vec<String> {
+        self.exchange
+            .requests
+            .iter()
+            .flat_map(|(name, rule)| {
+                rule.headers
+                    .iter()
+                    .filter(|(_, b)| matches!(b, ValueBinding::Pattern(_)))
+                    .map(move |(header, _)| format!("exchange {name}: header {header}"))
+            })
+            .collect()
+    }
+
     /// The registration as the approval screen shows it, one line per
     /// setting, exchange request and environment variable. Two
     /// registrations with the same lines are the same approval.
@@ -635,9 +654,13 @@ impl ValueBinding {
                 }
                 Ok(())
             }
-            ValueBinding::Pattern(p) => compile_pattern(p)
-                .map(|_| ())
-                .map_err(|e| PluginError::InvalidManifest(format!("{at}: {e}"))),
+            ValueBinding::Pattern(_) if !in_header => invalid(format!(
+                "{at}: a body field is bound to a setting, the issued certificate or a \
+                 constant; a pattern binds a header only"
+            )),
+            ValueBinding::Pattern(p) => {
+                exchange_pattern_refusal(p).map_or(Ok(()), |e| invalid(format!("{at}: {e}")))
+            }
         }
     }
 
@@ -944,6 +967,42 @@ fn compile_pattern(pattern: &str) -> Result<regex::Regex, String> {
         .size_limit(PATTERN_SIZE_LIMIT)
         .build()
         .map_err(|e| format!("pattern `{pattern}` is not a regular expression core can use: {e}"))
+}
+
+/// Why an exchange header's `pattern` is refused, or `None`: it does not
+/// compile ([`compile_pattern`]), or it admits any value, so the binding
+/// would pin nothing. A pattern admits any value when it matches the empty
+/// string, or a printable ASCII string of 16, 256 or 4096 characters drawn
+/// from a fixed pseudo-random sequence: `.*`, `.+`, `^.*$`, `[ -~]{1,300}`
+/// and the like. A pattern for a signature or a date matches none of them.
+fn exchange_pattern_refusal(pattern: &str) -> Option<String> {
+    let compiled = match compile_pattern(pattern) {
+        Ok(compiled) => compiled,
+        Err(e) => return Some(e),
+    };
+    // xorshift64, seeded once: the same strings on every server, so a
+    // manifest is valid everywhere or nowhere.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut printable = |len: usize| -> String {
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                char::from(b' ' + (state % 95) as u8)
+            })
+            .collect()
+    };
+    let admits_anything = compiled.is_match("")
+        || [16, 256, 4096]
+            .into_iter()
+            .any(|len| compiled.is_match(&printable(len)));
+    admits_anything.then(|| {
+        format!(
+            "pattern `{pattern}` admits any value (it matches an empty or a random string), so \
+             it pins nothing; write one that matches only the value's form"
+        )
+    })
 }
 
 fn is_setting_name(name: &str) -> bool {
