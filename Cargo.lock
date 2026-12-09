@@ -3201,6 +3201,7 @@ dependencies = [
  "unsafe-libyaml",
  "utoipa",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
