@@ -60,6 +60,12 @@ struct FakeExecState {
     /// The most recent spec each handle was launched with — lets a test assert
     /// launch-time interpolation (ADR-0041) rewrote `${{ … }}` before launch.
     launched_specs: HashMap<String, StepSpec>,
+    /// The cloud identities each handle's refreshes wrote, in call order
+    /// (`Executor::refresh_identity_tokens`). A handle whose credentials
+    /// `delete_unit_secrets` deleted, or that was never launched, is gone.
+    identity_refreshes: HashMap<String, Vec<Vec<scarab_engine::AdmittedCloudIdentity>>>,
+    /// Handles whose unit Secrets `delete_unit_secrets` deleted.
+    secrets_deleted: std::collections::HashSet<String>,
     /// Shared services launched via `launch_service` (ADR-0058), by handle.
     services_launched: Vec<String>,
     /// Service handles a test has declared ready (their readiness probe passed).
@@ -374,6 +380,20 @@ impl FakeExecutor {
             .unwrap()
             .forge_credentials
             .contains_key(&handle.0)
+    }
+
+    /// The cloud identities each refresh of `handle` wrote, in call order.
+    pub fn identity_refreshes(
+        &self,
+        handle: &ExecHandle,
+    ) -> Vec<Vec<scarab_engine::AdmittedCloudIdentity>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .identity_refreshes
+            .get(&handle.0)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn launched_spec(&self, handle: &ExecHandle) -> Option<StepSpec> {
@@ -695,12 +715,32 @@ impl Executor for FakeExecutor {
     }
 
     async fn delete_unit_secrets(&self, handle: &ExecHandle) -> Result<(), ExecError> {
-        self.inner
-            .lock()
-            .unwrap()
-            .forge_credentials
-            .remove(&handle.0);
+        let mut st = self.inner.lock().unwrap();
+        st.forge_credentials.remove(&handle.0);
+        st.secrets_deleted.insert(handle.0.clone());
         Ok(())
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        // Replace, never create: a unit never launched, or whose Secrets
+        // were deleted, is gone.
+        let handle = Self::handle_for(step);
+        let mut st = self.inner.lock().unwrap();
+        if !st.launched_specs.contains_key(&handle.0) || st.secrets_deleted.contains(&handle.0) {
+            return Ok(scarab_engine::IdentityRefresh::Gone);
+        }
+        let Some(expires_at) = spec.admitted_identities.iter().map(|a| a.expires_at).min() else {
+            return Ok(scarab_engine::IdentityRefresh::Stopped);
+        };
+        st.identity_refreshes
+            .entry(handle.0)
+            .or_default()
+            .push(spec.admitted_identities.clone());
+        Ok(scarab_engine::IdentityRefresh::Replaced { expires_at })
     }
 
     async fn log_source_state(

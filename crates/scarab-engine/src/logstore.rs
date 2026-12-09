@@ -455,6 +455,19 @@ pub enum MountedValueKind {
     Secret,
     RegistryAuth,
     RegistryCredential,
+    /// A cloud identity's token (ADR-0090), at a launch or a refresh.
+    CloudIdentityToken,
+}
+
+/// The cloud identity a [`MountedValueKind::CloudIdentityToken`] value is
+/// the token of: which identities a unit holds tokens for, and until when,
+/// is read back from its ledger to refresh them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MountedIdentity {
+    /// The name the Step asked for it by.
+    pub name: String,
+    /// When the token expires, unix seconds.
+    pub expires_at: i64,
 }
 
 /// A repository a forge token is for.
@@ -476,6 +489,9 @@ pub struct MountedValue {
     /// A forge token the forge minted for this launch (revocable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minted: Option<bool>,
+    /// The identity a cloud identity token is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<MountedIdentity>,
 }
 
 mod b64 {
@@ -497,10 +513,11 @@ mod b64 {
 impl crate::StepSpec {
     /// Every value this launch spec mounts where the unit's containers can
     /// read it: the forge token, the OIDC token, each resolved secret, the
-    /// registry dockerconfigjson with each credential in it, and the
-    /// forge-derived registry credential. Empty values are left out. The
-    /// workspace and results tokens are not here: the fetcher and the egress
-    /// sidecar hold them, and their output is not stored.
+    /// registry dockerconfigjson with each credential in it, the
+    /// forge-derived registry credential, and each cloud identity's token.
+    /// Empty values are left out. The workspace and results tokens are not
+    /// here: the fetcher and the egress sidecar hold them, and their output
+    /// is not stored.
     pub fn mounted_secret_values(&self) -> Vec<MountedValue> {
         let mut out = Vec::new();
         let mut push = |kind, value: Vec<u8>, repo: Option<MountedRepo>, minted| {
@@ -510,6 +527,7 @@ impl crate::StepSpec {
                     value,
                     repo,
                     minted,
+                    identity: None,
                 });
             }
         };
@@ -557,7 +575,28 @@ impl crate::StepSpec {
                 );
             }
         }
+        out.extend(self.identity_token_values());
         out
+    }
+
+    /// The cloud identity tokens this spec carries
+    /// ([`admitted_identities`](crate::StepSpec::admitted_identities)), each
+    /// naming its identity: what a refresh records before it writes them.
+    pub fn identity_token_values(&self) -> Vec<MountedValue> {
+        self.admitted_identities
+            .iter()
+            .filter(|a| !a.token.is_empty())
+            .map(|a| MountedValue {
+                kind: MountedValueKind::CloudIdentityToken,
+                value: a.token.clone().into_bytes(),
+                repo: None,
+                minted: None,
+                identity: Some(MountedIdentity {
+                    name: a.name.clone(),
+                    expires_at: a.expires_at,
+                }),
+            })
+            .collect()
     }
 }
 
@@ -613,6 +652,7 @@ mod tests {
             value: vec![0, 255, b'a'],
             repo: None,
             minted: None,
+            identity: None,
         };
         let json = serde_json::to_string(&vec![v.clone()]).unwrap();
         let back: Vec<MountedValue> = serde_json::from_str(&json).unwrap();

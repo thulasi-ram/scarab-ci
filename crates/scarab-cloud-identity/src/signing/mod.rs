@@ -16,7 +16,7 @@ mod certificate;
 mod token;
 
 pub use certificate::{ca_certificate, CertificateAuthority, SignedCertificate};
-pub use token::{SignedToken, TokenIssuer, TokenKeys};
+pub use token::{SignedToken, TokenIssuer, TokenKeys, TOKEN_LIFETIME_SECS};
 
 use scarab_project::EnvironmentId;
 

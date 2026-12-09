@@ -805,6 +805,16 @@ impl Executor for K8sExecutor {
         Ok(())
     }
 
+    /// Replace the data of the step Pod's identity Secret with the tokens
+    /// in `spec`; a Secret that is gone stays gone.
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
+        self.replace_identity_tokens(&pod_name(step), spec).await
+    }
+
     async fn log_source_state(&self, src: &LogSourceRef) -> Result<LogSourceState, ExecError> {
         let (pod, container, restartable) = match src {
             LogSourceRef::Step(step) => (pod_name(step), STEP_CONTAINER.to_string(), false),

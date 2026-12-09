@@ -5,14 +5,16 @@ use super::K8sExecutor;
 use crate::admission::{dry_run_create, DryRun};
 use crate::executor::logs::has_value_ledger_label;
 use crate::names::{
-    forge_token_secret_name, oidc_secret_name, pod_name, registry_secret_name,
-    step_secrets_secret_name, workspace_secret_name,
+    forge_token_secret_name, identity_secret_name, oidc_secret_name, pod_name,
+    registry_secret_name, step_secrets_secret_name, workspace_secret_name,
 };
 use crate::overlay::apply_placement;
 use crate::pod::process_sandbox::{
     made_without_process_sandbox, process_sandbox_refusal, SandboxCheck,
 };
-use crate::pod::secrets::{forge_token_secret, oidc_secret, registry_secret, step_secrets_secret};
+use crate::pod::secrets::{
+    forge_token_secret, identity_secret, oidc_secret, registry_secret, step_secrets_secret,
+};
 use crate::pod::workspace::step_token_claims;
 use crate::pod::{pod_deadline_secs, WorkspaceFetch};
 use crate::status::{any_container_started, with_unschedulable_grace};
@@ -25,8 +27,9 @@ use scarab_engine::{ExecError, StepRun, StepSpec};
 
 impl K8sExecutor {
     /// Upsert every per-Pod Secret a step may need before it can run: the forge
-    /// credential (ADR-0076 §9), the per-attempt OIDC token (ADR-0015), and a build
-    /// step's registry dockerconfig (ADR-0018). Each helper is a no-op when the
+    /// credential (ADR-0076 §9), the per-attempt OIDC token (ADR-0015), the
+    /// cloud identity tokens (ADR-0090), and a build step's registry
+    /// dockerconfig (ADR-0018). Each helper is a no-op when the
     /// step doesn't use that credential. Idempotent (create-or-replace), so it
     /// is safe on the fresh-create path, on re-drive re-attach, and after a
     /// create-409 race — every path that ends with an existing Pod must call
@@ -42,6 +45,7 @@ impl K8sExecutor {
         self.ensure_step_secrets_secret(pod_name, pod, spec).await?;
         self.ensure_registry_secret(pod_name, pod, spec).await?;
         self.ensure_oidc_secret(pod_name, pod, spec).await?;
+        self.ensure_identity_secret(pod_name, pod, spec).await?;
         self.ensure_workspace_secret(pod_name, pod, step, spec)
             .await?;
         Ok(())
@@ -417,6 +421,74 @@ impl K8sExecutor {
                 .map(|_| ())
                 .map_err(|e| ExecError::Launch(format!("oidc secret: {e}"))),
             Err(e) => Err(ExecError::Launch(format!("oidc secret: {e}"))),
+        }
+    }
+}
+
+impl K8sExecutor {
+    /// Upsert the per-Pod Secret carrying the cloud identity tokens this
+    /// launch signed (ADR-0090): mounted read-only as a whole volume at
+    /// `/scarab/identity`. Owner-referenced to the Pod; a re-drive writes the
+    /// tokens it signed. A refresh replaces its data and never creates it
+    /// ([`Self::replace_identity_tokens`]).
+    async fn ensure_identity_secret(
+        &self,
+        pod_name: &str,
+        pod: &Pod,
+        spec: &StepSpec,
+    ) -> Result<(), ExecError> {
+        let Some(secret) = identity_secret(pod_name, &self.namespace, pod, spec) else {
+            return Ok(());
+        };
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let secrets: Api<k8s_openapi::api::core::v1::Secret> =
+            Api::namespaced(client, &self.namespace);
+        match secrets.create(&PostParams::default(), &secret).await {
+            Ok(_) => Ok(()),
+            Err(kube::Error::Api(ae)) if ae.code == 409 => secrets
+                .replace(
+                    &identity_secret_name(pod_name),
+                    &PostParams::default(),
+                    &secret,
+                )
+                .await
+                .map(|_| ())
+                .map_err(|e| ExecError::Launch(format!("identity secret: {e}"))),
+            Err(e) => Err(ExecError::Launch(format!("identity secret: {e}"))),
+        }
+    }
+
+    /// Replace the data of `pod_name`'s identity Secret with `spec`'s
+    /// tokens, one merge patch over its keys. A Secret that is not there
+    /// (404: the Pod ended and took it) is [`IdentityRefresh::Gone`]: a
+    /// patch never creates one.
+    pub(crate) async fn replace_identity_tokens(
+        &self,
+        pod_name: &str,
+        spec: &StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
+        use kube::api::{Patch, PatchParams};
+        use scarab_engine::IdentityRefresh;
+        let Some(expires_at) = spec.admitted_identities.iter().map(|a| a.expires_at).min() else {
+            return Ok(IdentityRefresh::Stopped);
+        };
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let secrets: Api<k8s_openapi::api::core::v1::Secret> =
+            Api::namespaced(client, &self.namespace);
+        let patch = serde_json::json!({
+            "data": crate::pod::secrets::identity_secret_data(spec),
+        });
+        match secrets
+            .patch(
+                &identity_secret_name(pod_name),
+                &PatchParams::default(),
+                &Patch::Merge(&patch),
+            )
+            .await
+        {
+            Ok(_) => Ok(IdentityRefresh::Replaced { expires_at }),
+            Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(IdentityRefresh::Gone),
+            Err(e) => Err(ExecError::Other(format!("identity secret: {e}"))),
         }
     }
 }

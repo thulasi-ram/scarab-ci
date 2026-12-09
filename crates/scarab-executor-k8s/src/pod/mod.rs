@@ -14,9 +14,10 @@ use crate::names::{
     WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::secrets::{
-    step_registry_dockerconfig, step_secret_env, step_secrets_volume, FORGE_SECRETS_MOUNT_PATH,
-    FORGE_SECRETS_VOLUME, OIDC_TOKEN_KEY, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME,
-    REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
+    identity_volume, step_registry_dockerconfig, step_secret_env, step_secrets_volume,
+    FORGE_SECRETS_MOUNT_PATH, FORGE_SECRETS_VOLUME, IDENTITY_MOUNT_PATH, IDENTITY_VOLUME,
+    OIDC_TOKEN_KEY, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME, REGISTRY_AUTH_MOUNT_PATH,
+    REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
 };
 use crate::pod::services::{
     service_pinned_gid, service_sidecar, service_uses_label, SERVICE_TAKE_LABEL,
@@ -366,6 +367,28 @@ pub fn build_pod(
         });
     }
 
+    // Cloud identity tokens (ADR-0090): the per-Pod identity Secret as a
+    // whole volume on the Step container only, so the kubelet writes each
+    // refreshed token into the running container, and one pointer env var
+    // per identity. A token never rides in env or argv.
+    let mut identity_vol: Option<Volume> = None;
+    if !spec.admitted_identities.is_empty() {
+        for a in &spec.admitted_identities {
+            env.push(EnvVar {
+                name: scarab_pipeline::cloud_identity_token_env(&a.name),
+                value: Some(scarab_pipeline::cloud_identity_token_file(&a.name)),
+                value_from: None,
+            });
+        }
+        step_mounts.push(VolumeMount {
+            name: IDENTITY_VOLUME.to_string(),
+            mount_path: IDENTITY_MOUNT_PATH.to_string(),
+            read_only: Some(true),
+            ..Default::default()
+        });
+        identity_vol = Some(identity_volume(name, spec));
+    }
+
     let container = Container {
         name: STEP_CONTAINER.to_string(),
         image: Some(image),
@@ -434,6 +457,9 @@ pub fn build_pod(
         volumes.push(v);
     }
     if let Some(v) = oidc_volume {
+        volumes.push(v);
+    }
+    if let Some(v) = identity_vol {
         volumes.push(v);
     }
     let mut annotations = std::collections::BTreeMap::new();

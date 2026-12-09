@@ -288,7 +288,8 @@ scarab:
   # cluster refuses a Pod that:
   #   - mounts or reads (Secret volume, projected Secret, env secretKeyRef,
   #     envFrom secretRef) a Secret other than its own per-Pod Secrets
-  #     (`<pod>-v-secrets`, `-v-token`, `-v-registry`, `-v-oidc`, `-workspace`,
+  #     (`<pod>-v-secrets`, `-v-token`, `-v-registry`, `-v-oidc`, `-v-identity`,
+  #     `-workspace`,
   #     and the names a server before 0.7 wrote: `<pod>-secrets`, `-token`,
   #     `-registry`, `-oidc`) or one
   #     `placement` names;

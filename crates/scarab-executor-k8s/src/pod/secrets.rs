@@ -1,9 +1,11 @@
 //! The Secrets a step Pod mounts (forge token, step secrets, registry
-//! credential, OIDC token) and the volumes that mount them as files.
+//! credential, OIDC token, cloud identity tokens) and the volumes that
+//! mount them as files.
 
 use crate::names::{
-    forge_token_secret_name, oidc_secret_name, registry_secret_name, step_secrets_secret_name,
-    ANNOTATION_FORGE_MINTED, ANNOTATION_FORGE_NAME, ANNOTATION_FORGE_OWNER,
+    forge_token_secret_name, identity_secret_name, oidc_secret_name, registry_secret_name,
+    step_secrets_secret_name, ANNOTATION_FORGE_MINTED, ANNOTATION_FORGE_NAME,
+    ANNOTATION_FORGE_OWNER,
 };
 use k8s_openapi::api::core::v1::{EnvVar, Pod, Volume};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -261,6 +263,78 @@ pub(crate) fn oidc_secret(
     })
 }
 
+/// Where a Step's cloud identity tokens are mounted (ADR-0090): the per-Pod
+/// identity Secret as a whole volume (tmpfs on the node, no `subPath`, so
+/// the kubelet writes a refreshed token into the running container), on the
+/// Step container only. Each token is the file `<name>/token`.
+pub(crate) const IDENTITY_MOUNT_PATH: &str = scarab_pipeline::CLOUD_IDENTITY_DIR;
+
+pub(crate) const IDENTITY_VOLUME: &str = "scarab-identity";
+
+/// The key of identity `name`'s token in the identity Secret.
+fn identity_token_key(name: &str) -> String {
+    format!("{name}.token")
+}
+
+/// The data of the identity Secret for `spec`'s admitted identities, one
+/// key per identity: what a launch creates it with and what a refresh
+/// replaces it with.
+pub(crate) fn identity_secret_data(
+    spec: &StepSpec,
+) -> std::collections::BTreeMap<String, k8s_openapi::ByteString> {
+    spec.admitted_identities
+        .iter()
+        .map(|a| {
+            (
+                identity_token_key(&a.name),
+                k8s_openapi::ByteString(a.token.clone().into_bytes()),
+            )
+        })
+        .collect()
+}
+
+/// The per-Pod Secret carrying `spec`'s cloud identity tokens, or `None`
+/// when the launch admitted no identity.
+pub(crate) fn identity_secret(
+    pod_name: &str,
+    namespace: &str,
+    pod: &Pod,
+    spec: &StepSpec,
+) -> Option<k8s_openapi::api::core::v1::Secret> {
+    if spec.admitted_identities.is_empty() {
+        return None;
+    }
+    Some(k8s_openapi::api::core::v1::Secret {
+        metadata: pod_owned_meta(identity_secret_name(pod_name), namespace, pod_name, pod),
+        data: Some(identity_secret_data(spec)),
+        ..Default::default()
+    })
+}
+
+/// The volume at [`IDENTITY_MOUNT_PATH`] for `spec`'s admitted identities:
+/// key `<name>.token` of the identity Secret as the file `<name>/token`.
+pub(crate) fn identity_volume(pod_name: &str, spec: &StepSpec) -> Volume {
+    use k8s_openapi::api::core::v1::{KeyToPath, SecretVolumeSource};
+    Volume {
+        name: IDENTITY_VOLUME.to_string(),
+        secret: Some(SecretVolumeSource {
+            secret_name: Some(identity_secret_name(pod_name)),
+            items: Some(
+                spec.admitted_identities
+                    .iter()
+                    .map(|a| KeyToPath {
+                        key: identity_token_key(&a.name),
+                        path: format!("{}/token", a.name),
+                        mode: None,
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 /// Metadata for a per-Pod object named `name`: owner-referenced to the Pod
 /// (when it has a uid), so it is garbage-collected with it.
 fn pod_owned_meta(name: String, namespace: &str, pod_name: &str, pod: &Pod) -> ObjectMeta {
@@ -311,8 +385,8 @@ fn registry_dockerconfig(
 #[cfg(test)]
 mod tests {
     use super::{
-        forge_token_secret, oidc_secret, pod_secret_names, registry_secret, step_secrets_secret,
-        FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
+        forge_token_secret, identity_secret, oidc_secret, pod_secret_names, registry_secret,
+        step_secrets_secret, FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
     };
     use crate::executor::logs::has_value_ledger_label;
     use crate::names::{
@@ -669,6 +743,13 @@ mod tests {
             ..Default::default()
         });
         spec.oidc_token = Some("eyJ.oidc.sig".into());
+        spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+            name: "deploy-aws".into(),
+            id: "ci0123456789abcdefghijklmnop".into(),
+            environment: Some("env0123456789abcdefghijklmn".into()),
+            token: "eyJ.identity.sig".into(),
+            expires_at: 1_700_000_600,
+        }];
         spec.services = vec![scarab_pipeline::ServiceSpec {
             image: "postgres:16".into(),
             ..Default::default()
@@ -792,6 +873,7 @@ mod tests {
             registry_secret("scarab-x", "ns", &p, &spec),
             forge_token_secret("scarab-x", "ns", &p, &spec),
             oidc_secret("scarab-x", "ns", &p, &spec),
+            identity_secret("scarab-x", "ns", &p, &spec),
         ]
         .into_iter()
         .flatten()
@@ -854,10 +936,12 @@ mod tests {
         }
         let service = build_service_pod("run-1", "db", 1, "ns", &Default::default());
         assert!(has_value_ledger_label(&service));
-        // Deleting a unit's Secrets covers both naming schemes.
+        // Deleting a unit's Secrets covers both naming schemes, and the
+        // cloud identity Secret.
         let names = unit_secret_names("scarab-x");
         assert!(names.contains(&"scarab-x-v-token".to_string()));
         assert!(names.contains(&format!("scarab-x-{}", "token")));
+        assert!(names.contains(&"scarab-x-v-identity".to_string()));
     }
 
     /// The `-v-` Secrets the launch writes for `spec` on Pod `scarab-x`.
@@ -868,6 +952,7 @@ mod tests {
             registry_secret("scarab-x", "ns", &p, spec),
             forge_token_secret("scarab-x", "ns", &p, spec),
             oidc_secret("scarab-x", "ns", &p, spec),
+            identity_secret("scarab-x", "ns", &p, spec),
         ]
         .into_iter()
         .flatten()

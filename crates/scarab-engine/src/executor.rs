@@ -10,6 +10,28 @@ use crate::{ExecError, RunId, StepRun, StepSpec, Timestamp};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecHandle(pub String);
 
+/// What one refresh of a unit's cloud identity tokens did
+/// ([`Executor::refresh_identity_tokens`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentityRefresh {
+    /// The new tokens are written; the first of them to expire does so at
+    /// `expires_at`, unix seconds.
+    Replaced { expires_at: i64 },
+    /// No token was written, and none will be at a later refresh of this
+    /// Attempt: the unit holds no cloud identity token, or each identity it
+    /// holds one for is withheld now (the Step's withheld list says why).
+    Stopped,
+    /// The unit's identity Secret is gone, with its Pod: nothing was written.
+    Gone,
+    /// Nothing was written: `error` says why, and a later refresh tries
+    /// again. The tokens the unit holds expire at `expires_at` (unix
+    /// seconds), when it is known.
+    Failed {
+        error: String,
+        expires_at: Option<i64>,
+    },
+}
+
 /// Why a launched execution failed, as classified by the **executor adapter**
 /// (ADR-0047). A step is an opaque black box (ADR-0002), so only the adapter —
 /// which alone observes the execution conditions around the box — can classify;
@@ -397,6 +419,28 @@ pub trait Executor: Send + Sync {
     /// that inherited a no-op default would leave every credential of the
     /// executor it wraps stored for as long as its unit is kept.
     async fn delete_unit_secrets(&self, handle: &ExecHandle) -> Result<(), ExecError>;
+
+    /// Renew the cloud identity tokens of `step`'s running unit (ADR-0090),
+    /// fenced to the Attempt it is refreshed for. `spec` is the Step's
+    /// stored spec. Each layer does at a refresh what it does at a launch:
+    /// the launch decorator decides each identity the unit holds a token
+    /// for again and signs a new token into
+    /// [`StepSpec::admitted_identities`]; the ledger layer records the new
+    /// tokens before anything writes them; the backend **replaces** the
+    /// data of the unit's identity Secret with them and never creates it,
+    /// so a Pod that is gone does not get its Secret back
+    /// ([`IdentityRefresh::Gone`]). A backend that stores no identity
+    /// Secret answers [`IdentityRefresh::Gone`].
+    ///
+    /// **Deliberately REQUIRED — no default**, for the reason spelled out on
+    /// [`workspace_provisioning`](Self::workspace_provisioning): a decorator
+    /// that inherited a default would stop every refresh of the executor it
+    /// wraps, and each token would expire mid-Step.
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<IdentityRefresh, ExecError>;
 
     /// The state of a log source's container now (see [`LogSourceState`]).
     /// A log tail asks it when a read ends cleanly, and when a read of an

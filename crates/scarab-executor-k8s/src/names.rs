@@ -30,11 +30,14 @@ pub(crate) fn forge_token_secret_name(pod_name: &str) -> String {
 pub const VALUE_LEDGER_LABEL: &str = "scarab.io/value-ledger";
 
 /// Every per-Pod Secret name a unit's credentials may be stored under: the
-/// names this version writes, and the names an earlier version wrote.
+/// names this version writes, and the names an earlier version wrote. The
+/// cloud identity Secret has only its `-v-` name: no earlier version wrote
+/// one.
 pub(crate) fn unit_secret_names(pod_name: &str) -> Vec<String> {
     let mut names: Vec<String> = ["secrets", "registry", "token", "oidc"]
         .iter()
         .flat_map(|s| [format!("{pod_name}-v-{s}"), format!("{pod_name}-{s}")])
+        .chain([identity_secret_name(pod_name)])
         .collect();
     names.sort();
     names
@@ -157,6 +160,12 @@ pub(crate) fn registry_secret_name(pod_name: &str) -> String {
 /// The per-Pod Secret carrying the OIDC token.
 pub(crate) fn oidc_secret_name(pod_name: &str) -> String {
     format!("{pod_name}-v-oidc")
+}
+
+/// The per-Pod Secret carrying a Step's cloud identity tokens (ADR-0090),
+/// one key per identity, whose data a refresh replaces.
+pub(crate) fn identity_secret_name(pod_name: &str) -> String {
+    format!("{pod_name}-v-identity")
 }
 
 /// The Pod annotation holding the seconds an Unschedulable step Pod waits

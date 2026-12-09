@@ -121,6 +121,12 @@ pub enum WithheldCause {
     /// The Run, which names no Environment, may not build the repository's
     /// own code: a comment started it, or it recorded no trigger or tenant.
     NotRepositoryCode,
+    /// This server does not yet give a credential of this form: a
+    /// `certificate` cloud identity, which needs a plugin to serve it.
+    FormNotServed,
+    /// The launch-time check no longer admits the Step: at a refresh, its
+    /// cloud identity is not renewed for the rest of the Attempt.
+    NoLongerAdmitted,
 }
 
 impl WithheldCause {
@@ -143,6 +149,8 @@ impl WithheldCause {
             Self::NotConfirmed => "not_confirmed",
             Self::NotSetUp => "not_set_up",
             Self::NotRepositoryCode => "not_repository_code",
+            Self::FormNotServed => "form_not_served",
+            Self::NoLongerAdmitted => "no_longer_admitted",
         }
     }
 
@@ -156,6 +164,7 @@ impl WithheldCause {
                 | Self::NotTrusted
                 | Self::NotSet
                 | Self::NotSetUp
+                | Self::NoLongerAdmitted
                 | Self::Skipped
                 | Self::NoMatch
                 | Self::Unreadable
@@ -220,6 +229,8 @@ impl Withheld {
             NotConfirmed,
             NotSetUp,
             NotRepositoryCode,
+            FormNotServed,
+            NoLongerAdmitted,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

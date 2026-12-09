@@ -984,6 +984,30 @@ pub fn is_cloud_identity_name(name: &str) -> bool {
         && name.len() <= MAX_CLOUD_IDENTITY_NAME_CHARS
 }
 
+/// The directory a Step's cloud identity tokens are mounted in (ADR-0090):
+/// one directory per identity, holding its token as the file `token`.
+pub const CLOUD_IDENTITY_DIR: &str = "/scarab/identity";
+
+/// The prefix of the env names that point a Step at its cloud identity
+/// tokens, one per identity ([`cloud_identity_token_env`]).
+pub const CLOUD_IDENTITY_ENV_PREFIX: &str = "SCARAB_IDENTITY_";
+
+/// The file a Step reads the token of its cloud identity `name` from:
+/// `/scarab/identity/<name>/token`. Scarab replaces it at half its life.
+pub fn cloud_identity_token_file(name: &str) -> String {
+    format!("{CLOUD_IDENTITY_DIR}/{name}/token")
+}
+
+/// The env name that holds [`cloud_identity_token_file`] for the cloud
+/// identity `name`: `SCARAB_IDENTITY_<NAME>_TOKEN_FILE`, the name upper-cased
+/// with `-` as `_`. A name has no `_`, so two names never share one.
+pub fn cloud_identity_token_env(name: &str) -> String {
+    format!(
+        "{CLOUD_IDENTITY_ENV_PREFIX}{}_TOKEN_FILE",
+        name.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
 /// The directory a Step's secrets are mounted in, one file per secret
 /// (ADR-0014): `/scarab/secrets/<name>`. The forge credential's two files
 /// live there too.

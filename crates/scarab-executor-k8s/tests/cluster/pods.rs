@@ -730,8 +730,8 @@ async fn an_overlay_kubernetes_refuses_fails_the_step() {
 /// ServiceAccount (`SCARAB_TEST_SERVER_USER`, in `SCARAB_TEST_STEP_NAMESPACE`):
 ///
 /// - a Pod the executor builds with per-Pod Secrets (`-v-secrets`,
-///   `-v-oidc`) is admitted, and so is one that mounts all nine names a
-///   Pod's own Secrets may have: the four `-v-` names and `-workspace` this
+///   `-v-oidc`) is admitted, and so is one that mounts all ten names a
+///   Pod's own Secrets may have: the five `-v-` names and `-workspace` this
 ///   version writes, and the four a server before 0.7 wrote (a dry run:
 ///   admission runs, nothing is stored);
 /// - a Pod that mounts the server's Secret (the chart names it, like the
@@ -789,7 +789,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
         serde_json::from_value(value).expect("a Pod")
     };
 
-    // Admitted: all nine names of its own per-Pod Secrets, by every kind of
+    // Admitted: all ten names of its own per-Pod Secrets, by every kind of
     // reference.
     let own: Vec<String> = [
         "v-secrets",
@@ -801,6 +801,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
         "token",
         "registry",
         "oidc",
+        "v-identity",
     ]
     .iter()
     .map(|s| format!("{name}-{s}"))
@@ -812,6 +813,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
             {"name": "w", "secret": {"secretName": own[4]}},
             {"name": "legacy-s", "secret": {"secretName": own[5]}},
             {"name": "legacy-p", "projected": {"sources": [{"secret": {"name": own[6]}}, {"secret": {"name": own[7]}}]}},
+            {"name": "i", "secret": {"secretName": own[9]}},
         ],
         "containers": [{
             "name": "step", "image": "busybox:latest", "command": ["true"],

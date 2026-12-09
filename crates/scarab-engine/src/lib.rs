@@ -65,15 +65,15 @@ pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange}
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
     ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,
-    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo,
-    MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
+    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedIdentity,
+    MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
     PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
     LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
     PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
-    SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
+    Clock, Db, Executor, IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState,
+    RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
 };
 pub use scheduler::{
     approvable_gate_wait, cancel_run_request, current_gate_wait, ending_outbox_message,
@@ -1090,8 +1090,9 @@ pub struct StepSpec {
     /// [`admitted_identities`](Self::admitted_identities).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<String>,
-    /// The identities this launch admitted, decided by the launch path just
-    /// before the Pod starts — **never serialized**, like
+    /// The identities this launch admitted, each with the token signed for
+    /// it, decided by the launch path just before the Pod starts (and again
+    /// at each refresh) — **never serialized**, like
     /// [`resolved_secrets`](Self::resolved_secrets). An identity the launch
     /// withheld is not here; the Step's withheld list says why.
     #[serde(skip)]
@@ -1246,10 +1247,10 @@ pub struct StepSpec {
     pub allow_failure: Option<scarab_pipeline::AllowFailure>,
 }
 
-/// A cloud identity one launch of a Step admitted (ADR-0090): what a
-/// credential for it names. The identity's form and service are read again
-/// by its id where the credential is signed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A cloud identity one launch of a Step admitted (ADR-0090), with the
+/// token signed for it at that launch or refresh. Its `Debug` leaves the
+/// token out, so a logged [`StepSpec`] never carries one.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AdmittedCloudIdentity {
     /// The name the Step asked for it by.
     pub name: String,
@@ -1258,6 +1259,23 @@ pub struct AdmittedCloudIdentity {
     /// The id of the Environment the credential names; `None` in a Run with
     /// no Environment, which a credential names as `none`.
     pub environment: Option<String>,
+    /// The signed token (a compact JWT), written to
+    /// [`cloud_identity_token_file`](scarab_pipeline::cloud_identity_token_file).
+    pub token: String,
+    /// When `token` expires, unix seconds.
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for AdmittedCloudIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmittedCloudIdentity")
+            .field("name", &self.name)
+            .field("id", &self.id)
+            .field("environment", &self.environment)
+            .field("token", &"[elided]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.
