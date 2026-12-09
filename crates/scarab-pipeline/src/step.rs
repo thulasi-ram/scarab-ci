@@ -126,6 +126,15 @@ pub struct StepSpec {
     /// any (flow audit S2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretRef>,
+    /// The cloud identities this Step asks for by name (ADR-0090), each
+    /// resolved like a secret against the Run's org, Project and
+    /// Environment. Run creation refuses a name that resolves to nothing. In
+    /// an Environment-governed Run an identity is the Environment's
+    /// authority; in a Run with no Environment the Step gets one only when
+    /// the Run builds the repository's own code. Only a Step written in the
+    /// Pipeline file may name any: a library Step never does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<String>,
     /// Privilege escalation this step *requests* above the hardened baseline
     /// (ADR-0039). Absent = the restricted default. A request carries no
     /// authority: `run-as-root` is self-service, but `add_capabilities` and
@@ -954,6 +963,25 @@ impl ForgeToken {
             ForgeToken::Write => "write",
         }
     }
+}
+
+/// The longest cloud identity name, in characters (ADR-0090).
+pub const MAX_CLOUD_IDENTITY_NAME_CHARS: usize = 63;
+
+/// The most cloud identities one Step may ask for.
+pub const MAX_STEP_IDENTITIES: usize = 8;
+
+/// Whether `name` is a cloud identity name (ADR-0090):
+/// `[a-z0-9][a-z0-9-]{0,62}`. The rule lives where a Step names an identity,
+/// and the cloud identity record checks its own name with it, so the two
+/// never disagree.
+pub fn is_cloud_identity_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && name.len() <= MAX_CLOUD_IDENTITY_NAME_CHARS
 }
 
 /// The directory a Step's secrets are mounted in, one file per secret

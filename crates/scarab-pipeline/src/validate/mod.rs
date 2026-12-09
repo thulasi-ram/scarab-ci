@@ -16,8 +16,8 @@ use crate::step::{
     MAX_STEP_TIMEOUT_SECS,
 };
 use crate::validate::checks::{
-    validate_allow_failure, validate_cache, validate_output_reads, validate_results,
-    validate_secrets,
+    validate_allow_failure, validate_cache, validate_identities, validate_output_reads,
+    validate_results, validate_secrets,
 };
 use crate::validate::interface::{is_dns_label, validate_ready_probe};
 use crate::validate::lint::{command_values, script_templates, Severity};
@@ -380,6 +380,7 @@ pub(crate) fn validate_with(
             }
         }
         validate_secrets(step, &mut diagnostics);
+        validate_identities(step, &mut diagnostics);
         // Placement (ADR-0055): profile names must be non-empty, and a raw
         // `k8s_overlay`, if present, must be a JSON object (a pod-spec fragment) —
         // never a scalar/array — so it can strategic-merge onto the Pod.

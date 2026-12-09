@@ -123,6 +123,7 @@ fn invoke_step_extra_fields(step: &StepSpec) -> Vec<&'static str> {
         ("command", !step.command.is_empty()),
         ("env", !step.env.is_empty()),
         ("secrets", !step.secrets.is_empty()),
+        ("identities", !step.identities.is_empty()),
         ("security", step.security.is_some()),
         ("gate", step.gate.is_some()),
         ("gate_after", step.gate_after.is_some()),

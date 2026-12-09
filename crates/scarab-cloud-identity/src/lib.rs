@@ -27,8 +27,8 @@ pub const CLOUD_IDENTITY_ID_PREFIX: &str = "ci";
 /// characters of lowercase base32, 120 random bits.
 pub const CLOUD_IDENTITY_ID_RANDOM_CHARS: usize = 24;
 
-/// The longest identity name, in characters.
-pub const MAX_CLOUD_IDENTITY_NAME_CHARS: usize = 63;
+/// The longest identity name, in characters: the Pipeline's rule.
+pub const MAX_CLOUD_IDENTITY_NAME_CHARS: usize = scarab_pipeline::MAX_CLOUD_IDENTITY_NAME_CHARS;
 
 /// The longest token audience, in characters.
 pub const MAX_CLOUD_IDENTITY_AUDIENCE_CHARS: usize = 512;
@@ -103,19 +103,14 @@ impl std::fmt::Display for CloudIdentityId {
 }
 
 /// The name a Step asks for an identity by (`identities: [deploy-aws]`):
-/// `[a-z0-9][a-z0-9-]{0,62}`. Unique within its scope.
+/// `[a-z0-9][a-z0-9-]{0,62}`, the rule the Pipeline check applies
+/// ([`scarab_pipeline::is_cloud_identity_name`]). Unique within its scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CloudIdentityName(String);
 
 impl CloudIdentityName {
     pub fn parse(s: &str) -> Result<Self, CloudIdentityError> {
-        let mut bytes = s.bytes();
-        let shaped = bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && s.len() <= MAX_CLOUD_IDENTITY_NAME_CHARS;
-        if shaped {
+        if scarab_pipeline::is_cloud_identity_name(s) {
             Ok(Self(s.to_string()))
         } else {
             Err(CloudIdentityError::Invalid(format!(

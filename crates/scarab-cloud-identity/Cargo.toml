@@ -17,6 +17,8 @@ license.workspace = true
 scarab-secrets = { workspace = true }
 # The alphabet of an identity id is the step key's (lowercase base32).
 scarab-engine = { workspace = true }
+# A Step names an identity in its Pipeline: the name rule is the Pipeline's.
+scarab-pipeline = { workspace = true }
 # A certificate identity names the PluginInstallation that serves it; the
 # installation-name rule is the plugin crate's.
 scarab-plugin = { workspace = true }
