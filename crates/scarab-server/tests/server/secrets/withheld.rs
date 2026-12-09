@@ -656,6 +656,9 @@ on:
 /// The push Step the build library inlines.
 const PUSH_STEP: &str = "image/push";
 
+/// The build Step the build library inlines, for the node's own platform.
+const BUILD_STEP: &str = "image/build[arch=native]";
+
 impl Stack {
     /// Install the build library in `acme` and trust its source for the
     /// build sandbox and with the registry credential.
@@ -1017,4 +1020,73 @@ async fn the_warning_names_run_and_step_once_per_step() {
     let spec = s.db.step_spec(&run, &step.step).await.unwrap().unwrap();
     s.executor().launch(&step, &spec).await.unwrap();
     assert_eq!(out.lines(), first, "no warning at the second Attempt");
+}
+
+/// git-bug dfa1b5f: with the backend making build Pods for BuildKit's
+/// process sandbox (`scarab.build.processSandbox` on), a build Step that
+/// succeeds without the build library's `process_sandbox` result says its
+/// library did not confirm the sandbox, on the Step and in the Run's
+/// roll-up. One that wrote `{"confirmed": true}` says nothing, and with the
+/// sandbox off no Step does. The push Step, not a `rootless-buildkit` Step,
+/// never does. Through the production executor stack, so a decorator that
+/// does not forward the setting fails it.
+#[tokio::test]
+async fn a_build_library_that_did_not_confirm_the_process_sandbox_is_named() {
+    // (the backend makes Pods for the sandbox, the build wrote the result,
+    // the notice).
+    for (on, confirmed, notice) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let s = Stack::new(
+            Store::InMemory,
+            &build_yaml_pushing(None, false),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        s.install_build_library_trusted(&[TrustGrant::BuildSandbox])
+            .await;
+        s.backend.set_buildkit_process_sandbox(on);
+        if confirmed {
+            s.backend.set_results(
+                BUILD_STEP,
+                [(
+                    scarab_pipeline::PROCESS_SANDBOX_RESULT.to_string(),
+                    serde_json::json!({ "confirmed": true }),
+                )]
+                .into(),
+            );
+        }
+        let run = s.trigger(&push()).await;
+        s.tick(&run, 4).await.unwrap();
+        assert_eq!(
+            s.db.run_status(&run).await.unwrap(),
+            Some(scarab_engine::RunStatus::Succeeded),
+            "on={on} confirmed={confirmed}"
+        );
+        let detail = s.detail(&run).await;
+        let case = format!("on={on} confirmed={confirmed}: {detail:#}");
+        let named = step_withheld(&detail, BUILD_STEP)
+            .into_iter()
+            .find(|(k, c, _)| k == "process_sandbox" && c == "not_confirmed");
+        assert_eq!(named.is_some(), notice, "{case}");
+        if let Some((_, _, why)) = named {
+            assert!(
+                why.contains("did not confirm BuildKit's process sandbox"),
+                "{why}"
+            );
+            assert_eq!(
+                rolled_up(&detail, "process_sandbox", "not_confirmed"),
+                [BUILD_STEP]
+            );
+        }
+        assert!(
+            step_withheld(&detail, PUSH_STEP)
+                .iter()
+                .all(|(k, _, _)| k != "process_sandbox"),
+            "{case}"
+        );
+    }
 }

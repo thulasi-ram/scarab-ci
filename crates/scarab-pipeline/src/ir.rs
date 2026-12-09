@@ -344,6 +344,15 @@ pub const FORK_PR_ENV: &str = "SCARAB_FORK_PR";
 /// read. No Step may set it.
 pub const BUILDKIT_PROCESS_SANDBOX_ENV: &str = "SCARAB_BUILDKIT_PROCESS_SANDBOX";
 
+/// The result a build library writes when BuildKit ran with its process
+/// sandbox and the build succeeded (git-bug dfa1b5f):
+/// `/scarab/results/process_sandbox.json`, `{"confirmed": true}`. Scarab's
+/// build library (github.com/scarab-ci/image) writes it from the commit that
+/// fails rather than builds without the sandbox. After a `rootless-buildkit`
+/// Step that succeeded without it, in a Pod made for the sandbox, the Step's
+/// page says its build library did not confirm the sandbox.
+pub const PROCESS_SANDBOX_RESULT: &str = "process_sandbox";
+
 /// `id` as one URL path segment: every byte but RFC 3986's unreserved
 /// characters (`A-Z a-z 0-9 - . _ ~`) is percent-encoded. A Step id can hold
 /// `/` (an invoked library's Steps are `{invoke id}/{id}`) and a matrix

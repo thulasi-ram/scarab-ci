@@ -7,6 +7,7 @@ import {
   stepWithheld,
   withheldEntryLine,
   withheldEntryText,
+  withheldLabel,
   withheldNoun,
 } from "./withheld";
 
@@ -80,6 +81,15 @@ describe("wording", () => {
     expect(withheldEntryText({ kind: "registry_credential", cause: "not_trusted" })).toBe(
       "the registry credential: not from a library the org trusts with it",
     );
+  });
+
+  // A build Step whose library did not confirm BuildKit's process sandbox.
+  it("words a build library that did not confirm the process sandbox", () => {
+    const entry = { kind: "process_sandbox", cause: "not_confirmed", steps: ["build"] };
+    expect(withheldEntryLine(entry)).toBe(
+      "BuildKit's process sandbox: the build library did not confirm it (build)",
+    );
+    expect(withheldLabel("process_sandbox")).toBe("Process sandbox");
   });
 
   it("names the steps of a step entry, and none for an entry about the run", () => {

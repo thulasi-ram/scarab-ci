@@ -1484,6 +1484,10 @@ impl Executor for ForgeCredentialExecutor {
         self.inner.collects_artifacts()
     }
 
+    fn buildkit_process_sandbox(&self) -> bool {
+        self.inner.buildkit_process_sandbox()
+    }
+
     async fn results_delivery_failure(
         &self,
         handle: &ExecHandle,

@@ -25,6 +25,7 @@ const KIND_NOUN: Record<string, string> = {
   artifacts: "artifacts",
   resources: "resources",
   concurrency: "cancel-in-progress",
+  process_sandbox: "BuildKit's process sandbox",
 };
 
 /** What a Step was given less of, as the label before its reason. */
@@ -36,6 +37,7 @@ const KIND_LABEL: Record<string, string> = {
   results: "Results",
   artifacts: "Artifacts",
   resources: "Resources",
+  process_sandbox: "Process sandbox",
 };
 
 /** Why, in a few words, for the run-level list. */
@@ -53,6 +55,7 @@ const CAUSE_WORDS: Record<string, string> = {
   not_collected: "this server collects none",
   overridden: "replaced by the operator's placement config",
   too_large: "too large",
+  not_confirmed: "the build library did not confirm it",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 

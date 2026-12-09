@@ -254,6 +254,17 @@ pub trait Executor: Send + Sync {
         true
     }
 
+    /// Whether this backend makes a `rootless-buildkit` Step's Pod for
+    /// BuildKit's process sandbox and tells the Step so (git-bug dfa1b5f):
+    /// the k8s executor with `scarab.build.processSandbox` on. After such a
+    /// Step succeeds without the build library's
+    /// [`PROCESS_SANDBOX_RESULT`](scarab_pipeline::PROCESS_SANDBOX_RESULT),
+    /// its page says the library did not confirm the sandbox. Default
+    /// `false`. A **decorator** MUST forward this.
+    fn buildkit_process_sandbox(&self) -> bool {
+        false
+    }
+
     /// How the backend **failed to deliver** a finished execution's results,
     /// or `Ok(None)` when it did not fail (delivered, nothing to deliver, or a
     /// backend that hands results over in-process through

@@ -946,6 +946,10 @@ impl Executor for K8sExecutor {
     /// the harvest recorded (durable with the Pod across restarts).
     /// Only with an artifact store: without one nothing the step writes to
     /// /scarab/artifacts is published.
+    fn buildkit_process_sandbox(&self) -> bool {
+        self.buildkit_process_sandbox
+    }
+
     fn collects_artifacts(&self) -> bool {
         self.artifact_store.is_some()
     }

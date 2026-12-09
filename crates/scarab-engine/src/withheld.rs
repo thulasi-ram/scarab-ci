@@ -1,7 +1,8 @@
 //! What a Step was given less of than its Pipeline declared (git-bug
 //! 869e9e3): secrets it declares, an OIDC token's Environment, forge write
 //! access, a registry credential, results or artifacts it wrote that were
-//! not collected, `resources:` the operator's config replaced. Scarab never does this silently: the launch
+//! not collected, `resources:` the operator's config replaced, BuildKit's
+//! process sandbox its build library did not confirm. Scarab never does this silently: the launch
 //! logs a warning naming the Run and the Step, and the Run page shows the
 //! reason on the Step and in a roll-up for the Run.
 //!
@@ -48,6 +49,8 @@ pub enum WithheldKind {
     Artifacts,
     /// The `resources:` the Step declares.
     Resources,
+    /// BuildKit's process sandbox, which the Step's Pod was made for.
+    ProcessSandbox,
 }
 
 impl WithheldKind {
@@ -60,6 +63,7 @@ impl WithheldKind {
             Self::Results => "results",
             Self::Artifacts => "artifacts",
             Self::Resources => "resources",
+            Self::ProcessSandbox => "process_sandbox",
         }
     }
 }
@@ -105,6 +109,9 @@ pub enum WithheldCause {
     Overridden,
     /// Larger than the server takes.
     TooLarge,
+    /// What the Step was given is not confirmed: its build library did not
+    /// say that BuildKit ran with the process sandbox its Pod was made for.
+    NotConfirmed,
 }
 
 impl WithheldCause {
@@ -124,6 +131,7 @@ impl WithheldCause {
             Self::NotCollected => "not_collected",
             Self::Overridden => "overridden",
             Self::TooLarge => "too_large",
+            Self::NotConfirmed => "not_confirmed",
         }
     }
 
@@ -197,6 +205,7 @@ impl Withheld {
             NotCollected,
             Overridden,
             TooLarge,
+            NotConfirmed,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

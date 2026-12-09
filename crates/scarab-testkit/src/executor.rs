@@ -120,6 +120,9 @@ pub struct FakeExecutor {
     polls: Mutex<PollCount>,
     /// What `log_source_state` answers ([`Self::set_log_source_state`]).
     log_source_state: Mutex<scarab_engine::LogSourceState>,
+    /// What `buildkit_process_sandbox` answers
+    /// ([`Self::set_buildkit_process_sandbox`]).
+    buildkit_process_sandbox: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -142,7 +145,16 @@ impl FakeExecutor {
             poll_hook: Mutex::new(None),
             polls: Mutex::new(PollCount::default()),
             log_source_state: Mutex::new(scarab_engine::LogSourceState::Gone),
+            buildkit_process_sandbox: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Whether this backend makes a `rootless-buildkit` Step's Pod for
+    /// BuildKit's process sandbox, as the k8s executor with
+    /// `scarab.build.processSandbox` on does (default `false`).
+    pub fn set_buildkit_process_sandbox(&self, on: bool) {
+        self.buildkit_process_sandbox
+            .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// What `log_source_state` answers from now on (default `Gone`: this
@@ -526,6 +538,11 @@ impl Default for FakeExecutor {
 
 #[async_trait]
 impl Executor for FakeExecutor {
+    fn buildkit_process_sandbox(&self) -> bool {
+        self.buildkit_process_sandbox
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     async fn launch(&self, step: &StepRun, spec: &StepSpec) -> Result<ExecHandle, ExecError> {
         let hook = self.launch_hook.lock().unwrap().take();
         if let Some(hook) = hook {

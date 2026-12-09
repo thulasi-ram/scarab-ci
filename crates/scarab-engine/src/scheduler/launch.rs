@@ -671,6 +671,10 @@ impl<'a> Scheduler<'a> {
                     // step (git-bug 869e9e3, A2).
                     self.record_unmatched_artifact_globs(&run, &step, &attempt, &artifacts)
                         .await;
+                    // A build in a Pod made for BuildKit's process sandbox
+                    // whose library did not confirm it (git-bug dfa1b5f).
+                    self.record_unconfirmed_process_sandbox(&run, &step, &attempt)
+                        .await;
                     // Keyed-cache saves (ADR-0065 s1): upsert the key→root
                     // mapping, best-effort BOTH ways — a read or upsert
                     // failure never fails the step (the drain already treats
@@ -1009,6 +1013,69 @@ impl<'a> Scheduler<'a> {
             .and_then(|s| s.get("results"))
             .and_then(|r| serde_json::from_value::<Vec<String>>(r.clone()).ok())
             .unwrap_or_default())
+    }
+
+    /// Say on `step` that its build library did not confirm BuildKit's
+    /// process sandbox (git-bug dfa1b5f): the backend made the Pod of this
+    /// `rootless-buildkit` Step for the sandbox
+    /// ([`Executor::buildkit_process_sandbox`](crate::Executor::buildkit_process_sandbox)),
+    /// and the Attempt, which succeeded, stored no
+    /// [`PROCESS_SANDBOX_RESULT`](scarab_pipeline::PROCESS_SANDBOX_RESULT)
+    /// of `{"confirmed": true}`. A library older than the one that writes it,
+    /// or another publisher's, may run BuildKit without the sandbox. A
+    /// notice, not a failure. Best effort, as every narrative record is.
+    async fn record_unconfirmed_process_sandbox(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) {
+        if !self.executor.buildkit_process_sandbox() {
+            return;
+        }
+        let rootless_buildkit = match self.db.step_spec(run, step).await {
+            Ok(Some(spec)) => matches!(
+                spec.sandbox.as_ref().map(|s| s.sandbox),
+                Some(scarab_pipeline::Sandbox::RootlessBuildkit)
+            ),
+            _ => return,
+        };
+        if !rootless_buildkit {
+            return;
+        }
+        let confirmed = match self.db.attempt_results(run, step, attempt).await {
+            Ok(stored) => stored
+                .get(scarab_pipeline::PROCESS_SANDBOX_RESULT)
+                .is_some_and(|r| r.get("confirmed") == Some(&serde_json::Value::Bool(true))),
+            Err(e) => {
+                tracing::warn!(
+                    run = %run.0,
+                    step = %step.0,
+                    attempt = %attempt.0,
+                    error = %e,
+                    "could not read the step's results to check that its build library \
+                     confirmed BuildKit's process sandbox"
+                );
+                return;
+            }
+        };
+        if confirmed {
+            return;
+        }
+        self.record_withheld(
+            run,
+            step,
+            attempt,
+            crate::Withheld::new(
+                crate::WithheldKind::ProcessSandbox,
+                crate::WithheldCause::NotConfirmed,
+                "this build library did not confirm BuildKit's process sandbox: the step's Pod \
+                 was made for it, but the step wrote no `process_sandbox` result, so BuildKit \
+                 may have run without it. An older Scarab build library, or a library from \
+                 another publisher, does not write it",
+            ),
+        )
+        .await;
     }
 
     /// Record `withheld` on Attempt `attempt` of `step`, and warn of it
