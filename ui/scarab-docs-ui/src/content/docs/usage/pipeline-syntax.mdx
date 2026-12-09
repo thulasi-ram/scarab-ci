@@ -1600,7 +1600,7 @@ support dry run.
 | `spec.topologySpreadConstraints` | Spreads step Pods over zones or nodes. |
 | `spec.volumes[]` with `name` and `emptyDir` only | Scratch space that starts empty and holds no credential. The name must be new to the Pod and appear once in the overlay. |
 | `spec.containers[]` entry `step`: `resources.requests`, `resources.limits` | CPU, memory or an extended resource such as a GPU. |
-| `spec.containers[]` entry `step`: `env[]` with `name` and `value` | A literal value. `valueFrom` and `envFrom` can read a Secret. Not `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which Scarab sets on a build step. |
+| `spec.containers[]` entry `step`: `env[]` with `name` and `value` | A literal value. `valueFrom` and `envFrom` can read a Secret. Not `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which Scarab sets on a build step, and none on a build step's Pod made for BuildKit's process sandbox. |
 | `spec.containers[]` entry `step`: `volumeMounts[]` with `name`, `mountPath`, `readOnly` | Mounts an emptyDir volume the same overlay adds. |
 
 Labels, annotations and tolerations are refused unless the operator lists their key. A label can

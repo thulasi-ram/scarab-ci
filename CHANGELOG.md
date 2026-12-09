@@ -40,7 +40,10 @@ release.yml uses that version's section as the GitHub Release text. See
   scarab-ci/image@610919b fails rather than build without the sandbox in a Pod made for it, and
   says that BuildKit ran with it in a `process_sandbox` result; a build step whose library did not
   say so (an older Scarab build library, or another publisher's) is named on the Run, "this build
-  library did not confirm BuildKit's process sandbox". A build step's Pod made before the upgrade without
+  library did not confirm BuildKit's process sandbox". No notice is not a check by Scarab: a
+  library trusted for the build sandbox can write the result without it, so trust a library for
+  the build sandbox only when you trust its publisher. A `k8s_overlay` may no longer add env to a
+  build step's Pod made for the sandbox. A build step's Pod made before the upgrade without
   the sandbox, and not yet started, is deleted and made again with it; a started one keeps
   running and a warning is logged. Before you upgrade such a cluster, set
   `scarab.build.processSandbox: "off"` (quoted; YAML reads a bare `off` as `false`, which means the

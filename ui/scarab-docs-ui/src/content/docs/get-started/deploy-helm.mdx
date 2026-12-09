@@ -820,12 +820,25 @@ cannot read or parse its uid map, part of `/proc` is masked, or it cannot read i
 build step fails before BuildKit starts. Without `true` it keeps the flag.
 
 A build that ran with the sandbox and succeeded writes the result `process_sandbox`
-(`/scarab/results/process_sandbox.json`, `{"confirmed": true}`). After a build step in a Pod made
-for the sandbox that succeeded without it, the step and the Run's notice say "this build library
-did not confirm BuildKit's process sandbox": an older build library, or one from another publisher
-that is trusted for the build sandbox, may run BuildKit with `--oci-worker-no-process-sandbox`.
-Scarab cannot see which flags BuildKit ran with, so the notice says only that the library did not
-confirm it. With `"off"` no step gets the notice.
+(`/scarab/results/process_sandbox.json`, `{"confirmed": true}`) when the server collects results.
+After a build step in a Pod made for the sandbox (Scarab reads that from the Pod) that succeeded
+without it, the step and the Run's notice say "this build library did not confirm BuildKit's
+process sandbox": an older build library, or one from another publisher that is trusted for the
+build sandbox, may run BuildKit with `--oci-worker-no-process-sandbox`. Scarab cannot see which
+flags BuildKit ran with, so the notice says only that the library did not confirm it. With
+`"off"` no step gets the notice. A server that collects no results says it cannot read the
+confirmation instead, and a step whose results were not delivered gets no notice beyond its
+results notice. A build that failed is not checked: the library confirms only a build that
+succeeded.
+
+No notice does not mean Scarab checked the sandbox: it means the step wrote the result. A library
+trusted for the build sandbox can write it without running BuildKit in the sandbox, and under a
+library that keeps `--oci-worker-no-process-sandbox` a Dockerfile `RUN` can reach the step
+container's files through buildkitd's `/proc` entry and write it there. Trust a library for the
+build sandbox only when you trust its publisher; the notice shows which builds used an older or
+another library. An author's `k8s_overlay` may not add env to a build step's Pod made for the
+sandbox: a variable the build reads (`XDG_CONFIG_HOME`, `HOME`, `BUILDKITD`, `PATH`, `LD_PRELOAD`)
+could start BuildKit without it.
 
 The initial user namespace is the host's. A node that is itself in a user namespace (a rootless
 kind or podman node, Docker with `userns-remap`, sysbox) has another uid map, and the library's
