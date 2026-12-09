@@ -698,9 +698,13 @@ unmasked `/proc` (`procMount: Unmasked`). Each Dockerfile `RUN` gets its own PID
 credential.
 
 This is the default, `scarab.build.processSandbox: "on"`, and it needs user namespaces for Pods
-on the nodes that run build steps (see [What the cluster needs](#what-the-cluster-needs)). Scarab
-never builds without the sandbox unless the setting is `"off"`: on a cluster that cannot run it,
-every build step fails with a message that names the setting, at once when the server can read the node's events, otherwise after the step's start deadline. To build without it:
+on the nodes that run build steps (see [What the cluster needs](#what-the-cluster-needs)). Build
+steps' Pods are made for the sandbox. Scarab's build library from commit ac364a2 fails rather than
+build without it in such a Pod, and confirms that BuildKit ran with it; a build step whose library
+does not confirm it is named on its Run (see [How the build library uses it](#how-the-build-library-uses-it)).
+On a cluster that cannot run the sandbox, every build step fails with a message that names the
+setting, at once when the server can read the node's events, otherwise after the step's start
+deadline. To build without it:
 
 ```yaml
 scarab:
@@ -718,8 +722,10 @@ their memory, environment and files (see
 An org's build library (github.com/scarab-ci/image) from before commit dd717b8 does not read
 `SCARAB_BUILDKIT_PROCESS_SANDBOX` (see [How the build library uses it](#how-the-build-library-uses-it)):
 it keeps the `--oci-worker-no-process-sandbox` flag in the sandbox's Pod, so a `RUN` still sees
-buildkitd, and it has only Scarab's own check against a Pod in the node's user namespace. Move
-each org's installed build library to dd717b8 or later. The user id limit applies to it all the
+buildkitd, and it has only Scarab's own check against a Pod in the node's user namespace. A
+library from dd717b8 up to ac364a2 drops the flag, but builds without the sandbox when it finds
+part of `/proc` masked, and confirms nothing. Move each org's installed build library to ac364a2
+or later. The user id limit applies to it all the
 same.
 
 #### What we measured
@@ -775,8 +781,9 @@ what the cluster needs and names `scarab.build.processSandbox: "off"`.
   step fails as never started after 30 minutes and is retried as any step whose Pod never starts
   (3 tries, or the Pipeline's `retry:` count when that is larger).
 - **The build library refuses to start BuildKit.** When the build container finds itself in the
-  node's user namespace in spite of all of the above, the library stops before BuildKit starts
-  and its log names the setting. The step fails as the build step's own failure, which a
+  node's user namespace in spite of all of the above, finds part of `/proc` masked (a runtime that
+  ignored `procMount: Unmasked`), or cannot read its mounts, the library stops before BuildKit
+  starts and its log names the setting. The step fails as the build step's own failure, which a
   `retry:` in the Pipeline retries.
 
 A refusal fails the step as a configuration failure, which is never retried and does not use a
@@ -806,11 +813,19 @@ Placement can fail a build step on a cluster that supports user namespaces:
 
 Scarab tells each build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or
 `false` (the step's own variable; the server's setting of the same name takes `on` or `off`). No Pipeline, library or `k8s_overlay` may set it. The build library drops
-`--oci-worker-no-process-sandbox` only when it reads `true`, its uid map shows a user namespace of
-its own and nothing is mounted under `/proc`, and logs a line saying so. When it reads `true` and
-its uid map is the initial user namespace's (one line mapping 0 to 0 for all 4294967295 ids), or
-it cannot read or parse its uid map, the build step fails before BuildKit starts. In the other
-cases it keeps the flag and, when it read `true`, logs a warning that names why.
+`--oci-worker-no-process-sandbox` when it reads `true`, its uid map shows a user namespace of its
+own and nothing is mounted under `/proc`, and logs a line saying so. When it reads `true` and its
+uid map is the initial user namespace's (one line mapping 0 to 0 for all 4294967295 ids), it
+cannot read or parse its uid map, part of `/proc` is masked, or it cannot read its mounts, the
+build step fails before BuildKit starts. Without `true` it keeps the flag.
+
+A build that ran with the sandbox and succeeded writes the result `process_sandbox`
+(`/scarab/results/process_sandbox.json`, `{"confirmed": true}`). After a build step in a Pod made
+for the sandbox that succeeded without it, the step and the Run's notice say "this build library
+did not confirm BuildKit's process sandbox": an older build library, or one from another publisher
+that is trusted for the build sandbox, may run BuildKit with `--oci-worker-no-process-sandbox`.
+Scarab cannot see which flags BuildKit ran with, so the notice says only that the library did not
+confirm it. With `"off"` no step gets the notice.
 
 The initial user namespace is the host's. A node that is itself in a user namespace (a rootless
 kind or podman node, Docker with `userns-remap`, sysbox) has another uid map, and the library's

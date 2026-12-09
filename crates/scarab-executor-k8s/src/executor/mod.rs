@@ -240,8 +240,9 @@ impl K8sExecutor {
     /// (`crate::status::user_namespace_sandbox_failure`). Otherwise (a node
     /// error it does not recognise, or no grant to read Events) the Pod waits
     /// out the start deadline and the step fails as never started, which is
-    /// retried as an infrastructure failure. Scarab never builds
-    /// without the sandbox unless this is `false`.
+    /// retried as an infrastructure failure. With `true` build Pods are made
+    /// for the sandbox ([`scarab_engine::Executor::buildkit_process_sandbox`]); a build whose
+    /// library does not confirm it is named on its Run.
     pub fn with_buildkit_process_sandbox(mut self, on: bool) -> Self {
         self.buildkit_process_sandbox = on;
         self

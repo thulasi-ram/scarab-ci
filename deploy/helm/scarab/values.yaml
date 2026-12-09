@@ -118,8 +118,11 @@ scarab:
     # or later with runc 1.2 or later, and Linux 6.3 or later on the nodes. On
     # a cluster without them every build Step fails with a
     # message naming this value, at once when the server can read the node's
-    # events, otherwise after the step's start deadline; Scarab never builds without the sandbox
-    # unless this is "off". At start the server checks with a dry-run create
+    # events, otherwise after the step's start deadline. Build Pods are made
+    # for the sandbox; Scarab's build library from scarab-ci/image@ac364a2
+    # fails rather than build without it there and confirms it in a result,
+    # and a build step whose library does not confirm it (an older one, or
+    # another publisher's) is named on its Run. At start the server checks with a dry-run create
     # and warns (log and a notice to org admins); the check changes nothing.
     # With it on, ids inside BuildKit run 0 to 65534 (65532 in distroless
     # images and 65534 nobody work); a layer with files owned by 65535 is
