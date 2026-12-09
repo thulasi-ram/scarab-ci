@@ -62,7 +62,8 @@ Environment and Project. A step's request resolves to the most specific one. Its
 form are fixed once created: moving an identity creates a new one with a new id, so the cloud's
 trust rule has to be changed on purpose.
 
-There is no page or CLI command for this yet. Create it with the API:
+Create it on the org's **Settings → Cloud identities** page, on a repository's **Secrets** tab for
+Project scope, or with the API:
 
 ```sh
 curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
