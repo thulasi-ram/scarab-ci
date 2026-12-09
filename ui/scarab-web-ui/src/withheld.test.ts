@@ -105,6 +105,7 @@ describe("wording", () => {
       "no_longer_admitted",
       "changed",
       "form_not_served",
+      "environment_replaced",
     ];
     for (const cause of causes) {
       const text = withheldEntryText({ kind: "cloud_identity", cause });

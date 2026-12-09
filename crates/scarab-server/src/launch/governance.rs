@@ -368,6 +368,8 @@ pub(crate) enum GovernedRules {
     /// (ADR-0071 §3), and the Project's own privilege grant there (§8 —
     /// never merged with anything).
     Resolved {
+        /// The Environment's id, which never changes (ADR-0090).
+        environment_id: scarab_project::EnvironmentId,
         protection: scarab_project::EffectiveProtection,
         privilege_grant: Option<scarab_project::EnvironmentProjectPrivilegeGrant>,
     },
@@ -404,6 +406,18 @@ impl RunGovernance {
                     },
                 ..
             } => Some(privilege_grant.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// The id of the Environment that governs the run, when a governance
+    /// store resolved it.
+    pub(crate) fn environment_id(&self) -> Option<&scarab_project::EnvironmentId> {
+        match self {
+            RunGovernance::Governed {
+                rules: GovernedRules::Resolved { environment_id, .. },
+                ..
+            } => Some(environment_id),
             _ => None,
         }
     }
@@ -474,6 +488,7 @@ pub(crate) async fn resolve_governance(
                 }));
             }
             GovernedRules::Resolved {
+                environment_id: governance.environment.id.clone(),
                 protection: governance.effective_protection(),
                 privilege_grant: governance.privilege_grant,
             }

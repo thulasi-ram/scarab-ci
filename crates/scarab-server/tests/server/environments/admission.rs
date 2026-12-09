@@ -704,6 +704,7 @@ async fn external_gate_release_is_held_once_the_project_is_ineligible() {
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await
@@ -897,6 +898,7 @@ async fn secret_launch_rechecks_eligibility_and_releases_nothing_to_an_ineligibl
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await
@@ -998,6 +1000,7 @@ async fn a_revoked_projects_privileged_step_without_secrets_fails_config() {
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await
@@ -1181,6 +1184,7 @@ async fn launch_with(
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await

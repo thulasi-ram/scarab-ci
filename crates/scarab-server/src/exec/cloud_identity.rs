@@ -239,8 +239,10 @@ pub(crate) enum CloudIdentityDecision {
 ///   admission before this is asked (a Step that uses the authority and
 ///   whose approval no longer holds was refused there), so each is admitted,
 ///   naming `admitted_in`, the id of the Environment that admitted the Step,
-///   unless the Run is fork code (locked out) or no approval admits the Step
-///   now (`before_approval`).
+///   unless the Run is fork code (locked out), no approval admits the Step
+///   now (`before_approval`), or `admitted_in` is not the Environment the
+///   Run was created under (`environment_replaced`: deleted and created
+///   again under the name since).
 /// - In a Run with no Environment, each is admitted only when the Run builds
 ///   the repository's own code ([`own_code_run`]), naming no Environment.
 ///
@@ -306,6 +308,22 @@ pub(crate) async fn decide_cloud_identities(
                     )
                 });
             };
+            // A Run created before its Environment's id was recorded
+            // keeps the Environment it finds by name.
+            if ctx
+                .environment_id
+                .as_deref()
+                .is_some_and(|created| created != id.as_str())
+            {
+                return withhold_all(Cause::EnvironmentReplaced, &|n| {
+                    format!(
+                        "Environment `{}` was deleted and created again since this Run was \
+                         created, so this step gets no credential for cloud identity `{n}` \
+                         (the new Environment never admitted the Run)",
+                        ctx.environment
+                    )
+                });
+            }
             (
                 ctx.org.clone(),
                 ctx.project.clone(),

@@ -1200,6 +1200,7 @@ async fn projects_with_runs_in_reads_run_history(db: &dyn Db) {
         environment: environment.into(),
         git_ref: "refs/heads/main".into(),
         locked_out: false,
+        environment_id: None,
     };
     for (id, ctx) in [
         ("r1", Some(deploy("acme", "web", "prod"))),
@@ -1580,6 +1581,7 @@ async fn run_summaries_carry_the_list_facts(db: &dyn Db) {
             environment: "production".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await
@@ -1731,6 +1733,7 @@ async fn run_summaries_never_count_a_fork_run_approval_gate(db: &dyn Db) {
                 environment: "production".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await

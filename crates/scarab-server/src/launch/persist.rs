@@ -407,6 +407,9 @@ async fn write_run_from_ir(
                 // A fork PR is locked out of this environment's secrets (ADR-0015)
                 // and — by extension — its governed privilege grants (ADR-0039).
                 locked_out,
+                // The Environment's id now, so a launch can tell it from one
+                // created later under the name (ADR-0090).
+                environment_id: gov.environment_id().map(|id| id.as_str().to_string()),
             },
         )
         .await?;

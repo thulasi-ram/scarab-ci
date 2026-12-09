@@ -65,6 +65,7 @@ const CAUSE_WORDS: Record<string, string> = {
   form_not_served: "this server does not give a credential of this form yet",
   no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
   changed: "its name now names another identity than the step launched with, so it is not renewed",
+  environment_replaced: "the run's Environment was deleted and created again since the run was created",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 

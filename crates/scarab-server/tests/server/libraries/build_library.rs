@@ -796,6 +796,7 @@ fn prod(locked_out: bool) -> DeployContext {
         environment: "prod".into(),
         git_ref: "refs/heads/main".into(),
         locked_out,
+        environment_id: None,
     }
 }
 

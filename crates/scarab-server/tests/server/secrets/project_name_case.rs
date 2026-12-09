@@ -211,6 +211,7 @@ async fn delivered_to_web_api(secrets: Arc<PostgresSecrets>) -> Vec<(String, Vec
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await

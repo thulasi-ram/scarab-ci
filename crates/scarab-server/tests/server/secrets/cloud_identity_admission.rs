@@ -462,6 +462,51 @@ async fn each_launch_admits_or_withholds_each_identity() {
     );
 }
 
+/// Kills: a launch that stamps the Environment it finds by name now, so a
+/// Run created under an Environment that was deleted and created again
+/// gets credentials naming the new one, which never admitted it.
+#[tokio::test]
+async fn an_environment_created_again_under_the_name_withholds_its_identities() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
+    let recorded = s.db.run_deploy_context(&run).await.unwrap().unwrap();
+    assert_eq!(
+        recorded.environment_id.as_deref(),
+        Some(environment_id_for("acme", "prod").as_str()),
+        "Run creation records the Environment's id"
+    );
+    let again = scarab_project::EnvironmentId::parse(&format!("en{}", "b".repeat(24))).unwrap();
+    s.governance
+        .recreate_environment("acme", "prod", again.clone());
+
+    assert!(s.launch(&run).await.is_empty());
+    let withheld = s.withheld(&run).await;
+    assert!(
+        withheld.iter().any(|(k, c, r)| k == "cloud_identity"
+            && c == "environment_replaced"
+            && r.contains("`deploy-aws`")),
+        "{withheld:?}"
+    );
+
+    // A Run created before the id was recorded keeps the Environment it
+    // finds by name, as it did.
+    let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
+    s.db.set_run_deploy_context(
+        &run,
+        &scarab_engine::DeployContext {
+            environment_id: None,
+            ..s.db.run_deploy_context(&run).await.unwrap().unwrap()
+        },
+    )
+    .await
+    .unwrap();
+    let admitted = s.launch(&run).await;
+    assert_eq!(admitted.len(), 1, "{admitted:?}");
+    assert_eq!(admitted[0].environment.as_deref(), Some(again.as_str()));
+}
+
 /// Kills: a token whose subject is not the identity id; one that names an
 /// Environment in a Run with none, or names it by name; one the ledger has
 /// not recorded before the backend writes it, so a Step that prints it

@@ -128,6 +128,10 @@ pub enum WithheldCause {
     /// again, or a more specific one of the name defined since): it is not
     /// renewed for the rest of the Attempt.
     Changed,
+    /// The Environment the Run was created under was deleted and one of the
+    /// name created since: its cloud identities are the new Environment's
+    /// authority, which the Run was never admitted to.
+    EnvironmentReplaced,
 }
 
 impl WithheldCause {
@@ -153,6 +157,7 @@ impl WithheldCause {
             Self::FormNotServed => "form_not_served",
             Self::NoLongerAdmitted => "no_longer_admitted",
             Self::Changed => "changed",
+            Self::EnvironmentReplaced => "environment_replaced",
         }
     }
 

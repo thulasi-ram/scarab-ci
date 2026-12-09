@@ -148,7 +148,10 @@ Environment admits it at that launch. It gets none, and the Run page says why on
 - the Run is fork code;
 - no Environment approval gate upstream admits the step now: none has released, the approval is
   older than the maximum approval age, the approvers changed, or the Run's ref is no longer
-  allowed.
+  allowed;
+- the Environment the Run was created under was deleted and one of the same name created since.
+  The Run records the Environment's id when it is created, and the new Environment never admitted
+  it. (A Run created before Scarab recorded the id uses the Environment it finds by name.)
 
 The token's `scarab.environment` is the Environment's id. The id is fixed when the Environment is
 created and never reused, so an Environment deleted and created again under the same name does not
@@ -301,8 +304,8 @@ The first exchange happens before the step's Pod is created. If it fails, the la
 infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
 the plugin is not installed, is killed or held by the plugin runtime, or was not approved to
 provide step credentials; Run creation refuses a Run whose step asks for such an identity. A
-variable the plugin binds that the step's `env:` or another of its identities also sets refuses
-the launch.
+variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
+another of its identities also sets refuses the launch.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
 header and body field the manifest pins.

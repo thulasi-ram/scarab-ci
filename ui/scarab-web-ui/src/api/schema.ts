@@ -8675,7 +8675,8 @@ export interface components {
              *     `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
              *     `skipped` | `no_match` | `unreadable` | `not_collected` |
              *     `overridden` | `too_large` | `not_set_up` | `not_repository_code` |
-             *     `form_not_served` | `no_longer_admitted` | `changed`. (`no_environment` is said
+             *     `form_not_served` | `no_longer_admitted` | `changed` |
+             *     `environment_replaced`. (`no_environment` is said
              *     only of a Run created before Run creation refused such Steps.) Other
              *     values may follow.
              */

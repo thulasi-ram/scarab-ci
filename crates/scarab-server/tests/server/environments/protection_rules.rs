@@ -597,6 +597,7 @@ async fn deploy_gate_releases_only_when_admitted() {
         environment: "prod".into(),
         git_ref: "refs/heads/main".into(),
         locked_out: false,
+        environment_id: None,
     };
     let approve = |id: &str, body: serde_json::Value| {
         json_req("POST", &format!("/v1/runs/{id}/gates/gate/approve"), body)

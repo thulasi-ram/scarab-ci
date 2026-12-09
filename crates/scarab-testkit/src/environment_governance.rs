@@ -223,6 +223,20 @@ impl InMemoryEnvironmentGovernance {
         state.grants.retain(|(o, e, _), _| !(o == org && e == name));
     }
 
+    /// Give Environment `name` the id `id`, keeping its rules: the "admin
+    /// deleted it and created one of the name since" case.
+    pub fn recreate_environment(&self, org: &str, name: &str, id: scarab_project::EnvironmentId) {
+        if let Some(env) = self
+            .state
+            .lock()
+            .unwrap()
+            .environments
+            .get_mut(&(org.to_string(), name.to_string()))
+        {
+            env.id = id;
+        }
+    }
+
     fn governance(state: &State, env: &OrgEnvironment, project: &str) -> DeployGovernance {
         let key = (env.org.clone(), env.name.clone(), project_name_key(project));
         DeployGovernance::new(

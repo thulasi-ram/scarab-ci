@@ -217,6 +217,7 @@ async fn injects_env_scoped_secret_with_repo_inheritance() {
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await
@@ -264,6 +265,7 @@ async fn fork_pr_lockout_injects_no_secrets() {
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: true, // fork PR
+            environment_id: None,
         },
     )
     .await
@@ -460,6 +462,7 @@ async fn seed_deploy(db: &InMemoryDb, run: &str, locked_out: bool) {
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out,
+            environment_id: None,
         },
     )
     .await
@@ -742,6 +745,7 @@ fn prod_context() -> DeployContext {
         environment: "prod".into(),
         git_ref: "refs/heads/main".into(),
         locked_out: false,
+        environment_id: None,
     }
 }
 

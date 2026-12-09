@@ -1840,6 +1840,13 @@ pub struct DeployContext {
     /// true the launch path injects no secrets even for env-scoped steps.
     #[serde(default)]
     pub locked_out: bool,
+    /// The id of the Environment that admitted the Run at its creation
+    /// (ADR-0090): an Environment deleted and created again under the name
+    /// has another id, and a launch or refresh then gives the Step none of
+    /// its cloud identities. `None` for a Run created before Scarab
+    /// recorded it, or on a server with no governance store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
 }
 
 /// The Pipeline file a Run was created from, recorded at creation so the Run

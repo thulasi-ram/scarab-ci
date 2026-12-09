@@ -713,6 +713,7 @@ async fn a_fork_run_approval_gate_lists_with_the_fork_s_author() {
             environment: "prod".into(),
             git_ref: "refs/pull/7/head".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await

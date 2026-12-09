@@ -169,6 +169,7 @@ impl World {
                 environment: ENV.into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await
