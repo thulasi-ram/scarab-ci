@@ -50,6 +50,14 @@ release.yml uses that version's section as the GitHub Release text. See
   it follows the Environment's rules; with no Environment, only a Run of the repository's own
   code gets one. The cloud is given the install's JWKS once, so the server needs no public URL.
   See [Cloud identities](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/).
+- **The credential server.** A Step that reads a `certificate` identity's credential document
+  through it gets a sidecar in its Pod serving the document at
+  `http://127.0.0.1:29090/<name>` to a process presenting the token in
+  `/scarab/identity/.server-token`, which is what a cloud SDK's container credential provider
+  reads. It is a new image, `ghcr.io/thulasi-ram/scarab-credential-server`, set with the chart's
+  `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERVER_IMAGE`); pin it like the server's.
+  A restart of the server fails the Attempt as an infrastructure failure.
+  See [Cloud identities](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#the-credential-server).
 
 ## [0.17.0] - 2026-12-09
 

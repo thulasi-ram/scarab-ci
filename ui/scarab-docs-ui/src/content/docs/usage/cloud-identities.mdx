@@ -125,9 +125,10 @@ finds a valid token. Its claims:
 | `scarab.environment_name` | the Environment's name; left out in a Run with no Environment |
 | `scarab.run_id`, `scarab.attempt`, `scarab.step_id` | the Run, the Attempt and the step |
 
-The token is written only into the step container of a Kubernetes step Pod: not its init
-containers or sidecars, and not by the local executor. Every process in the step container can
-read it.
+The token is written only into the step container of a Kubernetes step Pod, and into the
+credential server's container when the Pod runs one (see
+[Certificate identities](#certificate-identities)): not other init containers or sidecars, and
+not by the local executor. Every process in the step container can read it.
 
 Each token is recorded in the step's value ledger before it is written, so a step that prints it
 stores `***`. Five minutes after a token expires it is no longer redacted: it cannot be used, and
@@ -242,8 +243,11 @@ To use one:
 
 1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
    each setting, request and variable on its own line.
-2. Bind the plugin's passthrough connection to the cloud's address (base URL only: it holds no
-   credential).
+2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. Give
+   the base URL with no path (`https://sessions.example.com`, not
+   `https://sessions.example.com/v1`): the plugin signs each request with the path its exchange
+   rule names, and a path prefix in the connection would make the cloud see a different path than
+   the one signed.
 3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
    `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
    required one, and a value that does not match the plugin's pattern for it.
@@ -253,9 +257,37 @@ To use one:
 
 The step container has the credential document at `/scarab/identity/<name>/credentials.json`,
 and the variables the plugin's manifest binds. Scarab replaces the document at half its remaining
-life (at least a minute and at most 6.5 minutes apart) while the Attempt runs. Each document, and
-each string of 16 bytes or more in it, is recorded in the step's value ledger before it is
-written, so a step that prints one stores `***`.
+life (at least a minute and at most 6.5 minutes apart) while the Attempt runs, counted from the
+step's start for the first replacement. Each document, and each string of 16 bytes or more in it,
+is recorded in the step's value ledger before it is written, so a step that prints one stores
+`***`.
+
+### The credential server
+
+When the plugin binds a variable to `credential_server_url`, the step's Pod also runs the
+credential server, a sidecar that serves the document over HTTP on `127.0.0.1:29090`, inside the
+Pod only:
+
+- `GET http://127.0.0.1:29090/<identity name>` with the contents of
+  `/scarab/identity/.server-token` as the `Authorization` header returns the document as
+  `application/json`. The server reads the file again on every request, so it always returns the
+  document Scarab wrote last.
+- A missing or wrong token gets `401`, a name the step does not read through the server `404`,
+  and any method but `GET` `405`.
+- The token is drawn for each Attempt, recorded in the step's value ledger (a step that prints it
+  stores `***`), and mounted beside the documents. Every process in the step container can read
+  it.
+
+This is what a cloud SDK's container credential provider expects, so the step's SDK needs no
+code from Scarab or the plugin: the plugin binds the SDK's variables for the address and the token
+file.
+
+The server starts before every other container of the Pod, service sidecars included, and the
+step starts only once it listens, so no other container can take its port first. If it restarts
+while the step runs, another process could hold the port in the meantime, so Scarab stops the Pod
+and the Attempt fails as an infrastructure failure, which is retried.
+
+Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERVER_IMAGE`).
 
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
 infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
@@ -328,8 +360,9 @@ extensions:
   `DYLD_*`, `NODE_OPTIONS`, `PYTHON*`, `BASH_ENV`, `*_PROXY`, `*_ENDPOINT_URL*`, `*_CA_BUNDLE`,
   `SSL_CERT_*`, `PATH`, `HOME`, `GIT_*` and the like) and every name Scarab sets (`SCARAB_*`).
 
-The credential server that will serve the document at `credential_server_url` is not built yet;
-until it is, a step reads `credentials.json` itself.
+A plugin that binds `credential_server_url` gets [the credential server](#the-credential-server)
+in the step's Pod; one that binds neither server value leaves the step to read
+`credentials.json` itself.
 
 For each step and each refresh:
 
