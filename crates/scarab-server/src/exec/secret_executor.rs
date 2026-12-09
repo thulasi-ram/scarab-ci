@@ -757,11 +757,12 @@ impl SecretInjectingExecutor {
                     .run_deploy_context(&step.run)
                     .await
                     .map_err(|e| ExecError::Other(e.to_string()))?;
+                let occasion = Occasion::Refresh { held };
                 let decisions = crate::exec::cloud_identity::decide_cloud_identities(
                     self.cloud_identities.as_ref(),
                     self.db.as_ref(),
                     step,
-                    &Occasion::Refresh { held },
+                    &occasion,
                     ctx.as_ref(),
                     admission.before_approval,
                     admission.environment.as_ref(),
@@ -771,7 +772,7 @@ impl SecretInjectingExecutor {
                     self.cloud_identities.as_ref(),
                     decisions,
                     now.0 / 1000,
-                    &spec.env,
+                    &occasion,
                     &mut withheld,
                 )
                 .await?
@@ -1119,13 +1120,15 @@ impl Executor for SecretInjectingExecutor {
         // copy with the token signed for it, which the ledger layer records
         // and the backend writes; each withheld one is on the Step's
         // withheld list.
+        let occasion = Occasion::Launch {
+            names: &spec.identities,
+            step_env: &spec.env,
+        };
         let decisions = crate::exec::cloud_identity::decide_cloud_identities(
             self.cloud_identities.as_ref(),
             self.db.as_ref(),
             step,
-            &Occasion::Launch {
-                names: &spec.identities,
-            },
+            &occasion,
             ctx.as_ref(),
             admission.before_approval,
             admission.environment.as_ref(),
@@ -1135,7 +1138,7 @@ impl Executor for SecretInjectingExecutor {
             self.cloud_identities.as_ref(),
             decisions,
             self.clock.now().await.0 / 1000,
-            &spec.env,
+            &occasion,
             &mut withheld,
         )
         .await?;

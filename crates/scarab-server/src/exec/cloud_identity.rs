@@ -163,10 +163,15 @@ impl CloudIdentityLaunch {
 
 /// What the identities are decided for.
 pub(crate) enum Occasion<'a> {
-    /// A launch of a Step that asks for `names`.
-    Launch { names: &'a [String] },
+    /// A launch of a Step that asks for `names`, whose own `env:` is
+    /// `step_env`.
+    Launch {
+        names: &'a [String],
+        step_env: &'a [(String, String)],
+    },
     /// A refresh of `held`, the identities the unit holds a credential
-    /// for, each with the id it was made for.
+    /// for, each with the id it was made for. It writes no environment:
+    /// the Pod's was set at its launch.
     Refresh { held: &'a [MountedIdentity] },
 }
 
@@ -417,8 +422,7 @@ pub(crate) async fn decide_cloud_identities(
 
 /// The identities of `decisions` the launch admitted, each with its
 /// credential, as the launch spec carries them; each withheld one is pushed
-/// onto `withheld`. `now` is unix seconds; `step_env` is the Step's own
-/// environment.
+/// onto `withheld`. `now` is unix seconds.
 ///
 /// - A `token` identity gets a token signed for its Step at `now` by
 ///   `launch`'s signer.
@@ -430,14 +434,16 @@ pub(crate) async fn decide_cloud_identities(
 ///
 /// A credential that cannot be made (a token not signed, an exchange that
 /// fails) fails the launch, or the refresh, as an infrastructure failure,
-/// before anything is written: the launch can be retried. A variable that
-/// two identities, or an identity and the Step's own `env:`, both set
-/// refuses the launch: the author must choose.
+/// before anything is written: the launch can be retried. At a launch, a
+/// variable that two identities, or an identity and the Step's own `env:`,
+/// both set refuses the launch: the author must choose. A refresh does not
+/// check it: it sets no variable, and a refusal there would be retried
+/// until the Attempt ends.
 pub(crate) async fn admit_credentials(
     launch: Option<&CloudIdentityLaunch>,
     decisions: Vec<CloudIdentityDecision>,
     now: i64,
-    step_env: &[(String, String)],
+    occasion: &Occasion<'_>,
     withheld: &mut Vec<Withheld>,
 ) -> Result<Vec<AdmittedCloudIdentity>, ExecError> {
     let mut admitted: Vec<AdmittedCloudIdentity> = Vec::new();
@@ -473,11 +479,17 @@ pub(crate) async fn admit_credentials(
                 else {
                     continue;
                 };
-                if let Some(name) = env.iter().map(|(n, _)| n).find(|n| {
-                    step_env.iter().any(|(s, _)| s == *n)
-                        || admitted
-                            .iter()
-                            .any(|a| a.env().iter().any(|(e, _)| e == *n))
+                let step_env = match occasion {
+                    Occasion::Launch { step_env, .. } => Some(*step_env),
+                    Occasion::Refresh { .. } => None,
+                };
+                if let Some(name) = step_env.and_then(|step_env| {
+                    env.iter().map(|(n, _)| n).find(|n| {
+                        step_env.iter().any(|(s, _)| s == *n)
+                            || admitted
+                                .iter()
+                                .any(|a| a.env().iter().any(|(e, _)| e == *n))
+                    })
                 }) {
                     return Err(ExecError::Refused(format!(
                         "cloud identity `{}` sets the environment variable `{name}`, which the \
