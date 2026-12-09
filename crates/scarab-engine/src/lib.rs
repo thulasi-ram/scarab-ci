@@ -1084,6 +1084,18 @@ pub struct StepSpec {
     /// file and never puts a value in a Pod spec or argv.
     #[serde(skip)]
     pub resolved_secrets: ResolvedSecrets,
+    /// The cloud identities the Step asks for by name (ADR-0090), as its
+    /// Pipeline lists them. Run creation checked that each resolves; each
+    /// launch resolves and admits them again into
+    /// [`admitted_identities`](Self::admitted_identities).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<String>,
+    /// The identities this launch admitted, decided by the launch path just
+    /// before the Pod starts — **never serialized**, like
+    /// [`resolved_secrets`](Self::resolved_secrets). An identity the launch
+    /// withheld is not here; the Step's withheld list says why.
+    #[serde(skip)]
+    pub admitted_identities: Vec<AdmittedCloudIdentity>,
     /// The generation of the Run's shared services this Step's
     /// [`uses`](Self::uses) reach (ADR-0058): the Run's newest service Take
     /// when its launch was still wanted, stamped at LAUNCH and **never
@@ -1232,6 +1244,20 @@ pub struct StepSpec {
     /// as compiled. `None` for a spec stored before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_failure: Option<scarab_pipeline::AllowFailure>,
+}
+
+/// A cloud identity one launch of a Step admitted (ADR-0090): what a
+/// credential for it names. The identity's form and service are read again
+/// by its id where the credential is signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCloudIdentity {
+    /// The name the Step asked for it by.
+    pub name: String,
+    /// The identity's id, the credential's subject.
+    pub id: String,
+    /// The id of the Environment the credential names; `None` in a Run with
+    /// no Environment, which a credential names as `none`.
+    pub environment: Option<String>,
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.

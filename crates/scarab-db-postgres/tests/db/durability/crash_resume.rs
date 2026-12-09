@@ -61,6 +61,8 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
         oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

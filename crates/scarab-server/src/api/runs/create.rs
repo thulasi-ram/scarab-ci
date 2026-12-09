@@ -80,6 +80,11 @@ pub struct StepDto {
     /// refused (400).
     #[serde(default)]
     pub secrets: Vec<String>,
+    /// Cloud identity names. An inline run is started from no Pipeline file
+    /// and records no trigger that says whose code it builds, so a step
+    /// that lists any is refused (400).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<String>,
     #[serde(default)]
     pub needs: Vec<String>,
     /// Explicit input workspaces: the subset of `needs` whose output
@@ -287,6 +292,17 @@ pub(crate) async fn create_run(
         )));
     }
 
+    // ADR-0090: a cloud identity reaches a Step through an Environment's
+    // rules or, with none, only in a Run of the repository's own code, which
+    // an inline run cannot show it is.
+    if let Some(step) = req.pipeline.steps.iter().find(|s| !s.identities.is_empty()) {
+        return Err(ApiError::BadRequest(format!(
+            "step `{}`: asks for cloud identities, and an inline run is given none; start it \
+             from a Pipeline file",
+            step.id
+        )));
+    }
+
     // Admit + translate EVERY step before persisting anything: a request the
     // API rejects (4xx) must create **no** run. Admitting inside the persist
     // loop used to leave a rejected multi-step request half-created — its
@@ -363,6 +379,8 @@ pub(crate) async fn create_run(
             oidc_token: None,
             service_take: None,
             registry_auth_decided_off: false,
+            identities: Vec::new(),
+            admitted_identities: Vec::new(),
             resolved_secrets: Default::default(),
             services: step.services.clone(),
             uses: step.uses.clone(),

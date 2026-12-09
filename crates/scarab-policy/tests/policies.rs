@@ -55,6 +55,7 @@ fn step(id: &str) -> Step {
         k8s_overlay: false,
         secrets: strings(&[]),
         env_secrets: None,
+        identities: None,
         placement_profiles: strings(&[]),
         deploy: false,
         forge_token: Some(ForgeToken::Read),

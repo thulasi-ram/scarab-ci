@@ -632,6 +632,8 @@ async fn write_run_from_ir(
                 oidc_token: None,
                 service_take: None,
                 registry_auth_decided_off: admitted.registry_auth_off.contains(&step.id),
+                identities: step.identities.clone(),
+                admitted_identities: Vec::new(),
                 resolved_secrets: Default::default(),
                 // Sidecar services (ADR-0058) co-locate in this executed step's Pod.
                 services: step.services.clone(),

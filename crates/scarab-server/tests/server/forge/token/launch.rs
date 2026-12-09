@@ -123,6 +123,8 @@ fn token_spec(access: ForgeToken) -> StepSpec {
         oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

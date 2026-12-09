@@ -533,6 +533,10 @@ fn step_admit_input(
                 )
                 .map_err(|e| e.to_string())?,
             ),
+            identities: Some(
+                rc::capped(s.identities.clone(), &what, "cloud identities")
+                    .map_err(|e| e.to_string())?,
+            ),
             forge_token: s.forge_token.map(|t| match t {
                 scarab_pipeline::ForgeToken::Read => rc::ForgeToken::Read,
                 scarab_pipeline::ForgeToken::Write => rc::ForgeToken::Write,
