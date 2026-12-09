@@ -1,6 +1,8 @@
 //! The log store's record types: one stored log (a **stream**), the rows of
 //! its index, the writer port's refusals, and the sealed per-launch value
-//! ledger of the **unit** a stream belongs to.
+//! ledger of the **unit** a stream belongs to, with the cloud identity
+//! credentials a launch admits, which the ledger records before the unit
+//! can read them.
 //!
 //! A unit is what a launch creates: a step attempt `(run, step, attempt)` or
 //! a shared service instance `(run, service:<name>, t<take>)`. A stream is a
@@ -480,6 +482,88 @@ impl MountedValueKind {
     }
 }
 
+/// A cloud identity one launch of a Step admitted (ADR-0090), with the
+/// credential made for it at that launch or refresh. Its `Debug` leaves the
+/// credential out, so a logged [`StepSpec`](crate::StepSpec) never carries one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCloudIdentity {
+    /// The name the Step asked for it by.
+    pub name: String,
+    /// The identity's id, the credential's subject.
+    pub id: String,
+    /// The id of the Environment the credential names; `None` in a Run with
+    /// no Environment, which a credential names as `none`.
+    pub environment: Option<String>,
+    pub credential: AdmittedCredential,
+    /// When the credential expires, unix seconds.
+    pub expires_at: i64,
+}
+
+/// The credential a Step receives for one cloud identity.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AdmittedCredential {
+    /// A `token` identity's signed token (a compact JWT), written to
+    /// [`cloud_identity_token_file`](scarab_pipeline::cloud_identity_token_file).
+    Token(String),
+    /// A `certificate` identity's credential document, from the plugin that
+    /// serves it, written to
+    /// [`cloud_identity_credentials_file`](scarab_pipeline::cloud_identity_credentials_file),
+    /// and the variables the plugin's manifest binds, resolved. Never the
+    /// certificate or its key.
+    Document {
+        document: Vec<u8>,
+        env: Vec<(String, String)>,
+        /// The Step reads the document through the credential server: the
+        /// manifest binds a variable to the server's address.
+        served: bool,
+    },
+}
+
+impl std::fmt::Debug for AdmittedCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AdmittedCredential::Token(_) => f.write_str("Token([elided])"),
+            AdmittedCredential::Document { env, .. } => write!(f, "Document([elided], {env:?})"),
+        }
+    }
+}
+
+impl AdmittedCloudIdentity {
+    /// The token of a `token` identity.
+    pub fn token(&self) -> Option<&str> {
+        match &self.credential {
+            AdmittedCredential::Token(t) => Some(t),
+            AdmittedCredential::Document { .. } => None,
+        }
+    }
+
+    /// The variables the credential sets in the Step container.
+    pub fn env(&self) -> &[(String, String)] {
+        match &self.credential {
+            AdmittedCredential::Token(_) => &[],
+            AdmittedCredential::Document { env, .. } => env,
+        }
+    }
+
+    /// Whether the Step reads this credential through the credential
+    /// server.
+    pub fn served(&self) -> bool {
+        matches!(
+            self.credential,
+            AdmittedCredential::Document { served: true, .. }
+        )
+    }
+}
+
+impl crate::StepSpec {
+    /// The admitted identities the Step reads through the credential server
+    /// (ADR-0090). The backend runs the server in the Step's Pod when there
+    /// is one, serving each of them.
+    pub fn served_identities(&self) -> impl Iterator<Item = &AdmittedCloudIdentity> {
+        self.admitted_identities.iter().filter(|a| a.served())
+    }
+}
+
 /// The cloud identity a [`MountedValueKind::CloudIdentityToken`] or
 /// [`MountedValueKind::CloudIdentityCredential`] value is the credential
 /// of: which identities a unit holds credentials for, and until when, is
@@ -642,11 +726,11 @@ impl crate::StepSpec {
                 })
             };
             match &a.credential {
-                crate::AdmittedCredential::Token(t) if !t.is_empty() => {
+                AdmittedCredential::Token(t) if !t.is_empty() => {
                     push(MountedValueKind::CloudIdentityToken, t.clone().into_bytes())
                 }
-                crate::AdmittedCredential::Token(_) => {}
-                crate::AdmittedCredential::Document { document, .. } => {
+                AdmittedCredential::Token(_) => {}
+                AdmittedCredential::Document { document, .. } => {
                     if document.is_empty() {
                         continue;
                     }

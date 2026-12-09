@@ -64,12 +64,13 @@ pub use inputs::{
 pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
-    ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,
-    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedIdentity,
-    MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
-    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
-    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
-    PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
+    ledger_revoke_backoff_ms, marker_text, AdmittedCloudIdentity, AdmittedCredential,
+    LogAppendError, LogBody, LogLease, LogLedgerRows, LogRowKind, LogStreamId, LogStreamRow,
+    LogStreamState, LogUnitRow, LogWriter, MountedIdentity, MountedRepo, MountedValue,
+    MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead, PendingReadCursor,
+    PendingReads, PurgeCandidate, SealedGeneration, LEDGER_REVOKE_BACKOFF_MAX_MS,
+    LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS, PENDING_EPOCH_SKEW_MS,
+    PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
     Clock, Db, Executor, IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState,
@@ -1247,88 +1248,6 @@ pub struct StepSpec {
     /// as compiled. `None` for a spec stored before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_failure: Option<scarab_pipeline::AllowFailure>,
-}
-
-/// A cloud identity one launch of a Step admitted (ADR-0090), with the
-/// credential made for it at that launch or refresh. Its `Debug` leaves the
-/// credential out, so a logged [`StepSpec`] never carries one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedCloudIdentity {
-    /// The name the Step asked for it by.
-    pub name: String,
-    /// The identity's id, the credential's subject.
-    pub id: String,
-    /// The id of the Environment the credential names; `None` in a Run with
-    /// no Environment, which a credential names as `none`.
-    pub environment: Option<String>,
-    pub credential: AdmittedCredential,
-    /// When the credential expires, unix seconds.
-    pub expires_at: i64,
-}
-
-/// The credential a Step receives for one cloud identity.
-#[derive(Clone, PartialEq, Eq)]
-pub enum AdmittedCredential {
-    /// A `token` identity's signed token (a compact JWT), written to
-    /// [`cloud_identity_token_file`](scarab_pipeline::cloud_identity_token_file).
-    Token(String),
-    /// A `certificate` identity's credential document, from the plugin that
-    /// serves it, written to
-    /// [`cloud_identity_credentials_file`](scarab_pipeline::cloud_identity_credentials_file),
-    /// and the variables the plugin's manifest binds, resolved. Never the
-    /// certificate or its key.
-    Document {
-        document: Vec<u8>,
-        env: Vec<(String, String)>,
-        /// The Step reads the document through the credential server: the
-        /// manifest binds a variable to the server's address.
-        served: bool,
-    },
-}
-
-impl std::fmt::Debug for AdmittedCredential {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AdmittedCredential::Token(_) => f.write_str("Token([elided])"),
-            AdmittedCredential::Document { env, .. } => write!(f, "Document([elided], {env:?})"),
-        }
-    }
-}
-
-impl AdmittedCloudIdentity {
-    /// The token of a `token` identity.
-    pub fn token(&self) -> Option<&str> {
-        match &self.credential {
-            AdmittedCredential::Token(t) => Some(t),
-            AdmittedCredential::Document { .. } => None,
-        }
-    }
-
-    /// The variables the credential sets in the Step container.
-    pub fn env(&self) -> &[(String, String)] {
-        match &self.credential {
-            AdmittedCredential::Token(_) => &[],
-            AdmittedCredential::Document { env, .. } => env,
-        }
-    }
-
-    /// Whether the Step reads this credential through the credential
-    /// server.
-    pub fn served(&self) -> bool {
-        matches!(
-            self.credential,
-            AdmittedCredential::Document { served: true, .. }
-        )
-    }
-}
-
-impl StepSpec {
-    /// The admitted identities the Step reads through the credential server
-    /// (ADR-0090). The backend runs the server in the Step's Pod when there
-    /// is one, serving each of them.
-    pub fn served_identities(&self) -> impl Iterator<Item = &AdmittedCloudIdentity> {
-        self.admitted_identities.iter().filter(|a| a.served())
-    }
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.
