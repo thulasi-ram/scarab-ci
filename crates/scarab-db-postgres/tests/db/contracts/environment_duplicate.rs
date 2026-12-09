@@ -417,6 +417,7 @@ async fn duplicate_knows_every_copied_column() {
                 "description",
                 "display_name",
                 "eligible_all_projects",
+                "id",
                 "max_approval_age_s",
                 "missing_gate_mode",
                 "name",
