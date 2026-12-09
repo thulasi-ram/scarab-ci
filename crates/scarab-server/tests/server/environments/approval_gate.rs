@@ -1423,9 +1423,9 @@ async fn a_run_from_before_the_mark_counts_its_manual_gate_as_an_approval_gate()
 /// The stack's requests are all `anonymous` (ME), so carol's approval is
 /// recorded through the engine and her side then sends ME's approval again
 /// to have the handler judge the gate. Whichever request comes second may
-/// arrive after the first released the gate: that duplicate gets the
-/// documented 409 ("not awaiting approval"), and the gate is not released
-/// twice.
+/// arrive after the first released the gate: that duplicate gets one of the
+/// documented 409s ("not awaiting approval", or "no longer waiting on" the
+/// wait it named, since 552091b97), and the gate is not released twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_racing_approvals_are_both_recorded_and_release_once() {
     let s = Arc::new(Stack::new(rules(&[ME, "carol"])).await);
@@ -1458,7 +1458,8 @@ async fn two_racing_approvals_are_both_recorded_and_release_once() {
         assert!(
             *status == StatusCode::ACCEPTED
                 || (*status == StatusCode::CONFLICT
-                    && body.to_string().contains("not awaiting approval")),
+                    && (body.to_string().contains("not awaiting approval")
+                        || body.to_string().contains("is no longer waiting on"))),
             "{status} {body}"
         );
     }
