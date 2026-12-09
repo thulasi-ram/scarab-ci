@@ -156,6 +156,19 @@ ring = "0.17"
 # `crates/scarab-webauthn/src/cbor.rs` (definite lengths only, no tags, no
 # trailing bytes, depth and length limits). 2.x, not the superseded 0.x line.
 minicbor = { version = "2.3", features = ["alloc"] }
+# ADR-0090: Scarab signs a short-lived X.509 client certificate for a cloud
+# identity from a CSR, under a per-install CA. The new external deps of that
+# ticket (457b3fd), because no X.509 writer or CSR reader was in the tree:
+# `rcgen` writes the leaf and the CA's own certificate; `x509-parser` reads
+# the CSR and the configured CA and checks the CSR's signature (`verify`).
+# Both run on ring, already the rustls provider; neither needs OpenSSL.
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
+x509-parser = { version = "0.18.1", features = ["verify"] }
+# rcgen's own dependencies, named at its versions: a certificate's validity
+# is a `time::OffsetDateTime`, and a key file or CA bundle is several PEM
+# blocks.
+time = { version = "0.3", default-features = false }
+pem = "4"
 kube = { version = "4", default-features = false, features = ["client", "ws", "rustls-tls"] }
 k8s-openapi = { version = "0.28", features = ["latest"] }
 

@@ -4,6 +4,13 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+# The record, its rules and the store port are pure domain. The `signing`
+# module makes this a library crate the way `scarab-webauthn` is: it names
+# crypto crates, and does no I/O and reads no clock. Keys, the time and the
+# random bytes of a token id or a certificate serial are passed in by the
+# caller; the server reads the key files and draws the bytes. ring draws its
+# own randomness inside a signature (RSA blinding, the ECDSA nonce).
+
 [dependencies]
 # A cloud identity is defined at a secret scope and resolved like a secret
 # (ADR-0090): the scope type and its resolution chain are reused, not copied.
@@ -13,10 +20,26 @@ scarab-engine = { workspace = true }
 # A certificate identity names the PluginInstallation that serves it; the
 # installation-name rule is the plugin crate's.
 scarab-plugin = { workspace = true }
-# A certificate identity's plugin settings are a JSON object, opaque to core.
+# A credential names the Environment by its id.
+scarab-project = { workspace = true }
+# A certificate identity's plugin settings are a JSON object, opaque to core;
+# a token's claims and the JWKS are JSON.
 serde_json = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+# signing: RS256 tokens and their JWKS, as the step OIDC issuer signs them.
+jsonwebtoken = { workspace = true }
+rsa = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+# signing: X.509 certificates (see the workspace Cargo.toml for why).
+rcgen = { workspace = true }
+x509-parser = { workspace = true }
+time = { workspace = true }
+pem = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+# Test keys: an RSA token key and a CSR's key.
+rand = { workspace = true }

@@ -1,6 +1,6 @@
 //! # scarab-cloud-identity — cloud identities (ADR-0090)
 //!
-//! Pure domain crate. A [`CloudIdentity`] is an org-defined, named right to
+//! A [`CloudIdentity`] is an org-defined, named right to
 //! act as one role in an outside cloud, defined at a secret scope
 //! ([`SecretScope`]) and resolved most specific first, as a secret is. This
 //! crate holds the record, the rules its parts follow and the
@@ -9,6 +9,12 @@
 //! Every part is checked when it is made ([`CloudIdentityId::parse`],
 //! [`CloudIdentityName::parse`], [`CloudIdentityService::new`]), so a
 //! [`CloudIdentity`] that exists follows the rules.
+//!
+//! [`signing`] signs an identity's credential for one Step: an RS256 token
+//! or an X.509 client certificate. It names crypto crates but, like the
+//! rest, does no I/O and reads no clock.
+
+pub mod signing;
 
 use async_trait::async_trait;
 use scarab_secrets::SecretScope;
