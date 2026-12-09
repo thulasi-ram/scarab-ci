@@ -60,6 +60,7 @@ const argocdManifest: PluginManifestDto = {
   ],
   endpoint_operations: [],
   step_credential: [],
+  step_credential_plugin_chosen: [],
   ui: [{ point: "step_panel", tier: "framed", entry: "step.html", height: 300 }],
   links: [
     {
@@ -206,10 +207,14 @@ const awsManifest: PluginManifestDto = {
     'setting region matches "[a-z]{2}(-[a-z]+)+-[0-9]"',
     'setting role_arn matches "arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}"',
     'setting trust_anchor_arn matches "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:trust-anchor/[0-9a-f-]{36}"',
-    'exchange create-session: POST /sessions on connection rolesanywhere; body "profileArn" = setting profile_arn; body "roleArn" = setting role_arn; body "trustAnchorArn" = setting trust_anchor_arn',
+    'exchange create_session: POST /sessions on connection rolesanywhere; header authorization = pattern "AWS4-X509-ECDSA-SHA256 Credential=[0-9]+/[0-9]{8}/[a-z0-9-]+/rolesanywhere/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]+"; header content-type = "application/json"; header x-amz-date = pattern "[0-9]{8}T[0-9]{6}Z"; header x-amz-x509 = the issued certificate; body "profileArn" = setting profile_arn; body "roleArn" = setting role_arn; body "trustAnchorArn" = setting trust_anchor_arn',
     "env AWS_CONTAINER_CREDENTIALS_FULL_URI = the credential server's address",
     "env AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE = the credential server's token file",
     "env AWS_REGION = setting region",
+  ],
+  step_credential_plugin_chosen: [
+    "exchange create_session: header authorization",
+    "exchange create_session: header x-amz-date",
   ],
   ui: [],
   links: [],

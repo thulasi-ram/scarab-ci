@@ -108,6 +108,11 @@ pub struct PluginManifestDto {
     /// header and body field must hold), and every environment variable it
     /// sets in the Step. Empty without `provide_step_credentials`.
     pub step_credential: Vec<String>,
+    /// The values in those requests the plugin chooses, one line each
+    /// (`exchange <request>: header <name>`): headers bound to a pattern,
+    /// which Scarab checks only against the pattern. Empty when it binds
+    /// none.
+    pub step_credential_plugin_chosen: Vec<String>,
     /// The pages it shows on the Run page, each in a sandboxed frame. Empty
     /// without `contribute_ui`.
     pub ui: Vec<PluginUiContributionDto>,
@@ -236,6 +241,10 @@ impl From<&PluginManifest> for PluginManifestDto {
             step_credential: m
                 .step_credential()
                 .map(scarab_plugin::StepCredentialRegistration::describe)
+                .unwrap_or_default(),
+            step_credential_plugin_chosen: m
+                .step_credential()
+                .map(scarab_plugin::StepCredentialRegistration::plugin_chosen_values)
                 .unwrap_or_default(),
             ui: m
                 .ui

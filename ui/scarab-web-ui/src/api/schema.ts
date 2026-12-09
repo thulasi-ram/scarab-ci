@@ -6593,6 +6593,13 @@ export interface components {
              */
             step_credential: string[];
             /**
+             * @description The values in those requests the plugin chooses, one line each
+             *     (`exchange <request>: header <name>`): headers bound to a pattern,
+             *     which Scarab checks only against the pattern. Empty when it binds
+             *     none.
+             */
+            step_credential_plugin_chosen: string[];
+            /**
              * @description `trusted_service` when the plugin registers an endpoint: it acts for
              *     many callers, and runs only from a publisher the operator lists.
              *     Absent otherwise.

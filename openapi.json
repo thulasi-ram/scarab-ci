@@ -18064,6 +18064,7 @@
           "gates",
           "endpoint_operations",
           "step_credential",
+          "step_credential_plugin_chosen",
           "ui",
           "links"
         ],
@@ -18123,6 +18124,13 @@
               "type": "string"
             },
             "description": "What it declares to serve `certificate` cloud identities, one line\neach: every identity setting with its pattern, every request it may\nsend the cloud with a Step's certificate (method, path, and what each\nheader and body field must hold), and every environment variable it\nsets in the Step. Empty without `provide_step_credentials`."
+          },
+          "step_credential_plugin_chosen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The values in those requests the plugin chooses, one line each\n(`exchange <request>: header <name>`): headers bound to a pattern,\nwhich Scarab checks only against the pattern. Empty when it binds\nnone."
           },
           "trust_tier": {
             "type": [

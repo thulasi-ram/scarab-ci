@@ -208,6 +208,18 @@ describe("manifestReview", () => {
     ]);
   });
 
+  it("lists the step credential values the plugin chooses", () => {
+    expect(manifestReview(fetched).stepCredentialPluginChosen).toEqual([]);
+    const r = manifestReview({
+      ...fetched,
+      manifest: {
+        ...fetched.manifest,
+        step_credential_plugin_chosen: ["exchange create_session: header authorization"],
+      },
+    });
+    expect(r.stepCredentialPluginChosen).toEqual(["exchange create_session: header authorization"]);
+  });
+
   it("lists each UI contribution with where it shows and what it cannot do", () => {
     expect(manifestReview(fetched).ui).toEqual([]);
     const r = manifestReview({

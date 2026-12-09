@@ -188,6 +188,9 @@ export type ManifestReview = {
   /** Its step credential registration, one line per setting, request to
    *  the cloud and Step variable. */
   stepCredential: string[];
+  /** The values in those requests the plugin chooses (headers bound to a
+   *  pattern), one line each. */
+  stepCredentialPluginChosen: string[];
   /** `trusted_service` when it registers an endpoint, else `null`. */
   trustTier: string | null;
   /** Each page it shows on the Run page: where, which file, how tall at
@@ -219,6 +222,7 @@ export function manifestReview(fetched: {
     }[];
     endpoint_operations?: readonly string[];
     step_credential?: readonly string[];
+    step_credential_plugin_chosen?: readonly string[];
     trust_tier?: string | null;
     ui?: readonly { point: string; entry: string; height: number }[] | null;
     links?: readonly { name: string; description: string; prefill_from_connection?: string | null }[] | null;
@@ -244,6 +248,7 @@ export function manifestReview(fetched: {
     })),
     endpointOperations: [...(m.endpoint_operations ?? [])],
     stepCredential: [...(m.step_credential ?? [])],
+    stepCredentialPluginChosen: [...(m.step_credential_plugin_chosen ?? [])],
     trustTier: m.trust_tier ?? null,
     ui: (m.ui ?? []).map((u) => ({ point: u.point, entry: u.entry, height: u.height, line: uiContributionLine(u.point) })),
     links: (m.links ?? []).map((l) => ({

@@ -535,6 +535,15 @@ function ManifestReviewView(props: { fetched: FetchedPluginManifest }) {
             <ul class="plg-review-list">
               <For each={r().stepCredential}>{(line) => <li class="mono">{line}</li>}</For>
             </ul>
+            <Show when={r().stepCredentialPluginChosen.length > 0}>
+              <p class="plg-warn">
+                The plugin chooses these values. Scarab checks only that each matches the pattern
+                listed above:
+              </p>
+              <ul class="plg-review-list">
+                <For each={r().stepCredentialPluginChosen}>{(line) => <li class="mono">{line}</li>}</For>
+              </ul>
+            </Show>
           </dd>
         </Show>
         <Show when={r().ui.length > 0}>
