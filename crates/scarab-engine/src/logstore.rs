@@ -744,10 +744,11 @@ impl crate::StepSpec {
     /// before it writes them.
     ///
     /// A credential document is recorded whole and, when it is JSON, each
-    /// string in it of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes as well:
-    /// a Step that prints one key of the document (an access key, a session
-    /// token) prints a value its log is redacted with. Core does not know
-    /// which strings are secret, so it records each long one.
+    /// string value in it of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes as
+    /// well ([`document_strings`]): a Step that prints one key of the
+    /// document (an access key, a session token) prints a value its log is
+    /// redacted with. Core does not know which strings are secret, so it
+    /// records each long one.
     pub fn identity_credential_values(&self) -> Vec<MountedValue> {
         let mut out = Vec::new();
         for a in &self.admitted_identities {
@@ -776,12 +777,8 @@ impl crate::StepSpec {
                         continue;
                     }
                     push(MountedValueKind::CloudIdentityCredential, document.clone());
-                    let mut strings = Vec::new();
-                    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(document) {
-                        long_strings(&json, &mut strings);
-                    }
-                    for s in strings {
-                        push(MountedValueKind::CloudIdentityCredential, s.into_bytes());
+                    for s in document_strings(document) {
+                        push(MountedValueKind::CloudIdentityCredential, s);
                     }
                 }
             }
@@ -794,6 +791,62 @@ impl crate::StepSpec {
 /// ([`StepSpec::identity_credential_values`]): shorter ones (a version, a
 /// type, a date) are not secret and would redact ordinary log text.
 pub const MIN_DOCUMENT_STRING_BYTES: usize = 16;
+
+/// Each string value of JSON `document` of at least
+/// [`MIN_DOCUMENT_STRING_BYTES`] bytes decoded, in every form a Step may
+/// print it, each once: decoded (`a/b`), as the document spells it between
+/// its quotes (`a\/b`, `\u0061`), and as a JSON encoder writes it (`jq`
+/// prints `a/b`, a `"` as `\"`). Nothing when `document` is not JSON.
+fn document_strings(document: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(document) else {
+        return Vec::new();
+    };
+    let mut decoded = Vec::new();
+    long_strings(&json, &mut decoded);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut add = |form: Vec<u8>| {
+        if !out.contains(&form) {
+            out.push(form);
+        }
+    };
+    for s in &decoded {
+        add(s.clone().into_bytes());
+        let encoded = serde_json::to_string(s).unwrap_or_default();
+        add(encoded[1..encoded.len() - 1].as_bytes().to_vec());
+    }
+    for raw in raw_string_literals(document) {
+        if serde_json::from_slice::<String>(&[b"\"", raw, b"\""].concat())
+            .is_ok_and(|s| decoded.contains(&s))
+        {
+            add(raw.to_vec());
+        }
+    }
+    out
+}
+
+/// The contents (between the quotes, escapes as written) of every string
+/// literal in JSON text `text`, keys included.
+fn raw_string_literals(text: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut j = start;
+        while j < text.len() && text[j] != b'"' {
+            j += if text[j] == b'\\' { 2 } else { 1 };
+        }
+        if j >= text.len() {
+            break;
+        }
+        out.push(&text[start..j]);
+        i = j + 1;
+    }
+    out
+}
 
 /// Every string in `value` of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes,
 /// each once, in document order.
@@ -817,6 +870,28 @@ pub const LEDGER_SETTLED_KEEP_MS: i64 = 3600 * 1000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kills: a Step that prints one line of the document file, where a
+    /// string is spelled with its escapes, and gets it unredacted.
+    #[test]
+    fn a_document_string_is_recorded_decoded_and_as_written() {
+        let doc = br#"{"Token":"abc\/def\/ghi+jkl==","Quote":"sixteen \"bytes\" or more","Short":"a\/b"}"#;
+        let forms: Vec<String> = document_strings(doc)
+            .into_iter()
+            .map(|f| String::from_utf8(f).unwrap())
+            .collect();
+        assert_eq!(
+            forms,
+            // Keys in order, then each form as the document spells it.
+            [
+                r#"sixteen "bytes" or more"#,
+                r#"sixteen \"bytes\" or more"#,
+                "abc/def/ghi+jkl==",
+                r"abc\/def\/ghi+jkl==",
+            ]
+        );
+        assert!(document_strings(b"not json").is_empty());
+    }
 
     #[test]
     fn a_sidecar_stream_belongs_to_its_steps_unit() {

@@ -16,7 +16,7 @@
 //!    rules admit ([`crate::plugin::broker_proxy`]).
 //! 4. The plugin answers step 1 with the credential document and its
 //!    expiry, which core checks ([`StepCredentialExchanger::exchange`]) and
-//!    ends the exchange. The document must be JSON, and every string in it
+//!    ends the exchange. The document must be a JSON object, and every string in it
 //!    of 16 bytes or more must be one the exchange's passthrough responses
 //!    carried, so a plugin cannot return a credential it got for another
 //!    identity.
@@ -242,7 +242,7 @@ impl StepCredentialExchanger {
 }
 
 /// The document of `answer`, when it is base64 of 1 to
-/// [`MAX_CREDENTIAL_DOCUMENT_BYTES`] bytes of JSON whose every long string
+/// [`MAX_CREDENTIAL_DOCUMENT_BYTES`] bytes of a JSON object whose every long string
 /// is among `carried` (the hashes of those the exchange's passthrough
 /// responses carried), and expires after `now` and no more than
 /// [`MAX_CREDENTIAL_LIFETIME_SECS`] after it (unix seconds).
@@ -261,7 +261,9 @@ fn check_answer(
         ));
     }
     let json: serde_json::Value = serde_json::from_slice(&document)
-        .map_err(|_| "the credential document is not JSON".to_string())?;
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .ok_or("the credential document is not a JSON object")?;
     // The count only: the strings are credentials.
     let unseen = unseen_string_count(&json, carried);
     if unseen > 0 {
@@ -322,6 +324,10 @@ mod tests {
             "the refusal names no value: {refused}"
         );
         assert!(check_answer(&answer(b"not json", now + 900), now, &carried).is_err());
+        // JSON, but not an object: a bare string or a list is refused.
+        for not_an_object in [&br#""s3cr3t-from-the-cloud""#[..], br#"["x"]"#, b"7"] {
+            assert!(check_answer(&answer(not_an_object, now + 900), now, &carried).is_err());
+        }
     }
 
     #[test]

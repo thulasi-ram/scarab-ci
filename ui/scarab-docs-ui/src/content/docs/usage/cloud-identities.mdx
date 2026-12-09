@@ -279,8 +279,9 @@ To use one:
 The step container has the credential document at `/scarab/identity/<name>/credentials.json`,
 and the variables the plugin's manifest binds. Scarab replaces the document at half its remaining
 life (at least a minute and at most 6.5 minutes apart) while the Attempt runs, counted from the
-step's start for the first replacement. Each document, and each string of 16 bytes or more in it,
-is recorded in the step's value ledger before it is written, so a step that prints one stores
+step's start for the first replacement. Each document, and each string of 16 bytes or more in it
+(decoded, as the document spells it with its escapes, such as `\/`, and as a JSON encoder writes
+it), is recorded in the step's value ledger before it is written, so a step that prints one stores
 `***`. These stay redacted for 12 hours after the document was issued, whatever expiry the plugin
 reports. A document counts toward the 256 KiB of values a log is redacted with until the next
 replacement, or until the plugin's expiry if that comes first, so a step that runs for hours keeps
@@ -423,7 +424,7 @@ For each step and each refresh:
    address when an exchange rule admits it, returns the response, and journals the call.
 4. The plugin answers step 1 with `{"credential_document", "expires_at"}`: the document, base64,
    at most 16 KiB, and when it expires (unix seconds, no more than 12 hours ahead).
-   The document is JSON, and every string in it of 16 bytes or more, keys included, must appear
-   as a string in a JSON response the broker returned in this exchange (at most 256 such strings
-   per exchange are recorded). Copy the cloud's values as they came; reformatting one, such as a
+   The document is a JSON object, and every string in it of 16 bytes or more, keys included,
+   must appear as a string in a JSON response the broker returned in this exchange (at most 256
+   such strings per exchange are recorded). Copy the cloud's values as they came; reformatting one, such as a
    timestamp, gets the document refused.
