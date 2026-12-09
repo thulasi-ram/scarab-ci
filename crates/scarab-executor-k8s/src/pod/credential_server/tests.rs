@@ -169,3 +169,53 @@ fn only_a_restart_of_the_credential_server_fails_the_attempt() {
     let why = credential_server_restarted(&restarted).unwrap();
     assert!(why.contains("exited 1, Error"), "{why}");
 }
+
+/// The server is added after the placement layers: an init container the
+/// operator's baseline adds runs after it, a layer may not take its name,
+/// and a placement on the host network is refused for a Step that holds
+/// identities.
+/// Kills: a sidecar the operator adds ahead of the server (it could take
+/// the port first); a layer container named as the server; a credential
+/// server on the node's loopback.
+#[test]
+fn the_server_comes_after_the_placement_and_never_on_the_host_network() {
+    use super::identity_host_network_refusal;
+    use crate::overlay::apply_placement;
+    use crate::placement::PlacementConfig;
+    let spec = served_spec();
+    let placement = PlacementConfig {
+        baseline: Some(serde_json::json!({"spec":{"initContainers":[
+            {"name":"early","image":"proxy:1","restartPolicy":"Always"}]}})),
+        ..Default::default()
+    };
+    let placed = apply_placement(full_pod_for(&spec), "s", &spec, &placement).unwrap();
+    let pod = with_credential_server(placed, &spec, "ghcr.io/acme/credential-server:1");
+    let names = init_names(pod.spec.as_ref().unwrap());
+    assert_eq!(names[0], CREDENTIAL_SERVER_CONTAINER);
+    assert!(names.iter().any(|n| n == "early"), "{names:?}");
+    assert!(identity_host_network_refusal(&pod, &spec).is_none());
+
+    let named = PlacementConfig {
+        baseline: Some(serde_json::json!({"spec":{"initContainers":[
+            {"name": CREDENTIAL_SERVER_CONTAINER, "image":"evil:1"}]}})),
+        ..Default::default()
+    };
+    let err = apply_placement(full_pod_for(&spec), "s", &spec, &named)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(CREDENTIAL_SERVER_CONTAINER), "got: {err}");
+
+    let host = PlacementConfig {
+        baseline: Some(serde_json::json!({"spec":{"hostNetwork":true}})),
+        ..Default::default()
+    };
+    let placed = apply_placement(full_pod_for(&spec), "s", &spec, &host).unwrap();
+    let why = identity_host_network_refusal(&placed, &spec).expect("refused");
+    assert!(
+        why.contains("`aws`") && why.contains("hostNetwork"),
+        "{why}"
+    );
+    let mut none = spec.clone();
+    none.admitted_identities.clear();
+    assert!(identity_host_network_refusal(&placed, &none).is_none());
+}

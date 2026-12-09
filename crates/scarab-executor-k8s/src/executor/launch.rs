@@ -282,6 +282,11 @@ impl K8sExecutor {
         let Ok(pod) = apply_placement(unplaced, step, &without, &self.placement) else {
             return false;
         };
+        let pod = crate::pod::credential_server::with_credential_server(
+            pod,
+            spec,
+            &self.credential_server_image,
+        );
         let pod = with_unschedulable_grace(pod, self.unschedulable_grace_secs);
         match dry_run_create(pods, &pod).await {
             DryRun::Passes => true,

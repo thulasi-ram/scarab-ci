@@ -290,6 +290,10 @@ step starts only once it listens, so no other container can take its port first.
 while the step runs, another process could hold the port in the meantime, so Scarab stops the Pod
 and the Attempt fails as an infrastructure failure, which is retried.
 
+A step that holds a cloud identity does not start on the host network: when a placement baseline
+or profile sets `hostNetwork: true`, the step fails with a configuration error that names the
+identities. On the host network, `127.0.0.1` is the node's, shared with every Pod on it.
+
 Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERVER_IMAGE`).
 
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an

@@ -16,7 +16,9 @@ use crate::overlay::{
     apply_placement, apply_service_placement, host_network_refusal, PlacementError,
 };
 use crate::pod::build_pod;
-use crate::pod::credential_server::{credential_server_restarted, with_credential_server};
+use crate::pod::credential_server::{
+    credential_server_restarted, identity_host_network_refusal, with_credential_server,
+};
 use crate::pod::process_sandbox::{
     api_refusal, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
 };
@@ -271,9 +273,6 @@ impl Executor for K8sExecutor {
             self.workspace_cas.is_some(),
             self.workspace_fetch.as_ref(),
         );
-        // The credential server (ADR-0090), as the Pod's first init
-        // container, when the Step reads a cloud identity through it.
-        pod = with_credential_server(pod, spec, &self.credential_server_image);
         // A `rootless-buildkit` Step: BuildKit's process sandbox unless the
         // operator turned it off, then the Pod of 0.11.1 (git-bug dfa1b5f).
         // Before the placement overlay, and before the copy kept for the
@@ -317,6 +316,10 @@ impl Executor for K8sExecutor {
             .upstream_nodes
             .prefer(pod, &self.placement, &pods, step)
             .await;
+        // The credential server (ADR-0090), when the Step reads a cloud
+        // identity through it: after every placement layer, so it is the
+        // Pod's first init container whatever a layer adds.
+        let pod = with_credential_server(pod, spec, &self.credential_server_image);
         // An operator layer that sets the step container's resources
         // replaces the ones the Step declares (git-bug 869e9e3, P3).
         let replacing = self.placement.layers_replacing_resources(spec);
@@ -360,6 +363,12 @@ impl Executor for K8sExecutor {
         // through the node's DNS. The operator's placement is the cause, and
         // no retry changes it.
         if let Some(why) = host_network_refusal(&pod, &spec.uses) {
+            return Err(ExecError::Refused(why));
+        }
+        // On the host network the credential server's 127.0.0.1 is the
+        // node's, where any Pod on the host network can call it or take its
+        // port. The operator's placement is the cause.
+        if let Some(why) = identity_host_network_refusal(&pod, spec) {
             return Err(ExecError::Refused(why));
         }
         // A Pod made for BuildKit's process sandbox (git-bug dfa1b5f) that

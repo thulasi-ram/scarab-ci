@@ -9,8 +9,8 @@ pub(crate) use service::apply_service_placement;
 
 use crate::author_overlay::{self, author_overlay_refusals, AuthorOverlayConfig};
 use crate::names::{
-    RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
-    WORKSPACE_INIT_CONTAINER,
+    CREDENTIAL_SERVER_CONTAINER, RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX,
+    STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
 };
 use crate::placement::{registry_auth_only_applies, PlacementConfig};
 use crate::resources::step_container_resources;
@@ -532,6 +532,7 @@ fn is_scarab_container_name(name: &str) -> bool {
         RESULTS_EGRESS_CONTAINER,
         WORKSPACE_INIT_CONTAINER,
         WORKSPACE_EGRESS_CONTAINER,
+        CREDENTIAL_SERVER_CONTAINER,
     ]
     .contains(&name)
         || name

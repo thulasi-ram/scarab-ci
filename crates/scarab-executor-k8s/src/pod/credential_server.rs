@@ -36,9 +36,12 @@ const UID: i64 = 65532;
 
 /// `pod` with the credential server as its first init container, when
 /// `spec` admitted an identity the Step reads through it and the launch
-/// drew the server's token; `pod` unchanged otherwise. The server mounts
-/// the identity volume read-only, as the Step container does; no other
-/// container mounts it.
+/// drew the server's token; `pod` unchanged otherwise. Called after the
+/// placement layers are applied, so no layer puts a container ahead of it
+/// (a layer may not name it: [`crate::overlay`] refuses Scarab's container
+/// names). The server mounts the identity volume read-only, as the Step
+/// container does; no other container mounts it (a container a layer adds
+/// may not mount a volume Scarab made).
 pub(crate) fn with_credential_server(mut pod: Pod, spec: &StepSpec, image: &str) -> Pod {
     if spec.credential_server_token.is_none() {
         return pod;
@@ -123,6 +126,30 @@ pub(crate) fn with_credential_server(mut pod: Pod, spec: &StepSpec, image: &str)
         .get_or_insert_with(Vec::new)
         .insert(0, container);
     pod
+}
+
+/// Why a step Pod that holds cloud identities (`spec` admitted one) may
+/// not start: its placement sets `hostNetwork: true`. Its credential
+/// server would listen on the node's loopback, where any Pod on the host
+/// network can call it, or take its port first; and its tokens would sit
+/// in a Pod that shares the node's network. A Step author's `k8s_overlay`
+/// cannot set the field; an operator's baseline or profile can. `None`
+/// otherwise.
+pub(crate) fn identity_host_network_refusal(pod: &Pod, spec: &StepSpec) -> Option<String> {
+    let host_network = pod.spec.as_ref().and_then(|s| s.host_network) == Some(true);
+    (host_network && !spec.admitted_identities.is_empty()).then(|| {
+        format!(
+            "the Step holds the cloud identities {} and its placement sets `hostNetwork: true`; \
+             on the host network the credential server and the identity files share the \
+             node's network with every Pod on it, so remove `hostNetwork` from the placement \
+             baseline or profile, or the `identities:` from the Step",
+            spec.admitted_identities
+                .iter()
+                .map(|a| format!("`{}`", a.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 /// Why `pod`'s credential server makes its Attempt fail, when it restarted
