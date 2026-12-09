@@ -129,27 +129,57 @@ pub(crate) fn with_credential_server(mut pod: Pod, spec: &StepSpec, image: &str)
 }
 
 /// Why a step Pod that holds cloud identities (`spec` admitted one) may
-/// not start: its placement sets `hostNetwork: true`. Its credential
-/// server would listen on the node's loopback, where any Pod on the host
-/// network can call it, or take its port first; and its tokens would sit
-/// in a Pod that shares the node's network. A Step author's `k8s_overlay`
-/// cannot set the field; an operator's baseline or profile can. `None`
-/// otherwise.
-pub(crate) fn identity_host_network_refusal(pod: &Pod, spec: &StepSpec) -> Option<String> {
-    let host_network = pod.spec.as_ref().and_then(|s| s.host_network) == Some(true);
-    (host_network && !spec.admitted_identities.is_empty()).then(|| {
-        format!(
-            "the Step holds the cloud identities {} and its placement sets `hostNetwork: true`; \
-             on the host network the credential server and the identity files share the \
-             node's network with every Pod on it, so remove `hostNetwork` from the placement \
-             baseline or profile, or the `identities:` from the Step",
-            spec.admitted_identities
-                .iter()
-                .map(|a| format!("`{}`", a.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })
+/// not start: its placement shares a namespace that exposes them.
+///
+/// - `hostNetwork: true`: the credential server would listen on the node's
+///   loopback, where any Pod on the host network can call it, or take its
+///   port first; and its tokens would sit in a Pod that shares the node's
+///   network.
+/// - `shareProcessNamespace: true`: every container of the Pod, service
+///   sidecars included, sees the Step's processes and can read their files
+///   and environment through `/proc`, the identity files and the credential
+///   server's token among them.
+/// - `hostPID: true`: the same, for every process on the node.
+///
+/// A Step author's `k8s_overlay` cannot set these fields; an operator's
+/// baseline or profile can. `None` otherwise.
+pub(crate) fn identity_placement_refusal(pod: &Pod, spec: &StepSpec) -> Option<String> {
+    if spec.admitted_identities.is_empty() {
+        return None;
+    }
+    let pod_spec = pod.spec.as_ref()?;
+    let (field, why) = [
+        (
+            pod_spec.host_network,
+            "hostNetwork",
+            "on the host network the credential server and the identity files share the \
+             node's network with every Pod on it",
+        ),
+        (
+            pod_spec.share_process_namespace,
+            "shareProcessNamespace",
+            "with a shared process namespace every container of the Pod can read the step's \
+             identity files through /proc",
+        ),
+        (
+            pod_spec.host_pid,
+            "hostPID",
+            "in the host's process namespace processes on the node can read the step's \
+             identity files through /proc",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(set, field, why)| (set == Some(true)).then_some((field, why)))?;
+    Some(format!(
+        "the Step holds the cloud identities {} and its placement sets `{field}: true`; {why}, \
+         so remove `{field}` from the placement baseline or profile, or the `identities:` from \
+         the Step",
+        spec.admitted_identities
+            .iter()
+            .map(|a| format!("`{}`", a.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
 }
 
 /// Why `pod`'s credential server makes its Attempt fail, when it restarted

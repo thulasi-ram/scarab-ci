@@ -17,7 +17,7 @@ use crate::overlay::{
 };
 use crate::pod::build_pod;
 use crate::pod::credential_server::{
-    credential_server_restarted, identity_host_network_refusal, with_credential_server,
+    credential_server_restarted, identity_placement_refusal, with_credential_server,
 };
 use crate::pod::process_sandbox::{
     api_refusal, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
@@ -367,8 +367,10 @@ impl Executor for K8sExecutor {
         }
         // On the host network the credential server's 127.0.0.1 is the
         // node's, where any Pod on the host network can call it or take its
-        // port. The operator's placement is the cause.
-        if let Some(why) = identity_host_network_refusal(&pod, spec) {
+        // port; with a shared or host process namespace other processes read
+        // the identity files through /proc. The operator's placement is the
+        // cause.
+        if let Some(why) = identity_placement_refusal(&pod, spec) {
             return Err(ExecError::Refused(why));
         }
         // A Pod made for BuildKit's process sandbox (git-bug dfa1b5f) that

@@ -179,8 +179,8 @@ fn only_a_restart_of_the_credential_server_fails_the_attempt() {
 /// the port first); a layer container named as the server; a credential
 /// server on the node's loopback.
 #[test]
-fn the_server_comes_after_the_placement_and_never_on_the_host_network() {
-    use super::identity_host_network_refusal;
+fn the_server_comes_after_the_placement_and_never_in_a_shared_namespace() {
+    use super::identity_placement_refusal;
     use crate::overlay::apply_placement;
     use crate::placement::PlacementConfig;
     let spec = served_spec();
@@ -194,7 +194,7 @@ fn the_server_comes_after_the_placement_and_never_on_the_host_network() {
     let names = init_names(pod.spec.as_ref().unwrap());
     assert_eq!(names[0], CREDENTIAL_SERVER_CONTAINER);
     assert!(names.iter().any(|n| n == "early"), "{names:?}");
-    assert!(identity_host_network_refusal(&pod, &spec).is_none());
+    assert!(identity_placement_refusal(&pod, &spec).is_none());
 
     let named = PlacementConfig {
         baseline: Some(serde_json::json!({"spec":{"initContainers":[
@@ -211,12 +211,32 @@ fn the_server_comes_after_the_placement_and_never_on_the_host_network() {
         ..Default::default()
     };
     let placed = apply_placement(full_pod_for(&spec), "s", &spec, &host).unwrap();
-    let why = identity_host_network_refusal(&placed, &spec).expect("refused");
+    let why = identity_placement_refusal(&placed, &spec).expect("refused");
     assert!(
         why.contains("`aws`") && why.contains("hostNetwork"),
         "{why}"
     );
     let mut none = spec.clone();
     none.admitted_identities.clear();
-    assert!(identity_host_network_refusal(&placed, &none).is_none());
+    assert!(identity_placement_refusal(&placed, &none).is_none());
+
+    // A profile, as a baseline, may share the Pod's or the host's process
+    // namespace; neither may hold the Step's identities.
+    for field in ["shareProcessNamespace", "hostPID"] {
+        let shared = PlacementConfig {
+            profiles: vec![crate::test_support::profile(
+                "debug",
+                serde_json::json!({ "spec": { field: true } }),
+            )],
+            ..Default::default()
+        };
+        let mut profiled = spec.clone();
+        profiled.placement_profiles = vec!["debug".into()];
+        let placed = apply_placement(full_pod_for(&profiled), "s", &profiled, &shared).unwrap();
+        let why = identity_placement_refusal(&placed, &profiled).expect("refused");
+        assert!(why.contains("`aws`") && why.contains(field), "{why}");
+        none.placement_profiles = vec!["debug".into()];
+        let placed = apply_placement(full_pod_for(&none), "s", &none, &shared).unwrap();
+        assert!(identity_placement_refusal(&placed, &none).is_none());
+    }
 }
