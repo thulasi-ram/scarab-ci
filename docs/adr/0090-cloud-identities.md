@@ -52,7 +52,10 @@ so it is deferred.
   matches it.
 - Library Steps never name identities. A Library declares a slot and the invoking Pipeline binds
   an identity to it, as `registry_auth` works (ADR-0084).
-- Creating, changing or deleting an identity needs Administer on its scope and a step-up.
+- Creating, changing or deleting an identity needs a step-up, and Administer on its Project for
+  Project scope or on the Org for any scope that names an Environment. Otherwise a Project admin
+  could define an Environment+Project identity that wins over the Environment's own and send an
+  approved deploy to an account they own.
 
 ### Scarab signs a short credential for one Step
 
@@ -132,7 +135,9 @@ from `scarab identity export` to the cloud, change the trust rule to the identit
   docs say so; core cannot check it); on GCP, the access token GCP issues for the exchange, about
   an hour. The 10-minute token and 5-minute certificate only bound when a new exchange can start.
 - The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
-  field the manifest pins.
+  field the manifest pins, and it can return to a Step only strings it received in that same
+  exchange: core refuses a credential document holding a long string that none of the
+  exchange's passthrough responses carried. It can still show them in its own UI frame.
 - Anyone who controls the Scarab server or its signing keys can sign for any identity. The keys
   are per install.
 - The Step container holds the credentials it was given, so every process in it can use them.
