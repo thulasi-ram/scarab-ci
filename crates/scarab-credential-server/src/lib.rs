@@ -24,7 +24,12 @@
 //! - a served file that cannot be read, or is empty (Scarab empties the
 //!   file of an identity it stopped renewing): `503`.
 //!
-//! Nothing it logs names the token or a file's contents.
+//! Nothing it logs names the token or a file's contents. [`serve`] bounds
+//! what callers can make it hold (see [`Limits`]).
+
+mod serve;
+
+pub use serve::{serve, Limits, MAX_BUF_SIZE};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -298,6 +298,10 @@ Pod only:
 - The token is drawn for each Attempt, recorded in the step's value ledger (a step that prints it
   stores `***`), and mounted beside the documents. Every process in the step container can read
   it.
+- It takes one request per connection and at most 32 open connections; one more is closed as
+  soon as it connects. A connection that has not sent its request head within 2 seconds, or is still open after
+  10, is closed. A request head over 8 KiB is refused. Another container in the Pod shares its
+  loopback, so these limits keep one from holding every connection.
 
 This is what a cloud SDK's container credential provider expects, so the step's SDK needs no
 code from Scarab or the plugin: the plugin binds the SDK's variables for the address and the token

@@ -11,16 +11,12 @@
 //! cannot do it, as the kubelet sends that to the Pod's IP and the server
 //! listens on `127.0.0.1` only.
 
-use std::convert::Infallible;
 use std::net::Ipv4Addr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
-use scarab_credential_server::{respond, Served, HEALTH_PATH};
+use scarab_credential_server::{serve, Limits, Served, HEALTH_PATH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{signal, SignalKind};
@@ -62,34 +58,11 @@ async fn main() -> ExitCode {
         served.port,
         served.files.keys().cloned().collect::<Vec<_>>().join(", ")
     );
-    loop {
-        tokio::select! {
-            _ = terminate.recv() => return ExitCode::SUCCESS,
-            accepted = listener.accept() => {
-                let stream = match accepted {
-                    Ok((stream, _)) => stream,
-                    Err(e) => {
-                        // Out of file descriptors, most likely: wait for
-                        // some to close rather than spin.
-                        eprintln!("{NAME}: accept failed: {e}");
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                };
-                let served = served.clone();
-                tokio::spawn(async move {
-                    let service = service_fn(move |req| {
-                        let served = served.clone();
-                        async move { Ok::<_, Infallible>(respond(&served, &req).await) }
-                    });
-                    // A connection that breaks is the caller's to retry.
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
-                });
-            }
-        }
-    }
+    serve(listener, served, Limits::default(), async move {
+        terminate.recv().await;
+    })
+    .await;
+    ExitCode::SUCCESS
 }
 
 /// Ask the server on `--port <port>` for [`HEALTH_PATH`]: exit 0 on a `200`

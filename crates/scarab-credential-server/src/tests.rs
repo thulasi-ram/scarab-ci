@@ -184,3 +184,108 @@ fn tokens_compare_whole() {
     assert!(!same_token(b"ab", b"abc"));
     assert!(!same_token(b"", b""));
 }
+
+/// The server under `limits` on a free loopback port, until the test ends.
+async fn listening(served: Served, limits: Limits) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        listener,
+        std::sync::Arc::new(served),
+        limits,
+        std::future::pending(),
+    ));
+    addr
+}
+
+/// Everything the server sends on `stream` until it closes it, or `None`
+/// when it is still open after `within`.
+async fn until_closed(
+    stream: &mut tokio::net::TcpStream,
+    within: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut got = Vec::new();
+    match tokio::time::timeout(within, stream.read_to_end(&mut got)).await {
+        Ok(_) => Some(got),
+        Err(_) => None,
+    }
+}
+
+async fn ask(addr: std::net::SocketAddr, request: &[u8]) -> Vec<u8> {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    until_closed(&mut stream, std::time::Duration::from_secs(5))
+        .await
+        .expect("the server closes the connection after one answer")
+}
+
+const HEALTH: &[u8] = b"GET /.healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+/// Kills: a service container in the Pod holding every connection the
+/// server can take, so the Step's SDK finds port 29090 dead.
+#[tokio::test]
+async fn idle_connections_are_capped_and_closed_when_their_head_is_late() {
+    use std::time::Duration;
+    let f = fixture();
+    let addr = listening(
+        f.served.clone(),
+        Limits {
+            max_connections: 2,
+            header_read_timeout: Duration::from_millis(300),
+            connection_deadline: Duration::from_secs(30),
+        },
+    )
+    .await;
+    let mut idle = Vec::new();
+    for _ in 0..2 {
+        idle.push(tokio::net::TcpStream::connect(addr).await.unwrap());
+    }
+    // Let the server accept both before the third arrives.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut third = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let refused = until_closed(&mut third, Duration::from_millis(250)).await;
+    assert_eq!(
+        refused,
+        Some(Vec::new()),
+        "one past the cap is closed at once"
+    );
+
+    for stream in &mut idle {
+        let closed = until_closed(stream, Duration::from_secs(2)).await;
+        assert!(
+            closed.is_some(),
+            "a connection that sends no head is closed"
+        );
+    }
+    let answer = ask(addr, HEALTH).await;
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+}
+
+/// Kills: keep-alive, which lets one caller hold a connection across
+/// requests, and an unbounded request head.
+#[tokio::test]
+async fn one_request_per_connection_and_a_small_head() {
+    let f = fixture();
+    let addr = listening(f.served.clone(), Limits::default()).await;
+    let two = [HEALTH, HEALTH].concat();
+    let answer = ask(addr, &two).await;
+    let text = String::from_utf8_lossy(&answer);
+    assert_eq!(text.matches("HTTP/1.1 ").count(), 1, "{text}");
+
+    let big = format!(
+        "GET /aws HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {}\r\n\r\n",
+        "a".repeat(MAX_BUF_SIZE * 2)
+    );
+    let answer = ask(addr, big.as_bytes()).await;
+    let text = String::from_utf8_lossy(&answer);
+    assert!(
+        !text.starts_with("HTTP/1.1 2") && !text.starts_with("HTTP/1.1 401"),
+        "{text}"
+    );
+}
