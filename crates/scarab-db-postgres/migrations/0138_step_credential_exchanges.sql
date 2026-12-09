@@ -13,10 +13,9 @@
 -- The Step the certificate is for (`org` … `step_id`, the Environment or
 -- none) and the identity's settings when the exchange started are copied
 -- here, so signing and the broker's checks read one row. `certificate` is
--- the leaf core signed (DER), set once. `passthrough_calls` counts the
--- plugin's requests on its passthrough connection with this token; the
--- broker refuses one past the budget (`MAX_EXCHANGE_PASSTHROUGH_CALLS`,
--- 4). A row lives about a minute
+-- the leaf core signed (DER), set once. `calls` counts the plugin's calls
+-- with the token (the signing and its passthrough requests); one past the
+-- budget (`MAX_EXCHANGE_CALLS`, 5) is refused. A row lives about a minute
 -- (`expires_at`, unix ms), is deleted when core has the plugin's answer,
 -- and expired rows are deleted when the next exchange starts.
 --
@@ -44,7 +43,7 @@ CREATE TABLE IF NOT EXISTS step_credential_exchanges (
     step_id TEXT NOT NULL,
     settings JSONB NOT NULL CHECK (jsonb_typeof(settings) = 'object'),
     certificate BYTEA,
-    passthrough_calls INT NOT NULL DEFAULT 0 CHECK (passthrough_calls >= 0),
+    calls INT NOT NULL DEFAULT 0 CHECK (calls >= 0),
     created_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
     CONSTRAINT step_credential_exchanges_environment

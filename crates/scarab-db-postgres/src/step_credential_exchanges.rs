@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
     CloudIdentityError, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
-    StepCredentialExchangeStore, MAX_EXCHANGE_PASSTHROUGH_CALLS,
+    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
 };
 use scarab_project::EnvironmentId;
 use sqlx::Row;
@@ -117,35 +117,15 @@ impl StepCredentialExchangeStore for PostgresDb {
         now: i64,
     ) -> Result<Option<StepCredentialExchange>, CloudIdentityError> {
         sqlx::query(&format!(
-            "SELECT {COLUMNS} FROM step_credential_exchanges
-             WHERE token_sha256 = $1 AND installation_id = $2 AND expires_at > $3"
-        ))
-        .bind(token_sha256)
-        .bind(installation_id)
-        .bind(now)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(store_err)?
-        .map(exchange_from_row)
-        .transpose()
-    }
-
-    async fn spend_passthrough_call(
-        &self,
-        token_sha256: &str,
-        installation_id: &str,
-        now: i64,
-    ) -> Result<Option<StepCredentialExchange>, CloudIdentityError> {
-        sqlx::query(&format!(
-            "UPDATE step_credential_exchanges SET passthrough_calls = passthrough_calls + 1
+            "UPDATE step_credential_exchanges SET calls = calls + 1
              WHERE token_sha256 = $1 AND installation_id = $2 AND expires_at > $3
-               AND passthrough_calls < $4
+               AND calls < $4
              RETURNING {COLUMNS}"
         ))
         .bind(token_sha256)
         .bind(installation_id)
         .bind(now)
-        .bind(MAX_EXCHANGE_PASSTHROUGH_CALLS)
+        .bind(MAX_EXCHANGE_CALLS)
         .fetch_optional(self.pool())
         .await
         .map_err(store_err)?

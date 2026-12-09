@@ -81,11 +81,11 @@ pub(crate) async fn sign(
     let token_sha256 = exchange_token_sha256(&req.exchange_token);
     let now = st.clock.now().await.0;
     let no_exchange = || {
-        ApiError::Denied(
-            "no open exchange for this token and installation: core starts one per request and \
-             it lasts a minute"
-                .into(),
-        )
+        ApiError::Denied(format!(
+            "no open exchange for this token and installation: core starts one per request, it \
+             lasts a minute and takes {} calls",
+            scarab_cloud_identity::MAX_EXCHANGE_CALLS
+        ))
     };
     let exchange = exchanges
         .open_exchange(&token_sha256, &installation.id, now)

@@ -22,11 +22,11 @@ use crate::{CloudIdentityError, CloudIdentityId, CloudIdentityName};
 /// have it signed and call the cloud once, and no longer.
 pub const STEP_CREDENTIAL_EXCHANGE_TTL_MS: i64 = 60_000;
 
-/// How many requests a plugin may send through its passthrough connection
-/// in one exchange, refused or forwarded: enough for a cloud's exchange and
-/// a retry, and no more, so one exchange token cannot drive many calls with
-/// the certificate core issued.
-pub const MAX_EXCHANGE_PASSTHROUGH_CALLS: i32 = 4;
+/// How many calls a plugin may make to the broker with one exchange token,
+/// refused or not: its CSR's signing and four requests through its
+/// passthrough connection (a cloud's exchange and retries). No more, so one
+/// token cannot drive many calls with the certificate core issued.
+pub const MAX_EXCHANGE_CALLS: i32 = 5;
 
 /// An open exchange.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,22 +74,12 @@ pub trait StepCredentialExchangeStore: Send + Sync {
         now: i64,
     ) -> Result<(), CloudIdentityError>;
 
-    /// The exchange whose token hashes to `token_sha256`, when it was
-    /// started with installation `installation_id` and has not expired at
-    /// `now` (unix ms).
+    /// Count one call with the exchange whose token hashes to
+    /// `token_sha256`, and return the exchange: when it was started with
+    /// installation `installation_id`, has not expired at `now` (unix ms)
+    /// and has counted fewer than [`MAX_EXCHANGE_CALLS`]. `None` otherwise,
+    /// and nothing changes. Atomic across replicas.
     async fn open_exchange(
-        &self,
-        token_sha256: &str,
-        installation_id: &str,
-        now: i64,
-    ) -> Result<Option<StepCredentialExchange>, CloudIdentityError>;
-
-    /// Count one passthrough call on the exchange whose token hashes to
-    /// `token_sha256`, when it was started with installation
-    /// `installation_id`, has not expired at `now` (unix ms) and has
-    /// counted fewer than [`MAX_EXCHANGE_PASSTHROUGH_CALLS`]: the exchange,
-    /// or `None` and nothing changes. Atomic across replicas.
-    async fn spend_passthrough_call(
         &self,
         token_sha256: &str,
         installation_id: &str,

@@ -20,8 +20,8 @@ mod exchange;
 pub mod signing;
 
 pub use exchange::{
-    exchange_token_sha256, StepCredentialExchange, StepCredentialExchangeStore,
-    MAX_EXCHANGE_PASSTHROUGH_CALLS, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
+    exchange_token_sha256, StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
+    STEP_CREDENTIAL_EXCHANGE_TTL_MS,
 };
 
 use async_trait::async_trait;
