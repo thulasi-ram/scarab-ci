@@ -37,7 +37,7 @@ release.yml uses that version's section as the GitHub Release text. See
   containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On an older cluster every
   build step fails with a message naming the setting, at once when the server can read the node's
   events, otherwise after the step's start deadline. Scarab's build library from
-  scarab-ci/image@ac364a2 fails rather than build without the sandbox in a Pod made for it, and
+  scarab-ci/image@610919b fails rather than build without the sandbox in a Pod made for it, and
   says that BuildKit ran with it in a `process_sandbox` result; a build step whose library did not
   say so (an older Scarab build library, or another publisher's) is named on the Run, "this build
   library did not confirm BuildKit's process sandbox". A build step's Pod made before the upgrade without
@@ -50,7 +50,7 @@ release.yml uses that version's section as the GitHub Release text. See
   owned by uid or gid 65535 fails to unpack, and a placement that sets `hostNetwork`, `hostPID`,
   `hostIPC` or `volumeDevices` fails build steps. An org's build library from before
   scarab-ci/image@dd717b8 keeps BuildKit's no-sandbox flag in the new Pod: move each org's
-  installed build library to ac364a2 or later. A server image rolled
+  installed build library to 610919b or later. A server image rolled
   back to 0.15 refuses to start with `on`; set `true`, `false` or `"off"` before a rollback. See
   [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
 

@@ -119,7 +119,7 @@ scarab:
     # a cluster without them every build Step fails with a
     # message naming this value, at once when the server can read the node's
     # events, otherwise after the step's start deadline. Build Pods are made
-    # for the sandbox; Scarab's build library from scarab-ci/image@ac364a2
+    # for the sandbox; Scarab's build library from scarab-ci/image@610919b
     # fails rather than build without it there and confirms it in a result,
     # and a build step whose library does not confirm it (an older one, or
     # another publisher's) is named on its Run. At start the server checks with a dry-run create

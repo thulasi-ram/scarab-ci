@@ -59,9 +59,14 @@
 #              an unmasked /proc; Scarab sets
 #              SCARAB_BUILDKIT_PROCESS_SANDBOX=true) and the container shows
 #              both: each Dockerfile RUN then gets its own PID namespace and
-#              /proc. A Step Scarab made the Pod for that is in the initial
-#              user namespace (the host's), or that cannot tell which user
-#              namespace it is in, fails (exit 2). A node that is itself in
+#              /proc, and a build that succeeds writes the result
+#              `process_sandbox` ({"confirmed": true}) so Scarab can tell
+#              that BuildKit ran with it. A Step Scarab made the Pod for that
+#              is in the initial user namespace (the host's), that cannot
+#              tell which user namespace it is in, or that finds part of
+#              /proc masked or cannot read its mounts, fails (exit 2) before
+#              BuildKit starts: it never builds without the sandbox in a Pod
+#              Scarab made for it. A node that is itself in
 #              a user namespace (rootless kind, userns-remap) has another
 #              map and is not caught here: Scarab's checks before it makes
 #              the Pod are the main defence. Otherwise (an operator turned
@@ -556,12 +561,17 @@ steps:
         # which this check does not catch: Scarab's checks on the server
         # before it makes the Pod are the main defence, and this one is the
         # last. With the variable set and the user namespace the Pod's own,
-        # the flag is dropped only when this container shows no mount under
-        # /proc; anything else keeps BUILDKITD_FLAGS as the env above sets
+        # the flag is dropped when this container shows no mount under
+        # /proc; a mount under /proc (a runtime that ignored procMount:
+        # Unmasked) or mounts it cannot read fail the Step, as BuildKit
+        # would otherwise run without its sandbox in a Pod made for it.
+        # Without the variable BUILDKITD_FLAGS stays as the env above sets
         # it, so this file still builds where Scarab does not set the
-        # variable.
+        # variable. A build that ran with the sandbox and succeeded says so
+        # in the result `process_sandbox`, below.
         uid_map=/proc/self/uid_map
         mountinfo=/proc/self/mountinfo
+        sandboxed=false
         if [ "${SCARAB_BUILDKIT_PROCESS_SANDBOX-}" = true ]; then
           why=
           # The initial user namespace maps all of its ids: one line, 0 to 0
@@ -594,18 +604,17 @@ steps:
               why="awk could not read $mountinfo (exit $masked)"
             fi
           fi
-          if [ -z "$why" ]; then
-            flags=
-            set -f
-            for f in ${BUILDKITD_FLAGS-}; do
-              [ "$f" = --oci-worker-no-process-sandbox ] || flags="${flags:+$flags }$f"
-            done
-            set +f
-            export BUILDKITD_FLAGS="$flags"
-            echo "scarab: BuildKit runs with its process sandbox: --oci-worker-no-process-sandbox was dropped, as this container has its own user namespace and nothing mounted under /proc"
-          else
-            echo "scarab: warning: $sandbox, but $why; BuildKit runs without it" >&2
-          fi
+          [ -z "$why" ] ||
+            fail "$sandbox, but $why, so BuildKit cannot run with its process sandbox; set the Scarab chart value scarab.build.processSandbox: false to build without it"
+          flags=
+          set -f
+          for f in ${BUILDKITD_FLAGS-}; do
+            [ "$f" = --oci-worker-no-process-sandbox ] || flags="${flags:+$flags }$f"
+          done
+          set +f
+          export BUILDKITD_FLAGS="$flags"
+          sandboxed=true
+          echo "scarab: BuildKit runs with its process sandbox: --oci-worker-no-process-sandbox was dropped, as this container has its own user namespace and nothing mounted under /proc"
         fi
         # The build runs as a child, not with exec, so this script can add to
         # the result after it. A stop signal is passed on to it; the trap is
@@ -655,6 +664,13 @@ steps:
         fi
         [ -z "$out" ] || rm -f "$out" "$out.fifo"
         [ "$code" -eq 0 ] || exit "$code"
+        # The build ran with BuildKit's process sandbox: say so, when Scarab
+        # collects results, so the Run does not say this library did not
+        # confirm it.
+        if [ "$sandboxed" = true ] && [ -d /scarab/results ]; then
+          printf '{"confirmed":true}\n' > /scarab/results/process_sandbox.json ||
+            fail "cannot write the process_sandbox result"
+        fi
         [ -n "$meta" ] || exit 0
         # The result also gives the digest under a key with no "." in it
         # (`digest`) and, when the image was written as a layout, the

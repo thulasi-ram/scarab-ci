@@ -699,7 +699,7 @@ credential.
 
 This is the default, `scarab.build.processSandbox: "on"`, and it needs user namespaces for Pods
 on the nodes that run build steps (see [What the cluster needs](#what-the-cluster-needs)). Build
-steps' Pods are made for the sandbox. Scarab's build library from commit ac364a2 fails rather than
+steps' Pods are made for the sandbox. Scarab's build library from commit 610919b fails rather than
 build without it in such a Pod, and confirms that BuildKit ran with it; a build step whose library
 does not confirm it is named on its Run (see [How the build library uses it](#how-the-build-library-uses-it)).
 On a cluster that cannot run the sandbox, every build step fails with a message that names the
@@ -723,8 +723,8 @@ An org's build library (github.com/scarab-ci/image) from before commit dd717b8 d
 `SCARAB_BUILDKIT_PROCESS_SANDBOX` (see [How the build library uses it](#how-the-build-library-uses-it)):
 it keeps the `--oci-worker-no-process-sandbox` flag in the sandbox's Pod, so a `RUN` still sees
 buildkitd, and it has only Scarab's own check against a Pod in the node's user namespace. A
-library from dd717b8 up to ac364a2 drops the flag, but builds without the sandbox when it finds
-part of `/proc` masked, and confirms nothing. Move each org's installed build library to ac364a2
+library from dd717b8 up to 610919b drops the flag, but builds without the sandbox when it finds
+part of `/proc` masked, and confirms nothing. Move each org's installed build library to 610919b
 or later. The user id limit applies to it all the
 same.
 
