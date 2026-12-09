@@ -11,22 +11,28 @@
 -- new id too.
 --
 -- The server gives a new Environment its id (from the OS CSPRNG, the
--- alphabet of a cloud identity id). The DEFAULT exists only to give every
--- Environment made before this migration its own id while the column is
--- added: adding a column with a volatile default rewrites the table and
--- computes the default once per row. `scarab_environment_id()` takes 18
--- random bytes (the first 6 of three version 4 UUIDs; `gen_random_uuid()`
+-- alphabet of a cloud identity id). The DEFAULT gives every Environment made
+-- before this migration its own id while the column is added: adding a
+-- column with a volatile default rewrites the table and computes the default
+-- once per row. `scarab_environment_id()` takes 18 random bytes (the
+-- first 6 of three version 4 UUIDs; `gen_random_uuid()`
 -- is a CSPRNG built into Postgres 13 and later, and those bytes of a version
 -- 4 UUID are all random), base64-encodes them to exactly 24 characters, and
 -- maps each base64 character to the id alphabet character at its index mod
--- 32, as `scarab_step_key()` (0098) does: 120 random bits. Then the default
--- and the function are dropped, so a write that names no id fails rather
--- than getting one the server did not choose.
+-- 32, as `scarab_step_key()` (0098) does: 120 random bits.
+--
+-- The default and the function stay. In a rolling upgrade a server of the
+-- release before this one keeps running beside one that ran this migration,
+-- and it creates an Environment with no id: the default gives that
+-- Environment an id of the same shape and randomness, where with no default
+-- the NOT NULL column would refuse the write. A server of this release
+-- always names the id.
 --
 -- Expand step (ADR-0003): one column and one index added, nothing dropped
 -- that a binary before this migration reads. Such a binary does not start
 -- on a database that has it (the migrator finds a migration it does not
--- know); see rollback/0137_revert.sql.
+-- know), but one already running keeps running; see
+-- rollback/0137_revert.sql.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -43,9 +49,6 @@ ALTER TABLE org_environments
     ADD COLUMN id TEXT NOT NULL DEFAULT scarab_environment_id()
         CONSTRAINT org_environments_id_shape CHECK (id ~ '^en[a-z2-7]{24}$');
 
-ALTER TABLE org_environments ALTER COLUMN id DROP DEFAULT;
-
-DROP FUNCTION scarab_environment_id();
 
 -- Two Environments drawing the same 120 bits is not expected; the index
 -- refuses it, and the migration with it, rather than give two Environments

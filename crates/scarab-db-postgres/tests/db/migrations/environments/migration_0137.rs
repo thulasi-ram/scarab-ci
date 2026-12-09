@@ -31,13 +31,14 @@ async fn has_id_column(pool: &PgPool) -> bool {
 }
 
 /// Every Environment made before 0137 gets its own id of the id's shape,
-/// and no default is left: a write that names no id is refused, so every
-/// later id is one the server chose.
+/// and so does one a server of the release before writes after it (a
+/// rolling upgrade runs one beside a server that ran 0137): the default
+/// stays.
 /// Kills: a backfill that gives every row one id (the unique index would
 /// fail the migration, or two Environments would share trust), and a
-/// default left behind.
+/// dropped default, which refuses an older server's write.
 #[tokio::test]
-async fn migration_0137_gives_each_environment_its_own_id_and_leaves_no_default() {
+async fn migration_0137_gives_each_environment_its_own_id_and_keeps_the_default() {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
@@ -58,27 +59,27 @@ async fn migration_0137_gives_each_environment_its_own_id_and_leaves_no_default(
     }
     apply(&pool, |v| v == 137).await;
 
+    // An older server, still running in a rolling upgrade, names no id.
+    sqlx::query(
+        "INSERT INTO org_environments
+             (org, name, description, created_at, updated_at, updated_by)
+         VALUES ('acme', 'dev', '', 0, 0, 'older-server')",
+    )
+    .execute(&pool)
+    .await
+    .expect("the default gives an older server's Environment an id");
+
     let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM org_environments ORDER BY id")
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.len(), 4);
     for id in &ids {
         scarab_project::EnvironmentId::parse(id).unwrap_or_else(|e| panic!("{e}"));
     }
     let mut distinct = ids.clone();
     distinct.dedup();
     assert_eq!(distinct, ids, "each Environment has its own id");
-
-    let unnamed = sqlx::query(
-        "INSERT INTO org_environments
-             (org, name, description, created_at, updated_at, updated_by)
-         VALUES ('acme', 'dev', '', 0, 0, 'x')",
-    )
-    .execute(&pool)
-    .await
-    .expect_err("no default id");
-    assert!(unnamed.to_string().contains("\"id\""), "{unnamed}");
     tdb.cleanup().await;
 }
 

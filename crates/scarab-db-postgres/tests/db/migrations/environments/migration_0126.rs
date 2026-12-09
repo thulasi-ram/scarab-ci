@@ -9,9 +9,6 @@ use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0126_revert.sql");
-/// 0137 makes `org_environments.id` NOT NULL with no default; the seed
-/// writes an Environment as a server before 0126 did, with no id.
-const REVERT_0137: &str = include_str!("../../../../rollback/0137_revert.sql");
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
@@ -165,7 +162,6 @@ async fn the_0126_revert_restores_the_rows_runs_twice_and_0126_runs_again() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    sqlx::raw_sql(REVERT_0137).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     // As an upgrade runs it: through the migrator.
@@ -217,7 +213,6 @@ async fn the_0126_revert_leaves_out_the_twin_of_a_row_deleted_since() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    sqlx::raw_sql(REVERT_0137).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
