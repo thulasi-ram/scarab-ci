@@ -49,6 +49,7 @@ import Plugins from "../components/Plugins";
 import Libraries from "../components/Libraries";
 import SecretKeyList from "../components/SecretKeyList";
 import OrphanedSecrets from "../components/OrphanedSecrets";
+import CloudIdentities, { TrustMaterial } from "../components/CloudIdentities";
 import { MyApiTokens, OrgApiTokens } from "../components/ApiTokens";
 import { ConnectedApps } from "../components/ConnectedApps";
 import OrgSecurity from "../components/OrgSecurity";
@@ -382,6 +383,13 @@ function orgBody(id: string, org: string): JSX.Element {
     case "secrets":
       return (
 <OrgSecrets org={org} />
+      );
+    case "cloud-identities":
+      return (
+        <>
+          <CloudIdentities org={org} />
+          <TrustMaterial />
+        </>
       );
     case "policies":
       return <OrgPolicies org={org} />;

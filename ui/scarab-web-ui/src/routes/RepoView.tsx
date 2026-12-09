@@ -102,6 +102,7 @@ import ConfirmDestructive from "../components/ConfirmDestructive";
 import { Checkbox, Field, Input, Select } from "../components/Field";
 import { addToList } from "../identities";
 import SecretKeyList from "../components/SecretKeyList";
+import CloudIdentities from "../components/CloudIdentities";
 import RepoSettings from "../components/RepoSettings";
 import Doodle from "../components/Doodle";
 import AsciiScene from "../components/AsciiScene";
@@ -813,6 +814,7 @@ export default function RepoView() {
           environment={secretEnv()}
           onEnvironment={setSecretEnv}
         />
+        <CloudIdentities org={org()} project={repo()} />
       </Show>
 
       {/* ---- Settings ---- */}

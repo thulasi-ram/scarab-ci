@@ -95,6 +95,28 @@ describe("wording", () => {
     );
   });
 
+  // Every cause the server gives a cloud identity reads as words, not a code.
+  it("words every cause a cloud identity is withheld for", () => {
+    const causes = [
+      "before_approval",
+      "not_set",
+      "not_set_up",
+      "not_repository_code",
+      "no_longer_admitted",
+      "form_not_served",
+    ];
+    for (const cause of causes) {
+      const text = withheldEntryText({ kind: "cloud_identity", cause });
+      expect(text.startsWith("a cloud identity: ")).toBe(true);
+      expect(text).not.toContain(cause);
+    }
+    expect(withheldEntryText({ kind: "cloud_identity", cause: "not_set" })).toBe(
+      "a cloud identity: no identity of that name is defined at a scope the step reads",
+    );
+    expect(withheldNoun("cloud_identity", "fork_code")).toBe("a cloud identity");
+    expect(withheldLabel("cloud_identity")).toBe("Cloud identity");
+  });
+
   it("names the steps of a step entry, and none for an entry about the run", () => {
     const step = { kind: "results", cause: "not_collected", steps: ["build"] };
     const run = { kind: "concurrency", cause: "queued", steps: [] };

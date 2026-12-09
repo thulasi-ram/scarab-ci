@@ -4090,6 +4090,8 @@ a.lgtog { text-decoration: none; }
 .tok-table .chips { display: flex; margin-top: 5px; }
 .tok-table tr.tok-dead { opacity: 0.6; }
 .tok-table-scroll { overflow-x: auto; }
+/* Cloud identities: a long audience (a GCP provider path) is cut, whole in its title. */
+.ci-serves { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* ---- the Environment page's form footer ---- */
 .modal-foot {

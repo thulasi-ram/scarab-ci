@@ -578,6 +578,29 @@ describe("delete blockers", () => {
       "Secrets of web: API_KEY, DB_PASSWORD",
     ]);
   });
+
+  it("counts and names the cloud identities, the org's first", () => {
+    const withIdentities = {
+      ...blockers,
+      overlay_count: 0,
+      privilege_grant_count: 0,
+      secret_count: 0,
+      overlays: [],
+      privilege_grants: [],
+      secrets: [],
+      cloud_identity_count: 3,
+      cloud_identities: [
+        { name: "deploy-api", project: "api" },
+        { name: "deploy-aws", project: null },
+        { name: "vault-read", project: "api" },
+      ],
+    };
+    expect(cascadeDeleteLabel(withIdentities)).toBe("Delete the environment and its 3 cloud identities");
+    expect(blockerLines(withIdentities)).toEqual([
+      "The org's cloud identities: deploy-aws",
+      "Cloud identities of api: deploy-api, vault-read",
+    ]);
+  });
 });
 
 describe("unmatchableRefsWarning", () => {

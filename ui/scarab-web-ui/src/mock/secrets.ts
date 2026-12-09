@@ -1,7 +1,12 @@
 // Secrets in the mock: secret names, the coverage matrix, the values left
-// under removed Environments, and the leaked-value check.
+// under removed Environments, and the leaked-value check. Then the cloud
+// identities, which are defined at the same scopes: a token identity at the
+// Org scope, a certificate identity served by the `aws` plugin in
+// production, one at scarab's Project scope, and the install's trust
+// material. Creates, edits and deletes change the list for the life of the
+// page.
 import type { components } from "../api/schema";
-import { json, min } from "./base";
+import { ago, json, min } from "./base";
 import { leakCheckLimits } from "./identity";
 import { orgEnvironments } from "./environments";
 
@@ -176,4 +181,155 @@ export function mockSecretMatch(org: string, body: string): Response {
     .filter(({ value }) => (value.length >= 20 ? paste.includes(value) : paste === value))
     .map(({ match }) => match);
   return json({ matches, searched: { secrets: 9, repositories: 2, connections: 3 } });
+}
+
+// ── Cloud identities ─────────────────────────────────────────────────────
+
+type CloudIdentityDto = components["schemas"]["CloudIdentityDto"];
+
+const day = 24 * 60 * min;
+
+export const cloudIdentities: CloudIdentityDto[] = [
+  {
+    id: "ciq7m2k4x9p3w6r5t8v2n4b7c3",
+    org: "acme",
+    project: null,
+    environment: null,
+    name: "gcp-artifacts",
+    form: "token",
+    audience: "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/scarab/providers/acme",
+    plugin: null,
+    settings: {},
+    created_at: ago(20 * day),
+    created_by: "a.kim",
+    updated_at: ago(6 * day),
+  },
+  {
+    id: "cia3d5f7h2j4l6n3p5r7t2v4x6",
+    org: "acme",
+    project: null,
+    environment: "production",
+    name: "deploy-aws",
+    form: "certificate",
+    audience: null,
+    plugin: "aws",
+    settings: {
+      role_arn: "arn:aws:iam::123456789012:role/scarab-deploy",
+      profile_arn: "arn:aws:rolesanywhere:eu-west-1:123456789012:profile/0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
+      trust_anchor_arn:
+        "arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/9f8e7d6c-5b4a-3928-1706-f5e4d3c2b1a0",
+      region: "eu-west-1",
+    } as unknown as Record<string, never>,
+    created_at: ago(9 * day),
+    created_by: "j.lee",
+    updated_at: ago(2 * day),
+  },
+  {
+    id: "cim4n6p2r3s5t7u2v4w6x3y5z7",
+    org: "acme",
+    project: "scarab",
+    environment: null,
+    name: "vault-read",
+    form: "token",
+    audience: "vault.acme.internal",
+    plugin: null,
+    settings: {},
+    created_at: ago(4 * day),
+    created_by: "a.kim",
+    updated_at: ago(4 * day),
+  },
+];
+
+/** The identities defined at Environment `env`'s scopes, as a delete's 409
+ *  lists them. */
+export function identitiesIn(env: string) {
+  return cloudIdentities
+    .filter((i) => i.environment === env)
+    .map((i) => ({ id: i.id, name: i.name, project: i.project ?? null }));
+}
+
+// A trust material of the server's shape. Public material: no key.
+const trust = {
+  issuer: "https://scarab.acme.internal",
+  jwks: {
+    keys: [{ kty: "RSA", use: "sig", alg: "RS256", kid: "2026-12-01", n: "u1SU1LfVLPHCozMxH2Mo4l…", e: "AQAB" }],
+  },
+  ca_bundle_pem:
+    "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ2xvdWQgaWRlbnRpdHkgQ0EgbW9jazAKBggqhkjOPQQD\n-----END CERTIFICATE-----\n",
+};
+
+const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const newId = () =>
+  `ci${Array.from({ length: 24 }, () => ID_ALPHABET[Math.floor(Math.random() * 32)]).join("")}`;
+
+/** `/v1/cloud-identities/trust` and `/v1/orgs/{org}/cloud-identities[/{id}]`;
+ *  `null` for any other path. */
+export function cloudIdentityRoute(p: string, search: string, method: string, body: string): Response | null {
+  if (p === "/v1/cloud-identities/trust") return json(trust);
+  let m = p.match(/^\/v1\/orgs\/([^/]+)\/cloud-identities$/);
+  if (m) {
+    const org = decodeURIComponent(m[1]!);
+    if (method === "POST") {
+      const req = JSON.parse(body || "{}") as Partial<CloudIdentityDto>;
+      const project = req.project ?? null;
+      const environment = req.environment ?? null;
+      if (
+        cloudIdentities.some(
+          (i) => i.name === req.name && (i.project ?? null) === project && (i.environment ?? null) === environment,
+        )
+      ) {
+        return new Response(`this scope already has a cloud identity named \`${req.name}\``, { status: 409 });
+      }
+      const at = Date.now();
+      const made: CloudIdentityDto = {
+        id: newId(),
+        org,
+        project,
+        environment,
+        name: req.name ?? "",
+        form: req.form ?? "token",
+        audience: req.audience ?? null,
+        plugin: req.plugin ?? null,
+        settings: req.settings ?? {},
+        created_at: at,
+        created_by: "a.kim",
+        updated_at: at,
+      };
+      cloudIdentities.push(made);
+      return json(made, { status: 201 });
+    }
+    // Without a query, every identity of the org; with one, those at exactly
+    // that scope.
+    const q = new URLSearchParams(search);
+    const project = q.get("project");
+    const environment = q.get("environment");
+    const all = project === null && environment === null;
+    return json(
+      cloudIdentities.filter(
+        (i) => all || ((i.project ?? null) === project && (i.environment ?? null) === environment),
+      ),
+    );
+  }
+  m = p.match(/^\/v1\/orgs\/[^/]+\/cloud-identities\/([^/]+)$/);
+  if (m) {
+    const at = cloudIdentities.findIndex((i) => i.id === decodeURIComponent(m![1]!));
+    if (at < 0) return new Response("not found", { status: 404 });
+    if (method === "DELETE") {
+      cloudIdentities.splice(at, 1);
+      return new Response(null, { status: 204 });
+    }
+    if (method === "PUT") {
+      const req = JSON.parse(body || "{}") as Partial<CloudIdentityDto>;
+      const held = cloudIdentities[at]!;
+      cloudIdentities[at] = {
+        ...held,
+        audience: req.audience ?? null,
+        plugin: req.plugin ?? null,
+        settings: req.settings ?? {},
+        updated_at: Date.now(),
+      };
+    }
+    return json(cloudIdentities[at]);
+  }
+  return null;
 }

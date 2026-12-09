@@ -871,7 +871,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
 }
 
 /** Delete the Environment, after its name is typed. A plain delete is refused
- *  while projects hold overlays, grants or secrets in it; the dialog then
+ *  while overlays, grants, secrets or cloud identities are held in it; the dialog then
  *  lists them and its button deletes them with the Environment. */
 function DeleteSection(props: { org: string; name: string }) {
   const nav = useNavigate();
@@ -890,7 +890,7 @@ function DeleteSection(props: { org: string; name: string }) {
       setBlockers(refused);
       // Keeps the dialog open: the button now names what it deletes too.
       throw new Error(
-        "Projects still hold overlays, grants or secrets here. Delete them with the environment, or remove them first.",
+        "Overlays, grants, secrets or cloud identities are still held here. Delete them with the environment, or remove them first.",
       );
     }
     nav(environmentsHref(props.org));

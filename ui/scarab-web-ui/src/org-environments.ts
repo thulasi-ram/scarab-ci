@@ -473,6 +473,9 @@ export type DeleteBlockersLike = {
   secrets: readonly { project: string; keys: readonly string[] }[];
   /** The org's own values for the Environment, by key (absent from an older server). */
   org_secrets?: readonly string[];
+  /** The cloud identities defined at its scopes (absent from an older server). */
+  cloud_identity_count?: number;
+  cloud_identities?: readonly { name: string; project?: string | null }[];
 };
 
 /** Is `x` the 409 body that lists what blocks a delete? */
@@ -500,6 +503,9 @@ export function cascadeDeleteLabel(b: DeleteBlockersLike): string {
     b.overlay_count > 0 ? counted(b.overlay_count, "overlay", "overlays") : null,
     b.privilege_grant_count > 0 ? counted(b.privilege_grant_count, "grant", "grants") : null,
     b.secret_count > 0 ? counted(b.secret_count, "secret", "secrets") : null,
+    (b.cloud_identity_count ?? 0) > 0
+      ? counted(b.cloud_identity_count!, "cloud identity", "cloud identities")
+      : null,
   ].filter((p): p is string => p !== null);
   return parts.length === 0
     ? "Delete environment"
@@ -507,7 +513,7 @@ export function cascadeDeleteLabel(b: DeleteBlockersLike): string {
 }
 
 /** One line per kind that blocks the delete, naming the projects (and each
- *  project's secret names). */
+ *  project's secret and cloud identity names). */
 export function blockerLines(b: DeleteBlockersLike): string[] {
   const lines: string[] = [];
   if (b.overlays.length > 0) {
@@ -521,6 +527,17 @@ export function blockerLines(b: DeleteBlockersLike): string[] {
   }
   for (const s of b.secrets) {
     lines.push(`Secrets of ${s.project}: ${s.keys.join(", ")}`);
+  }
+  // The org's own first, then each Project's, as for secrets.
+  const identities = b.cloud_identities ?? [];
+  const orgOwn = identities.filter((i) => !i.project).map((i) => i.name);
+  if (orgOwn.length > 0) lines.push(`The org's cloud identities: ${orgOwn.join(", ")}`);
+  const byProject = new Map<string, string[]>();
+  for (const i of identities) {
+    if (i.project) byProject.set(i.project, [...(byProject.get(i.project) ?? []), i.name]);
+  }
+  for (const [project, names] of byProject) {
+    lines.push(`Cloud identities of ${project}: ${names.join(", ")}`);
   }
   return lines;
 }

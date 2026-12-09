@@ -101,6 +101,8 @@ import {
   plugins,
 } from "./plugins";
 import {
+  cloudIdentityRoute,
+  identitiesIn,
   forgetOrphanedSecret,
   mockSecretMatch,
   orgSecretMatrix,
@@ -125,6 +127,8 @@ function mockEnvironmentId(name: string): string {
 export function route(pathname: string, search: string, method: string, body = ""): Response | null {
   const p = pathname;
   if (p === "/v1/me") return json(me);
+  const identityAnswer = cloudIdentityRoute(p, search, method, body);
+  if (identityAnswer) return identityAnswer;
   // A try's or a shared service's whole log as a file.
   if (/^\/v1\/runs\/[^/]+\/(steps|services)\/[^/]+\/logs\/raw$/.test(p)) {
     const chunks = mockLogChunks(p + search);
@@ -421,7 +425,7 @@ export function route(pathname: string, search: string, method: string, body = "
       // production is held by scarab's overlay, grant and secrets: a plain
       // delete is refused with the list, `?cascade=true` deletes them too.
       // Nothing is deleted here either way.
-      const blockers = deleteBlockers(name);
+      const blockers = deleteBlockers(name, identitiesIn(name));
       if (blockers && !new URLSearchParams(search).has("cascade")) return json(blockers, { status: 409 });
       return new Response(null, { status: 204 });
     }

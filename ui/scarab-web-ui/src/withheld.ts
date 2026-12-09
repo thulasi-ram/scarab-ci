@@ -55,6 +55,7 @@ const CAUSE_WORDS: Record<string, string> = {
   no_ref: "the run names no branch or tag",
   skipped: "files not read",
   no_match: "a glob matched nothing",
+  unreadable: "a file could not be read",
   not_collected: "this server collects none",
   overridden: "replaced by the operator's placement config",
   too_large: "too large",
@@ -71,6 +72,7 @@ const CAUSE_WORDS: Record<string, string> = {
 const KIND_CAUSE_WORDS: Record<string, Record<string, string>> = {
   results: { unavailable: "not delivered to the server" },
   process_sandbox: { not_collected: "this server collects no results, so the confirmation is not read" },
+  cloud_identity: { not_set: "no identity of that name is defined at a scope the step reads" },
 };
 
 export function withheldNoun(kind: string, cause?: string): string {
