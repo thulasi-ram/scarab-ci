@@ -41,6 +41,8 @@ macro_rules! attempts_latest_first {
     };
 }
 
+/// `CloudIdentityStore` (ADR-0090): cloud identities by scope.
+mod cloud_identities;
 /// The `Db` port over the pool: one module per sub-trait of `Db`.
 mod db;
 mod delivery;

@@ -2755,6 +2755,7 @@ name = "scarab-db-postgres"
 version = "0.17.0"
 dependencies = [
  "async-trait",
+ "scarab-cloud-identity",
  "scarab-engine",
  "scarab-forge",
  "scarab-identity",

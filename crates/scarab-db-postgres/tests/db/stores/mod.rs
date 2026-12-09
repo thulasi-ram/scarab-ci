@@ -1,5 +1,6 @@
 mod cache_inmemory;
 mod cache_pg;
+mod cloud_identities;
 mod forge_registry;
 mod list_runs;
 mod org_environments;
