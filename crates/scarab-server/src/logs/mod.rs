@@ -349,6 +349,35 @@ impl LogService {
         }
     }
 
+    /// Record in `unit`'s ledger that a refresh stopped renewing each of
+    /// `stopped` for the rest of the Attempt, as one generation of
+    /// [`MountedValueKind::CloudIdentityStopped`](scarab_engine::MountedValueKind::CloudIdentityStopped)
+    /// entries with no value: [`held_identity_tokens`](Self::held_identity_tokens)
+    /// leaves them out from then on, on every replica. Nothing to record
+    /// writes nothing.
+    pub async fn record_identity_stops(
+        &self,
+        unit: &LogStreamId,
+        stopped: &[scarab_engine::MountedIdentity],
+        now: Timestamp,
+    ) -> Result<(), LedgerError> {
+        if stopped.is_empty() {
+            return Ok(());
+        }
+        let entries = stopped
+            .iter()
+            .map(|identity| MountedValue {
+                kind: scarab_engine::MountedValueKind::CloudIdentityStopped,
+                value: Vec::new(),
+                repo: None,
+                minted: None,
+                identity: Some(identity.clone()),
+            })
+            .collect();
+        self.record_launch_values(unit, None, entries, now).await?;
+        Ok(())
+    }
+
     /// Record the values a launch of `unit` mounts, or a refresh of its
     /// cloud identity tokens writes, before any of them is written where
     /// the unit can read them (I7): upsert the unit's row

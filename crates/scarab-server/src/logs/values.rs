@@ -228,9 +228,18 @@ impl ValueSet {
     /// The cloud identities the newest generation holding any cloud
     /// identity credential (a token or a credential document) names, each
     /// once, with the earliest expiry it records for it: the credentials
-    /// the unit's last launch or refresh recorded. An identity a later
-    /// refresh withheld is not in it.
+    /// the unit's last launch or refresh recorded. An identity a refresh
+    /// stopped ([`MountedValueKind::CloudIdentityStopped`] in any
+    /// generation) is not in it.
+    ///
+    /// [`MountedValueKind::CloudIdentityStopped`]: scarab_engine::MountedValueKind::CloudIdentityStopped
     pub fn newest_identity_tokens(&self) -> Vec<scarab_engine::MountedIdentity> {
+        let stopped: Vec<&str> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == scarab_engine::MountedValueKind::CloudIdentityStopped)
+            .filter_map(|e| e.identity.as_ref().map(|i| i.name.as_str()))
+            .collect();
         let newest = self
             .generations
             .iter()
@@ -242,6 +251,7 @@ impl ValueSet {
             .flat_map(|g| g.entries.iter())
             .filter(|e| e.kind.is_cloud_identity())
             .filter_map(|e| e.identity.as_ref())
+            .filter(|i| !stopped.contains(&i.name.as_str()))
         {
             match out.iter_mut().find(|o| o.name == identity.name) {
                 Some(o) => o.expires_at = o.expires_at.min(identity.expires_at),

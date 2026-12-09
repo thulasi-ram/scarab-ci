@@ -464,6 +464,11 @@ pub enum MountedValueKind {
     /// The token a Step presents to the credential server in its Pod
     /// (ADR-0090), at a launch.
     CredentialServerToken,
+    /// A cloud identity a refresh stopped renewing for the rest of the
+    /// Attempt (withheld, or the Step no longer admitted): no value, and
+    /// its `identity` names it. Durable, so a peer or a restarted server
+    /// does not decide it again.
+    CloudIdentityStopped,
     /// A kind this server does not mount, read from a stored ledger: the
     /// per-step OIDC token 0.17 and earlier minted (`oidc_token`), or a kind
     /// a newer server records. Its value is redacted like any other. Never

@@ -741,10 +741,15 @@ impl SecretInjectingExecutor {
     /// nothing recorded), then each identity decided again and a token
     /// signed for each admitted one, then the layer below records and writes
     /// them. Each withheld one, and every one when the Step is no longer
-    /// admitted, goes on the Step's withheld list and is not renewed again.
+    /// admitted, is recorded as stopped in `unit`'s value ledger, then goes
+    /// on the Step's withheld list. The stop is in the ledger before anyone
+    /// is told, so no replica, and no restart, renews it again for the
+    /// Attempt; a crash between the two loses the withheld entry, which is
+    /// best effort anyway, never the stop.
     async fn refresh_held(
         &self,
         step: &StepRun,
+        unit: &scarab_engine::LogStreamId,
         spec: &StepSpec,
         held: &[scarab_engine::MountedIdentity],
     ) -> Result<IdentityRefresh, ExecError> {
@@ -793,6 +798,19 @@ impl SecretInjectingExecutor {
             }
             Err(e) => return Err(e),
         };
+        let stopped: Vec<scarab_engine::MountedIdentity> = held
+            .iter()
+            .filter(|h| !admitted.iter().any(|a| a.name == h.name))
+            .cloned()
+            .collect();
+        self.logs
+            .record_identity_stops(unit, &stopped, now)
+            .await
+            .map_err(|e| {
+                ExecError::Other(format!(
+                    "recording the cloud identities this refresh stops failed: {e}"
+                ))
+            })?;
         withheld::record(Some(self.db.as_ref()), step, withheld, now).await;
         if admitted.is_empty() {
             return Ok(IdentityRefresh::Stopped);
@@ -1306,10 +1324,9 @@ impl Executor for SecretInjectingExecutor {
     ) -> Result<IdentityRefresh, ExecError> {
         // The identities the unit holds a token for, from its value ledger:
         // durable, so a refresh on another replica or after a restart
-        // renews the same ones. One withheld at a refresh that renewed
-        // another is not in that refresh's generation, and is not renewed
-        // again; when every one is withheld nothing is written, and the
-        // refresher stops for the Attempt.
+        // renews the same ones. One a refresh withheld is recorded there as
+        // stopped, and is not renewed again; when every one is stopped
+        // nothing is held, and the refresher stops for the Attempt.
         let Some(unit) = crate::logs::step_unit(step) else {
             return Ok(IdentityRefresh::Stopped);
         };
@@ -1322,7 +1339,7 @@ impl Executor for SecretInjectingExecutor {
             return Ok(IdentityRefresh::Stopped);
         }
         let expires_at = held.iter().map(|h| h.expires_at).min();
-        match self.refresh_held(step, spec, &held).await {
+        match self.refresh_held(step, &unit, spec, &held).await {
             Ok(refresh) => Ok(refresh),
             Err(e) => Ok(IdentityRefresh::Failed {
                 error: e.to_string(),

@@ -615,6 +615,48 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
     assert_eq!(s.refresh(&run).await, IdentityRefresh::Gone);
 }
 
+/// Kills: a stop that lives in one replica's memory: a peer, or a
+/// restarted server, decides the identity again and renews what the Step
+/// was told stops, and records the withheld entry again.
+#[tokio::test]
+async fn a_stopped_identity_stays_stopped_on_every_replica() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+    let org = SecretScope::Org { org: "acme".into() };
+    let sccache =
+        s.pg.cloud_identity_at(&org, &CloudIdentityName::parse("sccache").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(s
+        .pg
+        .delete_cloud_identity("acme", &sccache.id)
+        .await
+        .unwrap());
+    s.clock.advance(300_000);
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Stopped);
+
+    // Back with the same id: a refresh from a fresh executor (another
+    // replica, or this one restarted) still renews nothing.
+    assert!(s.pg.insert_cloud_identity(&sccache).await.unwrap());
+    s.clock.advance(300_000);
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Stopped);
+    assert!(s.backend.identity_refreshes(&handle).is_empty());
+    let withheld = s.withheld(&run).await;
+    assert_eq!(
+        withheld
+            .iter()
+            .filter(|(k, _, _)| k == "cloud_identity")
+            .count(),
+        1,
+        "{withheld:?}"
+    );
+}
+
 /// Kills: a refresh that signs for whatever the name resolves to now: a
 /// more specific identity of the name defined since the launch is another
 /// subject, and the Pod mounts no key for it.
