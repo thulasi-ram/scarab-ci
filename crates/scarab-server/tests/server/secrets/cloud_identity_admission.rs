@@ -174,13 +174,15 @@ impl Stack {
             assert!(pg.insert_cloud_identity(&identity).await.unwrap());
         }
         let db: Arc<dyn Db> = Arc::new(InMemoryDb::new());
+        let clock = Arc::new(FakeClock::new(1_000));
         Some(Self {
-            logs: Arc::new(LogService::new(
-                Arc::new(InMemoryObjectStore::new()),
-                db.clone(),
-            )),
+            // The clock that signs the tokens judges their expiry.
+            logs: Arc::new(
+                LogService::new(Arc::new(InMemoryObjectStore::new()), db.clone())
+                    .with_clock(clock.clone()),
+            ),
             db,
-            clock: Arc::new(FakeClock::new(1_000)),
+            clock,
             pg,
             governance: Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
                 "acme",

@@ -212,6 +212,9 @@ pub struct LogService {
     /// The process's budget and build slots for redaction automata: one
     /// `LogService` per server process.
     limits: Arc<AutomataLimits>,
+    /// What a cloud identity credential's expiry is compared with: the
+    /// clock that signed it.
+    clock: Arc<dyn scarab_engine::Clock>,
 }
 
 impl LogService {
@@ -226,7 +229,15 @@ impl LogService {
             cache: Mutex::new(HashMap::new()),
             owner: format!("logsvc-{}", uuid::Uuid::new_v4()),
             limits: Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+            clock: Arc::new(crate::base::clock::SystemClock),
         }
+    }
+
+    /// Judge credential expiries by `clock` (default the wall clock): the
+    /// server's clock, which signs the cloud identity tokens.
+    pub fn with_clock(mut self, clock: Arc<dyn scarab_engine::Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Keep at most `bytes` of built redaction automata in this process
@@ -305,9 +316,7 @@ impl LogService {
                 entries,
             });
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let now = self.clock.now().await.0.div_euclid(1000);
         let mut set = ValueSet::from_generations(gen, generations, self.limits.clone(), now);
         let mut cache = self.cache.lock().unwrap();
         if let Some(c) = cache.get(&unit_key(unit)) {
