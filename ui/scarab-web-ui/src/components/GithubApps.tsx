@@ -182,7 +182,7 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
           <small>
             Register the organization's own GitHub App to have its connections use that App instead
             of the server's. Its webhook must post to{" "}
-            <span class="mono">{apps()?.webhook_url ?? "this server's /webhooks/github"}</span>.
+            <span class="mono url">{apps()?.webhook_url ?? "this server's /webhooks/github"}</span>.
           </small>
         </p>
       </div>
@@ -323,7 +323,7 @@ function RegisterGithubApp(props: {
       <ModalSection n={1} title="The App on GitHub">
         <p class="subtle">
           On GitHub, create the App with its webhook active and posting to{" "}
-          <span class="mono">{props.webhookUrl}</span>, with the permissions and events in the
+          <span class="mono url">{props.webhookUrl}</span>, with the permissions and events in the
           docs. Then generate a private key.
         </p>
       </ModalSection>
@@ -347,8 +347,8 @@ function RegisterGithubApp(props: {
         {(d) => (
           <ModalSection n={4} title="Webhook URL">
             <p>
-              The App's webhook posts to <span class="mono">{d().currentUrl}</span>. Registering it
-              here points it at <span class="mono">{props.webhookUrl}</span>, and the old URL stops
+              The App's webhook posts to <span class="mono url">{d().currentUrl}</span>. Registering it
+              here points it at <span class="mono url">{props.webhookUrl}</span>, and the old URL stops
               getting the App's events.
             </p>
           </ModalSection>

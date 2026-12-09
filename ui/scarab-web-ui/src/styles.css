@@ -897,6 +897,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   color: var(--muted-sage);
   overflow-wrap: anywhere;
 }
+/* A URL in running text breaks anywhere, so a narrow screen never scrolls sideways. */
+.mono.url { overflow-wrap: anywhere; }
 .gate-status.passed, .dnode-meta.gnote.passed { color: var(--ok-ink); }
 .gate-status.failed, .dnode-meta.gnote.failed { color: var(--danger); }
 /* A running step held back by its infrastructure ("waiting for a node"). */
