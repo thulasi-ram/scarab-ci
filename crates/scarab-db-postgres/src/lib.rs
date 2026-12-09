@@ -51,17 +51,13 @@ mod delivery;
 mod environment_governance;
 /// The forge registry's stores: connections, GitHub Apps, Diagnoses.
 mod forge;
-/// `ForkRunApprovalStore`: each org's Fork Run approval setting.
-mod fork_run_approval;
-/// The identity stores: `SessionStore`, `RbacStore`, `IdentityStore` and
-/// `ApiTokenStore`.
+/// The `scarab_identity` ports: sessions, role bindings, Principals, API
+/// tokens, the OAuth server's records, step-up, and each org's leak check
+/// limits and Fork Run approval setting.
 mod identity;
-/// `LeakCheckLimitsStore`: each org's limits on leak checks.
-mod leak_checks;
 /// `LibraryStore` (ADR-0076): installed libraries, their versions, yanks
 /// and the sources each org trusts with forge credentials.
 mod libraries;
-mod oauth;
 /// `OrgEnvironmentStore` (ADR-0071): the org-level Environment.
 mod org_environments;
 /// `PluginStore` (ADR-0072): PluginInstallations, the kill switch, their
@@ -71,10 +67,7 @@ mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
 mod schedules;
-/// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
-/// `StepUpStore` and the append-only `OrgSecurityEventLog`.
-mod step_up;
-pub use step_up::{step_up_request_lock_key, ApproverList, BindingRow};
+pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
 /// applies all pending ones (tracked in `_sqlx_migrations`); tests can also walk

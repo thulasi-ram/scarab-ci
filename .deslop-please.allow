@@ -22,6 +22,11 @@ shallow-module scarab_project
 # count; what it counts as shown are the private row and lock helpers of
 # each file. Nothing outside the module calls them.
 shallow-module scarab_db_postgres::forge
+# The same shape for the scarab_identity ports' stores (sessions, role
+# bindings, Principals, API tokens, OAuth, step-up, leak check limits, Fork
+# Run approval), grouped in one directory as forge/ groups the scarab_forge
+# ones, which keeps crates/scarab-db-postgres/src/ within its width.
+shallow-module scarab_db_postgres::identity
 
 # The storage ports (ObjectStore, Cas) and the content-address vocabulary
 # shared by the three checkout writers: scarab-storage-s3, the workspace

@@ -1,5 +1,16 @@
-//! The identity stores: login sessions, role bindings, Principals and their
-//! identities, and issued API tokens.
+//! The `scarab_identity` ports. This file holds the identity stores: login
+//! sessions, role bindings, Principals and their identities, and issued API
+//! tokens. The rest are its submodules.
+
+/// `ForkRunApprovalStore`: each org's Fork Run approval setting.
+mod fork_run_approval;
+/// `LeakCheckLimitsStore`: each org's limits on leak checks.
+mod leak_checks;
+/// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
+mod oauth;
+/// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
+/// `StepUpStore` and the append-only `OrgSecurityEventLog`.
+pub(crate) mod step_up;
 
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 use async_trait::async_trait;

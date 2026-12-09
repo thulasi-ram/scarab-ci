@@ -839,7 +839,7 @@ impl DiagnosisStore for PostgresDb {
         }
         event.detail = record;
         event.org = Some(d.org.clone());
-        crate::step_up::insert_security_event(&mut *tx, &event)
+        crate::identity::step_up::insert_security_event(&mut *tx, &event)
             .await
             .map_err(err)?;
         tx.commit().await.map_err(err)?;
