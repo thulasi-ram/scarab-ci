@@ -215,19 +215,36 @@ pub struct StepCredentialAnswer {
 /// Why core refuses a name for a Step container's environment variable that
 /// a Plugin binds, or `None` when it may bind it.
 ///
-/// The Step that gets these variables holds the Run's secrets, so a Plugin
-/// that could set a variable a loader, an interpreter, a shell or a TLS
-/// stack reads would run code in it or redirect its traffic: dynamic loader
-/// settings (`LD_*`, `DYLD_*`, `GLIBC_TUNABLES`, `GCONV_PATH`), interpreter
-/// start-up hooks (`NODE_OPTIONS`, `PYTHON*`, `PERL5*`, `RUBYOPT`,
-/// `JAVA_TOOL_OPTIONS`), shell start-up and prompt hooks (`BASH_ENV`, `ENV`,
-/// `PS4`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `SHELL`), Git's
-/// and Docker's settings (`GIT_*`, `DOCKER_*`, `*_ASKPASS`), proxies
-/// (`*_PROXY`, `*_proxy`), SDK endpoint overrides (`*_ENDPOINT_URL*`), CA
-/// bundles (`*_CA_BUNDLE`, `SSL_CERT_*`, `REQUESTS_CA_BUNDLE`), and `PATH`,
-/// `HOME`, `TMPDIR` and `KUBECONFIG`. `SCARAB_*` and every other name
-/// Scarab sets itself ([`scarab_pipeline::scarab_sets_env`]) are Scarab's.
-/// Names are compared ignoring ASCII case, since some programs read either.
+/// A bound value is a core constant or an identity setting an org admin
+/// typed, never one the Plugin chooses. The name still decides what the
+/// value does, and the Step that gets it holds the Run's secrets: a name
+/// that redirects a tool's code, trust or network can turn an admin-typed
+/// value into code that runs in the Step or a server that sees its traffic.
+/// So core refuses:
+///
+/// - **code** a loader, interpreter, package manager or build tool runs or
+///   loads: `LD_*`, `DYLD_*`, `GLIBC_TUNABLES`, `GCONV_PATH`, `NODE_*`,
+///   `NPM_CONFIG_*`, `YARN_*`, `PIP_*`, `UV_*`, `PYTHON*`, `PERL*`,
+///   `RUBYOPT`, `RUBYLIB`, `GEM_*`, `BUNDLE_*`, `CLASSPATH`, the JVM's
+///   option variables, `*_OPTS`, `*_OPTIONS`, Go's (`GO` and no `_`, such as
+///   `GOFLAGS` and `GOPROXY`, and `CGO_*`), `RUST*`, `CARGO_*`, `GIT_*`,
+///   `DOCKER_*`, `HELM_*`, `CLOUDSDK_*`, `TF_CLI_*`, `TF_PLUGIN_*` and
+///   `*_ASKPASS`;
+/// - **shell** start-up hooks and search paths: `BASH_ENV`, `ENV`, `PS4`,
+///   `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `SHELL`, `CDPATH`,
+///   `PATH`, `HOME`, `TMPDIR` and `XDG_*`;
+/// - **configuration files** a tool reads: `KUBECONFIG`, `*_CONFIG`,
+///   `*_CONFIG_FILE`, `*_CONFIG_DIR`, `CURL_*` and `WGETRC`;
+/// - **TLS trust**: `*_CA_BUNDLE`, `*_CACERT`, `*_CA_CERT`, `*_CAPATH`,
+///   `*_CAFILE`, `SSL_CERT_*`, `OPENSSL_*`, `SSLKEYLOGFILE`, `*_SKIP_VERIFY`,
+///   names with `INSECURE` and names with a `TLS` part;
+/// - **where traffic goes**: `*_PROXY`, names with an `ENDPOINT` part (such
+///   as `AWS_ENDPOINT_URL` and `AWS_EC2_METADATA_SERVICE_ENDPOINT`),
+///   `HOSTALIASES`, `LOCALDOMAIN`, `RES_OPTIONS` and `VAULT_ADDR`.
+///
+/// `SCARAB_*` and every other name Scarab sets itself
+/// ([`scarab_pipeline::scarab_sets_env`]) are Scarab's. Names are compared
+/// ignoring ASCII case, since some programs read either.
 pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
     if !scarab_pipeline::is_env_var_name(name) {
         return Some("not an environment variable name (`[A-Za-z_][A-Za-z0-9_]*`)");
@@ -237,49 +254,99 @@ pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
     }
     let upper = name.to_ascii_uppercase();
     let n = upper.as_str();
-    const EXACT: [&str; 21] = [
-        "NODE_OPTIONS",
-        "BASH_ENV",
-        "ENV",
+    let parts = || n.split('_').filter(|p| !p.is_empty());
+    let code = [
+        "GLIBC_TUNABLES",
+        "GCONV_PATH",
         "RUBYOPT",
+        "RUBYLIB",
+        "CLASSPATH",
         "JAVA_TOOL_OPTIONS",
         "_JAVA_OPTIONS",
         "JDK_JAVA_OPTIONS",
-        "REQUESTS_CA_BUNDLE",
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "KUBECONFIG",
+    ]
+    .contains(&n)
+        || [
+            "LD_",
+            "DYLD_",
+            "NODE_",
+            "NPM_CONFIG_",
+            "YARN_",
+            "PIP_",
+            "UV_",
+            "PYTHON",
+            "PERL",
+            "GEM_",
+            "BUNDLE_",
+            "CGO_",
+            "RUST",
+            "CARGO_",
+            "GIT_",
+            "DOCKER_",
+            "HELM_",
+            "CLOUDSDK_",
+            "TF_CLI_",
+            "TF_PLUGIN_",
+            "SCARAB_",
+        ]
+        .iter()
+        .any(|p| n.starts_with(p))
+        || ["_OPTS", "_OPTIONS", "_ASKPASS"]
+            .iter()
+            .any(|s| n.ends_with(s))
+        || (n.starts_with("GO") && !n.contains('_'));
+    if code {
+        return Some("it changes what code a loader, interpreter or tool runs");
+    }
+    let shell = [
+        "BASH_ENV",
+        "ENV",
         "PS4",
         "PROMPT_COMMAND",
         "SHELLOPTS",
         "BASHOPTS",
         "IFS",
         "SHELL",
-        "GLIBC_TUNABLES",
-        "GCONV_PATH",
         "CDPATH",
-    ];
-    const PREFIXES: [&str; 9] = [
-        "LD_",
-        "DYLD_",
-        "PYTHON",
-        "PERL5",
-        "SSL_CERT_",
-        "SCARAB_",
-        "GIT_",
-        "DOCKER_",
-        "CURL_CA",
-    ];
-    const SUFFIXES: [&str; 3] = ["_PROXY", "_CA_BUNDLE", "_ASKPASS"];
-    if EXACT.contains(&n) {
-        return Some("a loader, interpreter, shell or path setting");
+        "PATH",
+        "HOME",
+        "TMPDIR",
+    ]
+    .contains(&n)
+        || n.starts_with("XDG_");
+    if shell {
+        return Some("a shell start-up hook or search path");
     }
-    if PREFIXES.iter().any(|p| n.starts_with(p)) || SUFFIXES.iter().any(|s| n.ends_with(s)) {
-        return Some("a loader, interpreter, proxy, TLS or tool setting");
+    let config = ["KUBECONFIG", "WGETRC"].contains(&n)
+        || n.starts_with("CURL_")
+        || ["_CONFIG", "_CONFIG_FILE", "_CONFIG_DIR"]
+            .iter()
+            .any(|s| n.ends_with(s));
+    if config {
+        return Some("it names a configuration file a tool reads");
     }
-    if n.contains("_ENDPOINT_URL") || n.starts_with("ENDPOINT_URL") {
-        return Some("an endpoint override");
+    let trust = ["SSLKEYLOGFILE", "REQUESTS_CA_BUNDLE"].contains(&n)
+        || ["SSL_CERT_", "OPENSSL_"].iter().any(|p| n.starts_with(p))
+        || [
+            "_CA_BUNDLE",
+            "_CACERT",
+            "_CA_CERT",
+            "_CAPATH",
+            "_CAFILE",
+            "_SKIP_VERIFY",
+        ]
+        .iter()
+        .any(|s| n.ends_with(s))
+        || n.contains("INSECURE")
+        || parts().any(|p| p == "TLS");
+    if trust {
+        return Some("it changes which servers a tool trusts");
+    }
+    let network = ["HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS", "VAULT_ADDR"].contains(&n)
+        || n.ends_with("_PROXY")
+        || parts().any(|p| p.starts_with("ENDPOINT"));
+    if network {
+        return Some("it changes where a tool sends its traffic");
     }
     None
 }

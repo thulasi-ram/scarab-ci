@@ -364,9 +364,13 @@ extensions:
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
   `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a
-  value. Scarab refuses loader, interpreter, shell, proxy, TLS and endpoint names (`LD_*`,
-  `DYLD_*`, `NODE_OPTIONS`, `PYTHON*`, `BASH_ENV`, `*_PROXY`, `*_ENDPOINT_URL*`, `*_CA_BUNDLE`,
-  `SSL_CERT_*`, `PATH`, `HOME`, `GIT_*` and the like) and every name Scarab sets (`SCARAB_*`).
+  value, but the name decides what a value does, so Scarab refuses names that change what code a
+  tool runs (`LD_*`, `NODE_*`, `PYTHON*`, `GO*`, `CARGO_*`, `*_OPTS`, `GIT_*`, `HELM_*` and the
+  like), shell hooks and search paths (`BASH_ENV`, `PATH`, `HOME`, `XDG_*`), configuration files
+  (`KUBECONFIG`, `*_CONFIG`, `*_CONFIG_FILE`), which servers a tool trusts (`*_CA_BUNDLE`,
+  `*_CACERT`, `SSL_CERT_*`, `*_SKIP_VERIFY`, `*INSECURE*`, `*_TLS_*`) and where its traffic goes
+  (`*_PROXY`, `*_ENDPOINT*`, `HOSTALIASES`, `VAULT_ADDR`), and every name Scarab sets
+  (`SCARAB_*`).
 
 A plugin that binds `credential_server_url` gets [the credential server](#the-credential-server)
 in the step's Pod; one that binds neither server value leaves the step to read

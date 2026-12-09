@@ -179,7 +179,7 @@ fn an_exchange_path_is_literal_and_cannot_be_read_two_ways() {
 }
 
 #[test]
-fn loader_proxy_endpoint_and_scarab_names_are_refused() {
+fn names_that_change_a_tools_code_trust_or_traffic_are_refused() {
     for name in [
         "LD_PRELOAD",
         "DYLD_INSERT_LIBRARIES",
@@ -206,6 +206,57 @@ fn loader_proxy_endpoint_and_scarab_names_are_refused() {
         "SSH_ASKPASS",
         "1BAD",
         "A-B",
+        // Code a tool runs or loads.
+        "NODE_EXTRA_CA_CERTS",
+        "npm_config_registry",
+        "YARN_RC_FILENAME",
+        "PIP_INDEX_URL",
+        "UV_INDEX_URL",
+        "GOFLAGS",
+        "GOPROXY",
+        "GONOSUMDB",
+        "GOPRIVATE",
+        "CGO_LDFLAGS",
+        "RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "MAVEN_OPTS",
+        "GRADLE_OPTS",
+        "CLASSPATH",
+        "RUBYLIB",
+        "GEM_HOME",
+        "BUNDLE_GEMFILE",
+        "PERLLIB",
+        "HELM_PLUGINS",
+        "CLOUDSDK_CORE_PROJECT",
+        "TF_PLUGIN_CACHE_DIR",
+        "TF_CLI_ARGS",
+        // Configuration files.
+        "TF_CLI_CONFIG_FILE",
+        "AWS_CONFIG_FILE",
+        "BOTO_CONFIG",
+        "CURL_HOME",
+        "WGETRC",
+        "XDG_CONFIG_HOME",
+        // TLS trust.
+        "OPENSSL_CONF",
+        "SSLKEYLOGFILE",
+        "VAULT_CACERT",
+        "REDIS_CAFILE",
+        "VAULT_SKIP_VERIFY",
+        "GIT_SSL_NO_VERIFY",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "TLS_VERIFY",
+        "HELM_INSECURE",
+        "MY_INSECURE_REGISTRIES",
+        "CURL_CAPATH",
+        // Where traffic goes.
+        "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+        "ENDPOINT",
+        "HOSTALIASES",
+        "LOCALDOMAIN",
+        "RES_OPTIONS",
+        "VAULT_ADDR",
     ] {
         assert!(step_env_name_refusal(name).is_some(), "{name}");
     }
@@ -213,7 +264,9 @@ fn loader_proxy_endpoint_and_scarab_names_are_refused() {
         "AWS_CONTAINER_CREDENTIALS_FULL_URI",
         "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
         "AWS_REGION",
-        "CLOUDSDK_CORE_PROJECT",
+        "AWS_ROLE_ARN",
+        "GOOGLE_CLOUD_PROJECT",
+        "CLOUD_REGION",
     ] {
         assert_eq!(step_env_name_refusal(name), None, "{name}");
     }
