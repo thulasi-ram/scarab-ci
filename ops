@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796804483,"nonce":"oohIyA+cG4VNCehmyYqGDy/iv68=","message":"Fixed in ececbff49 (Playwright globalSetup warms the Vite dev server; cold first load 3.1-3.4 s vs 0.37 s warm). CI ui-e2e passed on PR #290. Shipped in v0.17.0.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796804483,"nonce":"6jUhTkQdnkBtku2cY8MKmGYnT9k=","status":2}]}
