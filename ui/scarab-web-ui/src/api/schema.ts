@@ -7373,8 +7373,8 @@ export interface components {
             /**
              * @description `compile`, `when` (a `when:` that could not be decided), `yanked`,
              *     `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
-             *     `registry_credential`, `approval_gate`, `schedule` or `upstream` (a
-             *     loop or too long a chain of follow-ups).
+             *     `registry_credential`, `cloud_identity`, `approval_gate`, `schedule`
+             *     or `upstream` (a loop or too long a chain of follow-ups).
              */
             reason_kind: string;
             sha?: string | null;
@@ -8204,6 +8204,12 @@ export interface components {
                 [key: string]: string;
             };
             id: string;
+            /**
+             * @description Cloud identity names. An inline run is started from no Pipeline file
+             *     and records no trigger that says whose code it builds, so a step
+             *     that lists any is refused (400).
+             */
+            identities?: string[];
             image: string;
             /**
              * @description Explicit input workspaces: the subset of `needs` whose output
@@ -8673,13 +8679,13 @@ export interface components {
              * @description Why, as a token: `fork_code` | `no_environment` | `before_approval` |
              *     `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
              *     `skipped` | `no_match` | `unreadable` | `not_collected` |
-             *     `overridden` | `too_large`. (`no_environment` is said only of a Run
-             *     created before Run creation refused such Steps.) Other values may
-             *     follow.
+             *     `overridden` | `too_large` | `not_set_up` | `not_repository_code`.
+             *     (`no_environment` is said only of a Run created before Run creation
+             *     refused such Steps.) Other values may follow.
              */
             cause: string;
             /**
-             * @description What: `secrets` | `oidc_token` | `forge_token` |
+             * @description What: `secrets` | `oidc_token` | `cloud_identity` | `forge_token` |
              *     `registry_credential` | `results` | `artifacts` | `resources`. Other
              *     values may follow; show one as it is.
              */

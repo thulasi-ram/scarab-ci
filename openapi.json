@@ -19568,7 +19568,7 @@
           },
           "reason_kind": {
             "type": "string",
-            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`registry_credential`, `approval_gate`, `schedule` or `upstream` (a\nloop or too long a chain of follow-ups)."
+            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`registry_credential`, `cloud_identity`, `approval_gate`, `schedule`\nor `upstream` (a loop or too long a chain of follow-ups)."
           },
           "sha": {
             "type": [
@@ -21055,6 +21055,13 @@
           "id": {
             "type": "string"
           },
+          "identities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud identity names. An inline run is started from no Pipeline file\nand records no trigger that says whose code it builds, so a step\nthat lists any is refused (400)."
+          },
           "image": {
             "type": "string"
           },
@@ -21905,11 +21912,11 @@
         "properties": {
           "cause": {
             "type": "string",
-            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large`. (`no_environment` is said only of a Run\ncreated before Run creation refused such Steps.) Other values may\nfollow."
+            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code`.\n(`no_environment` is said only of a Run created before Run creation\nrefused such Steps.) Other values may follow."
           },
           "kind": {
             "type": "string",
-            "description": "What: `secrets` | `oidc_token` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`. Other\nvalues may follow; show one as it is."
+            "description": "What: `secrets` | `oidc_token` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`. Other\nvalues may follow; show one as it is."
           },
           "reason": {
             "type": "string",
