@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use scarab_engine::ports::{ExecHandle, ExecState, Executor, LogChunks};
+use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, LogChunks};
 use scarab_engine::{Db, ExecError, StepRun, StepSpec, Withheld, WithheldCause};
 use scarab_secrets::{SecretProvider, SecretScope};
 
@@ -142,6 +142,18 @@ pub(crate) fn launch_grant_refusal(
     None
 }
 
+/// Which `step.admit` decision a check acts on (ADR-0075 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdmitDecision {
+    /// A launch's: recorded once per Attempt, and a redelivered launch acts
+    /// on the one recorded.
+    Attempt,
+    /// A refresh's look at the Step as things stand now (ADR-0090): nothing
+    /// is recorded, and a recorded decision does not stand in for it, so
+    /// an approval that went stale since the launch counts.
+    Now,
+}
+
 /// Refuse when `step`'s run is a deploy whose Environment is gone or no
 /// longer admits its Project (ADR-0071 §2), when `spec` (given at a Step's
 /// launch) carries privileges the Project's grant there no longer allows
@@ -151,7 +163,10 @@ pub(crate) fn launch_grant_refusal(
 /// no deploy context is judged by those Policies alone, and admitted when
 /// there is none. Shared by the launch decorators, so each makes the check
 /// before it uses a credential. `now_ms` is what an approval's age is
-/// measured to.
+/// measured to; `decision` says whether the `step.admit` decision is the
+/// Attempt's or a look at the Step now.
+// Wiring seam: each input is a distinct store or fact of the check.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ensure_deploy_still_admitted(
     db: &dyn Db,
     governance: &dyn scarab_project::EnvironmentGovernanceStore,
@@ -160,6 +175,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
     step: &StepRun,
     spec: Option<&StepSpec>,
     now_ms: i64,
+    decision: AdmitDecision,
 ) -> Result<StepAdmission, ExecError> {
     let run = &step.run;
     let Some(ctx) = db
@@ -188,6 +204,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
             None,
             step,
             now_ms,
+            decision,
         )
         .await;
     };
@@ -221,6 +238,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
                 Some((&ctx, &protection)),
                 step,
                 now_ms,
+                decision,
             )
             .await?;
             return Ok(StepAdmission {
@@ -270,8 +288,11 @@ async fn stored_pipeline(
 /// when an Environment governs the Run (`governed`: its deploy context and
 /// effective rules now), and, when `policies` is wired, the `step.admit`
 /// Policies of the Run's org and Project (`tenant`), governed or not. The
-/// decision is recorded once per Attempt (insert-if-absent); a launch that
-/// finds one already recorded acts on its own, as every launch did before.
+/// Attempt's decision is recorded once per Attempt (insert-if-absent), and
+/// a launch that finds one recorded acts on that one; a look at the Step
+/// now ([`AdmitDecision::Now`]) records nothing and acts on itself.
+// Wiring seam: each input is a distinct store or fact of the decision.
+#[allow(clippy::too_many_arguments)]
 async fn step_admit(
     db: &dyn Db,
     policies: Option<&dyn scarab_policy::store::PolicyStore>,
@@ -283,6 +304,7 @@ async fn step_admit(
     )>,
     step: &StepRun,
     now_ms: i64,
+    use_of: AdmitDecision,
 ) -> Result<StepAdmission, ExecError> {
     use scarab_policy::environment_rules::{
         launch_recheck, LaunchCheck, LaunchFacts, UpstreamGateFacts,
@@ -401,6 +423,21 @@ async fn step_admit(
     })
     .await
     .map_err(|e| ExecError::Other(e.to_string()))?;
+    if use_of == AdmitDecision::Now {
+        let admission = StepAdmission {
+            environment: None,
+            before_approval: decision
+                .results
+                .iter()
+                .find(|r| r.policy_id == scarab_policy::environment_rules::LAUNCH_RECHECK_ID)
+                .and_then(|r| r.before_approval)
+                .unwrap_or(admission.before_approval),
+        };
+        return match step_admit_refusal(&decision) {
+            Some(r) => Err(ExecError::Refused(r)),
+            None => Ok(admission),
+        };
+    }
     let attempt = attempt_number(step);
     let record = scarab_policy::store::DecisionRecord {
         id: uuid::Uuid::now_v7().to_string(),
@@ -704,6 +741,93 @@ impl SecretInjectingExecutor {
         self
     }
 
+    /// Renew the tokens of `names`, the cloud identities `step`'s unit holds
+    /// a token for: the launch's checks again, as things stand now (a yank,
+    /// the Environment's launch-time re-check and the `step.admit` Policies,
+    /// nothing recorded), then each identity decided again and a token
+    /// signed for each admitted one, then the layer below records and writes
+    /// them. Each withheld one, and every one when the Step is no longer
+    /// admitted, goes on the Step's withheld list and is not renewed again.
+    async fn refresh_held(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+        names: &[String],
+    ) -> Result<IdentityRefresh, ExecError> {
+        let now = self.clock.now().await;
+        let mut withheld = Vec::new();
+        let admitted = match self.admit_now(step).await {
+            Ok(admission) => {
+                let ctx = self
+                    .db
+                    .run_deploy_context(&step.run)
+                    .await
+                    .map_err(|e| ExecError::Other(e.to_string()))?;
+                let decisions = crate::exec::cloud_identity::decide_cloud_identities(
+                    self.cloud_identities.as_ref(),
+                    self.db.as_ref(),
+                    step,
+                    names,
+                    ctx.as_ref(),
+                    admission.before_approval,
+                    admission.environment.as_ref(),
+                )
+                .await?;
+                crate::exec::cloud_identity::sign_admitted(
+                    self.cloud_identities.as_ref(),
+                    decisions,
+                    now.0 / 1000,
+                    &mut withheld,
+                )?
+            }
+            Err(ExecError::Refused(_)) => {
+                withheld.extend(names.iter().map(|n| {
+                    withheld::cloud_identity(
+                        WithheldCause::NoLongerAdmitted,
+                        format!(
+                            "the step's launch checks no longer admit it (an approval past its \
+                             maximum age, a ref no longer allowed, an Environment that no longer \
+                             admits the Project, or a step.admit Policy), so the token of cloud \
+                             identity `{n}` is not renewed and expires within 10 minutes"
+                        ),
+                    )
+                }));
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
+        withheld::record(Some(self.db.as_ref()), step, withheld, now).await;
+        if admitted.is_empty() {
+            return Ok(IdentityRefresh::Stopped);
+        }
+        let spec = StepSpec {
+            admitted_identities: admitted,
+            ..spec.clone()
+        };
+        self.inner.refresh_identity_tokens(step, &spec).await
+    }
+
+    /// The launch's checks of `step` as things stand now, for a refresh: a
+    /// yanked library version and the Environment's re-check refuse, and
+    /// the `step.admit` decision is made again and not recorded.
+    async fn admit_now(&self, step: &StepRun) -> Result<StepAdmission, ExecError> {
+        self.ensure_not_yanked(step).await?;
+        let Some(governance) = &self.governance else {
+            return Ok(StepAdmission::default());
+        };
+        ensure_deploy_still_admitted(
+            self.db.as_ref(),
+            governance.as_ref(),
+            self.policies.as_deref(),
+            self.identities.as_deref(),
+            step,
+            None,
+            self.clock.now().await.0,
+            AdmitDecision::Now,
+        )
+        .await
+    }
+
     /// Refuse the launch when the step was inlined from a yanked library
     /// version. Every launch is checked, so a Rerun or Retry of a Run created
     /// before the yank is refused as well. This is where `step.admit`
@@ -760,6 +884,7 @@ impl SecretInjectingExecutor {
                     step,
                     spec,
                     now,
+                    AdmitDecision::Attempt,
                 )
                 .await
             }
@@ -1270,8 +1395,9 @@ impl Executor for SecretInjectingExecutor {
         }
         // The cloud identities the Step asks for (ADR-0090), resolved and
         // admitted again at this launch: each admitted one rides the launch
-        // copy, which is where its credential is signed and delivered from;
-        // each withheld one is on the Step's withheld list.
+        // copy with the token signed for it, which the ledger layer records
+        // and the backend writes; each withheld one is on the Step's
+        // withheld list.
         let decisions = crate::exec::cloud_identity::decide_cloud_identities(
             self.cloud_identities.as_ref(),
             self.db.as_ref(),
@@ -1282,7 +1408,12 @@ impl Executor for SecretInjectingExecutor {
             admission.environment.as_ref(),
         )
         .await?;
-        let admitted = crate::exec::cloud_identity::admitted_for_launch(decisions, &mut withheld);
+        let admitted = crate::exec::cloud_identity::sign_admitted(
+            self.cloud_identities.as_ref(),
+            decisions,
+            self.clock.now().await.0 / 1000,
+            &mut withheld,
+        )?;
         if !admitted.is_empty() {
             base.get_or_insert_with(|| spec.clone()).admitted_identities = admitted;
         }
@@ -1431,6 +1562,39 @@ impl Executor for SecretInjectingExecutor {
         // Forward: a no-op would leave every credential of the wrapped
         // executor stored.
         self.inner.delete_unit_secrets(handle).await
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<IdentityRefresh, ExecError> {
+        // The identities the unit holds a token for, from its value ledger:
+        // durable, so a refresh on another replica or after a restart
+        // renews the same ones. One withheld at a refresh that renewed
+        // another is not in that refresh's generation, and is not renewed
+        // again; when every one is withheld nothing is written, and the
+        // refresher stops for the Attempt.
+        let Some(unit) = crate::logs::step_unit(step) else {
+            return Ok(IdentityRefresh::Stopped);
+        };
+        let held = self
+            .logs
+            .held_identity_tokens(&unit)
+            .await
+            .map_err(|e| ExecError::Other(format!("reading the unit's value ledger: {e}")))?;
+        if held.is_empty() {
+            return Ok(IdentityRefresh::Stopped);
+        }
+        let expires_at = held.iter().map(|h| h.expires_at).min();
+        let names: Vec<String> = held.into_iter().map(|h| h.name).collect();
+        match self.refresh_held(step, spec, &names).await {
+            Ok(refresh) => Ok(refresh),
+            Err(e) => Ok(IdentityRefresh::Failed {
+                error: e.to_string(),
+                expires_at,
+            }),
+        }
     }
 
     async fn log_source_state(

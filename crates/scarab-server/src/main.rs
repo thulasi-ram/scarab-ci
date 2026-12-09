@@ -949,6 +949,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // host (dev/CLI, ADR-0036).
     let mut driver_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut ledger_sweep_handle: Option<tokio::task::JoinHandle<()>> = None;
+    let mut identity_refresh_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut attempt_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
     // The Attempts whose step Pod changed (GH 287): the k8s attempt watch
     // records them, the driver's reconcile polls them without waiting out
@@ -1140,6 +1141,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Duration::from_secs(config.driver_stalled_after_secs),
             ));
             driver_health = Some(health.clone());
+            // Renew the cloud identity tokens of running Steps at half their
+            // life (ADR-0090): a task of its own, so a cluster that does not
+            // answer never holds the driver's cycle. Without signing keys no
+            // Step holds a token.
+            if cloud_identity_signer.is_some() {
+                identity_refresh_handle =
+                    Some(scarab_server::identity_refresh::spawn_identity_refresher(
+                        scarab_server::identity_refresh::IdentityRefresher::new(
+                            executor.clone(),
+                            db.clone(),
+                            clock.clone(),
+                            replica_id.clone(),
+                        ),
+                        shutdown_signal(),
+                    ));
+            }
             driver_handle = Some(converged::spawn_driver(
                 db.clone(),
                 clock.clone(),
@@ -1881,6 +1898,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(handle) = attempt_watch_handle {
         handle.abort();
+    }
+    if let Some(handle) = identity_refresh_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
     }
     if let Some(handle) = ledger_sweep_handle {
         // It got the same signal and lets its lease go, so another replica

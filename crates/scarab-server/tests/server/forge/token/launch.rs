@@ -405,6 +405,14 @@ impl Executor for LateFirstLaunch {
     ) -> Result<(), scarab_engine::ExecError> {
         self.inner.delete_unit_secrets(h).await
     }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        self.inner.refresh_identity_tokens(step, spec).await
+    }
     async fn log_source_state(
         &self,
         s: &scarab_engine::LogSourceRef,

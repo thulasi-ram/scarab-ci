@@ -322,8 +322,24 @@ impl LogService {
         Ok(set)
     }
 
-    /// Record the values a launch of `unit` mounts, before any of them is
-    /// written where the unit can read them (I7): upsert the unit's row
+    /// The cloud identities `unit` holds a token for (ADR-0090), as its
+    /// ledger records them at its current generation, never from the cache:
+    /// a peer may have refreshed them since this replica loaded the unit.
+    /// A unit with no ledger holds none.
+    pub async fn held_identity_tokens(
+        &self,
+        unit: &LogStreamId,
+    ) -> Result<Vec<scarab_engine::MountedIdentity>, LedgerError> {
+        match self.reload_values(unit).await {
+            Ok(set) => Ok(set.newest_identity_tokens()),
+            Err(LedgerError::NotLedgerComplete(NotStoredReason::NoLedger)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Record the values a launch of `unit` mounts, or a refresh of its
+    /// cloud identity tokens writes, before any of them is written where
+    /// the unit can read them (I7): upsert the unit's row
     /// (with `handle`), and when `values` adds anything to the ledger's
     /// union, seal `values` as the next generation. Returns the set the
     /// unit has after it. A purged unit or a ledger this replica cannot
@@ -820,6 +836,7 @@ pub(super) mod tests {
                     value: value.to_vec(),
                     repo: None,
                     minted: None,
+                    identity: None,
                 }],
                 Timestamp(0),
             )

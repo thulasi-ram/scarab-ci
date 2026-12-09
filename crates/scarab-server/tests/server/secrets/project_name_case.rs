@@ -48,6 +48,14 @@ impl Executor for CapturingExec {
     async fn delete_unit_secrets(&self, _: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
     }
+
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
+    }
     async fn log_source_state(
         &self,
         _: &scarab_engine::LogSourceRef,

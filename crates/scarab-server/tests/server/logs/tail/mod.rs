@@ -395,6 +395,14 @@ impl Executor for LiveLog {
     async fn delete_unit_secrets(&self, _h: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
     }
+
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
+    }
     async fn log_source_state(&self, src: &LogSourceRef) -> Result<LogSourceState, ExecError> {
         let s = self.current_state();
         if self.restartable.load(Ordering::SeqCst) && matches!(src, LogSourceRef::Sidecar { .. }) {
@@ -547,6 +555,7 @@ impl World {
                     value: v.to_vec(),
                     repo: None,
                     minted: None,
+                    identity: None,
                 })
                 .collect(),
             Timestamp(now_ms()),

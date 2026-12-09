@@ -589,6 +589,7 @@ async fn ledger_rows_hold_no_plaintext_and_open_only_under_their_unit() {
         value: v.to_vec(),
         repo: None,
         minted: None,
+        identity: None,
     };
     logs.record_launch_values(
         &stream(),

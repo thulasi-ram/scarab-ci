@@ -16,6 +16,7 @@ fn secret_values(env: &[(String, Vec<u8>)]) -> Vec<MountedValue> {
             value: v.clone(),
             repo: None,
             minted: None,
+            identity: None,
         })
         .collect()
 }

@@ -1,15 +1,18 @@
 //! A Step's cloud identities (ADR-0090), decided twice: at Run creation,
 //! which refuses a Run whose Steps ask for identities it can never have
-//! ([`cloud_identity_refusals`]), and at each launch, which resolves each
-//! identity again and admits or withholds it ([`decide_cloud_identities`]).
-//! The launch decision rides the launch spec as
-//! [`AdmittedCloudIdentity`] values, which is where the credential is
-//! signed and delivered from; this module signs nothing.
+//! ([`cloud_identity_refusals`]), and at each launch and each refresh,
+//! which resolves each identity again and admits or withholds it
+//! ([`decide_cloud_identities`]). Each admitted `token` identity gets a
+//! token signed for that one Step ([`sign_admitted`]), which rides the
+//! launch spec as an [`AdmittedCloudIdentity`]; the ledger layer records
+//! it and the backend writes it. A `certificate` identity needs a plugin to
+//! serve it, which this server does not yet have: it is withheld
+//! (`form_not_served`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scarab_cloud_identity::signing::CloudIdentitySigner;
+use scarab_cloud_identity::signing::{CloudIdentitySigner, CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
 };
@@ -140,11 +143,11 @@ impl CloudIdentityLaunch {
 /// One launch's decision for one identity a Step asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CloudIdentityDecision {
-    /// The Step gets a credential for `identity`, naming `environment`
-    /// (`None` in a Run with no Environment).
+    /// The Step gets a credential for `identity`, a `token` identity, signed
+    /// for `step` (which names no Environment in a Run with none).
     Admitted {
         identity: CloudIdentity,
-        environment: Option<EnvironmentId>,
+        step: CredentialStep,
     },
     /// The Step gets none, and its withheld list says why.
     Withheld(Withheld),
@@ -165,7 +168,8 @@ pub(crate) enum CloudIdentityDecision {
 ///   the repository's own code ([`own_code_run`]), naming no Environment.
 ///
 /// Each name is resolved again, for the Run's org, Project and Environment:
-/// one deleted since Run creation is withheld. A failed read is an error,
+/// one deleted since Run creation is withheld, and so is a `certificate`
+/// identity, which needs a plugin to serve it. A failed read is an error,
 /// which fails the launch.
 pub(crate) async fn decide_cloud_identities(
     launch: Option<&CloudIdentityLaunch>,
@@ -222,7 +226,10 @@ pub(crate) async fn decide_cloud_identities(
             (
                 ctx.org.clone(),
                 ctx.project.clone(),
-                Some((ctx.environment.as_str(), id)),
+                Some(CredentialEnvironment {
+                    id,
+                    name: ctx.environment.clone(),
+                }),
             )
         }
         None => {
@@ -263,25 +270,49 @@ pub(crate) async fn decide_cloud_identities(
             }
         }
     };
+    let credential_step = CredentialStep {
+        org: org.clone(),
+        project: project.clone(),
+        environment: environment.clone(),
+        run_id: step.run.0.clone(),
+        attempt: step
+            .current_attempt()
+            .map(|a| a.id.0.clone())
+            .unwrap_or_default(),
+        step_id: step.step.0.clone(),
+    };
     let mut decisions = Vec::with_capacity(names.len());
     for name in names {
         let found = match CloudIdentityName::parse(name) {
             Ok(parsed) => launch
                 .store
-                .resolve_cloud_identity(&org, &project, environment.as_ref().map(|e| e.0), &parsed)
+                .resolve_cloud_identity(
+                    &org,
+                    &project,
+                    environment.as_ref().map(|e| e.name.as_str()),
+                    &parsed,
+                )
                 .await
                 .map_err(|e| ExecError::Other(e.to_string()))?,
             Err(_) => None,
         };
         decisions.push(match found {
+            Some(identity) if identity.form() == CloudIdentityForm::Certificate => {
+                CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                    Cause::FormNotServed,
+                    format!(
+                        "cloud identity `{name}` is a `certificate` identity, which this server                          does not give yet (it needs a plugin to serve it), so this step gets no                          credential for it"
+                    ),
+                ))
+            }
             Some(identity) => CloudIdentityDecision::Admitted {
                 identity,
-                environment: environment.as_ref().map(|e| e.1.clone()),
+                step: credential_step.clone(),
             },
             None => CloudIdentityDecision::Withheld(withheld::cloud_identity(
                 Cause::NotSet,
                 match &environment {
-                    Some((env, _)) => format!(
+                    Some(CredentialEnvironment { name: env, .. }) => format!(
                         "cloud identity `{name}` is not defined for Environment `{env}`, this \
                          repository or its org, so this step gets no credential for it"
                     ),
@@ -296,25 +327,42 @@ pub(crate) async fn decide_cloud_identities(
     Ok(decisions)
 }
 
-/// The identities of `decisions` the launch admitted, as the launch spec
-/// carries them; each withheld one is pushed onto `withheld`.
-pub(crate) fn admitted_for_launch(
+/// The identities of `decisions` the launch admitted, each with a token
+/// signed for its Step at `now` (unix seconds) by `launch`'s signer, as the
+/// launch spec carries them; each withheld one is pushed onto `withheld`.
+/// A token that cannot be signed fails the launch (or the refresh) as an
+/// infrastructure failure, before anything is written.
+pub(crate) fn sign_admitted(
+    launch: Option<&CloudIdentityLaunch>,
     decisions: Vec<CloudIdentityDecision>,
+    now: i64,
     withheld: &mut Vec<Withheld>,
-) -> Vec<AdmittedCloudIdentity> {
+) -> Result<Vec<AdmittedCloudIdentity>, ExecError> {
     let mut admitted = Vec::new();
     for decision in decisions {
         match decision {
-            CloudIdentityDecision::Admitted {
-                identity,
-                environment,
-            } => admitted.push(AdmittedCloudIdentity {
-                name: identity.name.to_string(),
-                id: identity.id.to_string(),
-                environment: environment.map(|e| e.to_string()),
-            }),
+            CloudIdentityDecision::Admitted { identity, step } => {
+                // `decide_cloud_identities` admits nothing without a signer.
+                let signer = launch
+                    .and_then(|l| l.signer.as_deref())
+                    .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
+                let jti: [u8; 16] = rand::random();
+                let signed = signer.sign_token(&identity, &step, now, jti).map_err(|e| {
+                    ExecError::Launch(format!(
+                        "signing the token of cloud identity `{}`: {e}",
+                        identity.name
+                    ))
+                })?;
+                admitted.push(AdmittedCloudIdentity {
+                    name: identity.name.to_string(),
+                    id: identity.id.to_string(),
+                    environment: step.environment.map(|e| e.id.to_string()),
+                    token: signed.jwt,
+                    expires_at: signed.expires_at,
+                });
+            }
             CloudIdentityDecision::Withheld(w) => withheld.push(w),
         }
     }
-    admitted
+    Ok(admitted)
 }

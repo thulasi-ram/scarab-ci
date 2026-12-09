@@ -1,0 +1,319 @@
+//! Renewing the cloud identity tokens of running Steps (ADR-0090).
+//!
+//! A token lives 10 minutes; a Step may run for hours. While an Attempt
+//! runs, the token of each identity it holds is replaced at half its life
+//! through [`Executor::refresh_identity_tokens`], which passes the same
+//! layers a launch does: the launch decorator decides each identity again
+//! and signs a new token, the ledger layer records it, and the backend
+//! replaces the Pod's identity Secret (never creating it).
+//!
+//! # Which Attempts
+//!
+//! Read from durable state every pass, never from memory, so a restarted
+//! server resumes: every Running Attempt of a Running Step whose stored
+//! spec asks for identities and whose launch landed (it has a handle).
+//! Which identities the unit holds a token for is read from its value
+//! ledger by the launch decorator.
+//!
+//! # One replica per Attempt
+//!
+//! An Attempt's refresh is owned by one lease, `identity-refresh:<run>:
+//! <step>:<attempt>`, taken only when a refresh is due and renewed by each
+//! refresh. Its TTL ([`LEASE_TTL_MS`]) is longer than the refresh interval
+//! and shorter than a token's life less a pass, so a holder that stops is
+//! replaced by a peer, at a new term, before the last token it wrote
+//! expires; the peer does not know when the holder last refreshed, and
+//! refreshes at once. The write to the cluster cannot join a Postgres
+//! transaction, so the term does not fence it: a holder paused past its TTL
+//! may write once more after a peer took over. Both tokens are valid and
+//! both are in the ledger before they are written, so the overlap costs a
+//! token, not a leak.
+//!
+//! # Failures
+//!
+//! A refresh that writes nothing is retried after [`RETRY_AFTER_MS`]. The
+//! first failure of a run of them is recorded on the Run's event log with
+//! the time the tokens the Step holds expire, as a `Raw` entry with a
+//! `note` (the activity log shows it as a warning on the Step); the error
+//! itself is only logged, as a store's error may say more than a Run's
+//! viewers may read.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use scarab_cloud_identity::signing::TOKEN_LIFETIME_SECS;
+use scarab_engine::ports::IdentityRefresh;
+use scarab_engine::{
+    Attempt, AttemptOutcome, Clock, Db, DbError, EventKind, EventPayload, Executor, StepRun,
+    StepSpec, StepStatus, Timestamp,
+};
+
+/// How long after a token is written the next one is: half its life.
+pub const REFRESH_EVERY_MS: i64 = TOKEN_LIFETIME_SECS * 1000 / 2;
+
+/// How long after a refresh that wrote nothing the next try is.
+pub const RETRY_AFTER_MS: i64 = 60_000;
+
+/// How often the refresher looks for refreshes that are due.
+pub const PASS_EVERY: Duration = Duration::from_secs(15);
+
+/// The TTL of an Attempt's refresh lease: more than [`REFRESH_EVERY_MS`],
+/// so a live holder keeps it, and less than a token's life less the
+/// refresh interval and a pass, so a peer replaces a stopped holder before
+/// its last token expires.
+pub const LEASE_TTL_MS: i64 = 7 * 60_000;
+
+const _: () = assert!(LEASE_TTL_MS > REFRESH_EVERY_MS);
+const _: () = assert!(
+    REFRESH_EVERY_MS + LEASE_TTL_MS + 2 * (PASS_EVERY.as_secs() as i64) * 1000
+        < 2 * TOKEN_LIFETIME_SECS * 1000
+);
+
+/// The `event` of the Run event log entry a failed refresh writes.
+pub const IDENTITY_REFRESH_FAILED: &str = "CloudIdentityRefreshFailed";
+
+/// The schema version stamped on appended events, matching the engine's.
+const EVENT_VERSION: u32 = 1;
+
+/// One Attempt: `(run, step, attempt)`.
+type Fence = (String, String, String);
+
+/// What this replica knows of one Attempt's refresh. A cache: lost on a
+/// restart, rebuilt from the Attempt's start and its lease.
+#[derive(Debug, Clone, Default)]
+struct Known {
+    /// When the next refresh is due, or the lease may be free again (unix
+    /// ms).
+    next_at: i64,
+    /// When the tokens this replica last wrote expire (unix seconds).
+    expires_at: Option<i64>,
+    /// The refreshes since the last one that wrote have all failed, and the
+    /// first is recorded.
+    failing: bool,
+    /// Nothing more is refreshed for this Attempt: its identities are all
+    /// withheld, or its Secret is gone.
+    stopped: bool,
+}
+
+/// Renews the cloud identity tokens of running Steps. See the module docs.
+pub struct IdentityRefresher {
+    executor: Arc<dyn Executor>,
+    db: Arc<dyn Db>,
+    clock: Arc<dyn Clock>,
+    owner: String,
+    known: Mutex<HashMap<Fence, Known>>,
+}
+
+impl IdentityRefresher {
+    pub fn new(
+        executor: Arc<dyn Executor>,
+        db: Arc<dyn Db>,
+        clock: Arc<dyn Clock>,
+        owner: String,
+    ) -> Self {
+        Self {
+            executor,
+            db,
+            clock,
+            owner,
+            known: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Refresh every Attempt whose refresh is due, and forget the Attempts
+    /// that no longer run. A store error ends the pass; an error of one
+    /// Attempt is logged and the pass goes on.
+    pub async fn pass(&self) -> Result<(), DbError> {
+        let runs = self.db.active_runs().await?;
+        let steps = self.db.steps_of_runs(&runs).await?;
+        let mut live = HashSet::new();
+        for step in steps.into_values().flatten() {
+            if step.status != StepStatus::Running {
+                continue;
+            }
+            let Some(attempt) = step
+                .current_attempt()
+                .filter(|a| a.outcome == AttemptOutcome::Running)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(spec) = self.db.step_spec(&step.run, &step.step).await? else {
+                continue;
+            };
+            if spec.identities.is_empty() {
+                continue;
+            }
+            let fence = (
+                step.run.0.clone(),
+                step.step.0.clone(),
+                attempt.id.0.clone(),
+            );
+            live.insert(fence.clone());
+            if let Err(e) = self.refresh_one(&step, attempt, &spec, fence).await {
+                tracing::warn!(
+                    run = %step.run.0, step = %step.step.0, error = %e,
+                    "cloud identity refresh: the store failed; tried again next pass"
+                );
+            }
+        }
+        self.known.lock().unwrap().retain(|f, _| live.contains(f));
+        Ok(())
+    }
+
+    /// Refresh one Attempt if it is due and this replica holds its lease.
+    async fn refresh_one(
+        &self,
+        step: &StepRun,
+        attempt: Attempt,
+        spec: &StepSpec,
+        fence: Fence,
+    ) -> Result<(), DbError> {
+        let now = self.clock.now().await.0;
+        let known = self.known.lock().unwrap().get(&fence).cloned();
+        // With nothing known, the launch wrote the tokens about when the
+        // Attempt started.
+        let due_at = known
+            .as_ref()
+            .map_or(attempt.started_at.0 + REFRESH_EVERY_MS, |k| k.next_at);
+        if known.as_ref().is_some_and(|k| k.stopped) || now < due_at {
+            return Ok(());
+        }
+        // The launch has not landed: nothing to replace yet.
+        if self
+            .db
+            .attempt_handle(&step.run, &step.step, &attempt.id)
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let resource = format!("identity-refresh:{}:{}:{}", fence.0, fence.1, fence.2);
+        let lease = self.db.lease(&resource, &self.owner, LEASE_TTL_MS).await?;
+        if lease.held_by(&resource, &self.owner).is_none() {
+            // A peer refreshes it: look again once its lease may be free
+            // (no later than a TTL from now, whatever the store says).
+            self.known.lock().unwrap().insert(
+                fence,
+                Known {
+                    next_at: lease.expires_at.0.clamp(now, now + LEASE_TTL_MS),
+                    ..Known::default()
+                },
+            );
+            return Ok(());
+        }
+        let mut known = known.unwrap_or_default();
+        let fenced = StepRun {
+            attempts: vec![attempt.clone()],
+            ..step.clone()
+        };
+        let outcome = self.executor.refresh_identity_tokens(&fenced, spec).await;
+        match outcome {
+            Ok(IdentityRefresh::Replaced { expires_at }) => {
+                known.next_at = now + REFRESH_EVERY_MS;
+                known.expires_at = Some(expires_at);
+                known.failing = false;
+            }
+            Ok(IdentityRefresh::Stopped) | Ok(IdentityRefresh::Gone) => {
+                known.stopped = true;
+            }
+            Ok(IdentityRefresh::Failed { error, expires_at }) => {
+                // What this replica wrote is exact; the ledger's expiry may
+                // name a token an earlier failed refresh recorded and never
+                // wrote.
+                let expires_at = known.expires_at.or(expires_at);
+                self.failed(&fenced, &attempt, &mut known, &error, expires_at, now)
+                    .await?;
+            }
+            Err(e) => {
+                let expires_at = known.expires_at;
+                self.failed(
+                    &fenced,
+                    &attempt,
+                    &mut known,
+                    &e.to_string(),
+                    expires_at,
+                    now,
+                )
+                .await?;
+            }
+        }
+        self.known.lock().unwrap().insert(fence, known);
+        Ok(())
+    }
+
+    /// Note a refresh of `step`'s `attempt` that wrote nothing: logged, and
+    /// recorded on the Run's event log at the first of a run of failures,
+    /// with `expires_at`, when the tokens the Step holds expire (unix
+    /// seconds) if known. The next try is after [`RETRY_AFTER_MS`].
+    async fn failed(
+        &self,
+        step: &StepRun,
+        attempt: &Attempt,
+        known: &mut Known,
+        error: &str,
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> Result<(), DbError> {
+        tracing::warn!(
+            run = %step.run.0, step = %step.step.0, attempt = %attempt.id.0,
+            expires_at = ?expires_at, error = %error,
+            "cloud identity refresh failed; tried again shortly"
+        );
+        known.next_at = now + RETRY_AFTER_MS;
+        if known.failing {
+            return Ok(());
+        }
+        let when = expires_at
+            .and_then(|s| scarab_policy::schema::Timestamp::from_unix_millis(s * 1000))
+            .map(|t| format!("at {} UTC", t.0.format("%Y-%m-%d %H:%M:%S")))
+            .unwrap_or_else(|| "within 10 minutes of the last renewal".to_string());
+        self.db
+            .append_event(&EventKind {
+                version: EVENT_VERSION,
+                run: step.run.clone(),
+                kind: EventPayload::Raw(serde_json::json!({
+                    "event": IDENTITY_REFRESH_FAILED,
+                    "step": step.step.0,
+                    "attempt": attempt.id.0,
+                    "expires_at": expires_at,
+                    "note": format!(
+                        "the tokens of this step's cloud identities could not be renewed; \
+                         Scarab tries again every minute, and the ones the step holds expire \
+                         {when}"
+                    ),
+                })),
+                at: Timestamp(now),
+            })
+            .await?;
+        known.failing = true;
+        Ok(())
+    }
+}
+
+/// Run [`IdentityRefresher::pass`] every [`PASS_EVERY`] until `stop`
+/// resolves: a task of its own, so a cluster that does not answer never
+/// holds the driver's cycle.
+pub fn spawn_identity_refresher(
+    refresher: IdentityRefresher,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                result = refresher.pass() => {
+                    if let Err(e) = result {
+                        tracing::warn!(error = %e, "cloud identity refresh pass failed; tried again next pass");
+                    }
+                }
+            }
+            tokio::select! {
+                _ = &mut stop => break,
+                () = tokio::time::sleep(PASS_EVERY) => {}
+            }
+        }
+    })
+}

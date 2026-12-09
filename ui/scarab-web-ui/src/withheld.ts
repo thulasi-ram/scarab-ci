@@ -60,6 +60,8 @@ const CAUSE_WORDS: Record<string, string> = {
   not_confirmed: "the build library did not confirm it",
   not_set_up: "this server is not set up to give it",
   not_repository_code: "the run may not build the repository's own code",
+  form_not_served: "this server does not give a credential of this form yet",
+  no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 

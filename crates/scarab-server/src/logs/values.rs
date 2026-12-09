@@ -203,6 +203,31 @@ impl ValueSet {
         self.value_bytes
     }
 
+    /// The cloud identities the newest generation holding any cloud
+    /// identity token names, each once, with the earliest expiry it
+    /// records for it: the tokens the unit's last launch or refresh
+    /// recorded. An identity a later refresh withheld is not in it.
+    pub fn newest_identity_tokens(&self) -> Vec<scarab_engine::MountedIdentity> {
+        let newest = self.generations.iter().rev().find(|g| {
+            g.entries
+                .iter()
+                .any(|e| e.kind == scarab_engine::MountedValueKind::CloudIdentityToken)
+        });
+        let mut out: Vec<scarab_engine::MountedIdentity> = Vec::new();
+        for identity in newest
+            .into_iter()
+            .flat_map(|g| g.entries.iter())
+            .filter(|e| e.kind == scarab_engine::MountedValueKind::CloudIdentityToken)
+            .filter_map(|e| e.identity.as_ref())
+        {
+            match out.iter_mut().find(|o| o.name == identity.name) {
+                Some(o) => o.expires_at = o.expires_at.min(identity.expires_at),
+                None => out.push(identity.clone()),
+            }
+        }
+        out
+    }
+
     pub(super) fn check_size(&self) -> Result<(), ValuesTooLarge> {
         if self.value_bytes > MAX_VALUE_BYTES {
             return Err(ValuesTooLarge {
@@ -415,6 +440,7 @@ mod tests {
             value: v.as_bytes().to_vec(),
             repo: None,
             minted: Some(minted),
+            identity: None,
         };
         let s = ValueSet::new(
             2,

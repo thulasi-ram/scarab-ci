@@ -1,13 +1,15 @@
-//! A Step's cloud identities (ADR-0090) at Run creation and at launch.
-//! Run creation refuses a Run whose Steps ask for an identity it can never
-//! have; each launch resolves and admits each identity again, or withholds
-//! it and says why on the Step.
+//! A Step's cloud identities (ADR-0090) at Run creation, at launch and at
+//! each refresh. Run creation refuses a Run whose Steps ask for an identity
+//! it can never have; each launch resolves and admits each identity again
+//! and signs its token, or withholds it and says why on the Step; a refresh
+//! does the same for the identities the unit holds a token for.
 //!
 //! Each case goes through the real paths: a forge event creates the Run
 //! (`trigger_run_from_event`), the scheduler launches its Steps through
-//! the secret decorator on a fake backend, and the router serves
-//! `GET /v1/runs/{id}`. The identities are in Postgres (skipped without
-//! `SCARAB_TEST_DATABASE_URL`); the forge and the backend are fakes.
+//! the secret decorator and the value-ledger layer on a fake backend, and
+//! the router serves `GET /v1/runs/{id}`. The identities are in Postgres
+//! (skipped without `SCARAB_TEST_DATABASE_URL`); the forge and the backend
+//! are fakes.
 
 use std::sync::Arc;
 
@@ -22,12 +24,15 @@ use scarab_cloud_identity::{
     CloudIdentityStore,
 };
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::{ExecHandle, ExecState};
-use scarab_engine::{AdmittedCloudIdentity, Clock, Db, RunId, Scheduler, StepId};
+use scarab_engine::ports::{ExecHandle, ExecState, IdentityRefresh};
+use scarab_engine::{
+    AdmittedCloudIdentity, AttemptId, Clock, Db, Executor, RunId, Scheduler, StepRun,
+};
 use scarab_forge::{Event, RepoRef};
 use scarab_secrets::SecretScope;
 use scarab_server::{
-    router, trigger_run_from_event, AdmissionPorts, AppState, LogService, SecretInjectingExecutor,
+    router, trigger_run_from_event, AdmissionPorts, AppState, LogService, RedactionLedgerExecutor,
+    SecretInjectingExecutor,
 };
 use scarab_testkit::{
     environment_id_for, FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb,
@@ -116,6 +121,30 @@ fn signer() -> Arc<CloudIdentitySigner> {
     Arc::new(config.load_signer().unwrap())
 }
 
+/// A certificate identity named `name` at `scope`, served by plugin `aws`.
+fn certificate_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
+    CloudIdentity {
+        service: CloudIdentityService::new(
+            CloudIdentityForm::Certificate,
+            None,
+            Some("aws".into()),
+            Some(serde_json::json!({})),
+        )
+        .unwrap(),
+        ..token_identity(seed, name, scope)
+    }
+}
+
+/// The claims of compact JWT `jwt`, read without checking its signature.
+fn claims(jwt: &str) -> Value {
+    use base64::Engine;
+    let body = jwt.split('.').nth(1).expect("a JWT has a body");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(body)
+        .expect("base64url");
+    serde_json::from_slice(&bytes).expect("JSON claims")
+}
+
 struct Stack {
     db: Arc<dyn Db>,
     clock: Arc<FakeClock>,
@@ -123,6 +152,7 @@ struct Stack {
     governance: Arc<InMemoryEnvironmentGovernance>,
     signer: Option<Arc<CloudIdentitySigner>>,
     backend: Arc<FakeExecutor>,
+    logs: Arc<LogService>,
     _tdb: crate::common::TestDb,
 }
 
@@ -143,8 +173,13 @@ impl Stack {
         ] {
             assert!(pg.insert_cloud_identity(&identity).await.unwrap());
         }
+        let db: Arc<dyn Db> = Arc::new(InMemoryDb::new());
         Some(Self {
-            db: Arc::new(InMemoryDb::new()),
+            logs: Arc::new(LogService::new(
+                Arc::new(InMemoryObjectStore::new()),
+                db.clone(),
+            )),
+            db,
             clock: Arc::new(FakeClock::new(1_000)),
             pg,
             governance: Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
@@ -186,40 +221,93 @@ impl Stack {
         latest.message.clone()
     }
 
-    /// Tick `run` once through the secret decorator, `build` succeeding,
-    /// and return the identities its launch admitted.
-    async fn launch(&self, run: &RunId) -> Vec<AdmittedCloudIdentity> {
-        let logs = Arc::new(LogService::new(
-            Arc::new(InMemoryObjectStore::new()),
-            self.db.clone(),
-        ));
-        let exec = SecretInjectingExecutor::new(
+    /// The launch stack: the secret decorator over the value-ledger layer
+    /// over the fake backend, as `build_executor_stack` orders them.
+    fn executor(&self) -> Arc<dyn Executor> {
+        let ledger = Arc::new(RedactionLedgerExecutor::new(
             self.backend.clone(),
-            self.db.clone(),
-            Arc::new(FakeSecrets::new()),
-            logs,
+            self.logs.clone(),
+            self.clock.clone(),
+        ));
+        Arc::new(
+            SecretInjectingExecutor::new(
+                ledger,
+                self.db.clone(),
+                Arc::new(FakeSecrets::new()),
+                self.logs.clone(),
+            )
+            .with_clock(self.clock.clone())
+            .with_environment_governance(self.governance.clone())
+            .with_cloud_identities(self.pg.clone(), self.signer.clone()),
         )
-        .with_environment_governance(self.governance.clone())
-        .with_cloud_identities(self.pg.clone(), self.signer.clone());
+    }
+
+    /// Tick `run` once through the launch stack, `build` ending in `state`.
+    async fn tick(&self, run: &RunId, state: ExecState) {
+        let exec = self.executor();
         let sched = Scheduler::new(
             self.db.as_ref(),
             self.clock.as_ref() as &dyn Clock,
-            &exec,
+            exec.as_ref(),
             "sched",
         );
-        self.backend.script_outcome(ExecState::Succeeded);
+        self.backend.script_outcome(state);
         sched.tick(run).await.unwrap();
-        let attempts = self
+    }
+
+    /// `build`'s Step, fenced to its newest Attempt, and its handle.
+    async fn build(&self, run: &RunId) -> (StepRun, ExecHandle) {
+        let mut step = self
             .db
-            .attempts_of_step(run, &StepId("build".into()))
+            .steps_of_run(run)
             .await
-            .unwrap();
-        let last = attempts.last().expect("`build` was tried");
-        let handle = ExecHandle(format!("fake://{}/build/{}", run.0, last.id.0));
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step.0 == "build")
+            .expect("`build`");
+        let last = step.attempts.pop().expect("`build` was tried");
+        step.attempts = vec![last];
+        let handle = FakeExecutor::handle_for(&step);
+        (step, handle)
+    }
+
+    /// Tick `run` once through the launch stack, `build` succeeding, and
+    /// return the identities its launch admitted.
+    async fn launch(&self, run: &RunId) -> Vec<AdmittedCloudIdentity> {
+        self.tick(run, ExecState::Succeeded).await;
+        let (_, handle) = self.build(run).await;
         self.backend
             .launched_spec(&handle)
             .expect("`build` was launched")
             .admitted_identities
+    }
+
+    /// Refresh `build`'s tokens through the launch stack, as the refresher
+    /// does: its stored spec, fenced to its newest Attempt.
+    async fn refresh(&self, run: &RunId) -> IdentityRefresh {
+        let (step, _) = self.build(run).await;
+        let spec = self
+            .db
+            .step_spec(run, &step.step)
+            .await
+            .unwrap()
+            .expect("a stored spec");
+        self.executor()
+            .refresh_identity_tokens(&step, &spec)
+            .await
+            .unwrap()
+    }
+
+    /// What `build`'s log stores of `text`, printed by the Step.
+    async fn printed(&self, run: &RunId, text: &str) -> String {
+        let (step, _) = self.build(run).await;
+        let attempt: AttemptId = step.attempts[0].id.clone();
+        self.logs
+            .append(run, &step.step, &attempt, text.as_bytes())
+            .await
+            .unwrap();
+        let stored = self.logs.read_all(run, &step.step, &attempt).await.unwrap();
+        String::from_utf8_lossy(&stored).into_owned()
     }
 
     /// `build`'s withheld list in the Run detail, as `(kind, cause, reason)`.
@@ -328,14 +416,12 @@ async fn each_launch_admits_or_withholds_each_identity() {
 
     // The repository's own code, no Environment: admitted, naming none.
     let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
-    assert_eq!(
-        s.launch(&run).await,
-        vec![AdmittedCloudIdentity {
-            name: "sccache".into(),
-            id: sccache.id.to_string(),
-            environment: None,
-        }]
-    );
+    let admitted = s.launch(&run).await;
+    assert_eq!(admitted.len(), 1, "{admitted:?}");
+    assert_eq!(admitted[0].name, "sccache");
+    assert_eq!(admitted[0].id, sccache.id.to_string());
+    assert_eq!(admitted[0].environment, None);
+    assert!(!admitted[0].token.is_empty());
 
     // An Environment-governed Run: admitted, naming the Environment's id.
     let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
@@ -372,4 +458,175 @@ async fn each_launch_admits_or_withholds_each_identity() {
             .any(|(k, c, _)| k == "cloud_identity" && c == "not_set"),
         "{withheld:?}"
     );
+}
+
+/// Kills: a token whose subject is not the identity id; one that names an
+/// Environment in a Run with none, or names it by name; one the ledger has
+/// not recorded before the backend writes it, so a Step that prints it
+/// stores it in clear.
+#[tokio::test]
+async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    let admitted = s.launch(&run).await;
+    let token = &admitted[0];
+    let c = claims(&token.token);
+    assert_eq!(c["sub"], token.id.as_str());
+    assert_eq!(c["aud"], "sts.example");
+    assert_eq!(c["iss"], "https://scarab.example");
+    assert_eq!(c["exp"], token.expires_at);
+    assert_eq!(c["exp"].as_i64().unwrap() - c["iat"].as_i64().unwrap(), 600);
+    assert_eq!(c["scarab"]["environment"], "none");
+    assert!(c["scarab"].get("environment_name").is_none());
+    assert_eq!(c["scarab"]["org"], "acme");
+    assert_eq!(c["scarab"]["project"], "web");
+    assert_eq!(c["scarab"]["run_id"], run.0.as_str());
+    assert_eq!(c["scarab"]["step_id"], "build");
+    let stored = s.printed(&run, &format!("TOKEN={}\n", token.token)).await;
+    assert_eq!(stored, "TOKEN=***\n");
+
+    // An Environment-governed Run: the Environment's id, and its name
+    // beside it.
+    let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
+    let admitted = s.launch(&run).await;
+    let c = claims(&admitted[0].token);
+    assert_eq!(
+        c["scarab"]["environment"],
+        environment_id_for("acme", "prod").as_str()
+    );
+    assert_eq!(c["scarab"]["environment_name"], "prod");
+}
+
+/// Kills: a `certificate` identity given half-working before a plugin
+/// serves it, or failing the launch.
+#[tokio::test]
+async fn a_certificate_identity_is_withheld_until_a_plugin_serves_it() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    // Replaced by a certificate identity of the same name after Run
+    // creation (Run creation refuses one whose plugin is not installed).
+    let org = SecretScope::Org { org: "acme".into() };
+    let token =
+        s.pg.cloud_identity_at(&org, &CloudIdentityName::parse("sccache").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(s.pg.delete_cloud_identity("acme", &token.id).await.unwrap());
+    assert!(s
+        .pg
+        .insert_cloud_identity(&certificate_identity(3, "sccache", org))
+        .await
+        .unwrap());
+    assert!(s.launch(&run).await.is_empty());
+    let withheld = s.withheld(&run).await;
+    assert!(
+        withheld.iter().any(|(k, c, r)| k == "cloud_identity"
+            && c == "form_not_served"
+            && r.contains("`sccache`")),
+        "{withheld:?}"
+    );
+}
+
+/// Kills: a refresh that writes a token the ledger has not recorded; one
+/// that renews an identity deleted since the launch; one that writes to a
+/// unit whose Secrets are gone.
+#[tokio::test]
+async fn a_refresh_renews_each_token_until_it_is_withheld() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+    let launched = s
+        .backend
+        .launched_spec(&handle)
+        .unwrap()
+        .admitted_identities;
+    assert_eq!(launched.len(), 1);
+
+    s.clock.advance(300_000);
+    let refreshed = s.refresh(&run).await;
+    let written = s.backend.identity_refreshes(&handle);
+    assert_eq!(written.len(), 1, "{written:?}");
+    let renewed = &written[0][0];
+    assert_eq!(renewed.name, "sccache");
+    assert_ne!(renewed.token, launched[0].token);
+    assert_eq!(renewed.expires_at, launched[0].expires_at + 300);
+    assert_eq!(
+        refreshed,
+        IdentityRefresh::Replaced {
+            expires_at: renewed.expires_at
+        }
+    );
+    let stored = s.printed(&run, &format!("NEW={}\n", renewed.token)).await;
+    assert_eq!(stored, "NEW=***\n");
+
+    // Deleted since: not renewed, and the Step says why.
+    let sccache =
+        s.pg.cloud_identity_at(
+            &SecretScope::Org { org: "acme".into() },
+            &CloudIdentityName::parse("sccache").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .pg
+        .delete_cloud_identity("acme", &sccache.id)
+        .await
+        .unwrap());
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Stopped);
+    assert_eq!(s.backend.identity_refreshes(&handle).len(), 1);
+    let withheld = s.withheld(&run).await;
+    assert!(
+        withheld
+            .iter()
+            .any(|(k, c, _)| k == "cloud_identity" && c == "not_set"),
+        "{withheld:?}"
+    );
+
+    // A unit whose Secrets are gone is not written to.
+    assert!(s
+        .pg
+        .insert_cloud_identity(&token_identity(
+            4,
+            "sccache",
+            SecretScope::Org { org: "acme".into() }
+        ))
+        .await
+        .unwrap());
+    s.backend.delete_unit_secrets(&handle).await.unwrap();
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Gone);
+}
+
+/// Kills: a refresher that renews before half a token's life, renews twice
+/// in one interval, or lets two replicas renew the same Attempt.
+#[tokio::test]
+async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replica() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS};
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+    let one = IdentityRefresher::new(s.executor(), s.db.clone(), s.clock.clone(), "one".into());
+    let two = IdentityRefresher::new(s.executor(), s.db.clone(), s.clock.clone(), "two".into());
+
+    one.pass().await.unwrap();
+    assert!(s.backend.identity_refreshes(&handle).is_empty());
+    s.clock.advance(REFRESH_EVERY_MS);
+    one.pass().await.unwrap();
+    two.pass().await.unwrap();
+    one.pass().await.unwrap();
+    assert_eq!(s.backend.identity_refreshes(&handle).len(), 1);
+    s.clock.advance(REFRESH_EVERY_MS);
+    two.pass().await.unwrap();
+    one.pass().await.unwrap();
+    assert_eq!(s.backend.identity_refreshes(&handle).len(), 2);
 }

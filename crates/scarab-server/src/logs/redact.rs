@@ -156,6 +156,7 @@ mod tests {
                     value: v.to_vec(),
                     repo: None,
                     minted: None,
+                    identity: None,
                 })
                 .collect(),
         ))

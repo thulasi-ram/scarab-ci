@@ -51,6 +51,14 @@ impl Executor for CapturingExec {
         Ok(())
     }
 
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
+    }
+
     async fn log_source_state(
         &self,
         _src: &scarab_engine::LogSourceRef,
@@ -136,6 +144,7 @@ async fn ledger_for_h(logs: &LogService, value: &[u8]) {
             value: value.to_vec(),
             repo: None,
             minted: None,
+            identity: None,
         }],
         scarab_engine::Timestamp(0),
     )
@@ -357,6 +366,14 @@ impl Executor for SpecCapturingExec {
 
     async fn delete_unit_secrets(&self, _handle: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
     }
 
     async fn log_source_state(
@@ -639,6 +656,14 @@ impl Executor for ConditionExec {
 
     async fn delete_unit_secrets(&self, _handle: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
     }
 
     async fn log_source_state(

@@ -63,6 +63,14 @@ impl Executor for TwoChunkExec {
         Ok(())
     }
 
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
+    }
+
     async fn log_source_state(
         &self,
         _src: &scarab_engine::LogSourceRef,

@@ -77,6 +77,7 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
                 value: v.clone(),
                 repo: None,
                 minted: None,
+                identity: None,
             })
             .collect(),
         scarab_engine::Timestamp(0),
