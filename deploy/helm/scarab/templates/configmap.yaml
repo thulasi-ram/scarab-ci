@@ -183,7 +183,7 @@ data:
          right only for a release literally named that in its own namespace,
          so sidecars pulled an unpinned image and posted results nowhere. */}}
   SCARAB_SIDECAR_IMAGE: {{ .Values.scarab.sidecarImage | quote }}
-  SCARAB_CREDENTIAL_SERVER_IMAGE: {{ .Values.scarab.credentialServerImage | quote }}
+  SCARAB_CREDENTIAL_SERVER_IMAGE: {{ .Values.scarab.credentialServerImage | default (printf "ghcr.io/thulasi-ram/scarab-credential-server:%s" .Chart.AppVersion) | quote }}
   SCARAB_RESULTS_API_URL: {{ .Values.scarab.resultsApiUrl | default (printf "http://%s.%s.svc" (include "scarab.fullname" .) .Release.Namespace) | quote }}
   {{- if .Values.plugins.enabled }}
   {{- /* Plugins (ADR-0072). The broker is the server's second listener; the

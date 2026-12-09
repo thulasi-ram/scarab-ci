@@ -48,7 +48,8 @@
 #      config and an issuer that is not https:// fail the render. A value of
 #      the removed per-step OIDC issuer renders nothing and the install notes
 #      name it. scarab.credentialServerImage reaches the ConfigMap as
-#      SCARAB_CREDENTIAL_SERVER_IMAGE, with or without scarab.cloudIdentity.
+#      SCARAB_CREDENTIAL_SERVER_IMAGE, with or without scarab.cloudIdentity;
+#      empty, it is the image at the chart's appVersion.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -318,8 +319,9 @@ got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data 
   <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.oidcIssuer=https://ci.example.com)")
 [ "$got" = 0 ] || fail "a removed OIDC issuer value renders a setting"
 got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CREDENTIAL_SERVER_IMAGE' <<<"$plain")
-[ "$got" = "ghcr.io/thulasi-ram/scarab-credential-server:edge" ] \
-  || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got' by default"
+app_version=$(yq '.appVersion' "$chart/Chart.yaml")
+[ "$got" = "ghcr.io/thulasi-ram/scarab-credential-server:$app_version" ] \
+  || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got' by default, want the chart's appVersion $app_version"
 got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CREDENTIAL_SERVER_IMAGE' \
   <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.credentialServerImage=ghcr.io/x/cs:pinned)")
 [ "$got" = "ghcr.io/x/cs:pinned" ] || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got', want the pinned value"
