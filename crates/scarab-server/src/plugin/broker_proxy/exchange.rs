@@ -9,7 +9,9 @@
 //! 1. the installation was approved with `provide_step_credentials`, and
 //!    `slot` is its registration's exchange connection;
 //! 2. the request names an exchange core started for this installation
-//!    ([`PLUGIN_EXCHANGE_TOKEN_HEADER`]) that has not expired; and
+//!    ([`PLUGIN_EXCHANGE_TOKEN_HEADER`]) that has not expired and has sent
+//!    fewer than [`MAX_EXCHANGE_PASSTHROUGH_CALLS`] requests here (each
+//!    call counts, refused or forwarded); and
 //! 3. one of the manifest's exchange rules admits it, with the bindings
 //!    resolved for that exchange: the identity's settings and the
 //!    certificate core issued ([`match_exchange_request`]).
@@ -34,7 +36,7 @@ use axum::Extension;
 use base64::Engine;
 use tokio::time::Instant;
 
-use scarab_cloud_identity::exchange_token_sha256;
+use scarab_cloud_identity::{exchange_token_sha256, MAX_EXCHANGE_PASSTHROUGH_CALLS};
 use scarab_plugin::{
     match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, MAX_EXCHANGE_BODY_BYTES,
     PLUGIN_EXCHANGE_TOKEN_HEADER,
@@ -144,7 +146,7 @@ pub(crate) async fn forward_exchange(
     };
     let token_sha256 = exchange_token_sha256(token);
     let exchange = match proxy
-        .open_exchange(&token_sha256, &installation.id, started_at)
+        .spend_exchange_call(&token_sha256, &installation.id, started_at)
         .await
     {
         Ok(exchange) => exchange,
@@ -274,8 +276,10 @@ pub(crate) async fn forward_exchange(
 
 impl BrokerProxy {
     /// The open exchange whose token hashes to `token_sha256`, started with
-    /// `installation_id` and not expired at `now` (unix ms), or the refusal.
-    async fn open_exchange(
+    /// `installation_id` and not expired at `now` (unix ms), with this call
+    /// counted against its budget, or the refusal: no such exchange, or
+    /// one that has sent [`MAX_EXCHANGE_PASSTHROUGH_CALLS`] requests.
+    async fn spend_exchange_call(
         &self,
         token_sha256: &str,
         installation_id: &str,
@@ -288,26 +292,43 @@ impl BrokerProxy {
                 "broker: no step credential exchange store wired",
             ));
         };
+        let busy = |e: scarab_cloud_identity::CloudIdentityError| {
+            tracing::warn!(error = %e, "broker: exchange read failed");
+            Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store busy",
+                "the broker is busy; retry",
+            )
+            .retry_after(RETRY_AFTER_BUSY_SECS)
+        };
+        if let Some(exchange) = exchanges
+            .spend_passthrough_call(token_sha256, installation_id, now)
+            .await
+            .map_err(busy)?
+        {
+            return Ok(exchange);
+        }
+        // Nothing counted: say which of the two it was.
         match exchanges
             .open_exchange(token_sha256, installation_id, now)
             .await
+            .map_err(busy)?
         {
-            Ok(Some(exchange)) => Ok(exchange),
-            Ok(None) => Err(Refusal::new(
+            Some(_) => Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                "call budget",
+                format!(
+                    "this exchange has sent its {MAX_EXCHANGE_PASSTHROUGH_CALLS} requests through \
+                     the passthrough connection; core starts a new exchange for the next \
+                     credential"
+                ),
+            )),
+            None => Err(Refusal::new(
                 StatusCode::FORBIDDEN,
                 "no open exchange",
                 "no open exchange for this token and installation: core starts one per request \
                  and it lasts a minute",
             )),
-            Err(e) => {
-                tracing::warn!(error = %e, "broker: exchange read failed");
-                Err(Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "store busy",
-                    "the broker is busy; retry",
-                )
-                .retry_after(RETRY_AFTER_BUSY_SECS))
-            }
         }
     }
 

@@ -360,8 +360,9 @@ extensions:
   A header may also be bound to `pattern: <regex>`, for a value that cannot be known in advance,
   such as a signature or a date; a body field may not. The plugin chooses a pattern-bound value,
   so the install review flags each one, and Scarab refuses a pattern that matches the empty
-  string or a random string (`.*`, `.+` and the like). The broker refuses a request with any other header or field, a field twice, a value its binding
-  does not admit, or a query. `host`, `content-length` and the other hop headers are set by the
+  string or a random string (`.*`, `.+` and the like). The broker refuses a request with any
+  other header or field, a field twice, a value its binding does not admit, or a query, and any
+  request after the fourth with one exchange token. `host`, `content-length` and the other hop headers are set by the
   broker and may not be declared.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or

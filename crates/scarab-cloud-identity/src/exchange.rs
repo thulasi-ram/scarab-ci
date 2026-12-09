@@ -22,6 +22,12 @@ use crate::{CloudIdentityError, CloudIdentityId, CloudIdentityName};
 /// have it signed and call the cloud once, and no longer.
 pub const STEP_CREDENTIAL_EXCHANGE_TTL_MS: i64 = 60_000;
 
+/// How many requests a plugin may send through its passthrough connection
+/// in one exchange, refused or forwarded: enough for a cloud's exchange and
+/// a retry, and no more, so one exchange token cannot drive many calls with
+/// the certificate core issued.
+pub const MAX_EXCHANGE_PASSTHROUGH_CALLS: i32 = 4;
+
 /// An open exchange.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepCredentialExchange {
@@ -72,6 +78,18 @@ pub trait StepCredentialExchangeStore: Send + Sync {
     /// started with installation `installation_id` and has not expired at
     /// `now` (unix ms).
     async fn open_exchange(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        now: i64,
+    ) -> Result<Option<StepCredentialExchange>, CloudIdentityError>;
+
+    /// Count one passthrough call on the exchange whose token hashes to
+    /// `token_sha256`, when it was started with installation
+    /// `installation_id`, has not expired at `now` (unix ms) and has
+    /// counted fewer than [`MAX_EXCHANGE_PASSTHROUGH_CALLS`]: the exchange,
+    /// or `None` and nothing changes. Atomic across replicas.
+    async fn spend_passthrough_call(
         &self,
         token_sha256: &str,
         installation_id: &str,
