@@ -254,6 +254,20 @@ pub trait Executor: Send + Sync {
         true
     }
 
+    /// Whether the execution `handle` names ran in a unit made for
+    /// BuildKit's process sandbox, its Step told so (git-bug dfa1b5f): on
+    /// k8s, a Pod carrying the sandbox's annotation, whatever the setting of
+    /// the server that settles it (a Pod adopted across an upgrade, or made
+    /// by a replica with another setting, says what it was made as). After
+    /// such a Step succeeds without the build library's
+    /// [`PROCESS_SANDBOX_RESULT`](scarab_pipeline::PROCESS_SANDBOX_RESULT),
+    /// its page says the library did not confirm the sandbox. `Err` = it
+    /// could not be read (the Pod is gone); nothing is said then. Default
+    /// `Ok(false)`. A **decorator** MUST forward this.
+    async fn made_for_process_sandbox(&self, _handle: &ExecHandle) -> Result<bool, ExecError> {
+        Ok(false)
+    }
+
     /// How the backend **failed to deliver** a finished execution's results,
     /// or `Ok(None)` when it did not fail (delivered, nothing to deliver, or a
     /// backend that hands results over in-process through

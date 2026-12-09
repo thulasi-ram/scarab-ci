@@ -739,6 +739,51 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "READ",
     ),
     ("GET", "/v1/forges/github/app", "settings.read", "READ"),
+    ("GET", "/v1/orgs/{org}/github-apps", "settings.read", "READ"),
+    ("GET", "/v1/orgs/{org}/diagnoses", "settings.read", "READ"),
+    ("GET", "/v1/orgs/{org}/diagnoses/{id}", "settings.read", "READ"),
+    (
+        "POST",
+        "/v1/orgs/{org}/diagnoses/{id}/repair",
+        "diagnosis.repair",
+        "CJ-A",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/github-apps",
+        "github_app.register",
+        "CJ-W",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/github-apps/{app_id}/key",
+        "github_app.replace_key",
+        "CJ-W",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret",
+        "github_app.rotate_webhook_secret",
+        "CJ-W",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/github-apps/{app_id}/sync",
+        "github_app.sync",
+        "CJ-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/github-apps/{app_id}",
+        "github_app.delete",
+        "CJ-W",
+    ),
+    (
+        "PUT",
+        "/v1/connections/{id}/github-app",
+        "connection.set_github_app",
+        "CJ-W",
+    ),
     (
         "GET",
         "/v1/connections/{id}/available-repos",
@@ -1086,6 +1131,7 @@ fn concrete(path: &str) -> String {
             "{org}" => "acme".to_string(),
             "{repo}" | "{project}" => "web".to_string(),
             "{env}" | "{name}" => "prod".to_string(),
+            "{app_id}" => "1".to_string(),
             s if s.starts_with('{') => "x1".to_string(),
             s => s.to_string(),
         })
@@ -1412,6 +1458,13 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
             json!({"org": "acme", "kind": "github", "base_url": "https://github.com", "credential": "c"}),
         ),
         ("POST", "/v1/connections/{id}/repos") => Some(json!({"owner": "acme", "name": "web"})),
+        ("POST", "/v1/orgs/{org}/github-apps") => Some(json!({"app_id": 1, "private_key": "k"})),
+        ("PUT", "/v1/orgs/{org}/github-apps/{app_id}/key") => Some(json!({"private_key": "k"})),
+        ("PUT", "/v1/connections/{id}/github-app") => Some(json!({"app_id": null})),
+        ("POST", "/v1/orgs/{org}/diagnoses/{id}/repair") => Some(json!({"expect": {
+            "kind": "repository_recreated", "connection_id": "c", "owner": "acme",
+            "name": "web", "recorded_id": 1, "new_id": 2,
+        }})),
         ("PUT", "/v1/connections/{id}/org") => Some(json!({"org": "acme"})),
         ("POST", "/v1/orgs/{org}/library-installations") => {
             Some(json!({"name": "acme::libs::deploy", "content_hash": "a".repeat(64)}))
@@ -1431,6 +1484,8 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("DELETE", _)
         | ("GET", _)
         | ("POST", "/v1/connections/{id}/resync")
+        | ("POST", "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret")
+        | ("POST", "/v1/orgs/{org}/github-apps/{app_id}/sync")
         | ("POST", "/v1/orgs/{org}/plugins/{name}/enable")
         | ("POST", "/v1/orgs/{org}/members/{id}/passkeys/reset") => None,
         (m, p) => panic!("add a well-formed request for the crown jewel {m} {p}"),

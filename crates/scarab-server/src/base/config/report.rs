@@ -151,11 +151,14 @@ impl Config {
                 self.unschedulable_grace_secs,
             ),
             if self.buildkit_process_sandbox {
-                "build sandbox: BuildKit runs with its process sandbox (hostUsers: false)"
+                "build sandbox: on, build Pods are made for BuildKit's process sandbox \
+                 (hostUsers: false; the default), and a build library that does not confirm it \
+                 is named on the Run. A cluster without user namespaces for Pods fails build \
+                 steps; SCARAB_BUILDKIT_PROCESS_SANDBOX=off builds without it"
                     .to_string()
             } else {
-                "build sandbox: BuildKit runs without its process sandbox (the default; \
-                 SCARAB_BUILDKIT_PROCESS_SANDBOX=true turns it on)"
+                "build sandbox: off, BuildKit runs without its process sandbox \
+                 (SCARAB_BUILDKIT_PROCESS_SANDBOX=off)"
                     .to_string()
             },
             format!(

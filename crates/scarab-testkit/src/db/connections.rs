@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use super::{DeliveryRow, InMemoryDb, InMemoryState};
 
 impl InMemoryState {
-    fn put_connection(
+    pub(super) fn put_connection(
         &mut self,
         conn: &scarab_forge::ForgeConnection,
     ) -> Result<(), scarab_forge::RegistryError> {
@@ -14,6 +14,24 @@ impl InMemoryState {
         // host or a Forgejo connection's org changed (its account is the one
         // the org names).
         let mut conn = conn.clone();
+        // Mirrors Postgres (migration 0134): a write of an existing
+        // connection keeps the GitHub App it names, and a connection may
+        // name only a registered App (the foreign key).
+        if let Some(prev) = self.forge_connections.get(&conn.id) {
+            if scarab_forge::github_app_of_credential_ref(&prev.credential_ref).is_some()
+                || scarab_forge::github_app_of_credential_ref(&conn.credential_ref).is_some()
+            {
+                conn.credential_ref = prev.credential_ref.clone();
+            }
+        }
+        if let Some(app) = scarab_forge::github_app_of(&conn) {
+            if !self.github_apps.contains_key(&app) {
+                return Err(scarab_forge::RegistryError::Store(format!(
+                    "connection `{}` names GitHub App {app}, which is not registered",
+                    conn.id
+                )));
+            }
+        }
         if let Some(prev) = self.forge_connections.get(&conn.id).filter(|prev| {
             prev.base_url == conn.base_url
                 && (conn.kind == scarab_forge::ForgeKind::GitHub || prev.org == conn.org)
@@ -380,6 +398,8 @@ impl InMemoryState {
                             .forge_repo_ids
                             .get(&(repo.owner.clone(), repo.name.clone()))
                             .is_some_and(|(_, by_admin)| *by_admin),
+                        // No in-memory Repair sets the mark.
+                        forge_repo_id_unproven: false,
                     })
             }))
     }
@@ -631,6 +651,16 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         Ok(self
             .state()
             .record_repo_forge_id(connection_id, repo, forge_repo_id, read))
+    }
+
+    async fn prove_repo_forge_id(
+        &self,
+        _connection_id: &str,
+        _repo: &scarab_forge::RepoRef,
+        _forge_repo_id: u64,
+    ) -> Result<bool, scarab_forge::RegistryError> {
+        // No in-memory Repair sets the mark, so none is cleared.
+        Ok(false)
     }
 
     async fn repos_with_forge_id(

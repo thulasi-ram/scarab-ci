@@ -57,6 +57,13 @@ scarab:
   # still overrides.
   stepTimeoutSecs: "1800"
 
+  # BuildKit's process sandbox (git-bug dfa1b5f): the chart's default is
+  # "on", which needs user namespaces for Pods on the node. Not measured on
+  # this box's k3s (arm64), so build Steps keep the Pod of 0.11.1 here, as
+  # before. Quoted: YAML reads a bare off as false.
+  build:
+    processSandbox: "off"
+
   # In-flight object-store round-trips per workspace-CAS leg (ADR-0061 s2).
   # RAISED from the default 32 because the cold store is Cloudflare R2 — a
   # remote bucket several tens of ms away, where the legs are latency-bound and

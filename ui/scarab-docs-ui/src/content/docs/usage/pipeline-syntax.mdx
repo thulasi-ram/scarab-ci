@@ -660,12 +660,13 @@ request's push step exit 0 before this check.
   Dockerfile and stops before BuildKit runs if either leads outside `/workspace`, through a
   symlink committed in the repository for example.
 - **The sandbox.** A build step runs as uid 1000, not privileged, with seccomp and AppArmor
-  unconfined, which rootless BuildKit needs. An operator whose cluster has user namespaces for
-  Pods can turn on BuildKit's process sandbox (off by default,
-  [Build steps and user namespaces](/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces)).
-  The build step's Pod then runs in its own user namespace and the build container gets an
+  unconfined, which rootless BuildKit needs. BuildKit's process sandbox is on unless the
+  operator turned it off
+  ([Build steps and user namespaces](/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces)):
+  the build step's Pod runs in its own user namespace and the build container gets an
   unmasked `/proc`, so BuildKit runs each `RUN` in its own PID namespace and `/proc`, where it
-  cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 65534, so only a base
+  cannot see buildkitd or buildctl. It needs user namespaces for Pods; on a cluster without
+  them the build step fails with a message for the operator. Ids inside BuildKit run 0 to 65534, so only a base
   image with files owned by 65535 is expected to fail to unpack. Scarab tells the
   build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which no Pipeline,
   library or `k8s_overlay` may set. The build library uses the sandbox from the commit that reads that variable
@@ -1599,7 +1600,7 @@ support dry run.
 | `spec.topologySpreadConstraints` | Spreads step Pods over zones or nodes. |
 | `spec.volumes[]` with `name` and `emptyDir` only | Scratch space that starts empty and holds no credential. The name must be new to the Pod and appear once in the overlay. |
 | `spec.containers[]` entry `step`: `resources.requests`, `resources.limits` | CPU, memory or an extended resource such as a GPU. |
-| `spec.containers[]` entry `step`: `env[]` with `name` and `value` | A literal value. `valueFrom` and `envFrom` can read a Secret. Not `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which Scarab sets on a build step. |
+| `spec.containers[]` entry `step`: `env[]` with `name` and `value` | A literal value. `valueFrom` and `envFrom` can read a Secret. Not `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which Scarab sets on a build step, and none on a build step's Pod made for BuildKit's process sandbox. |
 | `spec.containers[]` entry `step`: `volumeMounts[]` with `name`, `mountPath`, `readOnly` | Mounts an emptyDir volume the same overlay adds. |
 
 Labels, annotations and tolerations are refused unless the operator lists their key. A label can

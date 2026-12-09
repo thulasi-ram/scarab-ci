@@ -80,6 +80,7 @@ import FormSection from "./FormSection";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import ConfirmDestructive from "./ConfirmDestructive";
 import { Field, Input, Select } from "./Field";
+import GithubApps from "./GithubApps";
 import Icon from "./Icon";
 
 /** Where a connection's own management lives, when the forge has such a page. */
@@ -187,6 +188,7 @@ export default function Connections(props: { org: string }) {
           />
         </Show>
       </div>
+      <GithubApps org={props.org} onChange={reload} />
     </>
   );
 }

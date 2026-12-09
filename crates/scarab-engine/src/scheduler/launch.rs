@@ -671,6 +671,10 @@ impl<'a> Scheduler<'a> {
                     // step (git-bug 869e9e3, A2).
                     self.record_unmatched_artifact_globs(&run, &step, &attempt, &artifacts)
                         .await;
+                    // A build in a Pod made for BuildKit's process sandbox
+                    // whose library did not confirm it (git-bug dfa1b5f).
+                    self.record_unconfirmed_process_sandbox(&run, &step, &attempt, &handle)
+                        .await;
                     // Keyed-cache saves (ADR-0065 s1): upsert the key→root
                     // mapping, best-effort BOTH ways — a read or upsert
                     // failure never fails the step (the drain already treats
@@ -1011,6 +1015,118 @@ impl<'a> Scheduler<'a> {
             .unwrap_or_default())
     }
 
+    /// Say on `step` that its build library did not confirm BuildKit's
+    /// process sandbox (git-bug dfa1b5f): this `rootless-buildkit` Step's
+    /// unit was made for the sandbox (read from the unit itself,
+    /// [`Executor::made_for_process_sandbox`](crate::Executor::made_for_process_sandbox)),
+    /// and the Attempt, which succeeded, stored no
+    /// [`PROCESS_SANDBOX_RESULT`](scarab_pipeline::PROCESS_SANDBOX_RESULT)
+    /// of `{"confirmed": true}`. An older Scarab build library, or another
+    /// publisher's, may run BuildKit without the sandbox. A notice, not a
+    /// failure, and a hint, not proof either way: a library that runs
+    /// BuildKit without the sandbox lets a Dockerfile `RUN` write the result.
+    ///
+    /// The library is not blamed when Scarab could not read the result: a
+    /// server that collects no results says that instead, and an Attempt
+    /// whose results were not all read (not delivered, too large, a file not
+    /// read) says nothing more, as its results notice already does. Only a
+    /// succeeded Attempt is checked: the library confirms after a build that
+    /// succeeded, so a failed build of the confirming library has no result
+    /// either, and the notice would name every failed build. Best effort, as
+    /// every narrative record is.
+    async fn record_unconfirmed_process_sandbox(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &ExecHandle,
+    ) {
+        let rootless_buildkit = match self.db.step_spec(run, step).await {
+            Ok(Some(spec)) => matches!(
+                spec.sandbox.as_ref().map(|s| s.sandbox),
+                Some(scarab_pipeline::Sandbox::RootlessBuildkit)
+            ),
+            _ => return,
+        };
+        if !rootless_buildkit {
+            return;
+        }
+        match self.executor.made_for_process_sandbox(handle).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!(
+                    run = %run.0,
+                    step = %step.0,
+                    attempt = %attempt.0,
+                    error = %e,
+                    "could not tell whether the build step's Pod was made for BuildKit's \
+                     process sandbox; its build library's confirmation is not checked"
+                );
+                return;
+            }
+        }
+        if !self.cfg.collects_results {
+            self.record_withheld(
+                run,
+                step,
+                attempt,
+                crate::Withheld::new(
+                    crate::WithheldKind::ProcessSandbox,
+                    crate::WithheldCause::NotCollected,
+                    "the step's Pod was made for BuildKit's process sandbox, but this server \
+                     collects no results, so it cannot read whether the build library \
+                     confirmed BuildKit ran with it",
+                ),
+            )
+            .await;
+            return;
+        }
+        let results_not_read = match self.db.events(run).await {
+            Ok(events) => crate::WithheldLog::from_events(&events)
+                .of_attempt(step, attempt)
+                .iter()
+                .any(|w| w.kind == crate::WithheldKind::Results.as_str()),
+            Err(_) => true,
+        };
+        if results_not_read {
+            return;
+        }
+        let confirmed = match self.db.attempt_results(run, step, attempt).await {
+            Ok(stored) => stored
+                .get(scarab_pipeline::PROCESS_SANDBOX_RESULT)
+                .is_some_and(|r| r.get("confirmed") == Some(&serde_json::Value::Bool(true))),
+            Err(e) => {
+                tracing::warn!(
+                    run = %run.0,
+                    step = %step.0,
+                    attempt = %attempt.0,
+                    error = %e,
+                    "could not read the step's results to check that its build library \
+                     confirmed BuildKit's process sandbox"
+                );
+                return;
+            }
+        };
+        if confirmed {
+            return;
+        }
+        self.record_withheld(
+            run,
+            step,
+            attempt,
+            crate::Withheld::new(
+                crate::WithheldKind::ProcessSandbox,
+                crate::WithheldCause::NotConfirmed,
+                "this build library did not confirm BuildKit's process sandbox: the step's Pod \
+                 was made for it, but the step wrote no `process_sandbox` result, so BuildKit \
+                 may have run without it. An older Scarab build library, or a library from \
+                 another publisher, does not write it",
+            ),
+        )
+        .await;
+    }
+
     /// Record `withheld` on Attempt `attempt` of `step`, and warn of it
     /// once. Best effort, as every narrative record is.
     async fn record_withheld(
@@ -1027,12 +1143,17 @@ impl<'a> Scheduler<'a> {
         };
         let now = self.clock.now().await;
         for r in crate::withheld::record(self.db, run, vec![record], now).await {
+            let what = if r.withheld.kind == crate::WithheldKind::ProcessSandbox.as_str() {
+                "the step's process sandbox is not confirmed"
+            } else {
+                "the step published less than it declares"
+            };
             tracing::warn!(
                 run = %run.0,
                 step = %step.0,
                 attempt = %attempt.0,
                 reason = %r.withheld.reason,
-                "the step published less than it declares"
+                "{what}"
             );
         }
     }

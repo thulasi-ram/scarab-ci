@@ -79,7 +79,7 @@ const ADMISSION_MESSAGE_CUT: &str = "…";
 /// with [`ADMISSION_MESSAGE_CUT`] after a cut. A cut can fall inside a
 /// secret value the message quotes; the server redacts a failure cause up
 /// to its end, so the value's first bytes there are `***` too.
-fn capped_admission_message(message: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn capped_admission_message(message: &str) -> std::borrow::Cow<'_, str> {
     if message.len() <= ADMISSION_MESSAGE_MAX_BYTES {
         return message.into();
     }

@@ -36,10 +36,11 @@ scarab:
   sidecarImage: scarab-results-sidecar:dev
   # No Pod with hostUsers: false starts on the kind node (runc cannot mount
   # sysfs in the Pod's user namespace; measured 2026-12-01, git-bug dfa1b5f),
-  # so build Steps run BuildKit without its process sandbox here.
-  # `just test buildkit-sandbox` probes it.
+  # so build Steps run BuildKit without its process sandbox here (the chart's
+  # default is "on"). `just test buildkit-sandbox` probes it. Quoted: YAML
+  # reads a bare off as false.
   build:
-    processSandbox: false
+    processSandbox: "off"
   extraEnv:
     RUST_LOG: "info,scarab=debug"
 

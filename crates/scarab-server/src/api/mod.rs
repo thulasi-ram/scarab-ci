@@ -15,6 +15,8 @@ pub mod plugin;
 /// ADR-0075: the Policy API — org Policies, Project typed settings, the
 /// decision logs and the policy test API.
 pub mod policies;
+/// An org's Diagnoses and their Repairs (git-bug 38f1443).
+pub mod repairs;
 /// Runs: create, read, logs, rerun, gates, results and the Run page views.
 pub mod runs;
 /// A Project's cron schedules and their fires.

@@ -248,6 +248,24 @@ impl Stack {
         )
     }
 
+    /// Tick `run` once per entry of `outcomes`, the backend reporting that
+    /// entry at the tick's poll, on a scheduler that says whether the server
+    /// `collects` results.
+    async fn tick_with(&self, run: &RunId, outcomes: &[ExecState], collects: bool) {
+        let exec = self.executor();
+        let sched = Scheduler::new(
+            self.db.as_ref(),
+            self.clock.as_ref() as &dyn Clock,
+            exec.as_ref(),
+            "sched",
+        )
+        .with_results_collected(collects);
+        for outcome in outcomes {
+            self.backend.script_outcome(outcome.clone());
+            sched.tick(run).await.unwrap();
+        }
+    }
+
     /// Tick `run` `n` times, every launched Step succeeding.
     async fn tick(&self, run: &RunId, n: usize) -> Result<(), String> {
         let exec = self.executor();
@@ -656,6 +674,9 @@ on:
 /// The push Step the build library inlines.
 const PUSH_STEP: &str = "image/push";
 
+/// The build Step the build library inlines, for the node's own platform.
+const BUILD_STEP: &str = "image/build[arch=native]";
+
 impl Stack {
     /// Install the build library in `acme` and trust its source for the
     /// build sandbox and with the registry credential.
@@ -1017,4 +1038,152 @@ async fn the_warning_names_run_and_step_once_per_step() {
     let spec = s.db.step_spec(&run, &step.step).await.unwrap().unwrap();
     s.executor().launch(&step, &spec).await.unwrap();
     assert_eq!(out.lines(), first, "no warning at the second Attempt");
+}
+
+/// git-bug dfa1b5f: with the backend making build Pods for BuildKit's
+/// process sandbox (`scarab.build.processSandbox` on), a build Step that
+/// succeeds without the build library's `process_sandbox` result says its
+/// library did not confirm the sandbox, on the Step and in the Run's
+/// roll-up. One that wrote `{"confirmed": true}` says nothing, and with the
+/// sandbox off no Step does. The push Step, not a `rootless-buildkit` Step,
+/// never does. Through the production executor stack, so a decorator that
+/// does not forward the setting fails it.
+#[tokio::test]
+async fn a_build_library_that_did_not_confirm_the_process_sandbox_is_named() {
+    // (the backend makes Pods for the sandbox, the build wrote the result,
+    // the notice).
+    for (on, confirmed, notice) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let s = Stack::new(
+            Store::InMemory,
+            &build_yaml_pushing(None, false),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        s.install_build_library_trusted(&[TrustGrant::BuildSandbox])
+            .await;
+        s.backend.set_buildkit_process_sandbox(on);
+        if confirmed {
+            s.backend.set_results(
+                BUILD_STEP,
+                [(
+                    scarab_pipeline::PROCESS_SANDBOX_RESULT.to_string(),
+                    serde_json::json!({ "confirmed": true }),
+                )]
+                .into(),
+            );
+        }
+        let run = s.trigger(&push()).await;
+        s.tick(&run, 4).await.unwrap();
+        assert_eq!(
+            s.db.run_status(&run).await.unwrap(),
+            Some(scarab_engine::RunStatus::Succeeded),
+            "on={on} confirmed={confirmed}"
+        );
+        let detail = s.detail(&run).await;
+        let case = format!("on={on} confirmed={confirmed}: {detail:#}");
+        let named = step_withheld(&detail, BUILD_STEP)
+            .into_iter()
+            .find(|(k, c, _)| k == "process_sandbox" && c == "not_confirmed");
+        assert_eq!(named.is_some(), notice, "{case}");
+        if let Some((_, _, why)) = named {
+            assert!(
+                why.contains("did not confirm BuildKit's process sandbox"),
+                "{why}"
+            );
+            assert_eq!(
+                rolled_up(&detail, "process_sandbox", "not_confirmed"),
+                [BUILD_STEP]
+            );
+        }
+        assert!(
+            step_withheld(&detail, PUSH_STEP)
+                .iter()
+                .all(|(k, _, _)| k != "process_sandbox"),
+            "{case}"
+        );
+    }
+}
+
+/// The process sandbox notice of build Step `BUILD_STEP` in `detail`: its
+/// cause, if any.
+fn sandbox_notice(detail: &Value) -> Option<(String, String)> {
+    step_withheld(detail, BUILD_STEP)
+        .into_iter()
+        .find(|(k, _, _)| k == "process_sandbox")
+        .map(|(_, c, r)| (c, r))
+}
+
+/// Fable S2: the build library is not blamed when Scarab could not read its
+/// confirmation. A server that collects no results says so instead; an
+/// Attempt whose results were not delivered says nothing more than its
+/// results notice. Fable S5: a build that failed is not checked, as the
+/// confirming library writes the result only after a build that succeeded.
+#[tokio::test]
+async fn the_process_sandbox_notice_blames_no_library_for_what_scarab_did_not_read() {
+    let new_stack = || async {
+        let s = Stack::new(
+            Store::InMemory,
+            &build_yaml_pushing(None, false),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        s.install_build_library_trusted(&[TrustGrant::BuildSandbox])
+            .await;
+        s.backend.set_buildkit_process_sandbox(true);
+        s
+    };
+    let ok = vec![ExecState::Succeeded; 4];
+
+    // No results collected: named, as not read, not as unconfirmed.
+    let s = new_stack().await;
+    let run = s.trigger(&push()).await;
+    s.tick_with(&run, &ok, false).await;
+    let (cause, why) = sandbox_notice(&s.detail(&run).await).expect("a notice");
+    assert_eq!(cause, "not_collected", "{why}");
+    assert!(
+        why.contains("collects no results") && !why.contains("older Scarab build library"),
+        "{why}"
+    );
+
+    // Results not delivered: the results notice says so; no sandbox notice.
+    let s = new_stack().await;
+    s.backend.set_results_delivery_failure(
+        BUILD_STEP,
+        "the results sidecar `scarab-results-egress` exited 1 (Error)",
+    );
+    let run = s.trigger(&push()).await;
+    s.tick_with(&run, &ok, true).await;
+    let detail = s.detail(&run).await;
+    assert!(
+        step_withheld(&detail, BUILD_STEP)
+            .iter()
+            .any(|(k, c, _)| k == "results" && c == "unavailable"),
+        "{detail:#}"
+    );
+    assert_eq!(sandbox_notice(&detail), None, "{detail:#}");
+
+    // A build that failed: not checked.
+    let s = new_stack().await;
+    let run = s.trigger(&push()).await;
+    let failed = ExecState::Failed {
+        class: scarab_engine::ports::FailureClass::Step,
+        cause: None,
+        exit_code: Some(1),
+    };
+    s.tick_with(&run, &vec![failed; 4], true).await;
+    let attempts =
+        s.db.attempts_of_step(&run, &scarab_engine::StepId(BUILD_STEP.into()))
+            .await
+            .unwrap();
+    assert!(
+        attempts.iter().any(|a| a.failure.is_some()),
+        "the build failed: {attempts:?}"
+    );
+    assert_eq!(sandbox_notice(&s.detail(&run).await), None);
 }

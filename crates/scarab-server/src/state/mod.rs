@@ -26,11 +26,17 @@ use crate::step_up::state::StepUpState;
 use crate::{auth, plugin, step_up};
 
 /// The converged driver's health, which `/livez` reads.
+mod delivery_turns;
 pub mod health;
 mod hook_secrets;
 pub mod step_path;
 
-pub(crate) use hook_secrets::HookSecretCache;
+pub(crate) use delivery_turns::{DeliveryTurns, Turn};
+pub use delivery_turns::{
+    DELIVERY_SLOTS_PER_ORG, REGISTERED_APP_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOTS,
+    WEBHOOK_DELIVERY_SLOT_WAIT,
+};
+pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -244,6 +250,10 @@ pub struct AppState {
     /// What `GET /v1/about` says about this process besides its version:
     /// when it started, and the role and executor it was started with.
     pub server_facts: ServerFacts,
+    /// What the startup check of BuildKit's process sandbox found (git-bug
+    /// dfa1b5f), for the notice org admins see: set only when it found the
+    /// cluster cannot run the sandbox.
+    pub build_sandbox_warning: crate::base::config::BuildSandboxWarning,
     /// Deployment-supplied forge-connection credentials (ADR-0060 part D): the
     /// env-override half of the one credential-resolution path. The API needs
     /// it so a connection whose credential comes from configuration is not
@@ -279,6 +289,11 @@ pub struct AppState {
     /// reads. `None` (a hand-built state): every org has the default,
     /// `agent_started`, and the setting cannot be changed (PUT 404).
     pub fork_run_approval: Option<Arc<dyn scarab_identity::ForkRunApprovalStore>>,
+    /// Diagnoses and their Repairs (git-bug 38f1443,
+    /// `/v1/orgs/{org}/diagnoses`). `None` (a hand-built state): a
+    /// repository created again on the forge is still refused, but no
+    /// Diagnosis is stored and none can be repaired.
+    pub diagnoses: Option<Arc<dyn scarab_project::repair::DiagnosisStore>>,
     /// The label, annotation and toleration keys a step author's
     /// `k8s_overlay` may set, from the operator's placement config
     /// (`author_overlay`). Run admission checks an overlay against them, as
@@ -291,40 +306,27 @@ pub struct AppState {
     /// against its profile registry ([`PlacementConfig::profile_refusals`](scarab_executor_k8s::PlacementConfig::profile_refusals)).
     /// `None` (another executor, or a hand-built state): not checked.
     pub placement: Option<Arc<scarab_executor_k8s::PlacementConfig>>,
-    /// The turns webhook deliveries take ([`DeliverySlots`]); the shutdown
+    /// The turns webhook deliveries take ([`DeliveryTurns`]): the server's,
+    /// and the registered GitHub Apps' share of them, per Org. The shutdown
     /// path waits for them with [`drain_webhook_deliveries`].
-    delivery_slots: DeliverySlots,
+    pub(crate) delivery_turns: DeliveryTurns,
     /// The Forgejo connections' webhook secrets this replica read lately,
     /// so a burst of posts with a wrong signature reads the store once.
     pub(crate) hook_secrets: HookSecretCache,
-}
-
-/// How many webhook deliveries run at once (git-bug 23e3a09): each one holds
-/// a permit from the moment before its id is recorded until its task ends.
-pub const WEBHOOK_DELIVERY_SLOTS: u32 = 64;
-
-/// How long a delivery waits for a permit before it is answered 503 with
-/// nothing recorded: GitHub's delivery timeout.
-pub const WEBHOOK_DELIVERY_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The permits webhook deliveries take ([`WEBHOOK_DELIVERY_SLOTS`]) and how
-/// long one waits for a permit. Which try of a delivery runs is decided by
-/// the database, on every replica (the try lease, ADR-0083 §7).
-#[derive(Clone)]
-struct DeliverySlots {
-    permits: Arc<tokio::sync::Semaphore>,
-    count: u32,
-    wait: std::time::Duration,
-}
-
-impl DeliverySlots {
-    fn new(count: u32, wait: std::time::Duration) -> Self {
-        Self {
-            permits: Arc::new(tokio::sync::Semaphore::new(count as usize)),
-            count,
-            wait,
-        }
-    }
+    /// The GitHub Apps Orgs registered (git-bug 0765b19). `None`: none can
+    /// be registered, and `/webhooks/github` knows only the server's App.
+    pub github_apps: Option<Arc<dyn scarab_forge::GithubAppStore>>,
+    /// The server's own GitHub App id (`SCARAB_GITHUB_APP_ID`): a delivery
+    /// that names it, or names no App, is verified with
+    /// `SCARAB_GITHUB_WEBHOOK_SECRET`. With one set, a delivery that names an
+    /// App neither it nor a registration is, is refused.
+    pub server_github_app_id: Option<u64>,
+    /// The GitHub API a registered App and its connections are called at:
+    /// `https://api.github.com`. Set by the deployment (tests point it at a
+    /// stub), never by an Org admin.
+    pub github_api_base: String,
+    /// The registered Apps' webhook secrets this replica read lately.
+    pub(crate) app_hook_secrets: AppHookSecretCache,
 }
 
 /// Wait, at most `wait`, for every webhook delivery task to end, and return
@@ -333,12 +335,7 @@ impl DeliverySlots {
 /// runs in a task nothing else waits for, and its try holds the delivery
 /// until it ends or its lease lapses.
 pub async fn drain_webhook_deliveries(st: &AppState, wait: std::time::Duration) -> usize {
-    let slots = &st.delivery_slots;
-    let all = slots.permits.acquire_many(slots.count);
-    match tokio::time::timeout(wait, all).await {
-        Ok(_) => 0,
-        Err(_) => (slots.count as usize).saturating_sub(slots.permits.available_permits()),
-    }
+    st.delivery_turns.drain(wait).await
 }
 
 impl AppState {
@@ -396,40 +393,68 @@ impl AppState {
             public_url: "http://localhost:8080".into(),
             ui_url: None,
             server_facts: ServerFacts::started_now(),
+            build_sandbox_warning: Default::default(),
             credential_overrides: Arc::new(connections_config::CredentialOverrides::new()),
             snapshot_retention_days: DEFAULT_SNAPSHOT_RETENTION_DAYS,
             step_up: step_up::StepUpPolicy::Off,
             security_events: None,
             leak_check_limits: None,
             fork_run_approval: None,
+            diagnoses: None,
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
             placement: None,
-            delivery_slots: DeliverySlots::new(WEBHOOK_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOT_WAIT),
+            delivery_turns: DeliveryTurns::default(),
             hook_secrets: Default::default(),
+            github_apps: None,
+            server_github_app_id: None,
+            github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
+            app_hook_secrets: Default::default(),
         }
     }
 
-    /// A turn for one delivery ([`DeliverySlots`]), taken before its id is
-    /// recorded. Waits at most [`WEBHOOK_DELIVERY_SLOT_WAIT`], then answers 503
-    /// with nothing recorded, so the forge's redelivery is processed. A sender
-    /// that goes away while this waits has recorded nothing either.
-    pub(crate) async fn webhook_delivery_slot(
-        &self,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-        let slots = &self.delivery_slots;
-        match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned()).await {
-            Ok(Ok(permit)) => Ok(permit),
-            Ok(Err(_)) | Err(_) => Err(ApiError::Unavailable(
-                "too many webhook deliveries are running; redeliver later".into(),
-            )),
-        }
+    /// The registry of GitHub Apps Orgs registered (git-bug 0765b19).
+    pub fn with_github_apps(mut self, store: Arc<dyn scarab_forge::GithubAppStore>) -> Self {
+        self.github_apps = Some(store);
+        self
+    }
+
+    /// The server's own GitHub App id (`SCARAB_GITHUB_APP_ID`).
+    pub fn with_server_github_app_id(mut self, app_id: Option<u64>) -> Self {
+        self.server_github_app_id = app_id;
+        self
+    }
+
+    /// The GitHub API registered Apps are called at (tests: a stub).
+    pub fn with_github_api_base(mut self, base: impl Into<String>) -> Self {
+        self.github_api_base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Let registered Apps' deliveries hold at most `count` turns at once,
+    /// one Org's at most `per_org`, each waiting at most `wait` for one.
+    pub fn with_registered_app_delivery_slots(
+        mut self,
+        count: u32,
+        per_org: u32,
+        wait: std::time::Duration,
+    ) -> Self {
+        self.delivery_turns = self.delivery_turns.with_app_share(count, per_org, wait);
+        self
+    }
+
+    /// Read a registered App's webhook secrets again, after a delivery that
+    /// does not verify, once the last read is `after` old (two seconds by
+    /// default).
+    pub fn with_app_hook_reread_after(mut self, after: std::time::Duration) -> Self {
+        self.app_hook_secrets = AppHookSecretCache::new(after);
+        self
     }
 
     /// Run at most `count` webhook deliveries at once, and answer 503 to a
     /// delivery that waited `wait` for a turn. [`AppState::new`] sets
     /// [`WEBHOOK_DELIVERY_SLOTS`] and [`WEBHOOK_DELIVERY_SLOT_WAIT`].
     pub fn with_webhook_delivery_slots(mut self, count: u32, wait: std::time::Duration) -> Self {
-        self.delivery_slots = DeliverySlots::new(count, wait);
+        self.delivery_turns = self.delivery_turns.with_server(count, wait);
         self
     }
 
@@ -489,6 +514,15 @@ impl AppState {
         store: Arc<dyn scarab_identity::ForkRunApprovalStore>,
     ) -> Self {
         self.fork_run_approval = Some(store);
+        self
+    }
+
+    /// Keep Diagnoses in `store` ([`AppState::diagnoses`]).
+    pub fn with_diagnoses(
+        mut self,
+        store: Arc<dyn scarab_project::repair::DiagnosisStore>,
+    ) -> Self {
+        self.diagnoses = Some(store);
         self
     }
 
@@ -609,6 +643,7 @@ impl AppState {
             author_overlay: self.author_overlay.clone(),
             placement: self.placement.clone(),
             fork_run_approval: self.fork_run_approval.clone(),
+            diagnoses: self.diagnoses.clone(),
         }
     }
 
@@ -938,6 +973,16 @@ impl AppState {
         self
     }
 
+    /// Where the startup check of BuildKit's process sandbox keeps what org
+    /// admins are told (git-bug dfa1b5f).
+    pub fn with_build_sandbox_warning(
+        mut self,
+        warning: crate::base::config::BuildSandboxWarning,
+    ) -> Self {
+        self.build_sandbox_warning = warning;
+        self
+    }
+
     pub fn with_ui_url(mut self, ui_url: impl Into<String>) -> Self {
         self.ui_url = Some(ui_url.into());
         self
@@ -1040,6 +1085,7 @@ impl FromRef<AppState> for StepUpState {
             step_up: st.step_up.clone(),
             identities: st.identities.clone(),
             rbac: st.rbac.clone(),
+            build_sandbox_warning: st.build_sandbox_warning.clone(),
         }
     }
 }

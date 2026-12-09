@@ -250,6 +250,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Operator Repairs (git-bug 38f1443): list the Diagnoses, or apply one,
+    // straight at the database. Same shape as the grant above.
+    if let Some(scarab_server::config::ServerCommand::Admin {
+        command: scarab_server::config::AdminCommand::Repair { command },
+    }) = &cli.command
+    {
+        std::process::exit(
+            scarab_server::step_up::admin::repair::run(cli.database_url.as_deref(), command).await,
+        );
+    }
+
     // The startup gate: refuse to boot on invalid configuration, before any
     // socket binds or connection is made (ADR-0048).
     let config = match Config::resolve(&cli) {
@@ -562,7 +573,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let step_pods = match config.executor {
             ExecutorKind::K8s => match K8sExecutor::connect(config.namespace.clone()).await {
                 Ok(exec) => Some(scarab_server::step_pods::StepPodSweep {
-                    cluster: Arc::new(exec),
+                    cluster: Arc::new(
+                        exec.with_buildkit_process_sandbox(config.buildkit_process_sandbox),
+                    ),
                     grace_ms: i64::from(config.retention_step_pod_minutes) * 60 * 1000,
                 }),
                 Err(e) => {
@@ -627,6 +640,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .oauth_server
                 .is_some()
                 .then(|| pg.clone() as Arc<dyn scarab_identity::OAuthStore>),
+            Some(pg.clone() as Arc<dyn scarab_forge::GithubAppStore>),
             Duration::from_secs(300),
         );
         if step_pod_sweep_on {
@@ -856,7 +870,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.github_app_id.clone(),
             github_app_pem.clone(),
         )
-        .with_credential_overrides(credential_overrides.clone()),
+        .with_credential_overrides(credential_overrides.clone())
+        .with_github_apps(pg.clone()),
     );
     let forge: Arc<dyn scarab_forge::ForgePort> = registry_forge.clone();
     // Startup validation (ADR-0046): every registered connection's credential
@@ -914,6 +929,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attempt_wakes = scarab_engine::AttemptWakes::new();
     // The driver's health, shared with `/livez` (git-bug afa9f07).
     let mut driver_health: Option<Arc<DriverHealth>> = None;
+    // What the startup check of BuildKit's process sandbox tells org admins
+    // (git-bug dfa1b5f): set by the check every replica runs, below.
+    let build_sandbox_warning = scarab_server::config::BuildSandboxWarning::default();
     if config.role.runs_driver() {
         let executor: Option<Arc<dyn Executor>> = match config.executor {
             ExecutorKind::Local => {
@@ -952,18 +970,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // empty /workspace — the old control-plane exec-tar feed is
                     // deleted, not kept as a fallback.
                     if let Some(ws) = &config.workspace {
-                        exec = exec.with_workspace_service(WorkspaceFetch {
-                            url: ws.url.clone(),
-                            token_secret: ws.token_secret.clone(),
-                            fetcher_image: ws.fetcher_image.clone(),
-                            helper_resources: scarab_pipeline::Resources {
-                                cpu_millis: ws.helper_cpu_millis,
-                                memory_mib: ws.helper_memory_mib,
-                                ..Default::default()
-                            },
-                            // Each Cache's home Depot replica (git-bug 12e2f6b).
-                            cache_home: ws.cache_home.clone(),
-                        });
+                        exec = exec.with_workspace_service(launch_workspace_fetch(ws));
                         // The drain's read-back half (ADR-0067): the Pod's
                         // helper drains straight into packs on the Depot; the
                         // control plane only reads the drain record through
@@ -1003,7 +1010,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             &scarab_engine::AttemptId(attempt),
                         )
                     });
-                    Some(Arc::new(exec))
+                    Some(Arc::new(exec) as Arc<dyn Executor>)
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "startup: DEGRADED — no kubernetes cluster reachable; driver not started");
@@ -1186,6 +1193,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Each org's Fork Run approval setting (ADR-0086 §9), which Run
         // creation reads.
         .with_fork_run_approval(pg.clone())
+        // Diagnoses and their Repairs (git-bug 38f1443).
+        .with_diagnoses(pg.clone())
         // The PluginInstallation registry (ADR-0072). Wired whatever
         // SCARAB_PLUGINS says: it is data — an operator who turned plugins
         // off can still list, kill and uninstall. The policy decides whether
@@ -1254,6 +1263,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(health) = driver_health.clone() {
         state = state.with_driver_health(health);
     }
+    // Whether the API server would store a build step's Pod in a user
+    // namespace of its own (git-bug dfa1b5f): a dry run off the launch path,
+    // with a timeout, once per process on every replica with the k8s
+    // executor, whatever its role, so the Org summary an API-only replica
+    // serves carries the notice too. Its own kube client and an executor
+    // made as the launching one is: the sandbox setting, the step deadline,
+    // the placement, the workspace fetch and the results sidecar. It only
+    // warns; build steps get the sandbox unless the operator turned it off.
+    if matches!(config.executor, ExecutorKind::K8s) {
+        let namespace = config.namespace.clone();
+        let sandbox = config.buildkit_process_sandbox;
+        let step_timeout_secs = config.step_timeout_secs;
+        let unschedulable_grace_secs = config.unschedulable_grace_secs;
+        let fetch = config.workspace.as_ref().map(launch_workspace_fetch);
+        let cas = workspace_cas.clone();
+        let placement = placement.clone();
+        let egress = results_egress.clone();
+        let warning = build_sandbox_warning.clone();
+        tokio::spawn(async move {
+            let exec = match K8sExecutor::connect(namespace).await {
+                Ok(exec) => exec,
+                Err(e) => {
+                    tracing::warn!(error = %e, "build sandbox: not checked, no kubernetes cluster reachable");
+                    return;
+                }
+            };
+            let mut exec = exec
+                .with_buildkit_process_sandbox(sandbox)
+                .with_default_step_timeout_secs(step_timeout_secs)
+                .with_unschedulable_grace_secs(unschedulable_grace_secs)
+                .with_workspace_cas(cas)
+                .with_placement(placement);
+            if let Some(fetch) = fetch {
+                exec = exec.with_workspace_service(fetch);
+            }
+            if let Some(egress) = egress {
+                exec = exec.with_results_egress(egress);
+            }
+            scarab_server::build_sandbox::check_at_startup(&exec, &warning).await;
+        });
+    }
+    state = state.with_build_sandbox_warning(build_sandbox_warning.clone());
     // The rerun-widening oracle's strict handle (git-bug 4afaa3e amendment F1):
     // only exists when a Depot is configured — without one, `workspace_cas` IS
     // the cold store and there is no warm leg to launder an outage through.
@@ -1271,6 +1322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Placement (ADR-0055) applies here too — a debug Pod must schedule
                 // on the same tainted nodes as the real step.
                 let mut exec = exec
+                    .with_buildkit_process_sandbox(config.buildkit_process_sandbox)
                     .with_workspace_cas(workspace_cas.clone())
                     .with_placement(placement.clone());
                 // A debug Pod re-materializes its snapshot through the SAME fetcher
@@ -1301,6 +1353,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    // The GitHub Apps Orgs register (git-bug 0765b19), and the server's own
+    // App id their deliveries are told apart from.
+    let server_github_app_id = config
+        .github_app_id
+        .as_deref()
+        .and_then(|id| id.trim().parse::<u64>().ok());
+    if let Some(id) = server_github_app_id {
+        use scarab_forge::GithubAppStore;
+        if let Ok(Some(app)) = pg.github_app(id).await {
+            tracing::warn!(
+                app = id,
+                org = %app.org,
+                "startup: DEGRADED — SCARAB_GITHUB_APP_ID names a GitHub App org `{}` \
+                 registered; its deliveries are verified with SCARAB_GITHUB_WEBHOOK_SECRET, not \
+                 with the registration's secret",
+                app.org
+            );
+        }
+    }
+    state = state
+        .with_github_apps(pg.clone())
+        .with_server_github_app_id(server_github_app_id);
     if let Some(secret) = config.github_webhook_secret.clone() {
         state = state.with_github_webhook_secret(secret);
     }
@@ -1681,6 +1755,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         owner: replica_id.clone(),
         shared_secret_set: config.forgejo_webhook_secret.is_some(),
     });
+    // The repository check (git-bug 38f1443, b8000e9): one pass an hour
+    // across every replica keeps the Diagnoses of repositories created again
+    // on the forge up to date; each start records the Forgejo account of a
+    // connection declared in configuration while it is unknown.
+    scarab_server::repository_check::RepositoryCheck {
+        connections: pg.clone(),
+        diagnoses: pg.clone(),
+        leases: pg.clone(),
+        adapters: registry_forge.clone(),
+        clock: state.clock.clone(),
+    }
+    .spawn();
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.
     if config.role.runs_driver() {
@@ -1769,6 +1855,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+/// The workspace fetch a launching executor gives a step Pod (ADR-0061
+/// s3-feed): the driver's, and the build sandbox check's, which must send
+/// the Pod a launch sends.
+fn launch_workspace_fetch(ws: &scarab_server::config::WorkspaceServiceConfig) -> WorkspaceFetch {
+    WorkspaceFetch {
+        url: ws.url.clone(),
+        token_secret: ws.token_secret.clone(),
+        fetcher_image: ws.fetcher_image.clone(),
+        helper_resources: scarab_pipeline::Resources {
+            cpu_millis: ws.helper_cpu_millis,
+            memory_mib: ws.helper_memory_mib,
+            ..Default::default()
+        },
+        // Each Cache's home Depot replica (git-bug 12e2f6b).
+        cache_home: ws.cache_home.clone(),
+    }
 }
 
 /// Resolves on SIGTERM (k8s rollout), ctrl-c (dev), or the converged

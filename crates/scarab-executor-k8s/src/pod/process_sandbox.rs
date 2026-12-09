@@ -1,7 +1,8 @@
 //! A `rootless-buildkit` Step's Pod for BuildKit's process sandbox (git-bug
-//! dfa1b5f): what the launch adds to the Pod [`build_pod`] made when the
-//! operator opts in, and the check that refuses a Pod made for it that
-//! Kubernetes would run without it.
+//! dfa1b5f): what the launch adds to the Pod [`build_pod`] made (on unless
+//! the operator turned it off), the checks that refuse a Pod made for it that
+//! Kubernetes would run without it or refuses, and the words every such
+//! refusal ends with ([`cannot_run`]).
 //!
 //! [`build_pod`]: super::build_pod
 
@@ -43,9 +44,9 @@ const BUILDKIT_SUBID_FILE: &str = "subid";
 pub(crate) const BUILDKIT_SUBID: &str = "1000:1:999\n1000:1001:64535";
 
 /// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`
-/// (the operator opted in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true`), or as
-/// before it when off, the default (git-bug dfa1b5f). Any other Pod is returned as it
-/// is. Applied to the Pod [`build_pod`](super::build_pod) made, before the operator's placement
+/// (the default), or as before it when the operator turned it off with
+/// `SCARAB_BUILDKIT_PROCESS_SANDBOX=off` (git-bug dfa1b5f). Any other Pod is
+/// returned as it is. Applied to the Pod [`build_pod`](super::build_pod) made, before the operator's placement
 /// is merged.
 ///
 /// With the process sandbox each Dockerfile `RUN` gets its own PID namespace
@@ -224,31 +225,97 @@ pub(crate) fn process_sandbox_refusal(pod: &Pod, at: SandboxCheck) -> Option<Str
         return None;
     }
     let faults = faults.join(" and ");
-    const OFF: &str = "set the chart value `scarab.build.processSandbox: false` \
-                       (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server)";
-    const UNSUPPORTED: &str = "the cluster does not support user namespaces for Pods (the \
-                               `UserNamespacesSupport` or `ProcMountType` feature gate is \
-                               off), or an admission webhook changed the field";
     Some(match at {
         SandboxCheck::Placed => format!(
             "the build step's Pod is made for BuildKit's process sandbox, but the operator's \
              placement (the baseline or a placement profile) leaves it {faults}. BuildKit's \
              process sandbox needs the Pod in a user namespace of its own, which Kubernetes \
              does not run with a host network, PID or IPC namespace or a raw block volume. \
-             No Pod was created. \
-             Change the placement, or {OFF}"
+             No Pod was created. Change the placement, or {SANDBOX_OFF}"
         ),
         SandboxCheck::DryRun => format!(
             "the build step's Pod is made for BuildKit's process sandbox, but Kubernetes \
-             would store it {faults}: {UNSUPPORTED}. No Pod was created. On such a cluster, \
-             {OFF}"
+             would store it {faults}: {FIELD_DROPPED}. No Pod was created. {}",
+            cannot_run()
         ),
         SandboxCheck::Stored => format!(
             "the build step's Pod was made for BuildKit's process sandbox, but Kubernetes \
-             stored it {faults}: {UNSUPPORTED}. The Pod was deleted, as it would run BuildKit \
-             in the node's user namespace. On such a cluster, {OFF}"
+             stored it {faults}: {FIELD_DROPPED}. The Pod was deleted, as it would run \
+             BuildKit in the node's user namespace. {}",
+            cannot_run()
         ),
     })
+}
+
+/// Why the API server dropped a field of a Pod made for the sandbox.
+const FIELD_DROPPED: &str = "the API server does not support user namespaces for Pods (the \
+                             `UserNamespacesSupport` or `ProcMountType` feature gate is off), or \
+                             an admission webhook changed the field";
+
+/// What a cluster needs to run BuildKit's process sandbox.
+pub(crate) const SANDBOX_NEEDS: &str = "it needs user namespaces for Pods: Kubernetes 1.33 or \
+     later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on), \
+     containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later on the nodes";
+
+/// The setting that builds without the sandbox, as an operator sets it.
+pub(crate) const SANDBOX_OFF: &str = "set the Scarab chart value \
+     `scarab.build.processSandbox: \"off\"` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=off` on the \
+     server) to build without it";
+
+/// The words a build step's failure ends with when the cluster cannot run
+/// BuildKit's process sandbox (git-bug dfa1b5f): what it needs, and the
+/// setting that builds without it.
+pub(crate) fn cannot_run() -> String {
+    format!("This cluster cannot run BuildKit's process sandbox ({SANDBOX_NEEDS}); {SANDBOX_OFF}")
+}
+
+/// Why the API server refused to create `pod`, a Pod made for BuildKit's
+/// process sandbox, when its refusal names the sandbox's fields: a 4xx
+/// `Status` (not a 409, which is a create race) whose message names
+/// `hostUsers`, `procMount` or user namespaces. Kubernetes 1.30 to 1.32 with
+/// `ProcMountType` on and `UserNamespacesSupport` off is one: it drops
+/// `hostUsers: false` and then refuses `procMount: Unmasked`, which needs
+/// it. The step fails without a retry, as the same Pod is refused again.
+///
+/// A Pod Security refusal (`violates PodSecurity`) is left to the launch's
+/// other readings: it names `procMount` under `baseline` and `restricted`,
+/// but it names seccomp too, which the setting does not change.
+/// `None` for any other Pod or error.
+pub(crate) fn api_refusal(pod: &Pod, err: &kube::Error) -> Option<String> {
+    let kube::Error::Api(ae) = err else {
+        return None;
+    };
+    if !made_for_process_sandbox(pod) || !(400..500).contains(&ae.code) || ae.code == 409 {
+        return None;
+    }
+    let message = ae.message.to_ascii_lowercase();
+    if message.contains("podsecurity") {
+        return None;
+    }
+    ["hostusers", "procmount", "user namespace", "usernamespace"]
+        .iter()
+        .any(|k| message.contains(k))
+        .then(|| {
+            format!(
+                "the API server refused the build step's Pod, made for BuildKit's process \
+                 sandbox: {}. No Pod was created. {}",
+                crate::admission::capped_admission_message(&ae.message),
+                cannot_run()
+            )
+        })
+}
+
+/// Whether `pod`, the Pod of a step with `spec`, is a build step's Pod made
+/// without BuildKit's process sandbox: neither the subid annotation nor the
+/// subid volume. Such a Pod was made while the setting was off, or by a
+/// replica of an earlier version during an upgrade; a launch with the
+/// setting on finds it when it adopts.
+pub(crate) fn made_without_process_sandbox(pod: &Pod, spec: &StepSpec) -> bool {
+    let rootless_buildkit = matches!(
+        spec.sandbox.as_ref().map(|s| s.sandbox),
+        Some(scarab_pipeline::Sandbox::RootlessBuildkit)
+    );
+    rootless_buildkit && !made_for_process_sandbox(pod) && !has_subid_volume(pod)
 }
 
 /// Whether `pod` has the downward API volume [`with_buildkit_process_sandbox`]

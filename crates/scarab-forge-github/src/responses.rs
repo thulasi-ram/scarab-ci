@@ -119,6 +119,21 @@ pub fn capabilities_from_app(body: &Value) -> ForgeCapabilities {
 /// under `affiliation=all`. An item with no numeric `id` cannot be pinned, so
 /// it is an error rather than a skipped row: skipping would let a re-sync
 /// revoke someone the forge says still has access.
+/// The account an App installation GitHub answered (`GET
+/// /app/installations/{id}`, or an item of the list) is on: its login (empty
+/// when GitHub sent none) and its id.
+pub(crate) fn installation_account_of(installation: &Value) -> (String, Option<u64>) {
+    let login = installation
+        .pointer("/account/login")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    (
+        login,
+        installation.pointer("/account/id").and_then(Value::as_u64),
+    )
+}
+
 pub(crate) fn collaborator_from(item: &Value) -> Result<Collaborator, ForgeError> {
     let external_id = item
         .get("id")

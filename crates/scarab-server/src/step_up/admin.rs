@@ -31,6 +31,26 @@ use scarab_identity::{
 
 use super::event;
 
+/// `scarab-server admin repair` (git-bug 38f1443).
+pub mod repair;
+
+/// Refuse a database whose schema is older than migration `min` (which
+/// adds `what`), or that was never migrated: these commands never migrate.
+pub(crate) async fn require_schema(db: &PostgresDb, min: i64, what: &str) -> Result<(), String> {
+    match db
+        .schema_version()
+        .await
+        .map_err(|e| format!("could not read the schema version: {e}"))?
+    {
+        Some(v) if v >= min => Ok(()),
+        Some(v) => Err(format!(
+            "the database schema is at migration {v}, older than {min} ({what}); upgrade the \
+             server first — this command never migrates"
+        )),
+        None => Err("the database has never been migrated; this command never migrates".into()),
+    }
+}
+
 /// The first migration the break-glass needs (the OrgSecurityEventLog).
 pub const BREAK_GLASS_MIN_SCHEMA: i64 = 62;
 
@@ -102,23 +122,7 @@ pub async fn reset_passkeys(
     operator: &OperatorInfo,
     now_ms: i64,
 ) -> Result<PasskeyResetDto, String> {
-    let version = db
-        .schema_version()
-        .await
-        .map_err(|e| format!("could not read the schema version: {e}"))?;
-    match version {
-        Some(v) if v >= BREAK_GLASS_MIN_SCHEMA => {}
-        Some(v) => {
-            return Err(format!(
-                "the database schema is at migration {v}, older than {BREAK_GLASS_MIN_SCHEMA} \
-                 (the security event log); upgrade the server first — this command never \
-                 migrates"
-            ))
-        }
-        None => {
-            return Err("the database has never been migrated; this command never migrates".into())
-        }
-    }
+    require_schema(db, BREAK_GLASS_MIN_SCHEMA, "the security event log").await?;
     let record = scarab_identity::resolve_principal_record(db, principal)
         .await
         .map_err(|e| format!("could not resolve `{principal}`: {e}"))?
@@ -238,23 +242,7 @@ pub async fn grant_role(
     if let Some(problem) = crate::base::orgs::org_name_problem(org) {
         return Err(problem);
     }
-    let version = db
-        .schema_version()
-        .await
-        .map_err(|e| format!("could not read the schema version: {e}"))?;
-    match version {
-        Some(v) if v >= BREAK_GLASS_MIN_SCHEMA => {}
-        Some(v) => {
-            return Err(format!(
-                "the database schema is at migration {v}, older than {BREAK_GLASS_MIN_SCHEMA} \
-                 (the security event log); upgrade the server first — this command never \
-                 migrates"
-            ))
-        }
-        None => {
-            return Err("the database has never been migrated; this command never migrates".into())
-        }
-    }
+    require_schema(db, BREAK_GLASS_MIN_SCHEMA, "the security event log").await?;
     let record = scarab_identity::resolve_principal_record(db, subject)
         .await
         .map_err(|e| format!("could not resolve `{subject}`: {e}"))?

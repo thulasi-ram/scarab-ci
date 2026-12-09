@@ -1,6 +1,9 @@
 //! The process sandbox's Pod and its refusal (git-bug dfa1b5f).
 
-use super::{process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck, BUILDKIT_SUBID};
+use super::{
+    api_refusal, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
+    BUILDKIT_SUBID,
+};
 use crate::names::{
     ANNOTATION_BUILDKIT_SUBID, RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX, STEP_CONTAINER,
     WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
@@ -322,7 +325,10 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
             (SandboxCheck::Stored, "The Pod was deleted"),
         ] {
             let why = process_sandbox_refusal(pod, at).expect("refused");
-            assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
+            assert!(
+                why.contains("scarab.build.processSandbox: \"off\""),
+                "{why}"
+            );
             assert!(why.contains(happened), "{why}");
             for name in &names {
                 assert!(why.contains(name), "{why}");
@@ -444,9 +450,12 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
     // The baseline, and an author overlay that keeps to its own fields.
     let mut spec = sandboxed_build_spec();
     spec.k8s_overlay = Some(serde_json::json!({
-        "spec": { "containers": [
-            { "name": "step", "env": [ { "name": "EXTRA", "value": "1" } ] }
-        ] }
+        "spec": {
+            "volumes": [ { "name": "scratch", "emptyDir": {} } ],
+            "containers": [
+                { "name": "step", "volumeMounts": [ { "name": "scratch", "mountPath": "/scratch" } ] }
+            ]
+        }
     }));
     let pod = launch(&spec, &placement).expect("placed");
     assert_eq!(process_sandbox_refusal(&pod, SandboxCheck::Placed), None);
@@ -471,9 +480,12 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
             .and_then(|sc| sc.proc_mount.as_deref()),
         Some("Unmasked")
     );
-    for name in ["TZ", "EXTRA"] {
-        assert!(step.env.iter().flatten().any(|e| e.name == name), "{name}");
-    }
+    assert!(step.env.iter().flatten().any(|e| e.name == "TZ"));
+    assert!(step
+        .volume_mounts
+        .iter()
+        .flatten()
+        .any(|m| m.mount_path == "/scratch"));
     assert_eq!(
         step_env(&pod, scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV).as_deref(),
         Some("true")
@@ -617,4 +629,86 @@ fn the_subordinate_ids_give_buildkit_every_id_up_to_65534() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), outer.len(), "no Pod id is mapped twice");
+}
+
+/// A kube API error with `code` and `message`, as the API server answers a
+/// create it refuses.
+fn api_error(code: u16, message: &str) -> kube::Error {
+    kube::Error::Api(
+        kube::core::Status::failure(message, "Invalid")
+            .with_code(code)
+            .boxed(),
+    )
+}
+
+/// git-bug dfa1b5f: the API server refusing a Pod made for the sandbox for
+/// its user namespace fields fails the build step with what the cluster
+/// needs and the setting that builds without it. Kubernetes 1.30 to 1.32
+/// with `ProcMountType` on and `UserNamespacesSupport` off answers this way:
+/// it drops `hostUsers: false`, then `procMount: Unmasked` needs it. Any
+/// other refusal, a create race, Pod Security, or a Pod not made for the
+/// sandbox is left to the launch's other readings.
+#[test]
+fn an_api_refusal_of_the_sandbox_fields_names_the_setting() {
+    let spec = StepSpec {
+        sandbox: Some(sandbox_config()),
+        ..busybox()
+    };
+    let made = with_buildkit_process_sandbox(sandboxed_build_pod(&spec), &spec, true);
+    let proc_mount = "Pod \"x\" is invalid: spec.containers[0].securityContext.procMount: \
+                      Invalid value: \"Unmasked\": `hostUsers` must be false to use `Unmasked`";
+    let why = api_refusal(&made, &api_error(422, proc_mount)).expect("refused");
+    assert!(why.contains(proc_mount), "{why}");
+    assert!(why.contains("No Pod was created"), "{why}");
+    assert!(
+        why.contains("This cluster cannot run BuildKit's process sandbox"),
+        "{why}"
+    );
+    assert!(why.contains("UserNamespacesSupport"), "{why}");
+    assert!(why.contains("containerd 2.0"), "{why}");
+    assert!(why.contains("Linux 6.3"), "{why}");
+    assert!(
+        why.contains("scarab.build.processSandbox: \"off\""),
+        "{why}"
+    );
+    for message in [
+        "spec.hostUsers: Forbidden: not supported",
+        "user namespaces are not supported by the runtime",
+    ] {
+        assert!(
+            api_refusal(&made, &api_error(400, message)).is_some(),
+            "{message}"
+        );
+    }
+
+    for (code, message) in [
+        // Another cause.
+        (422, "spec.containers[0].image: Required value"),
+        // A create race, answered by adopting the Pod.
+        (409, "pods \"x\" already exists: hostUsers"),
+        // Not a refusal of the Pod.
+        (500, "etcdserver: request timed out (procMount)"),
+        // Pod Security names procMount and seccomp; the setting changes
+        // only the first.
+        (
+            403,
+            "pods \"x\" is forbidden: violates PodSecurity \"baseline:latest\": procMount \
+             (container \"step\" must not set securityContext.procMount to \"Unmasked\"), \
+             seccompProfile (pod must not set securityContext.seccompProfile.type to \
+             \"Unconfined\")",
+        ),
+    ] {
+        assert_eq!(
+            api_refusal(&made, &api_error(code, message)),
+            None,
+            "{message}"
+        );
+    }
+    // The Pod of a build step with the sandbox off, and another step's Pod.
+    let off = with_buildkit_process_sandbox(sandboxed_build_pod(&spec), &spec, false);
+    assert_eq!(api_refusal(&off, &api_error(422, proc_mount)), None);
+    let mut plain = spec.clone();
+    plain.sandbox = None;
+    let other = with_buildkit_process_sandbox(sandboxed_build_pod(&plain), &plain, true);
+    assert_eq!(api_refusal(&other, &api_error(422, proc_mount)), None);
 }

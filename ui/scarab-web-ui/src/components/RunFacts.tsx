@@ -6,7 +6,8 @@
 // take both.
 import { createSignal, onCleanup, Show } from "solid-js";
 import type { RunStatus } from "../api/client";
-import { absTime, duration, relTime } from "../fmt";
+import { duration } from "../fmt";
+import ClockTime from "./ClockTime";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
 import { kindFirst } from "../run-row";
 import Icon from "./Icon";
@@ -26,6 +27,8 @@ export default function RunFacts(props: {
   finishedAt: number | null;
   /** The Run is live and its latest version is in view: the time ticks. */
   live: boolean;
+  /** The page's ticking clock. */
+  now: number;
 }) {
   const t = () => props.trigger;
   const [copied, setCopied] = createSignal(false);
@@ -102,8 +105,18 @@ export default function RunFacts(props: {
       <Show when={props.startedAt != null}>
         <div class="rh-fact">
           <dt>Started</dt>
-          <dd title={absTime(props.startedAt!)}>{relTime(props.startedAt!)}</dd>
+          <dd>
+            <ClockTime ms={props.startedAt!} now={props.now} />
+          </dd>
         </div>
+        <Show when={props.finishedAt}>
+          <div class="rh-fact">
+            <dt>Finished</dt>
+            <dd>
+              <ClockTime ms={props.finishedAt!} now={props.now} />
+            </dd>
+          </div>
+        </Show>
         <div class="rh-fact">
           <dt>{props.finishedAt ? "Ran for" : "Running for"}</dt>
           <dd classList={{ live: props.live && !props.finishedAt }}>

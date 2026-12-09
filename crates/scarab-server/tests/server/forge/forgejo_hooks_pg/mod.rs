@@ -42,8 +42,12 @@ mod endpoints;
 mod identity;
 mod moves;
 mod registration;
+mod repairs;
 
 const PUBLIC_URL: &str = "https://scarab.test";
+
+/// The forge account id that owns every repository the stub serves.
+const OWNER_ID: u64 = 7;
 
 /// The server-wide secret of the shared endpoint.
 const SHARED_SECRET: &[u8] = b"shared-forgejo-secret";
@@ -84,6 +88,10 @@ struct StubState {
     /// `owner/name` → the id `GET /repos/{owner}/{name}` answers; a
     /// repository with none is 404.
     repo_ids: BTreeMap<String, u64>,
+    /// The id `GET /orgs/{org}` answers for every org; 404 when `None`.
+    org_id: Option<u64>,
+    /// `owner/name` → the owner id its answer names, when not [`OWNER_ID`].
+    owner_ids: BTreeMap<String, u64>,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -146,10 +154,39 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                     axum::Json(items).into_response()
                 }
                 (Method::GET, ["repos", o, n]) => match st.repo_ids.get(&format!("{o}/{n}")) {
-                    Some(id) => axum::Json(json!({ "id": id, "full_name": format!("{o}/{n}") }))
-                        .into_response(),
+                    Some(id) => axum::Json(json!({
+                        "id": id,
+                        "full_name": format!("{o}/{n}"),
+                        "owner": {
+                            "id": st.owner_ids.get(&format!("{o}/{n}")).copied().unwrap_or(OWNER_ID),
+                            "login": o
+                        },
+                        "created_at": "2026-12-07T08:30:00Z"
+                    }))
+                    .into_response(),
                     None => StatusCode::NOT_FOUND.into_response(),
                 },
+                (Method::GET, ["orgs", o]) => match st.org_id {
+                    Some(id) => axum::Json(json!({ "id": id, "username": o })).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                },
+                // The repository with an id, whatever its name is now.
+                (Method::GET, ["repositories", id]) => {
+                    let id: u64 = id.parse().unwrap_or_default();
+                    match st.repo_ids.iter().find(|(_, v)| **v == id) {
+                        Some((full, _)) => {
+                            let (o, n) = full.split_once('/').unwrap();
+                            axum::Json(json!({
+                                "id": id,
+                                "name": n,
+                                "full_name": full,
+                                "owner": { "id": OWNER_ID, "login": o }
+                            }))
+                            .into_response()
+                        }
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
                 (Method::GET, ["repos", o, n, "hooks"]) => {
                     st.log.push(format!("GET {o}/{n}"));
                     // Every hook on the first page, none after it.
@@ -457,7 +494,8 @@ async fn stack() -> Option<Stack> {
             .with_forge_connections(pg.clone())
             .with_secrets(counted)
             .with_forge(reads)
-            .with_forge_adapters(registry.clone()),
+            .with_forge_adapters(registry.clone())
+            .with_diagnoses(pg.clone()),
     );
     Some(Stack {
         tdb,

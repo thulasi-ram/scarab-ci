@@ -334,6 +334,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/connections/{id}/github-app": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Move a GitHub connection to another App of its org (admin; step-up) */
+        put: operations["set_connection_github_app"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/connections/{id}/org": {
         parameters: {
             query?: never;
@@ -908,6 +925,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/diagnoses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an org's Diagnoses (admin) */
+        get: operations["list_diagnoses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/diagnoses/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one of an org's Diagnoses, with what the forge says now (admin) */
+        get: operations["get_diagnosis"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/diagnoses/{id}/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Repair a Diagnosis (admin; a passkey each time) */
+        post: operations["repair_diagnosis"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/environments": {
         parameters: {
             query?: never;
@@ -1123,6 +1191,92 @@ export interface paths {
         get: operations["list_pending_gates"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/github-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The GitHub Apps an org registered */
+        get: operations["list_github_apps"];
+        put?: never;
+        /** Register a GitHub App for an org (admin; step-up) */
+        post: operations["register_github_app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/github-apps/{app_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a registered GitHub App (admin; step-up) */
+        delete: operations["delete_github_app"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/github-apps/{app_id}/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace a registered GitHub App's private key (admin; step-up) */
+        put: operations["replace_github_app_key"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/github-apps/{app_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Register a GitHub App's installations on the org's account (admin; step-up) */
+        post: operations["sync_github_app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a registered GitHub App's webhook secret (admin; step-up) */
+        post: operations["rotate_github_app_webhook_secret"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3229,7 +3383,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** GitHub webhook ingest (HMAC-verified) */
+        /** GitHub webhook ingest (HMAC-verified with the secret of the App it names) */
         post: operations["github_webhook"];
         delete?: never;
         options?: never;
@@ -3328,6 +3482,27 @@ export interface components {
              *     and a server that stops loses the calls it had not written yet.
              */
             use_count: number;
+        };
+        /** @description What became of one of the App's installations. */
+        AppInstallationResultDto: {
+            /**
+             * Format: int64
+             * @description GitHub's id of the account the installation is on.
+             */
+            account_id: number;
+            account_login: string;
+            connection: string;
+            /** Format: int64 */
+            installation_id: number;
+            /**
+             * @description `registered` (a connection of the org now), `exists` (it was), `other_app`
+             *     (its connection mints with another App: move it to this one),
+             *     `needs_confirmation` (on an account known to be the org's only by its
+             *     login: Find installations with `?confirm=<installation_id>` registers
+             *     it), or `refused` (`reason` says why).
+             */
+            outcome: string;
+            reason?: string | null;
         };
         /**
          * @description An Environment's settings for its Environment approval gate: the `manual` gate that has a Step using the Environment's
@@ -3751,6 +3926,13 @@ export interface components {
              *     (`GET /v1/orgs/{org}/repos?connection=`) lists them.
              */
             enabled_repos: number;
+            /**
+             * Format: int64
+             * @description The id of the GitHub App an Org registered that this connection's
+             *     installation belongs to; `null` for the server's own App and for
+             *     every other kind.
+             */
+            github_app_id?: number | null;
             id: string;
             /**
              * Format: int64
@@ -3975,6 +4157,98 @@ export interface components {
             token_kind: string;
             /** @description The token's name, while the token is on record. */
             token_name?: string | null;
+        };
+        /** @description One Diagnosis, with what the forge says of it now when it is open. */
+        DiagnosisDetailDto: {
+            diagnosis: components["schemas"]["DiagnosisDto"];
+            review?: null | components["schemas"]["DiagnosisReviewDto"];
+        };
+        /** @description One Diagnosis. */
+        DiagnosisDto: {
+            /**
+             * @description Why it was cleared: `condition_gone`, `superseded`,
+             *     `project_disabled`, `project_moved` or `repository_gone`.
+             */
+            cleared_because?: string | null;
+            /** Format: int64 */
+            closed_at?: number | null;
+            facts: components["schemas"]["DiagnosisFactsDto"];
+            id: string;
+            /**
+             * Format: int64
+             * @description Unix ms: when the problem was last seen.
+             */
+            last_seen_at: number;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            opened_at: number;
+            org: string;
+            /** @description Who repaired it: a Principal id, or `operator:repair`. */
+            repaired_by?: string | null;
+            /** @description `open`, `repaired` or `cleared`. */
+            state: string;
+            /** @description One plain line saying what was found. */
+            summary: string;
+            /** @description The Diagnosis that replaced it. */
+            superseded_by?: string | null;
+        };
+        /** @description What a Diagnosis saw, by kind. */
+        DiagnosisFactsDto: {
+            /** @description The connection the Project is bound through. */
+            connection_id: string;
+            /** @enum {string} */
+            kind: "repository_recreated";
+            name: string;
+            /**
+             * @description When the new repository was created (RFC 3339), when the forge
+             *     reported it. Neither GitHub nor Forgejo reports who created it.
+             */
+            new_created_at?: string | null;
+            /**
+             * Format: int64
+             * @description The forge id the name answers now.
+             */
+            new_id: number;
+            /**
+             * Format: int64
+             * @description The id of the account that owns the new repository, when the
+             *     forge reported it.
+             */
+            new_owner_id?: number | null;
+            /** @description That account's login, when the forge reported it. */
+            new_owner_login?: string | null;
+            owner: string;
+            /**
+             * Format: int64
+             * @description The forge id the Project records.
+             */
+            recorded_id: number;
+        };
+        /** @description An org's Diagnoses: every open one, then the latest closed ones. */
+        DiagnosisListDto: {
+            closed: components["schemas"]["DiagnosisDto"][];
+            open: components["schemas"]["DiagnosisDto"][];
+        };
+        /** @description What the forge says now of an open Diagnosis, read for its review. */
+        DiagnosisReviewDto: {
+            /**
+             * @description Why the Repair would be refused now; absent when it would be
+             *     applied.
+             */
+            blocked?: string | null;
+            /**
+             * Format: int64
+             * @description The id the forge answers for the name now; absent when it could not
+             *     be read.
+             */
+            forge_answers_id?: number | null;
+            /**
+             * @description The name the repository the Project records has now, when it still
+             *     exists under another name: it was renamed, not deleted.
+             */
+            recorded_repository_now?: string | null;
         };
         /**
          * @description Which trigger a dispatch opts into: a human [`Manual`](DispatchKind::Manual)
@@ -4744,6 +5018,13 @@ export interface components {
              */
             unavailable_reason?: string | null;
         };
+        /** @description `POST /v1/orgs/{org}/github-apps` and `.../sync` answer. */
+        GithubAppInstallationsDto: {
+            app: components["schemas"]["OrgGithubAppDto"];
+            installations: components["schemas"]["AppInstallationResultDto"][];
+            /** @description Why the installations could not be listed, when they could not. */
+            installations_unavailable?: string | null;
+        };
         /** @description A permission the forge reports as granted. */
         GrantedPermissionDto: {
             level: string;
@@ -5400,6 +5681,57 @@ export interface components {
             /** @description Who last wrote it (a Principal's handle). */
             updated_by: string;
         };
+        /** @description One registered GitHub App, as the org's Connections settings show it. */
+        OrgGithubAppDto: {
+            /**
+             * Format: int64
+             * @description GitHub's id of the App.
+             */
+            app_id: number;
+            /** @description The connections that mint with this App. */
+            connections: string[];
+            /** @description The App's page on GitHub. */
+            html_url: string;
+            /** @description Where an admin installs the App on an account. */
+            install_url: string;
+            /**
+             * Format: int64
+             * @description When the key was last replaced (unix ms).
+             */
+            key_replaced_at?: number | null;
+            name: string;
+            org: string;
+            /** @description The account that owns the App on GitHub. */
+            owner_login: string;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            registered_at: number;
+            registered_by: string;
+            /**
+             * @description The server's own App has this id, so the server's webhook secret
+             *     verifies its deliveries, not this registration's.
+             */
+            shadowed: boolean;
+            slug: string;
+            /**
+             * @description GitHub confirmed the App's webhook URL and secret. `false`: deliveries
+             *     may be refused; rotate the webhook secret.
+             */
+            webhook_confirmed: boolean;
+        };
+        /** @description `GET /v1/orgs/{org}/github-apps`. */
+        OrgGithubAppsDto: {
+            apps: components["schemas"]["OrgGithubAppDto"][];
+            /** @description This server runs a GitHub App of its own. */
+            server_app: boolean;
+            /**
+             * @description The URL an App's webhook must post to: enter it on GitHub, with the
+             *     webhook active, when you create the App.
+             */
+            webhook_url: string;
+        };
         OrgLibrariesDto: {
             installations: components["schemas"]["LibraryInstallationDto"][];
             /**
@@ -5555,6 +5887,12 @@ export interface components {
              *     passkey: every crown jewel is refused for them until they enroll one.
              */
             admins_without_passkey: string[];
+            /**
+             * @description Set when the server's startup check found the cluster cannot run
+             *     BuildKit's process sandbox: every build step fails until it can, or
+             *     until the operator sets `scarab.build.processSandbox: "off"`.
+             */
+            build_sandbox_warning?: string | null;
             /** @description Your role in the Org (`owner`, `admin`, …). */
             caller_role?: string | null;
             /** @description Step-up is enforced on this install. */
@@ -6784,6 +7122,22 @@ export interface components {
         RefusedRunListResponse: {
             refused: components["schemas"]["RefusedRunDto"][];
         };
+        /** @description `POST /v1/orgs/{org}/github-apps` body. A key it does not name is 400. */
+        RegisterGithubAppRequest: {
+            /**
+             * Format: int64
+             * @description GitHub's id of the App (its settings page, "App ID").
+             */
+            app_id: number;
+            /** @description One of the App's private keys (PEM). Write-only. */
+            private_key: string;
+            /**
+             * @description Point the App's webhook at this server even when it posts somewhere
+             *     else now. Without it, such an App is refused with 409 and the URL it
+             *     posts to.
+             */
+            replace_webhook_url?: boolean;
+        };
         /**
          * @description `POST /v1/runs/{id}/gates/{step}/reject` body: the wait being failed,
          *     and why.
@@ -6806,6 +7160,27 @@ export interface components {
                 string
             ][];
             image: string;
+        };
+        /**
+         * @description `POST …/repair` body: the facts the admin confirms, as the Diagnosis
+         *     showed them.
+         */
+        RepairRequest: {
+            expect: components["schemas"]["DiagnosisFactsDto"];
+        };
+        /** @description What a Repair did. */
+        RepairResultDto: {
+            diagnosis: components["schemas"]["DiagnosisDto"];
+            /**
+             * @description What is left for a person to do, one line each (a webhook that could
+             *     not be registered on the new repository).
+             */
+            follow_up: string[];
+        };
+        /** @description `PUT /v1/orgs/{org}/github-apps/{app_id}/key` body. */
+        ReplaceGithubAppKeyRequest: {
+            /** @description A private key of the same App (PEM). Write-only. */
+            private_key: string;
         };
         ReplayChangeDto: {
             /** @description The same for the draft. */
@@ -7491,6 +7866,15 @@ export interface components {
              * @description The Take generation this instance belongs to (a Rerun opens a new one).
              */
             take: number;
+        };
+        /** @description `PUT /v1/connections/{id}/github-app` body. */
+        SetConnectionGithubAppRequest: {
+            /**
+             * Format: int64
+             * @description A GitHub App the connection's org registered, or `null` for the
+             *     server's own App.
+             */
+            app_id?: number | null;
         };
         /**
          * @description `PUT …/secrets/matrix/silenced` body — and, as a query, the `DELETE`
@@ -8679,6 +9063,75 @@ export interface operations {
             };
             /** @description this forge adapter cannot enumerate repos */
             501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_connection_github_app: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description connection id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetConnectionGithubAppRequest"];
+            };
+        };
+        responses: {
+            /** @description moved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not a GitHub installation connection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the connection's org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such connection, or the org registered no such App */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the connection is managed by configuration, serves no org, or its installation is not the App's */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub could not be asked */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10002,6 +10455,145 @@ export interface operations {
             };
         };
     };
+    list_diagnoses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosisListDto"];
+                };
+            };
+            /** @description not an admin of the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server keeps no Diagnoses */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_diagnosis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the Diagnosis's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosisDetailDto"];
+                };
+            };
+            /** @description not an admin of the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such Diagnosis in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    repair_diagnosis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the Diagnosis's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepairRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairResultDto"];
+                };
+            };
+            /** @description `expect` is not the Diagnosis's facts (plain text); nothing changed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such Diagnosis in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account) or `forge_unread` (the forge could not be read). Nothing changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_org_environments: {
         parameters: {
             query?: never;
@@ -10946,6 +11538,349 @@ export interface operations {
             };
             /** @description another org */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_github_apps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgGithubAppsDto"];
+                };
+            };
+            /** @description not a member of the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server keeps no registered Apps */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    register_github_app: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterGithubAppRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubAppInstallationsDto"];
+                };
+            };
+            /** @description the key is not the App's, or the body is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description this server keeps no registered Apps */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the App is the server's own or is registered already; the server's public URL is a loopback address; or the App's webhook posts to another URL (JSON `{code: "webhook_url_differs", current_url, message}`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub could not be asked */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_github_app: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description GitHub App id */
+                app_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description the org registered no such App */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description connections mint with it (named) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    replace_github_app_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description GitHub App id */
+                app_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceGithubAppKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description replaced */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the key is not the App's */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description the org registered no such App */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub could not be asked */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sync_github_app: {
+        parameters: {
+            query?: {
+                /**
+                 * @description An installation the answer listed as `needs_confirmation`: register
+                 *     it. The passkey confirmation names it.
+                 */
+                confirm?: number;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description GitHub App id */
+                app_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubAppInstallationsDto"];
+                };
+            };
+            /** @description not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description the org registered no such App */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rotate_github_app_webhook_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description GitHub App id */
+                app_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description rotated and confirmed by GitHub */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub refused the new secret; the old one is kept */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description the org registered no such App */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another rotation of this App is running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub did not confirm; both secrets verify for a day or until a rotation it confirms */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16576,14 +17511,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description malformed delivery, or no delivery id */
+            /** @description malformed delivery, no delivery id, or an App id that is not a number */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description bad signature */
+            /** @description bad signature, or an App this server does not know */
             401: {
                 headers: {
                     [name: string]: unknown;

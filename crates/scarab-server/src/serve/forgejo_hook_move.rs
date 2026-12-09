@@ -13,8 +13,8 @@ use scarab_forge::{
 use scarab_secrets::SecretProvider;
 
 use crate::api::forge::hooks::{connection_webhook_url, register_hook, HookPorts};
-use crate::api::forge::repo_identity::pin_repo_identity;
 use crate::base::forge::webhook_secrets::ensure_webhook_secret;
+use crate::launch::repo_identity::{pin_repo_identity, IdentityPorts};
 
 /// The lease the startup hook move runs under, so one replica moves hooks.
 pub const HOOK_MOVE_LEASE: &str = "forgejo-hook-move";
@@ -103,6 +103,16 @@ pub fn spawn_hook_move(job: HookMove) -> tokio::task::JoinHandle<HookMoveReport>
 }
 
 impl HookMove {
+    /// The ports a pin of a repository's id writes to: only repositories
+    /// with no id recorded are pinned here, so no Diagnosis is recorded.
+    fn identity(&self) -> IdentityPorts<'_> {
+        IdentityPorts {
+            connections: self.connections.as_ref(),
+            diagnoses: None,
+            clock: &crate::base::clock::SystemClock,
+        }
+    }
+
     /// Take or renew the lease; `false` when another replica holds it.
     async fn lead(&self) -> bool {
         match self
@@ -371,7 +381,7 @@ impl HookMove {
                 return false;
             }
             pin_repo_identity(
-                self.connections.as_ref(),
+                self.identity(),
                 forge.as_ref(),
                 conn,
                 &repo,
@@ -444,7 +454,7 @@ impl HookMove {
                 .is_ok_and(|r| r.is_some_and(|r| r.forge_repo_id.is_none()));
             if unpinned {
                 pin_repo_identity(
-                    self.connections.as_ref(),
+                    self.identity(),
                     forge.as_ref(),
                     conn,
                     &repo,
@@ -478,6 +488,10 @@ impl HookMove {
             forge: forge.as_ref(),
             public_url: &self.public_url,
             read: ForgeIdRead::AtStart,
+            // Only repositories with no id recorded are pinned here; the
+            // repository check records what differs.
+            diagnoses: None,
+            clock: &crate::base::clock::SystemClock,
         };
         for repo in due {
             if !self.lead().await {

@@ -1,99 +1,48 @@
-//! Which repository on the forge a Project is (flow audit B11).
-//!
-//! A Project is a binding of `owner/name`. A repository deleted on the
-//! forge and created again under the same name has the same `owner/name`,
-//! and took the Project's secrets, grants, overlays and role bindings with
-//! its first push. Each binding records the forge's own id of the
-//! repository, read from the forge with the connection's credential when
-//! it is enabled, re-synced or its hook registered, and for a connection
-//! declared in configuration at the server's start (never from a
-//! delivery), and a delivery naming the repository with another id is
-//! refused. A repository renamed on the forge keeps its id: its deliveries
-//! name the new name, which no Project has, and the server says so in its
-//! log; it does not follow the rename. An admin who wants the new
-//! repository to be the Project disables and enables it.
+//! The `AppState` side of repository identity (git-bug 38f1443): the
+//! ports a handler reads it with, closing Diagnoses after a write, and what
+//! a refused delivery does. The check itself is
+//! [`crate::launch::repo_identity`].
 
-use scarab_forge::{
-    ForgeConnection, ForgeConnectionStore, ForgeError, ForgeIdRead, ForgePort, RepoRef,
-};
+use scarab_forge::RepoRef;
 
-/// What the forge and the binding say of a repository's id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RepoIdentity {
-    /// The binding records this id, the one the forge answers now.
-    Same(u64),
-    /// The forge answers another id for the name than the one recorded:
-    /// the repository was deleted and created again.
-    Recreated { recorded: u64, now: u64 },
-    /// Nothing was learned: the forge could not be read, or the repository
-    /// is not bound through the connection.
-    Unknown,
-}
+use crate::launch::repo_identity::{compare_repo_identity, IdentityPorts};
+use crate::state::AppState;
 
-/// Read `repo`'s id from the forge with `conn`'s adapter (`forge`), record
-/// it on the binding when none is recorded, and say what holds. `read`
-/// says whether an admin is acting on the repository now
-/// ([`ForgeIdRead`]). A failure
-/// is logged and changes nothing: the id is read again at the next enable,
-/// re-sync or hook registration, or the server's next start for a
-/// connection declared in configuration.
-pub(crate) async fn pin_repo_identity(
-    connections: &dyn ForgeConnectionStore,
-    forge: &dyn ForgePort,
-    conn: &ForgeConnection,
-    repo: &RepoRef,
-    read: ForgeIdRead,
-) -> RepoIdentity {
-    let label = format!("{}/{}", repo.owner, repo.name);
-    let now = match forge.repository_id(repo).await {
-        Ok(id) => id,
-        Err(ForgeError::Unsupported(_)) => return RepoIdentity::Unknown,
-        Err(e) => {
-            tracing::warn!(
-                connection = %conn.id,
-                repo = %label,
-                error = %e,
-                "the repository's id could not be read from the forge; it is read again at the \
-                 next enable, re-sync or webhook registration (for a connection declared in \
-                 configuration, at the next start)"
-            );
-            return RepoIdentity::Unknown;
-        }
-    };
-    match connections
-        .record_repo_forge_id(&conn.id, repo, now, read)
-        .await
-    {
-        Ok(Some(recorded)) if recorded == now => RepoIdentity::Same(now),
-        Ok(Some(recorded)) => {
-            tracing::warn!(
-                connection = %conn.id,
-                repo = %label,
-                recorded,
-                now,
-                "the repository was deleted and created again on the forge: its events are \
-                 refused. Disable and enable it to make the new repository this Project"
-            );
-            RepoIdentity::Recreated { recorded, now }
-        }
-        Ok(None) => RepoIdentity::Unknown,
-        Err(e) => {
-            tracing::warn!(connection = %conn.id, repo = %label, error = %e, "the repository's id could not be recorded");
-            RepoIdentity::Unknown
-        }
+/// The ports a handler of `st` reads and records repository identity with,
+/// through `connections` (the state's store, already unwrapped).
+pub(crate) fn identity_ports<'a>(
+    st: &'a AppState,
+    connections: &'a dyn scarab_forge::ForgeConnectionStore,
+) -> IdentityPorts<'a> {
+    IdentityPorts {
+        connections,
+        diagnoses: st.diagnoses.as_deref(),
+        clock: st.clock.as_ref(),
     }
 }
 
-/// The refusal of a hook registration for a repository created again on
-/// the forge under a Project's name: the hook would send its events here,
-/// where they are refused.
-pub(crate) fn recreated_refusal(repo: &RepoRef, recorded: u64, now: u64) -> String {
-    format!(
-        "{}/{} was deleted and created again on the forge (id {recorded} when it was enabled, \
-         {now} now), so its events are refused and no webhook was registered. Disable and \
-         enable it to make the new repository this Project",
-        repo.owner, repo.name
-    )
+/// The Diagnosis store of `st`, when it keeps Diagnoses.
+pub(crate) fn diagnoses(
+    st: &AppState,
+) -> Option<std::sync::Arc<dyn scarab_project::repair::DiagnosisStore>> {
+    st.diagnoses.clone()
+}
+
+/// Close the open Diagnoses whose Project was disabled, moved or records
+/// another id now: after a write that may have done so. A failure is
+/// logged; the repository check closes them within the hour.
+pub(crate) async fn sweep_diagnoses(st: &AppState) {
+    let Some(store) = st.diagnoses.as_deref() else {
+        return;
+    };
+    match store.sweep(st.clock.now().await.0).await {
+        Ok(cleared) => {
+            for (id, why) in cleared {
+                tracing::info!(diagnosis = %id, why = %why, "a Diagnosis was closed: its Project changed");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "the open Diagnoses could not be checked"),
+    }
 }
 
 /// The repository id a delivery carries (`repository.id`, sent by GitHub
@@ -103,4 +52,63 @@ pub(crate) fn delivered_repo_id(payload: &serde_json::Value) -> Option<u64> {
     payload
         .pointer("/repository/id")
         .and_then(serde_json::Value::as_u64)
+}
+
+/// How long after a refused delivery of a repository another one reads the
+/// forge again, when no Diagnosis is open for it.
+const DELIVERY_READ_EVERY_MS: i64 = 10 * 60 * 1000;
+
+/// A delivery naming `repo` with another id than the one `bound` records
+/// was refused. Returns the open Diagnosis's id, for the answer and the
+/// log. With none open, and the delivery carrying an id, the forge is read
+/// in the background, at most once per [`DELIVERY_READ_EVERY_MS`] per
+/// connection and repository across every replica (a periodic claim on the
+/// lease port), so the refusal does not wait on the forge: the facts come
+/// from the forge, never from the delivery.
+pub(crate) async fn after_refused_delivery(
+    st: &AppState,
+    bound: &scarab_forge::ResolvedRepo,
+    repo: &RepoRef,
+    delivered_id: Option<u64>,
+) -> Option<String> {
+    let store = st.diagnoses.clone()?;
+    match store.open_for_repository(repo).await {
+        Ok(Some(d)) => return Some(d.id),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "the open Diagnoses could not be read");
+            return None;
+        }
+    }
+    delivered_id?;
+    let (Some(connections), Some(forge)) = (st.connections.clone(), st.forge.clone()) else {
+        return None;
+    };
+    let claim = format!(
+        "delivery-read:{}:{}/{}",
+        bound.connection.id, repo.owner, repo.name
+    );
+    let now = st.clock.now().await.0;
+    match st
+        .db
+        .claim_periodic(&claim, DELIVERY_READ_EVERY_MS, now)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(e) => {
+            tracing::warn!(error = %e, "a refused delivery's forge read could not be claimed");
+            return None;
+        }
+    }
+    let (bound, repo, clock) = (bound.clone(), repo.clone(), st.clock.clone());
+    tokio::spawn(async move {
+        let ports = IdentityPorts {
+            connections: connections.as_ref(),
+            diagnoses: Some(store.as_ref()),
+            clock: clock.as_ref(),
+        };
+        compare_repo_identity(ports, forge.as_ref(), &bound, &repo).await;
+    });
+    None
 }

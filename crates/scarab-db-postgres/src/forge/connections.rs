@@ -30,6 +30,12 @@ impl ForgeConnectionStore for PostgresDb {
         // its org changes the old account's id and login go with it. Moved
         // to another host (pre-release verification 0.14.0 N2), they are the
         // old host's, so they go with the old URL whatever the kind.
+        // Which GitHub App a connection names (its credential reference
+        // `github-app:<id>`, git-bug 0765b19) is not changed by a write of
+        // an existing connection, either way: only
+        // `GithubAppStore::set_connection_github_app` moves it, so a writer
+        // that builds the connection without it (boot provisioning, an
+        // account refresh) never moves it back to the server's App.
         sqlx::query(
             "INSERT INTO forge_connections
                  (id, kind, base_url, credential_ref, org, installation_id, account_id,
@@ -38,7 +44,12 @@ impl ForgeConnectionStore for PostgresDb {
              ON CONFLICT (id) DO UPDATE SET
                  kind = EXCLUDED.kind,
                  base_url = EXCLUDED.base_url,
-                 credential_ref = EXCLUDED.credential_ref,
+                 credential_ref = CASE
+                     WHEN forge_connections.credential_ref ~ '^github-app:[0-9]{1,18}$'
+                          OR EXCLUDED.credential_ref ~ '^github-app:[0-9]{1,18}$'
+                     THEN forge_connections.credential_ref
+                     ELSE EXCLUDED.credential_ref
+                 END,
                  org = EXCLUDED.org,
                  installation_id = EXCLUDED.installation_id,
                  account_id = CASE
@@ -352,7 +363,7 @@ impl ForgeConnectionStore for PostgresDb {
     async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError> {
         sqlx::query(
             "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL, forge_repo_id = NULL,
-                 forge_repo_id_by_admin = false
+                 forge_repo_id_by_admin = false, forge_repo_id_unproven = false
              WHERE connection_id = $1",
         )
         .bind(connection_id)
@@ -373,7 +384,8 @@ impl ForgeConnectionStore for PostgresDb {
         let recorded: Option<Option<i64>> = sqlx::query_scalar(
             "UPDATE forge_repos SET forge_repo_id = COALESCE(forge_repo_id, $4),
                  forge_repo_id_by_admin = forge_repo_id_by_admin
-                     OR ($5 AND COALESCE(forge_repo_id, $4) = $4)
+                     OR ($5 AND COALESCE(forge_repo_id, $4) = $4
+                         AND NOT forge_repo_id_unproven)
              WHERE connection_id = $1 AND owner = $2 AND name = $3
              RETURNING forge_repo_id",
         )
@@ -386,6 +398,27 @@ impl ForgeConnectionStore for PostgresDb {
         .await
         .map_err(reg_err)?;
         Ok(recorded.flatten().and_then(|id| u64::try_from(id).ok()))
+    }
+
+    async fn prove_repo_forge_id(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        forge_repo_id: u64,
+    ) -> Result<bool, RegistryError> {
+        let cleared = sqlx::query(
+            "UPDATE forge_repos SET forge_repo_id_unproven = false
+             WHERE connection_id = $1 AND owner = $2 AND name = $3 AND forge_repo_id = $4
+               AND forge_repo_id_unproven",
+        )
+        .bind(connection_id)
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .bind(forge_repo_id as i64)
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(cleared.rows_affected() == 1)
     }
 
     async fn repos_with_forge_id(
@@ -469,7 +502,7 @@ impl ForgeConnectionStore for PostgresDb {
         let row = sqlx::query(&format!(
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,
                     c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since,
-                    r.hook, r.forge_repo_id, r.forge_repo_id_by_admin,
+                    r.hook, r.forge_repo_id, r.forge_repo_id_by_admin, r.forge_repo_id_unproven,
                     CASE WHEN r.hook = 'own' THEN {NOW_MS} - r.hook_moved_at END AS hook_moved_age_ms
              FROM forge_repos r JOIN forge_connections c ON c.id = r.connection_id
              WHERE r.owner = $1 AND r.name = $2",
@@ -491,6 +524,7 @@ impl ForgeConnectionStore for PostgresDb {
                     .get::<Option<i64>, _>("forge_repo_id")
                     .and_then(|i| u64::try_from(i).ok()),
                 forge_repo_id_by_admin: r.get::<bool, _>("forge_repo_id_by_admin"),
+                forge_repo_id_unproven: r.get::<bool, _>("forge_repo_id_unproven"),
                 connection: connection_from_row(r)?,
             })
         })

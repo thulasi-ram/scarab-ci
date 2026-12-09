@@ -591,6 +591,29 @@ pub static FORK_RUN_APPROVAL_PUT: Op = op(
 // for someone may change it, so no request is raised for a machine.
 .browser_only();
 
+// A Repair (git-bug 38f1443): a repository created again on the forge
+// takes over a Project, with its secrets, grants and role bindings. Always
+// asks: rare, and it hands a Project to another repository. The body's
+// `expect` (the facts the admin saw) is in the digest the passkey confirms,
+// and its ids are in the record's target.
+pub static DIAGNOSIS_REPAIR: Op = op(
+    "diagnosis.repair",
+    "Repair a Diagnosis (a new repository takes over a Project)",
+    Class::CrownJewel(A),
+    "§3 ForgeConnection edits (which repository a Project is)",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &[
+        "path:org",
+        "path:id",
+        "body:/expect/owner",
+        "body:/expect/name",
+        "body:/expect/recorded_id",
+        "body:/expect/new_id",
+    ],
+);
+
 pub static ENVIRONMENT_DELETE: Op = op(
     "environment.delete",
     "Delete an Environment",
@@ -692,6 +715,81 @@ pub static CONNECTION_UNBIND_REPO: Op = op(
     OrgOf::Connection,
     &[],
     &["path:id", "path:owner", "path:name"],
+);
+
+// GitHub Apps an org registers (git-bug 0765b19). Registering one or
+// replacing its key hands Scarab a credential, so the key is redacted from
+// summaries and events and never parked for a token.
+pub static GITHUB_APP_REGISTER: Op = op(
+    "github_app.register",
+    "Register a GitHub App",
+    Class::CrownJewel(W),
+    "§3 ForgeConnection edits",
+    ADMIN,
+    OrgOf::Path("org"),
+    &["/private_key"],
+    &["path:org", "body:/app_id"],
+)
+.not_by_token();
+
+pub static GITHUB_APP_REPLACE_KEY: Op = op(
+    "github_app.replace_key",
+    "Replace a GitHub App's private key",
+    Class::CrownJewel(W),
+    "§3 ForgeConnection edits",
+    ADMIN,
+    OrgOf::Path("org"),
+    &["/private_key"],
+    &["path:org", "path:app_id"],
+)
+.not_by_token();
+
+pub static GITHUB_APP_ROTATE_WEBHOOK_SECRET: Op = op(
+    "github_app.rotate_webhook_secret",
+    "Rotate a GitHub App's webhook secret",
+    Class::CrownJewel(W),
+    "§3 ForgeConnection edits",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:app_id"],
+);
+
+pub static GITHUB_APP_SYNC: Op = op(
+    "github_app.sync",
+    "Register a GitHub App's installations",
+    // Creates connections, as `connection.create` does: governed the same
+    // way, so it is not a bulk way around that crown jewel.
+    Class::CrownJewel(W),
+    "§3 ForgeConnection edits",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    // `confirm` names the installation the admin confirms: the passkey
+    // confirms that one.
+    &["path:org", "path:app_id", "query:confirm"],
+);
+
+pub static GITHUB_APP_DELETE: Op = op(
+    "github_app.delete",
+    "Remove a GitHub App",
+    Class::CrownJewel(W),
+    "§3 ForgeConnection edits",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:app_id"],
+);
+
+pub static CONNECTION_SET_GITHUB_APP: Op = op(
+    "connection.set_github_app",
+    "Move a GitHub connection to another App",
+    Class::CrownJewel(W),
+    "§3 ForgeConnection edits",
+    ADMIN,
+    OrgOf::Connection,
+    &[],
+    &["path:id", "body:/app_id"],
 );
 
 // The debug shell (git-bug 606102b): a WebSocket GET, governed like a write.
@@ -1425,7 +1523,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 111] = [
+pub static ALL: [&Op; 118] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1475,6 +1573,7 @@ pub static ALL: [&Op; 111] = [
     &SECRET_MATCH,
     &LEAK_CHECK_LIMITS_PUT,
     &FORK_RUN_APPROVAL_PUT,
+    &DIAGNOSIS_REPAIR,
     &ENVIRONMENT_DELETE,
     &ENVIRONMENT_DUPLICATE,
     &OVERLAY_DELETE,
@@ -1484,6 +1583,12 @@ pub static ALL: [&Op; 111] = [
     &CONNECTION_ASSIGN_ORG,
     &CONNECTION_BIND_REPO,
     &CONNECTION_UNBIND_REPO,
+    &GITHUB_APP_REGISTER,
+    &GITHUB_APP_REPLACE_KEY,
+    &GITHUB_APP_ROTATE_WEBHOOK_SECRET,
+    &GITHUB_APP_SYNC,
+    &GITHUB_APP_DELETE,
+    &CONNECTION_SET_GITHUB_APP,
     &STEP_ATTACH,
     &STEP_DEBUG_POD,
     &SNAPSHOTS_UNPIN,

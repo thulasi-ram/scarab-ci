@@ -36,6 +36,20 @@ describe("bannerText", () => {
     expect(bannerText(summary(true, ["j.lee"]))).toBe("step-up enforced; 1 admin has no passkey");
   });
 
+  it("says build steps fail when the cluster cannot run BuildKit's process sandbox", () => {
+    const warned = (enforced: boolean, without: string[]) => ({
+      ...summary(enforced, without),
+      build_sandbox_warning: "This cluster cannot run BuildKit's process sandbox (…)",
+    });
+    expect(bannerText(warned(false, []))).toBe(
+      "build steps fail: this cluster cannot run BuildKit's process sandbox",
+    );
+    expect(bannerText(warned(true, ["j.lee"]))).toBe(
+      "step-up enforced; 1 admin has no passkey · build steps fail: this cluster cannot run BuildKit's process sandbox",
+    );
+    expect(bannerText({ ...summary(false, []), build_sandbox_warning: null })).toBeNull();
+  });
+
   it("is hidden when there is nothing to act on", () => {
     // Off: nothing is refused. All enrolled: nobody is locked out.
     expect(bannerText(summary(false, ["j.lee"]))).toBeNull();

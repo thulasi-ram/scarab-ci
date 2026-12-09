@@ -86,6 +86,15 @@ export default function OrgSecurity(props: { org: string }) {
                   <Icon icon="shield-check" size={14} /> <span>{postureText(s())}</span>
                 </p>
 
+                <Show when={s().build_sandbox_warning}>
+                  {(w) => (
+                    <div class="sec-block">
+                      <h3 class="sec-sub">Build sandbox</h3>
+                      <p class="tok-warn">{w()}</p>
+                    </div>
+                  )}
+                </Show>
+
                 <Show when={s().admins_without_passkey.length > 0}>
                   <div class="sec-block">
                     <h3 class="sec-sub">Admins without a passkey</h3>

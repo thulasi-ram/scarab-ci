@@ -164,6 +164,10 @@ pub struct OrgSecuritySummary {
     pub recent_refusals: Vec<SecurityEventDto>,
     /// StepUpConfirmationRequests waiting for a human in this Org.
     pub pending_requests: u64,
+    /// Set when the server's startup check found the cluster cannot run
+    /// BuildKit's process sandbox: every build step fails until it can, or
+    /// until the operator sets `scarab.build.processSandbox: "off"`.
+    pub build_sandbox_warning: Option<String>,
 }
 
 /// The text a cursor encodes: a position in the log, newest first.
@@ -522,6 +526,7 @@ pub(crate) async fn org_security_summary(
             unresolved_owner_entries,
             recent_refusals: vec![],
             pending_requests: 0,
+            build_sandbox_warning: st.build_sandbox_warning.current(),
         }));
     };
     let list: Vec<String> = admins.into_iter().collect();
@@ -565,6 +570,7 @@ pub(crate) async fn org_security_summary(
         unresolved_owner_entries,
         recent_refusals,
         pending_requests,
+        build_sandbox_warning: st.build_sandbox_warning.current(),
     }))
 }
 

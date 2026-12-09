@@ -47,6 +47,46 @@ pub fn repository_id_from(repo: &RepoRef, answer: &serde_json::Value) -> Result<
         .ok_or_else(|| ForgeError::Api("the repository's id is missing".into()))
 }
 
+/// What the forge says of the repository a name points at now: its id, and
+/// what the same answer tells about it ([`ForgePort::repository_identity`]).
+/// A field the forge did not report is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoIdentityRead {
+    /// The forge's own id of the repository.
+    pub id: u64,
+    /// The id of the account that owns it.
+    pub owner_id: Option<u64>,
+    /// That account's login now.
+    pub owner_login: Option<String>,
+    /// When it was created, as the forge reports it (RFC 3339).
+    pub created_at: Option<String>,
+}
+
+/// [`RepoIdentityRead`] from a forge's answer for repository `repo` (`GET
+/// /repos/{owner}/{name}` on GitHub and Forgejo), the id checked as
+/// [`repository_id_from`] checks it.
+pub fn repository_identity_from(
+    repo: &RepoRef,
+    answer: &serde_json::Value,
+) -> Result<RepoIdentityRead, ForgeError> {
+    let id = repository_id_from(repo, answer)?;
+    let text = |pointer: &str| {
+        answer
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Ok(RepoIdentityRead {
+        id,
+        owner_id: answer
+            .pointer("/owner/id")
+            .and_then(serde_json::Value::as_u64),
+        owner_login: text("/owner/login").or_else(|| text("/owner/username")),
+        created_at: text("/created_at"),
+    })
+}
+
 /// A repository's id and its owner's id, from one answer of the forge
 /// ([`ForgePort::repository_owner`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +131,37 @@ pub trait ForgePort: Send + Sync {
     /// Defaults to [`Unsupported`](ForgeError::Unsupported).
     async fn repository_id(&self, _repo: &RepoRef) -> Result<u64, ForgeError> {
         Err(ForgeError::Unsupported("reading a repository's id".into()))
+    }
+
+    /// What the forge says of the repository `repo` names now: its id, its
+    /// owner and when it was created ([`RepoIdentityRead`]), read with the
+    /// connection's credential and checked as
+    /// [`repository_id`](Self::repository_id) is. A name no repository has
+    /// for this credential is [`NotFound`](ForgeError::NotFound) where the
+    /// adapter tells it apart. The default reads
+    /// [`repository_id`](Self::repository_id) and reports nothing else.
+    async fn repository_identity(&self, repo: &RepoRef) -> Result<RepoIdentityRead, ForgeError> {
+        Ok(RepoIdentityRead {
+            id: self.repository_id(repo).await?,
+            owner_id: None,
+            owner_login: None,
+            created_at: None,
+        })
+    }
+
+    /// The `owner/name` the repository with forge id `id` has now, asked
+    /// through the connection that reaches `via` (`GET /repositories/{id}`):
+    /// what tells a repository renamed away from a name from one deleted.
+    /// [`NotFound`](ForgeError::NotFound) when no repository has the id for
+    /// this credential. Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn repository_named_by_id(
+        &self,
+        _via: &RepoRef,
+        _id: u64,
+    ) -> Result<RepoRef, ForgeError> {
+        Err(ForgeError::Unsupported(
+            "reading a repository by its id".into(),
+        ))
     }
 
     /// The forge's id of the repository `repo` names now and of the account

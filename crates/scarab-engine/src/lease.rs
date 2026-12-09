@@ -116,4 +116,12 @@ pub trait LeaseStore: Send + Sync {
     /// log asks it for the tail leases of the streams it follows, to tell a
     /// log still being stored from a whole one.
     async fn live_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError>;
+
+    /// Claim the periodic work `name` (an hourly pass, a throttled read of
+    /// one repository) when it was last claimed at least `every_ms` before
+    /// `at`, or never: `true` for exactly one caller across every replica,
+    /// which then does the work. Unlike [`lease`](Self::lease) nothing is
+    /// held: the claim is the time it was made, and a crash after it skips
+    /// that turn. Names are unbounded only by the callers' keys.
+    async fn claim_periodic(&self, name: &str, every_ms: i64, at: i64) -> Result<bool, DbError>;
 }

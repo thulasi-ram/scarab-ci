@@ -13,9 +13,17 @@
 // list and finds the connection in it by id. A connection that serves no org
 // is not in any org's list and has no page; it is listed on Connections for a
 // global admin.
-import { createMemo, createResource, createSignal, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
-import { deleteConnection, listConnections, resyncConnection, type Connection } from "../api/client";
+import {
+  deleteConnection,
+  listConnections,
+  listGithubApps,
+  resyncConnection,
+  setConnectionGithubApp,
+  type Connection,
+} from "../api/client";
+import { Select } from "../components/Field";
 import { connectionChips, connectionHost, enabledReposLabel, forgeName, resyncNote } from "../connections";
 import { absTime, relTime } from "../fmt";
 import { orgPageHref } from "../org-page";
@@ -184,6 +192,10 @@ function Details(props: {
         <p class="kv-note">The token is stored encrypted and is never shown.</p>
       </Section>
 
+      <Show when={c().kind === "github" && editable()}>
+        <MintingApp org={props.org} conn={c()} onNotice={props.onNotice} onError={props.onError} />
+      </Show>
+
       <Section title="Webhook deliveries">
         <dl class="kv">
           <dt>Last delivery</dt>
@@ -234,5 +246,64 @@ function Details(props: {
         />
       </Show>
     </>
+  );
+}
+
+/** Which GitHub App a GitHub connection mints with: the server's, or one
+ *  the org registered. Moving it asks GitHub first whether the installation
+ *  is that App's. */
+function MintingApp(props: {
+  org: string;
+  conn: Connection;
+  onNotice: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [apps] = createResource(() => listGithubApps(props.org));
+  const current = () => props.conn.github_app_id ?? null;
+  const [target, setTarget] = createSignal(current() == null ? "server" : String(current()));
+  const move = useAction(async () => {
+    const appId = target() === "server" ? null : Number(target());
+    try {
+      await setConnectionGithubApp(props.conn.id, appId);
+      props.onNotice(
+        appId == null ? "The connection now mints with the server's App." : `The connection now mints with GitHub App ${appId}.`,
+      );
+    } catch (e) {
+      props.onError(e instanceof Error ? e.message : "Could not move the connection.");
+    }
+  });
+  const changed = () => target() !== (current() == null ? "server" : String(current()));
+  return (
+    <Show when={(apps()?.apps.length ?? 0) > 0 || current() != null}>
+      <Section title="GitHub App">
+        <dl class="kv">
+          <dt>Mints with</dt>
+          <dd>{current() == null ? "The server's App" : `GitHub App ${current()}, registered by ${props.org}`}</dd>
+        </dl>
+        <div class="run-toolbar">
+          <Select value={target()} onValue={setTarget} aria-label="GitHub App">
+            <Show when={apps()?.server_app}>
+              <option value="server">The server's App</option>
+            </Show>
+            <For each={apps()?.apps ?? []}>
+              {(a) => <option value={String(a.app_id)}>{`${a.name || a.slug} (${a.app_id})`}</option>}
+            </For>
+          </Select>
+          <BusyButton
+            class="btn btn-ghost btn-sm"
+            busy={move.busy()}
+            busyLabel="Moving…"
+            disabled={!changed()}
+            onClick={() => void move.run()}
+          >
+            Move to this App
+          </BusyButton>
+        </div>
+        <p class="kv-note">
+          The App must be installed on the same account. Its tokens are used for this connection's
+          clones and statuses from the next call.
+        </p>
+      </Section>
+    </Show>
   );
 }

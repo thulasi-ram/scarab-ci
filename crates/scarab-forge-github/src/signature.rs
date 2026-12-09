@@ -27,6 +27,40 @@ pub fn verify_signature(
         .map_err(|_| ForgeError::BadSignature)
 }
 
+/// Which GitHub App a delivery says it comes from (git-bug 0765b19), read
+/// from `X-GitHub-Hook-Installation-Target-Type` and `-ID`. Only an App's
+/// webhook (type `integration`) names an App; a repository's or an
+/// organization's webhook (token mode) names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookApp {
+    /// No App named: the server's own secret verifies it.
+    Absent,
+    App(u64),
+    /// Type `integration` with an id that is not a number.
+    Malformed,
+}
+
+/// [`HookApp`] of a delivery's two headers.
+pub fn hook_app(target_type: Option<&str>, target_id: Option<&str>) -> HookApp {
+    if target_type.map(str::trim) != Some("integration") {
+        return HookApp::Absent;
+    }
+    match target_id.map(str::trim) {
+        Some(id) if !id.is_empty() && id.len() <= 18 && id.bytes().all(|b| b.is_ascii_digit()) => {
+            id.parse().map(HookApp::App).unwrap_or(HookApp::Malformed)
+        }
+        _ => HookApp::Malformed,
+    }
+}
+
+/// Whether `header` has the shape of an `X-Hub-Signature-256` value
+/// (`sha256=` and 64 hex digits): checked before any secret is looked up.
+pub fn signature_shaped(header: Option<&str>) -> bool {
+    header
+        .and_then(|h| h.strip_prefix("sha256="))
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Compute the `sha256=<hex>` signature GitHub would send for `body` under
 /// `secret`. Used to register/sign; also handy for tests.
 pub fn sign_hex(secret: &[u8], body: &[u8]) -> String {
@@ -71,6 +105,18 @@ mod tests {
         assert!(verify_signature(SECRET, b"tampered", Some(&sig)).is_err());
         assert!(verify_signature(SECRET, body, None).is_err());
         assert!(verify_signature(SECRET, body, Some("sha256=zz")).is_err());
+    }
+
+    #[test]
+    fn only_an_app_webhook_names_an_app() {
+        assert_eq!(hook_app(None, Some("7")), HookApp::Absent);
+        assert_eq!(hook_app(Some("repository"), Some("7")), HookApp::Absent);
+        assert_eq!(hook_app(Some("integration"), Some("7")), HookApp::App(7));
+        assert_eq!(
+            hook_app(Some("integration"), Some("x7")),
+            HookApp::Malformed
+        );
+        assert_eq!(hook_app(Some("integration"), None), HookApp::Malformed);
     }
 
     /// A zero-length key is no secret: anyone can compute its HMAC, so a

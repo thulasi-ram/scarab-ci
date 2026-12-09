@@ -84,7 +84,8 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     (
         "Repositories",
         "The governed repos Scarab knows about, their pipeline catalog, refs, \
-         launch interface and manual dispatch.",
+         launch interface and manual dispatch, and their Diagnoses and \
+         Repairs.",
     ),
     (
         "Environments",
@@ -123,8 +124,9 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     ),
     (
         "Forge Connections",
-        "The ForgeConnections Scarab authenticates to a forge with, and the \
-         reconciliation that refreshes what they can see.",
+        "The ForgeConnections Scarab authenticates to a forge with, the GitHub \
+         Apps an org registered, and the reconciliation that refreshes what \
+         they can see.",
     ),
     (
         "Auth & Identity",
@@ -145,7 +147,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Auth & Identity"
     } else if path.starts_with("/webhooks/") {
         "Webhooks"
-    } else if path.starts_with("/v1/connections") || path.starts_with("/v1/forges/") {
+    } else if path.starts_with("/v1/connections")
+        || path.starts_with("/v1/forges/")
+        || path.contains("/github-apps")
+    {
         "Forge Connections"
     } else if path.starts_with("/.well-known/")
         || path.starts_with("/v1/auth/")
@@ -185,7 +190,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Secrets"
     } else if path.contains("/runs") || path.starts_with("/v1/gates/") {
         "Runs"
-    } else if path.starts_with("/v1/repos") || path == "/v1/orgs/{org}/repos" {
+    } else if path.starts_with("/v1/repos")
+        || path == "/v1/orgs/{org}/repos"
+        || path.contains("/diagnoses")
+    {
         "Repositories"
     } else {
         return None;
@@ -529,6 +537,9 @@ impl utoipa::Modify for StepUpResponses {
         secret_match::put_leak_check_limits,
         fork_run_approval::get_fork_run_approval,
         fork_run_approval::put_fork_run_approval,
+        api::repairs::list_diagnoses,
+        api::repairs::get_diagnosis,
+        api::repairs::repair_diagnosis,
         api::secrets::silence_secret_cell,
         api::secrets::unsilence_secret_cell,
         api::forge::connections::list_connections,
@@ -538,6 +549,13 @@ impl utoipa::Modify for StepUpResponses {
         api::forge::connections::resync_connection,
         api::forge::connections::connection_preflight,
         api::forge::connections::github_app_info,
+        api::forge::github_apps::list_github_apps,
+        api::forge::github_apps::register_github_app,
+        api::forge::github_apps::replace_github_app_key,
+        api::forge::github_apps::rotate_github_app_webhook_secret,
+        api::forge::github_apps::sync_github_app,
+        api::forge::github_apps::delete_github_app,
+        api::forge::github_apps::set_connection_github_app,
         api::forge::repos::available_repos,
         api::forge::repos::org_repos,
         api::forge::repos::bind_repo,
@@ -665,6 +683,13 @@ impl utoipa::Modify for StepUpResponses {
         fork_run_approval::ForkRunApprovalDto,
         fork_run_approval::ForkRunApprovalSettingDto,
         fork_run_approval::ForkRunApprovalUpdate,
+        api::repairs::DiagnosisFactsDto,
+        api::repairs::DiagnosisDto,
+        api::repairs::DiagnosisListDto,
+        api::repairs::DiagnosisReviewDto,
+        api::repairs::DiagnosisDetailDto,
+        api::repairs::RepairRequest,
+        api::repairs::RepairResultDto,
         SilenceCellRequest,
         ConnectionDto,
         CreateConnectionRequest,
@@ -681,6 +706,13 @@ impl utoipa::Modify for StepUpResponses {
         ResyncResultDto,
         ConnectionPreflightDto,
         GithubAppDto,
+        api::forge::github_apps::OrgGithubAppDto,
+        api::forge::github_apps::OrgGithubAppsDto,
+        api::forge::github_apps::RegisterGithubAppRequest,
+        api::forge::github_apps::ReplaceGithubAppKeyRequest,
+        api::forge::github_apps::AppInstallationResultDto,
+        api::forge::github_apps::GithubAppInstallationsDto,
+        api::forge::github_apps::SetConnectionGithubAppRequest,
         CapabilityRequirementDto,
         GrantedPermissionDto,
         MeResponse,

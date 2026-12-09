@@ -452,7 +452,8 @@ mod tests {
     /// minting for a token (git-bug ff7a014), the
     /// personal token revoke (its handler refuses a token), and assigning a
     /// connection's org, which only a global admin may do and a token never
-    /// is (git-bug 19b0a45).
+    /// is (git-bug 19b0a45), and handing Scarab a GitHub App's private key
+    /// (git-bug 0765b19).
     #[test]
     fn only_the_browser_flows_token_minting_and_org_assignment_refuse_a_machine() {
         let mut browser_only = Vec::new();
@@ -500,6 +501,8 @@ mod tests {
             not_by_token,
             vec![
                 "connection.assign_org",
+                "github_app.register",
+                "github_app.replace_key",
                 "oauth.grant.revoke_own",
                 "token.mint",
                 "token.mint_own",

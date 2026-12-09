@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.15.0"
+    "version": "0.16.0"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -571,6 +571,74 @@
           },
           "501": {
             "description": "this forge adapter cannot enumerate repos"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/connections/{id}/github-app": {
+      "put": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "Move a GitHub connection to another App of its org (admin; step-up)",
+        "operationId": "set_connection_github_app",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "connection id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetConnectionGithubAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "moved"
+          },
+          "400": {
+            "description": "not a GitHub installation connection"
+          },
+          "403": {
+            "description": "not an admin of the connection's org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such connection, or the org registered no such App"
+          },
+          "409": {
+            "description": "the connection is managed by configuration, serves no org, or its installation is not the App's"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "502": {
+            "description": "GitHub could not be asked"
           }
         },
         "security": [
@@ -2139,6 +2207,188 @@
         ]
       }
     },
+    "/v1/orgs/{org}/diagnoses": {
+      "get": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "List an org's Diagnoses (admin)",
+        "operationId": "list_diagnoses",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosisListDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an admin of the org"
+          },
+          "404": {
+            "description": "this server keeps no Diagnoses"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/diagnoses/{id}": {
+      "get": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "Read one of an org's Diagnoses, with what the forge says now (admin)",
+        "operationId": "get_diagnosis",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the Diagnosis's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosisDetailDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an admin of the org"
+          },
+          "404": {
+            "description": "no such Diagnosis in the org"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/diagnoses/{id}/repair": {
+      "post": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "Repair a Diagnosis (admin; a passkey each time)",
+        "operationId": "repair_diagnosis",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the Diagnosis's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`expect` is not the Diagnosis's facts (plain text); nothing changed"
+          },
+          "403": {
+            "description": "not an admin of the org, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such Diagnosis in the org"
+          },
+          "409": {
+            "description": "JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account) or `forge_unread` (the forge could not be read). Nothing changed"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/environments": {
       "get": {
         "tags": [
@@ -3493,6 +3743,411 @@
           },
           "404": {
             "description": "another org"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/github-apps": {
+      "get": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "The GitHub Apps an org registered",
+        "operationId": "list_github_apps",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgGithubAppsDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not a member of the org"
+          },
+          "404": {
+            "description": "this server keeps no registered Apps"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "Register a GitHub App for an org (admin; step-up)",
+        "operationId": "register_github_app",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterGithubAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubAppInstallationsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "the key is not the App's, or the body is malformed"
+          },
+          "403": {
+            "description": "not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "this server keeps no registered Apps"
+          },
+          "409": {
+            "description": "the App is the server's own or is registered already; the server's public URL is a loopback address; or the App's webhook posts to another URL (JSON `{code: \"webhook_url_differs\", current_url, message}`)"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "502": {
+            "description": "GitHub could not be asked"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/github-apps/{app_id}": {
+      "delete": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "Remove a registered GitHub App (admin; step-up)",
+        "operationId": "delete_github_app",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "GitHub App id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removed"
+          },
+          "403": {
+            "description": "not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the org registered no such App"
+          },
+          "409": {
+            "description": "connections mint with it (named)"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/github-apps/{app_id}/key": {
+      "put": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "Replace a registered GitHub App's private key (admin; step-up)",
+        "operationId": "replace_github_app_key",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "GitHub App id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceGithubAppKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "replaced"
+          },
+          "400": {
+            "description": "the key is not the App's"
+          },
+          "403": {
+            "description": "not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the org registered no such App"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "502": {
+            "description": "GitHub could not be asked"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/github-apps/{app_id}/sync": {
+      "post": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "Register a GitHub App's installations on the org's account (admin; step-up)",
+        "operationId": "sync_github_app",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "GitHub App id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "confirm",
+            "in": "query",
+            "description": "An installation the answer listed as `needs_confirmation`: register\nit. The passkey confirmation names it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubAppInstallationsDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the org registered no such App"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret": {
+      "post": {
+        "tags": [
+          "Forge Connections"
+        ],
+        "summary": "Rotate a registered GitHub App's webhook secret (admin; step-up)",
+        "operationId": "rotate_github_app_webhook_secret",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "GitHub App id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "rotated and confirmed by GitHub"
+          },
+          "400": {
+            "description": "GitHub refused the new secret; the old one is kept"
+          },
+          "403": {
+            "description": "not an admin of the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the org registered no such App"
+          },
+          "409": {
+            "description": "another rotation of this App is running"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "502": {
+            "description": "GitHub did not confirm; both secrets verify for a day or until a rotation it confirms"
           }
         },
         "security": [
@@ -11246,17 +11901,17 @@
         "tags": [
           "Webhooks"
         ],
-        "summary": "GitHub webhook ingest (HMAC-verified)",
+        "summary": "GitHub webhook ingest (HMAC-verified with the secret of the App it names)",
         "operationId": "github_webhook",
         "responses": {
           "202": {
             "description": "delivery accepted"
           },
           "400": {
-            "description": "malformed delivery, or no delivery id"
+            "description": "malformed delivery, no delivery id, or an App id that is not a number"
           },
           "401": {
-            "description": "bad signature"
+            "description": "bad signature, or an App this server does not know"
           },
           "409": {
             "description": "another try is processing this delivery; redeliver later"
@@ -11423,6 +12078,46 @@
             "format": "int64",
             "description": "How many requests have presented it. Approximate: calls are counted in\nmemory and written in batches, so the count can lag by up to a minute,\nand a server that stops loses the calls it had not written yet.",
             "minimum": 0
+          }
+        }
+      },
+      "AppInstallationResultDto": {
+        "type": "object",
+        "description": "What became of one of the App's installations.",
+        "required": [
+          "installation_id",
+          "account_login",
+          "account_id",
+          "outcome",
+          "connection"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "GitHub's id of the account the installation is on.",
+            "minimum": 0
+          },
+          "account_login": {
+            "type": "string"
+          },
+          "connection": {
+            "type": "string"
+          },
+          "installation_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`registered` (a connection of the org now), `exists` (it was), `other_app`\n(its connection mints with another App: move it to this one),\n`needs_confirmation` (on an account known to be the org's only by its\nlogin: Find installations with `?confirm=<installation_id>` registers\nit), or `refused` (`reason` says why)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -12109,6 +12804,15 @@
             "description": "How many repositories are enabled through this connection: its repo\nbindings, each a Project. A count, not the list: a\nconnection can hold thousands. The org's repositories page\n(`GET /v1/orgs/{org}/repos?connection=`) lists them.",
             "minimum": 0
           },
+          "github_app_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id of the GitHub App an Org registered that this connection's\ninstallation belongs to; `null` for the server's own App and for\nevery other kind.",
+            "minimum": 0
+          },
           "id": {
             "type": "string"
           },
@@ -12443,6 +13147,219 @@
               "null"
             ],
             "description": "The token's name, while the token is on record."
+          }
+        }
+      },
+      "DiagnosisDetailDto": {
+        "type": "object",
+        "description": "One Diagnosis, with what the forge says of it now when it is open.",
+        "required": [
+          "diagnosis"
+        ],
+        "properties": {
+          "diagnosis": {
+            "$ref": "#/components/schemas/DiagnosisDto"
+          },
+          "review": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DiagnosisReviewDto"
+              }
+            ]
+          }
+        }
+      },
+      "DiagnosisDto": {
+        "type": "object",
+        "description": "One Diagnosis.",
+        "required": [
+          "id",
+          "org",
+          "summary",
+          "state",
+          "opened_at",
+          "last_seen_at",
+          "facts"
+        ],
+        "properties": {
+          "cleared_because": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was cleared: `condition_gone`, `superseded`,\n`project_disabled`, `project_moved` or `repository_gone`."
+          },
+          "closed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "facts": {
+            "$ref": "#/components/schemas/DiagnosisFactsDto"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms: when the problem was last seen."
+          },
+          "opened_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "org": {
+            "type": "string"
+          },
+          "repaired_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who repaired it: a Principal id, or `operator:repair`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`open`, `repaired` or `cleared`."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One plain line saying what was found."
+          },
+          "superseded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Diagnosis that replaced it."
+          }
+        }
+      },
+      "DiagnosisFactsDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A repository deleted on the forge and created again under a\nProject's name.",
+            "required": [
+              "connection_id",
+              "owner",
+              "name",
+              "recorded_id",
+              "new_id",
+              "kind"
+            ],
+            "properties": {
+              "connection_id": {
+                "type": "string",
+                "description": "The connection the Project is bound through."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository_recreated"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "new_created_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "When the new repository was created (RFC 3339), when the forge\nreported it. Neither GitHub nor Forgejo reports who created it."
+              },
+              "new_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The forge id the name answers now.",
+                "minimum": 0
+              },
+              "new_owner_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The id of the account that owns the new repository, when the\nforge reported it.",
+                "minimum": 0
+              },
+              "new_owner_login": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "That account's login, when the forge reported it."
+              },
+              "owner": {
+                "type": "string"
+              },
+              "recorded_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The forge id the Project records.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "What a Diagnosis saw, by kind."
+      },
+      "DiagnosisListDto": {
+        "type": "object",
+        "description": "An org's Diagnoses: every open one, then the latest closed ones.",
+        "required": [
+          "open",
+          "closed"
+        ],
+        "properties": {
+          "closed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnosisDto"
+            }
+          },
+          "open": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnosisDto"
+            }
+          }
+        }
+      },
+      "DiagnosisReviewDto": {
+        "type": "object",
+        "description": "What the forge says now of an open Diagnosis, read for its review.",
+        "properties": {
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Repair would be refused now; absent when it would be\napplied."
+          },
+          "forge_answers_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id the forge answers for the name now; absent when it could not\nbe read.",
+            "minimum": 0
+          },
+          "recorded_repository_now": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the repository the Project records has now, when it still\nexists under another name: it was renamed, not deleted."
           }
         }
       },
@@ -13901,6 +14818,32 @@
           }
         }
       },
+      "GithubAppInstallationsDto": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/github-apps` and `.../sync` answer.",
+        "required": [
+          "app",
+          "installations"
+        ],
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/OrgGithubAppDto"
+          },
+          "installations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppInstallationResultDto"
+            }
+          },
+          "installations_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the installations could not be listed, when they could not."
+          }
+        }
+      },
       "GrantedPermissionDto": {
         "type": "object",
         "description": "A permission the forge reports as granted.",
@@ -15103,6 +16046,109 @@
           }
         }
       },
+      "OrgGithubAppDto": {
+        "type": "object",
+        "description": "One registered GitHub App, as the org's Connections settings show it.",
+        "required": [
+          "app_id",
+          "org",
+          "slug",
+          "name",
+          "owner_login",
+          "html_url",
+          "install_url",
+          "webhook_confirmed",
+          "registered_by",
+          "registered_at",
+          "connections",
+          "shadowed"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "GitHub's id of the App.",
+            "minimum": 0
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The connections that mint with this App."
+          },
+          "html_url": {
+            "type": "string",
+            "description": "The App's page on GitHub."
+          },
+          "install_url": {
+            "type": "string",
+            "description": "Where an admin installs the App on an account."
+          },
+          "key_replaced_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the key was last replaced (unix ms)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "owner_login": {
+            "type": "string",
+            "description": "The account that owns the App on GitHub."
+          },
+          "registered_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "registered_by": {
+            "type": "string"
+          },
+          "shadowed": {
+            "type": "boolean",
+            "description": "The server's own App has this id, so the server's webhook secret\nverifies its deliveries, not this registration's."
+          },
+          "slug": {
+            "type": "string"
+          },
+          "webhook_confirmed": {
+            "type": "boolean",
+            "description": "GitHub confirmed the App's webhook URL and secret. `false`: deliveries\nmay be refused; rotate the webhook secret."
+          }
+        }
+      },
+      "OrgGithubAppsDto": {
+        "type": "object",
+        "description": "`GET /v1/orgs/{org}/github-apps`.",
+        "required": [
+          "apps",
+          "webhook_url",
+          "server_app"
+        ],
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgGithubAppDto"
+            }
+          },
+          "server_app": {
+            "type": "boolean",
+            "description": "This server runs a GitHub App of its own."
+          },
+          "webhook_url": {
+            "type": "string",
+            "description": "The URL an App's webhook must post to: enter it on GitHub, with the\nwebhook active, when you create the App."
+          }
+        }
+      },
       "OrgLibrariesDto": {
         "type": "object",
         "required": [
@@ -15422,6 +16468,13 @@
               "type": "string"
             },
             "description": "Admins of the Org (Admin/Owner bindings on the Org, and — for a\nglobal administrator only — the bootstrap owners) who hold no usable\npasskey: every crown jewel is refused for them until they enroll one."
+          },
+          "build_sandbox_warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the server's startup check found the cluster cannot run\nBuildKit's process sandbox: every build step fails until it can, or\nuntil the operator sets `scarab.build.processSandbox: \"off\"`."
           },
           "caller_role": {
             "type": [
@@ -17808,6 +18861,31 @@
           }
         }
       },
+      "RegisterGithubAppRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/github-apps` body. A key it does not name is 400.",
+        "required": [
+          "app_id",
+          "private_key"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "GitHub's id of the App (its settings page, \"App ID\").",
+            "minimum": 0
+          },
+          "private_key": {
+            "type": "string",
+            "description": "One of the App's private keys (PEM). Write-only."
+          },
+          "replace_webhook_url": {
+            "type": "boolean",
+            "description": "Point the App's webhook at this server even when it posts somewhere\nelse now. Without it, such an App is refused with 409 and the URL it\nposts to."
+          }
+        },
+        "additionalProperties": false
+      },
       "RejectGateRequest": {
         "type": "object",
         "description": "`POST /v1/runs/{id}/gates/{step}/reject` body: the wait being failed,\nand why.",
@@ -17862,6 +18940,53 @@
             "type": "string"
           }
         }
+      },
+      "RepairRequest": {
+        "type": "object",
+        "description": "`POST …/repair` body: the facts the admin confirms, as the Diagnosis\nshowed them.",
+        "required": [
+          "expect"
+        ],
+        "properties": {
+          "expect": {
+            "$ref": "#/components/schemas/DiagnosisFactsDto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RepairResultDto": {
+        "type": "object",
+        "description": "What a Repair did.",
+        "required": [
+          "diagnosis",
+          "follow_up"
+        ],
+        "properties": {
+          "diagnosis": {
+            "$ref": "#/components/schemas/DiagnosisDto"
+          },
+          "follow_up": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What is left for a person to do, one line each (a webhook that could\nnot be registered on the new repository)."
+          }
+        }
+      },
+      "ReplaceGithubAppKeyRequest": {
+        "type": "object",
+        "description": "`PUT /v1/orgs/{org}/github-apps/{app_id}/key` body.",
+        "required": [
+          "private_key"
+        ],
+        "properties": {
+          "private_key": {
+            "type": "string",
+            "description": "A private key of the same App (PEM). Write-only."
+          }
+        },
+        "additionalProperties": false
       },
       "ReplayChangeDto": {
         "type": "object",
@@ -19079,6 +20204,22 @@
           }
         }
       },
+      "SetConnectionGithubAppRequest": {
+        "type": "object",
+        "description": "`PUT /v1/connections/{id}/github-app` body.",
+        "properties": {
+          "app_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A GitHub App the connection's org registered, or `null` for the\nserver's own App.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "SilenceCellRequest": {
         "type": "object",
         "description": "`PUT …/secrets/matrix/silenced` body — and, as a query, the `DELETE`\nselector: the one cell to annotate. Omitting `environment` addresses the\nrepo-scope default column. The Project is in the path, so unlike\n[`SecretScopeQuery`] this carries no org/repo.",
@@ -20170,7 +21311,7 @@
     },
     {
       "name": "Repositories",
-      "description": "The governed repos Scarab knows about, their pipeline catalog, refs, launch interface and manual dispatch."
+      "description": "The governed repos Scarab knows about, their pipeline catalog, refs, launch interface and manual dispatch, and their Diagnoses and Repairs."
     },
     {
       "name": "Environments",
@@ -20198,7 +21339,7 @@
     },
     {
       "name": "Forge Connections",
-      "description": "The ForgeConnections Scarab authenticates to a forge with, and the reconciliation that refreshes what they can see."
+      "description": "The ForgeConnections Scarab authenticates to a forge with, the GitHub Apps an org registered, and the reconciliation that refreshes what they can see."
     },
     {
       "name": "Auth & Identity",

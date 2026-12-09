@@ -72,6 +72,9 @@ export interface ConnectionSummaryLike {
   credential_present: boolean;
   last_delivery_at?: number | null;
   managed_by_config: boolean;
+  credential_ref?: string;
+  /** The GitHub App the org registered that the connection mints with; absent for the server's App. */
+  github_app_id?: number | null;
 }
 
 /**
@@ -112,6 +115,14 @@ export function connectionChips(c: ConnectionSummaryLike): Chip[] {
       label: "no deliveries yet",
       tone: "muted",
       title: `No webhook delivery from ${forgeName(c.kind)} has been recorded yet.`,
+    });
+  }
+  const app = c.github_app_id ?? null;
+  if (app != null) {
+    out.push({
+      label: `org App ${app}`,
+      tone: "muted",
+      title: `Mints tokens with GitHub App ${app}, which this organization registered.`,
     });
   }
   if (c.managed_by_config) {

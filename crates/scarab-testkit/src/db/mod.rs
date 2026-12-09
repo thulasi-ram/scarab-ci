@@ -23,6 +23,7 @@ mod cache;
 mod connections;
 mod evidence;
 mod gates;
+mod github_apps;
 mod journal;
 mod leases;
 mod logs;
@@ -320,6 +321,12 @@ struct InMemoryState {
     /// Connections owned by the declarative `connections:` config, not the DB
     /// (ADR-0060 part D single-owner marker; the `owned_by_config` column).
     forge_config_owned: std::collections::HashSet<String>,
+    /// The GitHub Apps Orgs registered (git-bug 0765b19; the Postgres
+    /// `github_apps`), by App id.
+    github_apps: std::collections::BTreeMap<u64, scarab_forge::RegisteredGithubApp>,
+    /// App id -> until when (unix ms) a rotation of its webhook secret is
+    /// claimed.
+    hook_rotations: std::collections::BTreeMap<u64, i64>,
     /// Orgs recorded by `record_org` (the Postgres `orgs` table), beside the
     /// ones the registry names.
     orgs: std::collections::BTreeSet<String>,
@@ -345,6 +352,8 @@ struct InMemoryState {
     delivery_refusal_failure: bool,
     /// Lease table: resource → (owner, expiry instant, term).
     leases: HashMap<String, (String, std::time::Instant, i64)>,
+    /// Periodic claims: name → when it was last claimed (the caller's ms).
+    periodic_claims: HashMap<String, i64>,
     /// Artifact versions (ADR-0052, immutable per attempt by ADR-0056),
     /// keyed (run, name, step, attempt).
     artifacts: HashMap<(RunId, String, StepId, AttemptId), scarab_engine::ArtifactRecord>,

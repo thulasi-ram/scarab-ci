@@ -17,7 +17,7 @@ use crate::overlay::{
 };
 use crate::pod::build_pod;
 use crate::pod::process_sandbox::{
-    process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
+    api_refusal, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
 };
 use crate::pod::services::{
     build_network_policy, build_service, build_service_pod, consumers_of_service_selector,
@@ -270,9 +270,10 @@ impl Executor for K8sExecutor {
             self.workspace_cas.is_some(),
             self.workspace_fetch.as_ref(),
         );
-        // A `rootless-buildkit` Step: BuildKit's process sandbox when the
-        // operator opted in, else the Pod of 0.11.1 (git-bug dfa1b5f). Before the placement overlay,
-        // and before the copy kept for the overlay's dry run below.
+        // A `rootless-buildkit` Step: BuildKit's process sandbox unless the
+        // operator turned it off, then the Pod of 0.11.1 (git-bug dfa1b5f).
+        // Before the placement overlay, and before the copy kept for the
+        // overlay's dry run below.
         pod = with_buildkit_process_sandbox(pod, spec, self.buildkit_process_sandbox);
         // The Run's shared services by their declared names (git-bug 4f065ab),
         // set before the overlay so the Pod tried without it keeps them.
@@ -461,6 +462,13 @@ impl Executor for K8sExecutor {
             // 07f0de3) fails the step the same way: the refusal is permanent,
             // so a retry would only dead-letter the Run.
             Err(e) => {
+                // A Pod made for BuildKit's process sandbox that the API
+                // server refuses for its user namespace fields (git-bug
+                // dfa1b5f) is refused again on every retry: the step fails
+                // with the setting that builds without it.
+                if let Some(why) = api_refusal(&pod, &e) {
+                    return Err(ExecError::Refused(why));
+                }
                 if let Some(refused) = admission_policy_refusal(&e) {
                     return Err(refused);
                 }
@@ -931,6 +939,21 @@ impl Executor for K8sExecutor {
                 }
                 Ok(None)
             }
+        }
+    }
+
+    /// Whether the Pod was made for BuildKit's process sandbox: its
+    /// annotation, set by the server that made it (git-bug dfa1b5f). A Pod
+    /// that is gone cannot say.
+    async fn made_for_process_sandbox(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        match self
+            .pods()?
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Launch(e.to_string()))?
+        {
+            Some(pod) => Ok(crate::names::made_for_process_sandbox(&pod)),
+            None => Err(ExecError::Launch(format!("pod {} is gone", handle.0))),
         }
     }
 

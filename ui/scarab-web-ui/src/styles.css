@@ -897,6 +897,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   color: var(--muted-sage);
   overflow-wrap: anywhere;
 }
+/* A URL in running text breaks anywhere, so a narrow screen never scrolls sideways. */
+.mono.url { overflow-wrap: anywhere; }
 .gate-status.passed, .dnode-meta.gnote.passed { color: var(--ok-ink); }
 .gate-status.failed, .dnode-meta.gnote.failed { color: var(--danger); }
 /* A running step held back by its infrastructure ("waiting for a node"). */
@@ -3857,6 +3859,7 @@ a.lgtog { text-decoration: none; }
 .sp-status.warning { color: var(--warn); }
 .sp-reason { color: var(--muted-sage); flex: 0 1 auto; }
 .sp-aside { color: var(--muted-sage); flex: 0 2 auto; }
+.sp-times { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0; font: var(--t-body); }
 .sp-files { flex: none; margin-right: 16px; white-space: nowrap; }
 @media (max-width: 640px) {
   .sp-tries { flex-wrap: wrap; white-space: normal; }

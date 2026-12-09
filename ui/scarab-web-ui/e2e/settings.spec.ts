@@ -35,7 +35,7 @@ test("an admin lands on their org's settings", async ({ page }) => {
 // lists its own sections and none of the other's.
 for (const [start, heading, count] of [
   ["/settings/profile", "Account settings", 5],
-  ["/orgs/acme/settings/connections", "Organization settings", 9],
+  ["/orgs/acme/settings/connections", "Organization settings", 10],
 ] as const) {
   test(`${heading} lists only its own sections, each at its own URL`, async ({ page }) => {
     const errors = collectErrors(page);
@@ -58,6 +58,11 @@ for (const [start, heading, count] of [
       seen.add(href);
     }
     expect(seen.size).toBe(count);
+    if (heading === "Organization settings") {
+      // Repairs (a Project's repository created again on the forge) is an
+      // org settings page of its own.
+      expect(seen).toContain("/orgs/acme/settings/repairs");
+    }
     await expect(page.getByText(/There is no such settings section/)).toHaveCount(0);
     expect(errors).toEqual([]);
   });

@@ -9,7 +9,9 @@ use crate::names::{
     step_secrets_secret_name, workspace_secret_name,
 };
 use crate::overlay::apply_placement;
-use crate::pod::process_sandbox::{process_sandbox_refusal, SandboxCheck};
+use crate::pod::process_sandbox::{
+    made_without_process_sandbox, process_sandbox_refusal, SandboxCheck,
+};
 use crate::pod::secrets::{forge_token_secret, oidc_secret, registry_secret, step_secrets_secret};
 use crate::pod::workspace::step_token_claims;
 use crate::pod::{pod_deadline_secs, WorkspaceFetch};
@@ -210,6 +212,14 @@ impl K8sExecutor {
     /// the step is refused (git-bug dfa1b5f): a launcher that stopped between
     /// the create and its own check left it, or a concurrent launcher won the
     /// create ([`Self::refuse_stored_sandbox_pod`]).
+    ///
+    /// Then, with the sandbox on, a build step's Pod made without it (made
+    /// while the setting was off, or by an earlier version during an
+    /// upgrade, [`made_without_process_sandbox`]) that never started is
+    /// deleted and the launch fails, so the retry creates a Pod made for
+    /// the sandbox. One that started is left running and logged: it was made
+    /// under the operator's earlier setting, and killing a running build on
+    /// an upgrade does more harm.
     pub(crate) async fn adopt(
         &self,
         pods: &Api<Pod>,
@@ -223,30 +233,29 @@ impl K8sExecutor {
                 .refuse_stored_sandbox_pod(pods, pod, why, step, spec)
                 .await;
         }
+        if self.buildkit_process_sandbox && made_without_process_sandbox(&pod, spec) {
+            if !any_container_started(&pod) {
+                delete_unstarted(pods, &name, &pod).await?;
+                return Err(ExecError::Launch(format!(
+                    "pod {name} was made without BuildKit's process sandbox and never started; \
+                     it is being replaced with one made for the sandbox"
+                )));
+            }
+            tracing::warn!(
+                pod = %name,
+                run = %step.run.0,
+                step = %step.step.0,
+                "build sandbox: adopted a build step's Pod that was made without BuildKit's \
+                 process sandbox (under an earlier scarab.build.processSandbox, or by an \
+                 earlier version) and has started; it keeps running as it was made"
+            );
+        }
         if has_value_ledger_label(&pod) {
             self.ensure_step_secrets(&name, &pod, step, spec).await?;
             return Ok(ExecHandle(name));
         }
-        if !any_container_started(&pod) && pod.metadata.deletion_timestamp.is_none() {
-            let dp = DeleteParams {
-                grace_period_seconds: Some(0),
-                preconditions: pod
-                    .metadata
-                    .uid
-                    .clone()
-                    .map(|uid| kube::api::Preconditions {
-                        uid: Some(uid),
-                        resource_version: None,
-                    }),
-                ..DeleteParams::default()
-            };
-            match pods.delete(&name, &dp).await {
-                Ok(_) => {}
-                Err(kube::Error::Api(ae)) if ae.code == 404 || ae.code == 409 => {}
-                Err(e) => return Err(ExecError::Launch(format!("replacing pod {name}: {e}"))),
-            }
-        }
         if !any_container_started(&pod) {
+            delete_unstarted(pods, &name, &pod).await?;
             return Err(ExecError::Launch(format!(
                 "pod {name} was made by an earlier Scarab version and never started; it is \
                  being replaced"
@@ -490,5 +499,32 @@ impl K8sExecutor {
             }
             Some(now) => Box::pin(self.adopt(pods, now, step, spec)).await,
         }
+    }
+}
+
+/// Delete `pod`, a step Pod none of whose containers started, at once and
+/// only if it is still the Pod of that uid, so that a retry creates its
+/// replacement. A Pod already being deleted, gone, or replaced under its
+/// name is left alone.
+async fn delete_unstarted(pods: &Api<Pod>, name: &str, pod: &Pod) -> Result<(), ExecError> {
+    if pod.metadata.deletion_timestamp.is_some() {
+        return Ok(());
+    }
+    let dp = DeleteParams {
+        grace_period_seconds: Some(0),
+        preconditions: pod
+            .metadata
+            .uid
+            .clone()
+            .map(|uid| kube::api::Preconditions {
+                uid: Some(uid),
+                resource_version: None,
+            }),
+        ..DeleteParams::default()
+    };
+    match pods.delete(name, &dp).await {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(ae)) if ae.code == 404 || ae.code == 409 => Ok(()),
+        Err(e) => Err(ExecError::Launch(format!("replacing pod {name}: {e}"))),
     }
 }

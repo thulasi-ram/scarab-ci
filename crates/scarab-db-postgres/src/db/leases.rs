@@ -7,6 +7,23 @@ use crate::*;
 
 #[async_trait]
 impl LeaseStore for PostgresDb {
+    async fn claim_periodic(&self, name: &str, every_ms: i64, at: i64) -> Result<bool, DbError> {
+        // One statement: the row is claimed by whoever's upsert finds it
+        // due; a concurrent claimant waits on the row and then finds it not.
+        let claimed = sqlx::query(
+            "INSERT INTO periodic_claims (name, last_at) VALUES ($1, $3)
+             ON CONFLICT (name) DO UPDATE SET last_at = $3
+                 WHERE periodic_claims.last_at <= $3 - $2",
+        )
+        .bind(name)
+        .bind(every_ms)
+        .bind(at)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
     async fn release_lease(&self, resource: &str, owner: &str) -> Result<(), DbError> {
         // Expire it, keeping owner and term: the next lease() by anyone is
         // a takeover of an expired lease, which starts the next term. The

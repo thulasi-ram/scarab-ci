@@ -418,6 +418,24 @@ fn route_list(routes: Routes) -> Routes {
             &ops::FORK_RUN_APPROVAL_PUT,
             crate::api::fork_run_approval::put_fork_run_approval,
         )
+        // Diagnoses and their Repairs (git-bug 38f1443): org admins read
+        // them, and repair one with a passkey each time.
+        .get(
+            "/v1/orgs/{org}/diagnoses",
+            &ops::SETTINGS_READ,
+            crate::api::repairs::list_diagnoses,
+        )
+        .get(
+            "/v1/orgs/{org}/diagnoses/{id}",
+            &ops::SETTINGS_READ,
+            crate::api::repairs::get_diagnosis,
+        )
+        .post(
+            "/v1/orgs/{org}/diagnoses/{id}/repair",
+            &ops::DIAGNOSIS_REPAIR,
+            crate::api::repairs::repair_diagnosis,
+        )
+        .strict_body::<crate::api::repairs::RepairRequest>()
         .post(
             "/v1/orgs/{org}/members/{id}/passkeys/reset",
             &ops::PASSKEY_RESET,
@@ -1064,6 +1082,46 @@ fn route_list(routes: Routes) -> Routes {
             &ops::SETTINGS_READ,
             github_app_info,
         )
+        // GitHub Apps an org registers (git-bug 0765b19): members read
+        // them, admins register, rotate and remove them with a passkey.
+        .get(
+            "/v1/orgs/{org}/github-apps",
+            &ops::SETTINGS_READ,
+            crate::api::forge::github_apps::list_github_apps,
+        )
+        .post(
+            "/v1/orgs/{org}/github-apps",
+            &ops::GITHUB_APP_REGISTER,
+            crate::api::forge::github_apps::register_github_app,
+        )
+        .strict_body::<crate::api::forge::github_apps::RegisterGithubAppRequest>()
+        .put(
+            "/v1/orgs/{org}/github-apps/{app_id}/key",
+            &ops::GITHUB_APP_REPLACE_KEY,
+            crate::api::forge::github_apps::replace_github_app_key,
+        )
+        .strict_body::<crate::api::forge::github_apps::ReplaceGithubAppKeyRequest>()
+        .post(
+            "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret",
+            &ops::GITHUB_APP_ROTATE_WEBHOOK_SECRET,
+            crate::api::forge::github_apps::rotate_github_app_webhook_secret,
+        )
+        .post(
+            "/v1/orgs/{org}/github-apps/{app_id}/sync",
+            &ops::GITHUB_APP_SYNC,
+            crate::api::forge::github_apps::sync_github_app,
+        )
+        .delete(
+            "/v1/orgs/{org}/github-apps/{app_id}",
+            &ops::GITHUB_APP_DELETE,
+            crate::api::forge::github_apps::delete_github_app,
+        )
+        .put(
+            "/v1/connections/{id}/github-app",
+            &ops::CONNECTION_SET_GITHUB_APP,
+            crate::api::forge::github_apps::set_connection_github_app,
+        )
+        .strict_body::<crate::api::forge::github_apps::SetConnectionGithubAppRequest>()
         .get(
             "/v1/connections/{id}/available-repos",
             &ops::SETTINGS_READ,

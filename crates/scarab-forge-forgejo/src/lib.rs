@@ -919,9 +919,44 @@ impl ForgePort for ForgejoForge {
     }
 
     async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
+        Ok(self.repository_identity(repo).await?.id)
+    }
+
+    async fn repository_identity(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoIdentityRead, ForgeError> {
         let url = self.url(&format!("/repos/{}/{}", repo.owner, repo.name));
         let resp = self.send(|| self.client.get(&url)).await?;
-        scarab_forge::repository_id_from(repo, &ok_json(resp).await?)
+        // No repository has the name for this credential: told apart from a
+        // forge that did not answer, which says nothing about the name.
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(ForgeError::NotFound(format!(
+                "repository {}/{}",
+                repo.owner, repo.name
+            )));
+        }
+        scarab_forge::repository_identity_from(repo, &ok_json(resp).await?)
+    }
+
+    async fn repository_named_by_id(&self, _via: &RepoRef, id: u64) -> Result<RepoRef, ForgeError> {
+        let url = self.url(&format!("/repositories/{id}"));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(ForgeError::NotFound(format!("repository id {id}")));
+        }
+        let answer = ok_json(resp).await?;
+        let full = answer
+            .get("full_name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ForgeError::Api("the repository's full_name is missing".into()))?;
+        let (owner, name) = full
+            .split_once('/')
+            .ok_or_else(|| ForgeError::Api(format!("`{full}` is not owner/name")))?;
+        Ok(RepoRef {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        })
     }
 
     async fn repository_owner(

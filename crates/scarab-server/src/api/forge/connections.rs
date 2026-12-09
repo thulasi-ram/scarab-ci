@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api::auth::me::administrable_orgs;
 use crate::api::forge::hooks as forgejo_hooks;
 use crate::api::forge::hooks::try_register_webhook;
-use crate::api::forge::repo_identity::pin_repo_identity;
+use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::{authenticate, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config;
@@ -23,8 +23,9 @@ use crate::base::forge::connections_config::{
     connection_adapter, remove_connection_secrets, resolve_connection_credential,
 };
 use crate::base::forge::webhook_secrets;
-use crate::base::oauth::forge_account::{record_forgejo_account, AccountProof};
+use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
+use crate::launch::repo_identity::pin_repo_identity;
 use crate::state::AppState;
 
 /// The forge WEB (html) base for a repo — what the UI appends `/commit/<sha>`
@@ -215,6 +216,10 @@ pub struct ConnectionDto {
     /// renamed account shows its current name. Never what decides which Org
     /// the connection may serve (`account_id` does). `null` until recorded.
     pub account_login: Option<String>,
+    /// The id of the GitHub App an Org registered that this connection's
+    /// installation belongs to; `null` for the server's own App and for
+    /// every other kind.
+    pub github_app_id: Option<u64>,
 }
 
 /// `POST /v1/connections` body (the manual path): the forge to
@@ -442,6 +447,7 @@ pub(crate) async fn list_connections(
         let supports_preflight = (st.forge.is_some() || st.forge_adapters.is_some())
             && conn.kind == scarab_forge::ForgeKind::GitHub;
         out.push(ConnectionDto {
+            github_app_id: scarab_forge::github_app_of(&conn),
             web_url: forge_web_host(conn.kind, &conn.base_url),
             id: conn.id,
             org: conn.org,
@@ -899,13 +905,14 @@ pub(crate) async fn resync_connection(
         }
     }
     // Which repository on the forge each Project is (flow audit B11): read
-    // for every binding of this connection the forge reaches that has no
-    // id recorded yet (bound before ids were, or the forge could not be
-    // read then), or one the server's start read with nobody acting, which
-    // this re-sync marks read by an admin when the forge answers the same
-    // id (pre-release verification 0.14.0 F2). A recorded id is never
-    // replaced: another answer is a repository created again, which
-    // pin_repo_identity logs.
+    // for every binding of this connection the forge reaches. One with no
+    // id recorded yet (bound before ids were, or the forge could not be read
+    // then) records it; one the server's start read with nobody acting is
+    // marked read by an admin when the forge answers the same id
+    // (pre-release verification 0.14.0 F2). A recorded id is never replaced:
+    // another answer is a repository created again, which opens its
+    // Diagnosis (git-bug 38f1443), and the recorded one closes an open one.
+    let identity = identity_ports(&st, connections.as_ref());
     for repo in connections
         .repos_of(&id)
         .await
@@ -915,21 +922,14 @@ pub(crate) async fn resync_connection(
         if !(reached.contains(&repo) || moved.contains(&label)) {
             continue;
         }
-        let read_by_admin = connections
-            .resolve(&repo)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
-            .is_some_and(|r| r.forge_repo_id_by_admin);
-        if !read_by_admin {
-            pin_repo_identity(
-                connections.as_ref(),
-                forge.as_ref(),
-                &conn,
-                &repo,
-                scarab_forge::ForgeIdRead::ByAdmin,
-            )
-            .await;
-        }
+        pin_repo_identity(
+            identity,
+            forge.as_ref(),
+            &conn,
+            &repo,
+            scarab_forge::ForgeIdRead::ByAdmin,
+        )
+        .await;
     }
     // A hook still on the shared endpoint (its move at the server's start
     // failed) is moved now (flow audit A1). A repo with no hook recorded is
@@ -979,10 +979,14 @@ async fn record_account_or_warn(
         tracing::warn!(connection = %conn.id, "no forge adapter to read the connection's Forgejo account with; a sign-in reads it later");
         return;
     };
-    if let Err(why) =
-        record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn, proof).await
-    {
-        tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
+    match record_forgejo_account(connections.as_ref(), adapter.as_ref(), conn, proof).await {
+        Ok(Some(account)) => {
+            prove_unproven_ids(connections.as_ref(), adapter.as_ref(), &conn.id, account).await
+        }
+        Ok(None) => {}
+        Err(why) => {
+            tracing::warn!(connection = %conn.id, org = ?conn.org, error = %why, "could not record the connection's Forgejo account; a sign-in reads it later");
+        }
     }
 }
 
@@ -1284,6 +1288,17 @@ pub(crate) async fn assign_connection_org(
     deny_if_config_owned(connections, &id, "the org it serves").await?;
     let org = req.org.trim().to_string();
     validate_org_name(&org)?;
+    // A connection of a GitHub App an Org registered serves that Org only
+    // (git-bug 0765b19).
+    if let Some(app) = scarab_forge::github_app_of(&conn) {
+        if conn.org.as_deref() != Some(org.as_str()) {
+            return Err(ApiError::Conflict(format!(
+                "connection `{id}` mints with GitHub App {app}, which org `{}` registered; it \
+                 serves that org only",
+                conn.org.as_deref().unwrap_or("")
+            )));
+        }
+    }
     if conn.org.as_deref() != Some(org.as_str()) {
         // Decided and written under the store's hold on the connection and
         // the Org, so a concurrent assign or bind cannot slip in between.
@@ -1405,6 +1420,9 @@ pub(crate) async fn delete_connection(
         .delete_connection(&id)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // Its Projects went with it: their open Diagnoses close now, not at the
+    // next repository check.
+    crate::api::forge::repo_identity::sweep_diagnoses(&st).await;
 
     // The credential outlives the row only if something else still points at
     // it — any connection, in any Org: the App credential is shared.

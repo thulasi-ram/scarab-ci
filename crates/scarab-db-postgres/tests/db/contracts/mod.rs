@@ -1,7 +1,9 @@
 mod db;
+mod diagnoses;
 mod environment_delete;
 mod environment_duplicate;
 mod environment_expecting;
+mod github_apps;
 mod libraries;
 mod oauth;
 mod policies;

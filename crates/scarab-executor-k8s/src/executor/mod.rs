@@ -9,6 +9,7 @@ pub(crate) mod launch;
 pub(crate) mod logs;
 pub(crate) mod managed;
 pub(crate) mod port;
+pub(crate) mod sandbox_check;
 pub(crate) mod workspace;
 
 use crate::placement::{PlacementConfig, UpstreamNodes};
@@ -52,8 +53,8 @@ pub struct K8sExecutor {
     /// Whether a `rootless-buildkit` Step's Pod lets BuildKit use its process
     /// sandbox (git-bug dfa1b5f): `hostUsers: false`, `procMount: Unmasked`
     /// on the step container, and `/etc/subuid` inside the Pod's ids. Default
-    /// off; the operator turns it on for a cluster with user namespaces for
-    /// Pods. See [`crate::pod::process_sandbox::with_buildkit_process_sandbox`].
+    /// on; the operator turns it off for a cluster without user namespaces
+    /// for Pods. See [`crate::pod::process_sandbox::with_buildkit_process_sandbox`].
     buildkit_process_sandbox: bool,
     /// The workspace CAS (ADR-0029/0045). When wired, every step Pod gets the
     /// `/workspace` machinery: an init container that **fetches** the merged
@@ -124,7 +125,7 @@ impl K8sExecutor {
             results_egress: None,
             default_step_timeout_secs: DEFAULT_STEP_TIMEOUT_SECS,
             unschedulable_grace_secs: DEFAULT_UNSCHEDULABLE_GRACE_SECS,
-            buildkit_process_sandbox: false,
+            buildkit_process_sandbox: true,
             workspace_cas: None,
             workspace_fetch: None,
             workspace_depot: None,
@@ -144,7 +145,7 @@ impl K8sExecutor {
             results_egress: None,
             default_step_timeout_secs: DEFAULT_STEP_TIMEOUT_SECS,
             unschedulable_grace_secs: DEFAULT_UNSCHEDULABLE_GRACE_SECS,
-            buildkit_process_sandbox: false,
+            buildkit_process_sandbox: true,
             workspace_cas: None,
             workspace_fetch: None,
             workspace_depot: None,
@@ -227,14 +228,21 @@ impl K8sExecutor {
     }
 
     /// Whether a `rootless-buildkit` Step's Pod lets BuildKit use its process
-    /// sandbox (git-bug dfa1b5f). `false`, the default, keeps the Pod of
-    /// 0.11.1 and earlier. `true` needs user namespaces for Pods; on a
-    /// cluster without them (Kubernetes before 1.30 or the feature off, a
-    /// runtime or kernel without ID-mapped mounts) a build Step with `true`
-    /// fails without a retry: the API server would store its Pod without
+    /// sandbox (git-bug dfa1b5f). `true`, the default, needs user namespaces
+    /// for Pods; `false` keeps the Pod of 0.11.1 and earlier. On a cluster
+    /// without them a build Step with `true` fails at once, without a retry,
+    /// with a message naming the setting that turns it off, when Scarab
+    /// recognises why: the API server would store its Pod without
     /// `hostUsers: false` and the launch refuses it before or after the
-    /// create (`crate::pod::process_sandbox::process_sandbox_refusal`), or the node cannot
-    /// create it (`crate::status::user_namespace_sandbox_failure`).
+    /// create (`crate::pod::process_sandbox::process_sandbox_refusal`), the
+    /// API server refuses the Pod (`crate::pod::process_sandbox::api_refusal`),
+    /// or the node's Events say it cannot create it
+    /// (`crate::status::user_namespace_sandbox_failure`). Otherwise (a node
+    /// error it does not recognise, or no grant to read Events) the Pod waits
+    /// out the start deadline and the step fails as never started, which is
+    /// retried as an infrastructure failure. With `true` build Pods are made
+    /// for the sandbox ([`scarab_engine::Executor::buildkit_process_sandbox`]); a build whose
+    /// library does not confirm it is named on its Run.
     pub fn with_buildkit_process_sandbox(mut self, on: bool) -> Self {
         self.buildkit_process_sandbox = on;
         self

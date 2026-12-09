@@ -1168,7 +1168,7 @@ mod user_namespace_sandbox {
         assert!(cause.starts_with("FailedCreatePodSandBox: "), "{cause}");
         assert!(cause.contains("mounting \"sysfs\""), "{cause}");
         assert!(cause.ends_with(PROCESS_SANDBOX_HINT), "{cause}");
-        assert!(PROCESS_SANDBOX_HINT.contains("scarab.build.processSandbox: false"));
+        assert!(PROCESS_SANDBOX_HINT.contains("scarab.build.processSandbox: \"off\""));
 
         // The other messages a node without user namespaces for Pods gives.
         for message in [

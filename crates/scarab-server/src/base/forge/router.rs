@@ -33,8 +33,13 @@ pub struct RegistryForge {
     overrides: Arc<CredentialOverrides>,
     /// Constructed adapters, cached by connection id. Rebuilt only when a
     /// connection is first seen; credential rotation lands on restart (the
-    /// GitHub adapter refreshes its *installation* tokens internally anyway).
+    /// GitHub adapter refreshes its *installation* tokens internally anyway),
+    /// except a registered GitHub App's key: its replacement raises the
+    /// App's `key_version`, which is part of the key.
     adapters: Mutex<HashMap<String, Arc<dyn ForgePort>>>,
+    /// The GitHub Apps Orgs registered (git-bug 0765b19): read for the key
+    /// version of an App connection's adapter.
+    apps: Option<Arc<dyn scarab_forge::GithubAppStore>>,
 }
 
 impl RegistryForge {
@@ -53,7 +58,14 @@ impl RegistryForge {
                 CredentialOverrides::new().with_github_app_pem(github_app_pem, app_mode),
             ),
             adapters: Mutex::new(HashMap::new()),
+            apps: None,
         }
+    }
+
+    /// The registry of GitHub Apps Orgs registered (git-bug 0765b19).
+    pub fn with_github_apps(mut self, apps: Arc<dyn scarab_forge::GithubAppStore>) -> Self {
+        self.apps = Some(apps);
+        self
     }
 
     /// Add the config-declared connection credentials (ADR-0060 part D) to the
@@ -85,8 +97,14 @@ impl RegistryForge {
             String::from_utf8(credential)
                 .map_err(|_| ForgeError::Api("credential is not valid UTF-8".into()))
         };
+        // A connection of a GitHub App an Org registered mints with that
+        // App, whatever the server's own App is (git-bug 0765b19); its
+        // credential is the App's key.
+        let app_id = scarab_forge::github_app_of(conn)
+            .map(|id| id.to_string())
+            .or_else(|| self.github_app_id.clone());
         Ok(match conn.kind {
-            ForgeKind::GitHub => match &self.github_app_id {
+            ForgeKind::GitHub => match &app_id {
                 // App mode: the credential is the App private-key PEM.
                 // A connection that serves an Org mints only for that Org's
                 // repositories, and only from its own installation when it
@@ -135,14 +153,33 @@ impl RegistryForge {
         // admin assigns to an Org gets an adapter held to it, not the
         // unpinned one cached before. And by the base URL: a connection
         // moved to another host is never served by the old host's adapter.
+        // And by the credential reference and a registered App's key
+        // version: a connection moved to another App, or whose App's key
+        // was replaced, is served by an adapter with the key it has now.
+        let key_version = match (scarab_forge::github_app_of(conn), &self.apps) {
+            (Some(app), Some(apps)) => {
+                apps.github_app(app)
+                    .await
+                    .map_err(|e| ForgeError::Api(e.to_string()))?
+                    .ok_or_else(|| {
+                        ForgeError::Api(format!(
+                            "connection `{}` names GitHub App {app}, which is not registered",
+                            conn.id
+                        ))
+                    })?
+                    .key_version
+            }
+            _ => 0,
+        };
         let key = format!(
-            "{}#{}#{}#{}",
+            "{}#{}#{}#{}#{}#{key_version}",
             conn.id,
             conn.base_url,
             conn.org.as_deref().unwrap_or(""),
             pinned_installation(conn)
                 .map(|i| i.to_string())
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            conn.credential_ref,
         );
         if let Some(adapter) = self.adapters.lock().unwrap().get(&key) {
             return Ok(adapter.clone());
@@ -250,6 +287,23 @@ impl ForgePort for RegistryForge {
 
     async fn repository_id(&self, repo: &RepoRef) -> Result<u64, ForgeError> {
         self.adapter_for(repo).await?.repository_id(repo).await
+    }
+
+    async fn repository_identity(
+        &self,
+        repo: &RepoRef,
+    ) -> Result<scarab_forge::RepoIdentityRead, ForgeError> {
+        self.adapter_for(repo)
+            .await?
+            .repository_identity(repo)
+            .await
+    }
+
+    async fn repository_named_by_id(&self, via: &RepoRef, id: u64) -> Result<RepoRef, ForgeError> {
+        self.adapter_for(via)
+            .await?
+            .repository_named_by_id(via, id)
+            .await
     }
 
     async fn webhook_urls(&self, repo: &RepoRef) -> Result<Vec<String>, ForgeError> {

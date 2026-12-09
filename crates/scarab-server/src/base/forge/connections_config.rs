@@ -103,6 +103,12 @@ impl CredentialOverrides {
     /// The override serving `conn`, if any. `None` means "fall through to
     /// `SecretProvider`" — the second and last step of the path.
     pub fn material_for(&self, conn: &ForgeConnection) -> Option<&str> {
+        // A connection of a GitHub App an Org registered signs with that
+        // App's key only (git-bug 0765b19): neither the server App's PEM
+        // nor any other override is its credential.
+        if scarab_forge::github_app_of(conn).is_some() {
+            return None;
+        }
         // The kind-wide fallback: only GitHub App-mode connections have one.
         let kind_wide = match conn.kind {
             ForgeKind::GitHub => self.github_app_pem.as_deref(),
@@ -125,6 +131,14 @@ pub async fn resolve_connection_credential(
     secrets: Option<&dyn scarab_secrets::SecretProvider>,
     conn: &ForgeConnection,
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {
+    // A registered App's connection: the key is the App's, found by the
+    // App's id, never copied onto the connection (git-bug 0765b19).
+    if let Some(app_id) = scarab_forge::github_app_of(conn) {
+        let secrets = secrets.ok_or(scarab_secrets::SecretError::NotFound)?;
+        return super::github_apps::AppSecrets::of(secrets, app_id)
+            .key()
+            .await;
+    }
     match (overrides.material_for(conn), secrets) {
         (Some(material), _) => Ok(material.as_bytes().to_vec()),
         (None, Some(secrets)) => connection_credential(secrets, conn).await,
@@ -473,12 +487,15 @@ pub(crate) async fn connection_adapter(
 /// connection goes: its webhook secret (one already gone is not an error),
 /// and its credential when `credential_ref` is given. The caller leaves the
 /// credential out while another connection still names it (the App
-/// credential is shared).
+/// credential is shared). A registered GitHub App's key is the App's, not
+/// the connection's: it goes only with the App (git-bug 0765b19).
 pub(crate) async fn remove_connection_secrets(
     secrets: &dyn scarab_secrets::SecretProvider,
     connection_id: &str,
     credential_ref: Option<&str>,
 ) -> Result<(), scarab_secrets::SecretError> {
+    let credential_ref =
+        credential_ref.filter(|r| scarab_forge::github_app_of_credential_ref(r).is_none());
     if let Some(credential_ref) = credential_ref {
         let scope = scarab_secrets::SecretScope::Org {
             org: FORGE_CREDENTIALS_ORG.to_string(),

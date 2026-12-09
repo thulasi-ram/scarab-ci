@@ -22,7 +22,7 @@ so a released chart's default `image.tag` (its `appVersion`) always exists:
 
 ```sh
 helm upgrade --install scarab oci://ghcr.io/thulasi-ram/charts/scarab \
-  --version 0.15.0 --namespace scarab --create-namespace -f values.yaml
+  --version 0.16.0 --namespace scarab --create-namespace -f values.yaml
 ```
 
 From a checkout, point at the directory instead (and pin `image.tag`, because the
@@ -674,6 +674,22 @@ The StatefulSet's `serviceName` is unchanged, so upgrading needs no migration.
 
 > **Unverified in this chart version:** per-availability-zone placement.
 
+### Upgrading from 0.15.0: an organization's own GitHub App
+
+Migration 0134 adds the `github_apps` table (the GitHub Apps org admins
+register, see [An organization's own GitHub App](https://thulasi-ram.github.io/scarab-ci/usage/github-apps/))
+and a generated `forge_connections.github_app_id` column. Existing connections
+keep the server's App; nothing changes until an admin registers an App.
+
+To roll back: remove every registered App first (Organization settings ›
+Connections › GitHub Apps; an App with connections is removed after its
+connections are removed), scale the server to zero, back up the database, run
+[`rollback/0134_revert.sql`](../../../crates/scarab-db-postgres/rollback/0134_revert.sql)
+(`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0134_revert.sql`; a second run
+changes nothing; it refuses, naming them, while an App is registered), then the
+revert scripts of the other migrations above 0132 this database ran, newest
+first, then install the 0.15.0 chart.
+
 ### Upgrading from 0.9.0: one build library, in its own repository
 
 No migration. The clone and build libraries moved out of Scarab's repository:
@@ -1182,7 +1198,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.connections` | `[]` | declarative, config-owned forge connections (above) |
 | `scarab.placement` | `{}` | step Pod baseline + PlacementProfiles (above); required on an all-tainted cluster |
 | `scarab.placement.author_overlay` | nothing listed | label, annotation and toleration keys a step's own `k8s_overlay` may set (above) |
-| `scarab.build.processSandbox` | `false` | `true`: the build library's build steps run in a Pod with its own user namespace (`hostUsers: false`, `procMount: Unmasked`), so BuildKit runs each Dockerfile `RUN` in its own PID namespace. Before you set it, move each org's installed build library to a commit that reads `SCARAB_BUILDKIT_PROCESS_SANDBOX`: an older one keeps BuildKit's no-sandbox flag and has only Scarab's own check against a Pod in the node's user namespace. Needs user namespaces for Pods: Kubernetes 1.33 or later, containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later; on a cluster without them a build step fails, in most cases at once with a message naming this value (`SCARAB_BUILDKIT_PROCESS_SANDBOX`). A placement that sets `hostNetwork`, `hostPID`, `hostIPC` or `volumeDevices` (none of which Kubernetes allows with `hostUsers: false`) fails build steps before their Pod is created. With it on, whatever the library commit, ids inside BuildKit run 0 to 65534 (the kubelet maps 65536 ids into the Pod by default), so files owned by 65532 or 65534 unpack and only a layer with files owned by 65535 is expected to fail. See the docs page *Build steps and user namespaces* |
+| `scarab.build.processSandbox` | `"on"` | `"on"`: the build library's build steps run in a Pod with its own user namespace (`hostUsers: false`, `procMount: Unmasked`), so BuildKit runs each Dockerfile `RUN` in its own PID namespace. Needs user namespaces for Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on), containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later. On a cluster without them every build step fails with a message naming this value, at once when the server can read the node's events, otherwise after the step's start deadline. Build Pods are made for the sandbox; Scarab's build library from scarab-ci/image@610919b fails rather than build without it there and confirms it in a `process_sandbox` result, and a build step whose library does not confirm it (an older one, or another publisher's) is named on its Run. At start the server checks with a dry-run create and warns in its log and to org admins; the check changes nothing. A placement that sets `hostNetwork`, `hostPID`, `hostIPC` or `volumeDevices` (none of which Kubernetes allows with `hostUsers: false`) fails build steps before their Pod is created. Ids inside BuildKit run 0 to 65534, so a layer with files owned by 65535 is expected to fail. An org's build library from before scarab-ci/image@dd717b8 keeps BuildKit's no-sandbox flag in this Pod; move each org's to 610919b or later. `"off"`: the build Pod of 0.11.1. Quote both: YAML reads a bare `on`/`off` as `true`/`false`, which mean the same (`SCARAB_BUILDKIT_PROCESS_SANDBOX`). See the docs page *Build steps and user namespaces* |
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |
 | `workspace.dataDir` | `/var/lib/scarab/cas` | where the warm tier's PVC is mounted (`SCARAB_WORKSPACE_DATA_DIR`) |
 | `workspace.persistence.size` / `.storageClass` | `20Gi` / cluster default | the warm tier's volume — bounded by SPACE via the LRU sweep (git-bug cba7165); prefer local disk (above) |

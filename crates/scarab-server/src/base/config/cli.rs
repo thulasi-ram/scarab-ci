@@ -175,6 +175,13 @@ pub enum AdminCommand {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Diagnoses and their Repairs (git-bug 38f1443), directly in the
+    /// database. Needs only `--database-url` / `SCARAB_DATABASE_URL`; never
+    /// migrates.
+    Repair {
+        #[command(subcommand)]
+        command: RepairCommand,
+    },
     /// Remove EVERY passkey of a principal and revoke its standing
     /// step-ups, for when no Owner can step up to reset them. Needs only
     /// `--database-url` / `SCARAB_DATABASE_URL`; never migrates (refuses a
@@ -189,5 +196,40 @@ pub enum AdminCommand {
         /// Why — recorded with the reset.
         #[arg(long)]
         reason: Option<String>,
+    },
+}
+
+/// `scarab-server admin repair <command>`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RepairCommand {
+    /// List the open Diagnoses, one per line: id, org, kind, state and what
+    /// was found.
+    List {
+        /// Only this Org's.
+        #[arg(long)]
+        org: Option<String>,
+        /// Also the latest closed ones (repaired or cleared).
+        #[arg(long)]
+        all: bool,
+    },
+    /// Apply Diagnosis <ID>'s Repair: for a repository created again on the
+    /// forge, the new repository takes over the Project (its secrets,
+    /// grants, role bindings and history stay). Refused (exit 3) when the
+    /// Diagnosis is closed, the Project no longer records the old id, or
+    /// the new repository is another Project's or another account's. Does
+    /// not read the forge. Recorded in the OrgSecurityEventLog as
+    /// `repair.applied` with this host, OS user and reason, in the same
+    /// transaction.
+    Apply {
+        /// The Diagnosis's id (`dg_…`, from `list`).
+        id: String,
+        /// Why — recorded with the Repair.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Apply it even when the new repository's owner cannot be compared
+        /// with the connection's account (either is unknown). Recorded with
+        /// the Repair; the new id never counts as proof of the account.
+        #[arg(long)]
+        owner_unchecked: bool,
     },
 }

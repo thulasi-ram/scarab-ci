@@ -45,11 +45,12 @@ fn webhook_delivery_retention_defaults_to_30_and_refuses_under_7() {
     }
 }
 
-/// git-bug dfa1b5f: BuildKit's process sandbox is off unless the operator
-/// sets `SCARAB_BUILDKIT_PROCESS_SANDBOX=true`; any other value refuses to
-/// start, so a typo does not pick a mode.
+/// git-bug dfa1b5f: BuildKit's process sandbox is on unless the operator
+/// sets `SCARAB_BUILDKIT_PROCESS_SANDBOX=off`. `true` and `false`, the values
+/// of 0.11.2 to 0.15 (and what an unquoted YAML `on` or `off` becomes), keep
+/// working; any other value refuses to start, so a typo does not pick a mode.
 #[test]
-fn buildkit_process_sandbox_defaults_off_and_takes_only_true_or_false() {
+fn buildkit_process_sandbox_defaults_on_and_takes_on_off_true_false() {
     let url = Some("postgres://localhost/scarab");
     let on = |value: Option<&'static str>| {
         let base = dev_env(&[]);
@@ -62,18 +63,30 @@ fn buildkit_process_sandbox_defaults_off_and_takes_only_true_or_false() {
         })
         .map(|c| c.buildkit_process_sandbox)
     };
-    assert!(!on(None).unwrap());
-    assert!(!on(Some("")).unwrap());
-    assert!(on(Some("true")).unwrap());
-    assert!(on(Some(" true ")).unwrap());
-    assert!(!on(Some("false")).unwrap());
-    assert!(!on(Some(" false ")).unwrap());
-    for bad in ["0", "off", "False"] {
+    for (value, want) in [
+        (None, true),
+        (Some(""), true),
+        (Some("  "), true),
+        (Some("on"), true),
+        (Some(" on "), true),
+        (Some("On"), true),
+        (Some("true"), true),
+        (Some("TRUE"), true),
+        (Some("off"), false),
+        (Some(" off "), false),
+        (Some("OFF"), false),
+        (Some("false"), false),
+        (Some("False"), false),
+    ] {
+        assert_eq!(on(value).unwrap(), want, "{value:?}");
+    }
+    for bad in ["0", "1", "yes", "no", "auto", "required", "\"off\""] {
         let err = on(Some(bad)).unwrap_err();
         assert!(
             matches!(err, ConfigError::InvalidBuildkitProcessSandbox(_)),
             "{bad}: {err}"
         );
+        assert!(err.to_string().contains("want on or off"), "{err}");
     }
 }
 

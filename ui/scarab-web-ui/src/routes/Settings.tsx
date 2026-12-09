@@ -53,6 +53,7 @@ import { MyApiTokens, OrgApiTokens } from "../components/ApiTokens";
 import { ConnectedApps } from "../components/ConnectedApps";
 import OrgSecurity from "../components/OrgSecurity";
 import OrgPolicies from "../components/OrgPolicies";
+import Repairs from "../components/Repairs";
 import PolicyLists from "../components/PolicyLists";
 import {
   LIBRARY_KINDS,
@@ -384,6 +385,8 @@ function orgBody(id: string, org: string): JSX.Element {
       );
     case "policies":
       return <OrgPolicies org={org} />;
+    case "repairs":
+      return <Repairs org={org} />;
     case "tokens":
       return <OrgApiTokens org={org} />;
     case "security":

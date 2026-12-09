@@ -540,4 +540,11 @@ async fn a_repository_created_again_under_the_name_fires_no_cron_slot() {
     assert_eq!(fires.last().unwrap().outcome, "missed");
     let rows = store.project_schedules("acme", "app").await.unwrap();
     assert_eq!(rows[0].next_fire_at.0, noon + 60 * MIN, "moved on");
+
+    // A forge that cannot be read fires nothing either (git-bug 38f1443).
+    forge.set_repo_id("acme", "app", 7);
+    forge.fail_repo_id_reads(Some("the forge is down"));
+    advance_to(noon + 60 * MIN + 2_000).await;
+    tick(&leader).await;
+    assert_eq!(db.list_runs(50).await.unwrap().len(), 1, "no Run");
 }

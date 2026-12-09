@@ -28,6 +28,7 @@ import {
 } from "../gates";
 import { clock, clockLow } from "../run-origin";
 import { GateKindChip } from "./GateInbox";
+import { clockTime } from "../fmt";
 import Icon from "./Icon";
 import BusyButton, { useBusy } from "./BusyButton";
 
@@ -96,7 +97,7 @@ export default function RunGateBar(props: {
         const res = await approveGate(props.runId, step, wait);
         // `released: false` is normal: the approval counted, and either more
         // approvals are needed or the wait timer still runs.
-        noteGate(step, approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()));
+        noteGate(step, approvalNote(res, (ms) => clockTime(ms, { now: props.now })));
       } catch (e) {
         noteGate(step, e instanceof Error ? e.message : "approve failed");
         return;
@@ -176,7 +177,7 @@ export default function RunGateBar(props: {
                 <Show when={approvalReleaseIn(g(), props.now)}>
                   {(left) => (
                     <span class="gate-clock">
-                      releases at <b class="mono">{new Date(g().approval_release_at!).toLocaleTimeString()}</b> · in{" "}
+                      releases at <b class="mono">{clockTime(g().approval_release_at!, { now: props.now })}</b> · in{" "}
                       <b class="mono">{clock(left())}</b>
                     </span>
                   )}

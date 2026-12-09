@@ -825,10 +825,11 @@ fn with_config_hint(pod: &Pod, cause: String, message: Option<&str>) -> String {
 /// The hint for a build step's Pod the node cannot run in a user namespace
 /// of its own (git-bug dfa1b5f).
 pub const PROCESS_SANDBOX_HINT: &str = "the node cannot run this build step's Pod in a user \
-     namespace of its own (hostUsers: false), which BuildKit's process sandbox needs: it needs \
-     containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later, and volumes that \
-     support ID-mapped mounts. Set the Scarab chart value `scarab.build.processSandbox: false` \
-     (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) to run build steps without it";
+     namespace of its own (hostUsers: false), which BuildKit's process sandbox needs. This \
+     cluster cannot run BuildKit's process sandbox: it needs containerd 2.0 or later with runc \
+     1.2 or later, Linux 6.3 or later, and volumes that support ID-mapped mounts on the nodes. \
+     Set the Scarab chart value `scarab.build.processSandbox: \"off\"` \
+     (`SCARAB_BUILDKIT_PROCESS_SANDBOX=off` on the server) to build without it";
 
 /// Whether `pod` is a Pod Scarab made for BuildKit's process sandbox
 /// ([`made_for_process_sandbox`]: the reserved annotation, which an author

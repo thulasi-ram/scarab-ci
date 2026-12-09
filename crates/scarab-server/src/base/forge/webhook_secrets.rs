@@ -3,25 +3,17 @@
 //! (`/webhooks/forgejo/{connection id}`) verifies.
 //!
 //! The secret is made when the connection is created, kept in the secret
-//! store beside the connection's credential (in [`FORGE_CREDENTIALS_ORG`]),
+//! store beside the connection's credential ([`ForgeSecrets`]),
 //! read by nothing but the endpoint and hook registration, and removed with
 //! the connection, or when a config-declared connection moves to another
 //! host.
 
-use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
+use scarab_secrets::{SecretError, SecretProvider};
 
-use crate::base::orgs::FORGE_CREDENTIALS_ORG;
+use super::secret_store::{new_hex_secret, ForgeSecrets};
 
-/// Random bytes in a connection's webhook secret (sent hex-encoded).
-const SECRET_BYTES: usize = 32;
-
-fn scope() -> SecretScope {
-    SecretScope::Org {
-        org: FORGE_CREDENTIALS_ORG.to_string(),
-    }
-}
-
-/// The key, in [`FORGE_CREDENTIALS_ORG`], of `connection_id`'s webhook secret.
+/// The key, in [`FORGE_CREDENTIALS_ORG`](crate::base::orgs::FORGE_CREDENTIALS_ORG),
+/// of `connection_id`'s webhook secret.
 fn secret_key(connection_id: &str) -> String {
     format!("{connection_id}-webhook-secret")
 }
@@ -32,17 +24,18 @@ pub(crate) async fn webhook_secret(
     secrets: &dyn SecretProvider,
     connection_id: &str,
 ) -> Result<Option<String>, SecretError> {
-    match secrets.get(&scope(), &secret_key(connection_id)).await {
-        Ok(secret) => String::from_utf8(secret.value)
-            .map(|s| Some(s).filter(|s| !s.is_empty()))
-            .map_err(|_| SecretError::Backend("a webhook secret is not UTF-8".into())),
-        Err(SecretError::NotFound) => Ok(None),
-        Err(e) => Err(e),
-    }
+    ForgeSecrets::new(secrets)
+        .get_opt(&secret_key(connection_id))
+        .await?
+        .map(|v| {
+            String::from_utf8(v)
+                .map_err(|_| SecretError::Backend("a webhook secret is not UTF-8".into()))
+        })
+        .transpose()
 }
 
-/// `connection_id`'s webhook secret, made and stored now when it has none:
-/// [`SECRET_BYTES`] from the operating system's generator, hex-encoded.
+/// `connection_id`'s webhook secret, made and stored now when it has none
+/// ([`new_hex_secret`]).
 ///
 /// The connection's create makes it, and the startup move makes it for a
 /// connection from before (or one an older server created during a rolling
@@ -58,16 +51,8 @@ pub(crate) async fn ensure_webhook_secret(
     if let Some(secret) = webhook_secret(secrets, connection_id).await? {
         return Ok(secret);
     }
-    let mut bytes = [0u8; SECRET_BYTES];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
-    secrets
-        .put_if_absent(
-            &scope(),
-            Secret {
-                key: secret_key(connection_id),
-                value: to_hex(&bytes).into_bytes(),
-            },
-        )
+    ForgeSecrets::new(secrets)
+        .put_if_absent(secret_key(connection_id), new_hex_secret().as_bytes())
         .await?;
     webhook_secret(secrets, connection_id)
         .await?
@@ -79,16 +64,7 @@ pub(crate) async fn delete_webhook_secret(
     secrets: &dyn SecretProvider,
     connection_id: &str,
 ) -> Result<(), SecretError> {
-    match secrets.delete(&scope(), &secret_key(connection_id)).await {
-        Ok(()) | Err(SecretError::NotFound) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    ForgeSecrets::new(secrets)
+        .delete_if_present(&secret_key(connection_id))
+        .await
 }
