@@ -6,9 +6,6 @@
 pub(crate) mod approval_standing;
 /// The wall clock production wires.
 pub mod clock;
-/// The cloud identity signing key files: read at boot, written by
-/// `scarab-server identity keygen`.
-pub mod cloud_identity_keys;
 pub mod config;
 /// The error every handler answers with.
 pub mod error;

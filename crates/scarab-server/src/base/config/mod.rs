@@ -116,7 +116,9 @@ pub use cli::{
     AdminCommand, Cli, ExecutorKind, IdentityCommand, RepairCommand, Role, ServerCommand,
 };
 pub use client_address::ClientAddresses;
-pub use cloud_identity::CloudIdentityConfig;
+pub use cloud_identity::{
+    generate_cloud_identity_keys, CloudIdentityConfig, CloudIdentityKeyFiles,
+};
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;

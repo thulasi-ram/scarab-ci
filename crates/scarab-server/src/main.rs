@@ -118,7 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         command: scarab_server::config::IdentityCommand::Keygen { dir, name },
     }) = &cli.command
     {
-        match scarab_server::base::cloud_identity_keys::keygen(std::path::Path::new(dir), name) {
+        match scarab_server::config::generate_cloud_identity_keys(std::path::Path::new(dir), name) {
             Ok(files) => {
                 println!(
                     "wrote the cloud identity signing keys (mode 0600):\n\
@@ -761,9 +761,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (or whose key is another's) is a boot failure. Separate from the OIDC
     // issuer above, which a later change removes.
     let cloud_identity_signer = match &config.cloud_identity {
-        Some(c) => Some(Arc::new(
-            scarab_server::base::cloud_identity_keys::load_signer(c)?,
-        )),
+        Some(c) => Some(Arc::new(c.load_signer()?)),
         None => None,
     };
 
