@@ -85,9 +85,20 @@ async fn create_read_replace_and_delete_round_trip() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
+    // The server draws the id: `en` and 24 lowercase base32 characters.
+    let id = created["id"].as_str().expect("an id").to_owned();
+    assert!(
+        id.len() == 26
+            && id.starts_with("en")
+            && id[2..]
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7')),
+        "{id}"
+    );
     assert_eq!(
         created,
         json!({
+            "id": id,
             "org": "acme",
             "name": "prod",
             // No display name was sent: the name shows.
@@ -132,6 +143,7 @@ async fn create_read_replace_and_delete_round_trip() {
     assert_eq!(replaced["description"], json!(""));
     assert_eq!(replaced["created_at"], json!(CLOCK_START_MS));
     assert_eq!(replaced["updated_at"], json!(CLOCK_START_MS + MINUTE_MS));
+    assert_eq!(replaced["id"], json!(id), "a replace keeps the id");
 
     call(
         &app,

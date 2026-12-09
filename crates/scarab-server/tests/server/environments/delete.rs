@@ -296,6 +296,10 @@ async fn a_plain_delete_lists_what_blocks_it_and_a_cascade_deletes_it_all() {
                 { "project": "web", "keys": ["API_KEY", "DB_PASSWORD"] },
             ],
             "org_secrets": ["DEPLOY_ROLE"],
+            // The cascade deletes the Environment's cloud identities too;
+            // this one has none.
+            "cloud_identity_count": 0,
+            "cloud_identities": [],
         })
     );
     f.tdb.cleanup().await;
