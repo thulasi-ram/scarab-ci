@@ -288,6 +288,24 @@ pub(crate) fn identity_secret_data(spec: &StepSpec) -> BTreeMap<String, ByteStri
         .collect()
 }
 
+/// The identity Secret's data when a launch of `spec` finds it there
+/// already (a redelivered launch of a Pod that exists), from `existing`,
+/// the data it holds: the launch's data, and every other key kept, emptied.
+/// The existing Pod's volume names the keys of the identities its first
+/// launch admitted; a key missing from the Secret would hold the Pod in
+/// `FailedMount`.
+pub(crate) fn relaunched_identity_data(
+    existing: BTreeMap<String, ByteString>,
+    spec: &StepSpec,
+) -> BTreeMap<String, ByteString> {
+    let mut data: BTreeMap<String, ByteString> = existing
+        .into_keys()
+        .map(|key| (key, ByteString(Vec::new())))
+        .collect();
+    data.extend(identity_secret_data(spec));
+    data
+}
+
 /// The identity Secret's data after a refresh of `spec`'s identities, from
 /// `existing`, the data it holds: each refreshed identity's key replaced,
 /// the credential server's token kept (a refresh carries none), and every
@@ -419,8 +437,8 @@ fn registry_dockerconfig(
 mod tests {
     use super::{
         forge_token_secret, identity_secret, identity_secret_data, pod_secret_names,
-        refreshed_identity_data, registry_secret, step_secrets_secret, CREDENTIAL_SERVER_TOKEN_KEY,
-        FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
+        refreshed_identity_data, registry_secret, relaunched_identity_data, step_secrets_secret,
+        CREDENTIAL_SERVER_TOKEN_KEY, FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
     };
     use crate::executor::logs::has_value_ledger_label;
     use crate::names::{
@@ -770,6 +788,25 @@ mod tests {
         let data = refreshed_identity_data(data, &refreshed);
         assert_eq!(data["deploy-aws.token"].0, b"");
         assert_eq!(data[CREDENTIAL_SERVER_TOKEN_KEY].0, b"server-token");
+    }
+
+    /// A redelivered launch that admits another set keeps each key the
+    /// existing Pod's volume names, emptied.
+    /// Kills: a replace with the new launch's data alone, which leaves the
+    /// Pod in `FailedMount` on the key it no longer has.
+    #[test]
+    fn a_relaunch_keeps_every_key_the_existing_pod_names() {
+        let first = credentialed_spec();
+        let existing = identity_secret_data(&first);
+        let mut second = first.clone();
+        second.admitted_identities[0].name = "deploy-gcp".into();
+        let data = relaunched_identity_data(existing, &second);
+        assert_eq!(
+            data.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["deploy-aws.token", "deploy-gcp.token"]
+        );
+        assert_eq!(data["deploy-aws.token"].0, b"");
+        assert_eq!(data["deploy-gcp.token"].0, b"eyJ.identity.sig");
     }
 
     /// A step spec that carries every credential a launch can mount, and a

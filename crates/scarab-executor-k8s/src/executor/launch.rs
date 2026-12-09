@@ -400,7 +400,10 @@ impl K8sExecutor {
     /// Upsert the per-Pod Secret carrying the cloud identity tokens this
     /// launch signed (ADR-0090): mounted read-only as a whole volume at
     /// `/scarab/identity`. Owner-referenced to the Pod; a re-drive writes the
-    /// tokens it signed. A refresh replaces its data and never creates it
+    /// tokens it signed, over the Secret it finds, keeping every key it
+    /// holds ([`relaunched_identity_data`](crate::pod::secrets::relaunched_identity_data)):
+    /// the existing Pod's volume names them, and the re-drive may admit
+    /// another set. A refresh replaces its data and never creates it
     /// ([`Self::replace_identity_tokens`]).
     async fn ensure_identity_secret(
         &self,
@@ -414,18 +417,23 @@ impl K8sExecutor {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let secrets: Api<k8s_openapi::api::core::v1::Secret> =
             Api::namespaced(client, &self.namespace);
+        let failed = |e: kube::Error| ExecError::Launch(format!("identity secret: {e}"));
         match secrets.create(&PostParams::default(), &secret).await {
             Ok(_) => Ok(()),
-            Err(kube::Error::Api(ae)) if ae.code == 409 => secrets
-                .replace(
-                    &identity_secret_name(pod_name),
-                    &PostParams::default(),
-                    &secret,
-                )
-                .await
-                .map(|_| ())
-                .map_err(|e| ExecError::Launch(format!("identity secret: {e}"))),
-            Err(e) => Err(ExecError::Launch(format!("identity secret: {e}"))),
+            Err(kube::Error::Api(ae)) if ae.code == 409 => {
+                let name = identity_secret_name(pod_name);
+                let mut existing = secrets.get(&name).await.map_err(failed)?;
+                existing.data = Some(crate::pod::secrets::relaunched_identity_data(
+                    existing.data.take().unwrap_or_default(),
+                    spec,
+                ));
+                secrets
+                    .replace(&name, &PostParams::default(), &existing)
+                    .await
+                    .map(|_| ())
+                    .map_err(failed)
+            }
+            Err(e) => Err(failed(e)),
         }
     }
 
