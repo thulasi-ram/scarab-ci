@@ -451,12 +451,17 @@ pub const PENDING_RECENT_WINDOW_MS: i64 =
 #[serde(rename_all = "snake_case")]
 pub enum MountedValueKind {
     ForgeToken,
-    OidcToken,
     Secret,
     RegistryAuth,
     RegistryCredential,
     /// A cloud identity's token (ADR-0090), at a launch or a refresh.
     CloudIdentityToken,
+    /// A kind this server does not mount, read from a stored ledger: the
+    /// per-step OIDC token 0.17 and earlier minted (`oidc_token`), or a kind
+    /// a newer server records. Its value is redacted like any other. Never
+    /// written.
+    #[serde(other)]
+    Other,
 }
 
 /// The cloud identity a [`MountedValueKind::CloudIdentityToken`] value is
@@ -526,7 +531,7 @@ mod b64 {
 
 impl crate::StepSpec {
     /// Every value this launch spec mounts where the unit's containers can
-    /// read it: the forge token, the OIDC token, each resolved secret, the
+    /// read it: the forge token, each resolved secret, the
     /// registry dockerconfigjson with each credential in it, the
     /// forge-derived registry credential, and each cloud identity's token.
     /// Empty values are left out. The workspace and results tokens are not
@@ -557,14 +562,6 @@ impl crate::StepSpec {
                     Some(c.minted),
                 );
             }
-        }
-        if let Some(token) = &self.oidc_token {
-            push(
-                MountedValueKind::OidcToken,
-                token.clone().into_bytes(),
-                None,
-                None,
-            );
         }
         for (_, value) in self.resolved_secrets.iter() {
             push(MountedValueKind::Secret, value.clone(), None, None);
@@ -671,6 +668,17 @@ mod tests {
         let json = serde_json::to_string(&vec![v.clone()]).unwrap();
         let back: Vec<MountedValue> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![v]);
+    }
+
+    /// A generation 0.17 wrote with the per-step OIDC token still reads, and
+    /// its value is still one to redact.
+    #[test]
+    fn a_ledger_generation_with_an_oidc_token_still_reads() {
+        let back: Vec<MountedValue> =
+            serde_json::from_str(r#"[{"kind":"oidc_token","value":"ZXlKLnguc2ln"}]"#).unwrap();
+        assert_eq!(back[0].kind, MountedValueKind::Other);
+        assert_eq!(back[0].value, b"eyJ.x.sig");
+        assert_eq!(back[0].expires_at(), None);
     }
 }
 

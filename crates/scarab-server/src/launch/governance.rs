@@ -481,7 +481,7 @@ pub(crate) async fn resolve_governance(
     };
     Ok(Ok(RunGovernance::Governed {
         environment: env_name.clone(),
-        locked_out: fork_policy(event, env_name).secrets_locked_out,
+        locked_out: fork_policy(event).secrets_locked_out,
         rules,
     }))
 }
@@ -732,27 +732,17 @@ pub(crate) fn step_privilege_refusals(
         .collect()
 }
 
-/// The security posture for a run triggered by `event` (ADR-0015, 0005). An
-/// untrusted fork PR is locked out of secrets and its OIDC subject environment
-/// is downgraded to `none`, so its token can never assume a real environment's
-/// cloud role; trusted events keep their `target_env`.
+/// What a run triggered by `event` may use of its Environment (ADR-0015,
+/// 0005). Fork code is locked out of its secrets and its cloud identities
+/// (ADR-0090), so it can never assume a real Environment's cloud role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkPolicy {
     pub secrets_locked_out: bool,
-    pub oidc_env: String,
 }
 
-pub fn fork_policy(event: &scarab_forge::Event, target_env: &str) -> ForkPolicy {
-    if event.is_fork_code() {
-        ForkPolicy {
-            secrets_locked_out: true,
-            oidc_env: "none".to_string(),
-        }
-    } else {
-        ForkPolicy {
-            secrets_locked_out: false,
-            oidc_env: target_env.to_string(),
-        }
+pub fn fork_policy(event: &scarab_forge::Event) -> ForkPolicy {
+    ForkPolicy {
+        secrets_locked_out: event.is_fork_code(),
     }
 }
 

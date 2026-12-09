@@ -376,7 +376,6 @@ pub(crate) async fn create_run(
             placement_profiles: step.placement_profiles.clone(),
             resources: step.resources.clone(),
             k8s_overlay,
-            oidc_token: None,
             service_take: None,
             registry_auth_decided_off: false,
             identities: Vec::new(),

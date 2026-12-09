@@ -1,13 +1,12 @@
 //! What a Step was given less of than its Pipeline declared (git-bug
-//! 869e9e3): secrets it declares, an OIDC token's Environment, a cloud
-//! identity it asks for, forge write access, a registry credential, results or artifacts it wrote that were
+//! 869e9e3): secrets it declares, a cloud identity it asks for, forge write access, a registry credential, results or artifacts it wrote that were
 //! not collected, `resources:` the operator's config replaced, BuildKit's
 //! process sandbox its build library did not confirm. Scarab never does this silently: the launch
 //! logs a warning naming the Run and the Step, and the Run page shows the
 //! reason on the Step and in a roll-up for the Run.
 //!
-//! A decision made from state read at that moment (the server's OIDC limit,
-//! an approval, an org's trust in a library, a forge call, the secret store)
+//! A decision made from state read at that moment (the signing keys, an
+//! approval, an org's trust in a library, a forge call, the secret store)
 //! is recorded where it is made, as a [`StepWithheld`] on the Run's event log
 //! ([`record`]: a launch decorator in the server, or the scheduler at settle).
 //! A decision the stored Run already says (its deploy context, a Step's stored
@@ -37,8 +36,6 @@ const REASON_MAX_BYTES: usize = 1024;
 pub enum WithheldKind {
     /// Secrets the Step declares in `secrets:`.
     Secrets,
-    /// The Step's OIDC token, or the Environment in its subject.
-    OidcToken,
     /// A cloud identity the Step asks for in `identities:` (ADR-0090).
     CloudIdentity,
     /// The access the Step's `forge_token:` asks for.
@@ -59,7 +56,6 @@ impl WithheldKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Secrets => "secrets",
-            Self::OidcToken => "oidc_token",
             Self::CloudIdentity => "cloud_identity",
             Self::ForgeToken => "forge_token",
             Self::RegistryCredential => "registry_credential",
@@ -176,7 +172,9 @@ impl WithheldCause {
 /// One thing a Step was given less of: what (`kind`), why (`cause`, a
 /// machine token) and the sentence the Run page shows (`reason`). `kind` and
 /// `cause` are text, so a server that predates a value still reads the
-/// record and shows it as it is.
+/// record and shows it as it is, and so does one that no longer gives what
+/// a record names (`oidc_token`, the per-step token 0.17 and earlier
+/// minted).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Withheld {
     pub kind: String,
@@ -480,9 +478,9 @@ mod tests {
             step: StepId("ship".into()),
             attempt: AttemptId("a1".into()),
             withheld: Withheld::new(
-                WithheldKind::OidcToken,
+                WithheldKind::Resources,
                 WithheldCause::Capped,
-                "the token lives at most 3600 s",
+                "the step's memory is capped at 4 GiB",
             ),
         };
         let events = vec![

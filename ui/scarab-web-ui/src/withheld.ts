@@ -18,6 +18,7 @@ export const FORK_CODE = "fork_code";
 /** What a Step was given less of, as a noun phrase for a list. */
 const KIND_NOUN: Record<string, string> = {
   secrets: "secrets",
+  // The per-step OIDC token servers up to 0.17 minted: older Runs record it.
   oidc_token: "the OIDC token",
   cloud_identity: "a cloud identity",
   forge_token: "the forge token",

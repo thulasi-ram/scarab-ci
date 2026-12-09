@@ -1079,8 +1079,7 @@ pub struct StepSpec {
     #[serde(default)]
     pub secrets: Vec<scarab_pipeline::SecretRef>,
     /// The values of [`secrets`](Self::secrets), resolved at LAUNCH —
-    /// **never serialized** (in-memory enrichment only, like
-    /// [`oidc_token`](Self::oidc_token)). The executor writes each one as a
+    /// **never serialized** (in-memory enrichment only). The executor writes each one as a
     /// file and never puts a value in a Pod spec or argv.
     #[serde(skip)]
     pub resolved_secrets: ResolvedSecrets,
@@ -1203,12 +1202,6 @@ pub struct StepSpec {
     /// last. `None` for almost every step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k8s_overlay: Option<serde_json::Value>,
-    /// The per-attempt OIDC token for keyless cloud federation (ADR-0015),
-    /// minted at LAUNCH — **never serialized** (in-memory enrichment only;
-    /// delivery to the Pod is a tmpfs file, never env/argv). `None` when the
-    /// issuer is not configured.
-    #[serde(skip)]
-    pub oidc_token: Option<String>,
     /// Sidecar services: throwaway backing containers co-located in
     /// this Step's Pod, reachable at `localhost:<port>`. The executor injects
     /// each as a native sidecar (an `initContainer` with `restartPolicy: Always`,
@@ -1356,7 +1349,7 @@ pub struct CacheConfig {
     /// under the Environment's scope (`env:<name>`). Launch-time only. The
     /// launch uses them in place of `key` and `restore` only when an
     /// approved Environment approval gate upstream admits the Step (the test
-    /// that gives it the `env=<name>` OIDC subject); see
+    /// that lets its cloud identities name the Environment); see
     /// [`use_approved_scope`](Self::use_approved_scope). Until then the Step
     /// reads and writes its ref's scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1394,8 +1387,8 @@ impl CacheConfig {
 ///   `main`'s Cache and never writes it.
 /// - In an Environment-governed Run, a Step that an approved Environment
 ///   approval gate upstream admits uses `env:<name>` instead: it reads and
-///   writes only that scope, with no fallback. That is the test that gives
-///   a Step the `env=<name>` OIDC subject, so only Steps with the
+///   writes only that scope, with no fallback. That is the test that lets a
+///   Step's cloud identities name the Environment, so only Steps with the
 ///   Environment's authority write what its Steps restore (git-bug
 ///   31a2533). A Step before the gate uses the ref's scope.
 /// - A pull request never uses `env:<name>`, even when its Pipeline names an

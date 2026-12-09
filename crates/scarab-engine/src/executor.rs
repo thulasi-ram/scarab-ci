@@ -408,8 +408,8 @@ pub trait Executor: Send + Sync {
     ) -> Result<Option<crate::InfraCondition>, ExecError>;
 
     /// Delete the per-unit Secrets `handle`'s unit was given (the forge
-    /// credential, the step's own secrets, the registry auth, the OIDC
-    /// token), by name, without reading them. Called once the Attempt has
+    /// credential, the step's own secrets, the registry auth, the cloud
+    /// identity tokens), by name, without reading them. Called once the Attempt has
     /// ended; the forge tokens to revoke come from the unit's value ledger,
     /// never from the backend. Missing Secrets are not an error. A backend
     /// that stores none answers `Ok(())`.

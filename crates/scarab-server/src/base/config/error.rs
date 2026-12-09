@@ -74,15 +74,6 @@ pub enum ConfigError {
     MissingObjectStore,
 
     #[error(
-        "SCARAB_OIDC_ISSUER is set but SCARAB_OIDC_SIGNING_KEY_FILE is not (ADR-0048). \
-         Without a persistent signing key the JWKS changes every boot and cloud OIDC \
-         federation silently breaks on restart/replica. Generate one \
-         (`openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`) and point \
-         SCARAB_OIDC_SIGNING_KEY_FILE at it, or unset SCARAB_OIDC_ISSUER."
-    )]
-    MissingOidcSigningKey,
-
-    #[error(
         "cloud identities are partially configured (ADR-0090) — missing: {0}. Set \
          SCARAB_CLOUD_IDENTITY_ISSUER, _TOKEN_KEY_FILE, _CA_FILE and _CA_KEY_FILE \
          together (`scarab-server identity keygen <dir>` writes the three files), or \
@@ -181,13 +172,6 @@ pub enum ConfigError {
          credential mid-run (ticket 16a7768)."
     )]
     InvalidStepTimeout,
-
-    #[error(
-        "SCARAB_OIDC_TOKEN_MAX_TTL_SECS is set but invalid — want a whole number of seconds \
-         from 60 to 43200 (12h, the longest session AWS grants for one). It caps how long \
-         a step OIDC token lives; default 3600."
-    )]
-    InvalidOidcTokenMaxTtl,
 
     #[error(
         "SCARAB_PROJECT_RUN_CAP is set but invalid (got {0:?}) — want a non-negative \

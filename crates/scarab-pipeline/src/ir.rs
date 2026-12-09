@@ -391,12 +391,12 @@ mod url_path_segment_tests {
 }
 
 /// The env names Scarab itself sets in a Step's Pod or process: the
-/// executors' fence, results, artifacts, OIDC and workspace variables, and
+/// executors' fence, results, artifacts, cache, secrets and workspace variables, and
 /// one `SCARAB_PARAM_<NAME>` per input (ADR-0008). A Step's own `env:`
 /// entry under one of these names would be overwritten or would overwrite
 /// Scarab's, so a templated value may not use one on a `forge_token` Step.
 /// `scarab-executor-k8s` checks that every `SCARAB_*` name it sets is here.
-pub const SCARAB_SET_ENV: [&str; 12] = [
+pub const SCARAB_SET_ENV: [&str; 11] = [
     FORK_PR_ENV,
     BUILDKIT_PROCESS_SANDBOX_ENV,
     "SCARAB_RUN",
@@ -406,7 +406,6 @@ pub const SCARAB_SET_ENV: [&str; 12] = [
     "SCARAB_RESULTS_URL",
     "SCARAB_RESULTS_TOKEN",
     "SCARAB_ARTIFACTS",
-    "SCARAB_OIDC_TOKEN_FILE",
     "SCARAB_CACHE_ROOTS",
     "SCARAB_SECRETS",
 ];

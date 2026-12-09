@@ -151,7 +151,6 @@ fn overlay_spec() -> StepSpec {
         k8s_overlay: Some(json!({
             "spec": { "nodeSelector": { "pool": "not a label value!" } }
         })),
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
         identities: Vec::new(),

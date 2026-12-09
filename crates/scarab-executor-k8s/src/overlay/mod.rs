@@ -273,8 +273,8 @@ fn refuse_patch_directives(source: &str, layer: &serde_json::Value) -> Result<()
 /// taken from the Pod's JSON before any layer is merged: the containers Scarab
 /// added beside the step container, every volume, and the step container's
 /// env and mounts. They carry Scarab's own wiring (the results sidecar and its
-/// fence token, the workspace fetch and drain, the forge, registry, OIDC and
-/// secret mounts, and the `{run, step, attempt}` fence the drain reads off the
+/// fence token, the workspace fetch and drain, the forge, registry, cloud
+/// identity and secret mounts, and the `{run, step, attempt}` fence the drain reads off the
 /// step's env). A layer may merge onto the step container and add containers,
 /// volumes, env and mounts under new names and paths.
 struct ScarabOwned {

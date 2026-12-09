@@ -629,7 +629,6 @@ async fn write_run_from_ir(
                     .to_vec(),
                 resources: step.resources.clone(),
                 k8s_overlay,
-                oidc_token: None,
                 service_take: None,
                 registry_auth_decided_off: admitted.registry_auth_off.contains(&step.id),
                 identities: step.identities.clone(),

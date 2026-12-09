@@ -74,7 +74,6 @@ fn admitted_grants_are_applied_as_exceptions() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
         identities: Vec::new(),
@@ -996,70 +995,6 @@ fn a_registry_auth_step_gets_the_credential_as_a_file_never_env() {
     );
 }
 
-#[test]
-fn oidc_token_is_tmpfs_mounted_never_env() {
-    let step = step_with_attempt("run-1", "deploy", "a1");
-    let mut spec = busybox();
-    spec.oidc_token = Some("eyJhbGciOi.sekret-oidc-jwt.sig".into());
-    let pod = build_pod(
-        "scarab-x",
-        "ns",
-        &step,
-        &spec,
-        None,
-        DEFAULT_STEP_TIMEOUT_SECS,
-        false,
-        None,
-    );
-    let c = &pod.spec.as_ref().unwrap().containers[0];
-    let env = c.env.as_ref().unwrap();
-    assert_eq!(
-        env.iter()
-            .find(|e| e.name == "SCARAB_OIDC_TOKEN_FILE")
-            .and_then(|e| e.value.clone()),
-        Some("/scarab/oidc/token".to_string())
-    );
-    // THE INVARIANT (ADR-0015): the token itself never rides in env.
-    assert!(env
-        .iter()
-        .all(|e| e.value.as_deref() != spec.oidc_token.as_deref()));
-    let m = c
-        .volume_mounts
-        .as_ref()
-        .unwrap()
-        .iter()
-        .find(|m| m.name == "scarab-oidc-token")
-        .unwrap();
-    assert_eq!(m.mount_path, "/scarab/oidc");
-    assert_eq!(m.read_only, Some(true));
-    let vols = pod.spec.as_ref().unwrap().volumes.as_ref().unwrap();
-    let v = vols.iter().find(|v| v.name == "scarab-oidc-token").unwrap();
-    assert_eq!(
-        v.secret.as_ref().unwrap().secret_name.as_deref(),
-        Some("scarab-x-v-oidc")
-    );
-
-    // OIDC disabled (no token) => none of the machinery appears.
-    let pod = build_pod(
-        "scarab-x",
-        "ns",
-        &step,
-        &busybox(),
-        None,
-        DEFAULT_STEP_TIMEOUT_SECS,
-        false,
-        None,
-    );
-    let c = &pod.spec.as_ref().unwrap().containers[0];
-    assert!(c
-        .env
-        .as_ref()
-        .unwrap()
-        .iter()
-        .all(|e| e.name != "SCARAB_OIDC_TOKEN_FILE"));
-    assert!(pod.spec.as_ref().unwrap().volumes.is_none());
-}
-
 /// ADR-0090: each admitted cloud identity's token is a file under
 /// `/scarab/identity/<name>/token` in the Step container only, from the
 /// per-Pod identity Secret mounted as a whole volume (no `subPath`, so the
@@ -1396,7 +1331,6 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
     let mut spec = busybox();
     spec.env.clear();
     spec.workspace_inputs = vec!["tree-a".into()];
-    spec.oidc_token = Some("jwt".into());
     spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
         name: "sccache".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
@@ -1440,7 +1374,6 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
         .collect();
     for expected in [
         "SCARAB_RESULTS",
-        "SCARAB_OIDC_TOKEN_FILE",
         "SCARAB_IDENTITY_SCCACHE_TOKEN_FILE",
         "SCARAB_CACHE_ROOTS",
         "SCARAB_SECRETS",

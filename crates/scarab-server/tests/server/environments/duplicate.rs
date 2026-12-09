@@ -534,14 +534,11 @@ async fn a_duplicate_copies_rules_eligibility_projects_and_secret_values() {
         ])
     );
     assert_eq!(not["projects_with_runs"], json!(["checkout", "web"]));
-    assert_eq!(
-        not["old_oidc_subject"],
-        "scarab:org/acme/repo/*/env/prod/ref/*"
-    );
-    assert_eq!(
-        not["new_oidc_subject"],
-        "scarab:org/acme/repo/*/env/prod-eu/ref/*"
-    );
+    // The Environment ids cloud trust rules pin: the copy has its own.
+    assert_eq!(not["new_environment_id"], b["environment"]["id"]);
+    let old_id = not["old_environment_id"].as_str().unwrap();
+    assert!(old_id.starts_with("en"), "{old_id}");
+    assert_ne!(not["old_environment_id"], not["new_environment_id"]);
 
     // The old Environment is not changed.
     assert_eq!(snapshot(&f, "prod").await, before);

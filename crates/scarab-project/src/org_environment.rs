@@ -107,8 +107,7 @@ pub struct OrgEnvironment {
     pub name: String,
     /// What people see in headings, lists and pickers in place of the name
     /// (git-bug d002a0c). `None` shows the name. Editable, unlike the name,
-    /// which pipeline YAML and the OIDC subject (`…/env/<name>/…`) refer to
-    /// from outside Scarab.
+    /// which pipeline YAML refers to from outside Scarab.
     pub display_name: Option<String>,
     /// Free text for people; never interpreted.
     pub description: String,
@@ -299,13 +298,12 @@ fn validate_org_environment_name(name: &str) -> Result<(), OrgEnvironmentError> 
     Ok(())
 }
 
-/// The name a new Environment may not take: `none`. A step OIDC token's
-/// subject says `env/none` for a Step no Environment admits (fork code, or
-/// before its approval), so an Environment of that name would share that
-/// subject with them. Checked when an Environment is created (a PUT of a
-/// name that does not exist, or a Duplicate), not on later writes, so an
-/// Environment created before the rule can still be edited and deleted;
-/// its Steps get no token.
+/// The name a new Environment may not take: `none`. A cloud identity's
+/// credential names the Environment as `none` in a Run with no
+/// Environment, so an Environment of that name would read like one. Checked when an
+/// Environment is created (a PUT of a name that does not exist, or a
+/// Duplicate), not on later writes, so an Environment created before the
+/// rule can still be edited and deleted.
 pub const RESERVED_ORG_ENVIRONMENT_NAME: &str = "none";
 
 /// A name a new Environment may take: one that passed the name rule and is
@@ -322,8 +320,8 @@ impl NewOrgEnvironmentName {
         validate_org_environment_name(name)?;
         if name == RESERVED_ORG_ENVIRONMENT_NAME {
             return Err(OrgEnvironmentError::Invalid(format!(
-                "environment name `{name}` is reserved: a step's OIDC subject says `env/{name}` \
-                 when no Environment admits the step"
+                "environment name `{name}` is reserved: a step's cloud identity names the \
+                 Environment as `{name}` in a run with no Environment"
             )));
         }
         Ok(Self(name.to_string()))

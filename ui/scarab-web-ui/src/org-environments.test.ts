@@ -96,8 +96,8 @@ describe("duplicate", () => {
         { id: "p2", name: "two-approvals", project: "web", environments: ["prod"] },
       ],
       projects_with_runs: ["checkout", "web"],
-      old_oidc_subject: "scarab:org/acme/repo/*/env/prod/ref/*",
-      new_oidc_subject: "scarab:org/acme/repo/*/env/prod-eu/ref/*",
+      old_environment_id: "enaaaaaaaaaaaaaaaaaaaaaaaa",
+      new_environment_id: "enbbbbbbbbbbbbbbbbbbbbbbbb",
       notes: ["Run history, approvals included, and the Cache stay with prod, which is not changed and stays until an admin deletes it."],
     },
   };
@@ -121,7 +121,7 @@ describe("duplicate", () => {
     ]);
     expect(list[0]!.items).toEqual(["checkout", "web"]);
     expect(list[1]!.items).toEqual(["no-fridays", "web / two-approvals"]);
-    expect(list[2]!.detail).toContain("scarab:org/acme/repo/*/env/prod-eu/ref/*");
+    expect(list[2]!.detail).toContain("enbbbbbbbbbbbbbbbbbbbbbbbb");
   });
 
   it("leaves out empty items but always asks about cloud trust policies", () => {

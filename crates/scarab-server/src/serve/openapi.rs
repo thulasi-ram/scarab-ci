@@ -139,8 +139,8 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     ),
     (
         "Auth & Identity",
-        "Login/session, issued API tokens, the current principal, OIDC \
-         discovery and JWKS, and RBAC role bindings.",
+        "Login/session, issued API tokens, the current principal, and RBAC \
+         role bindings.",
     ),
     ("System", "Liveness, readiness and Prometheus metrics."),
 ];
@@ -424,8 +424,6 @@ impl utoipa::Modify for StepUpResponses {
         api::system::livez,
         api::system::readyz,
         api::system::metrics,
-        api::system::jwks,
-        api::system::openid_configuration,
         api::auth::login::login,
         api::auth::rbac::search_principals,
         api::auth::login::oauth_login_redirect,

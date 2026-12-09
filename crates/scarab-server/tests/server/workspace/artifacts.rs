@@ -620,7 +620,6 @@ async fn published_artifacts_are_durably_indexed_in_postgres() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
         identities: Vec::new(),

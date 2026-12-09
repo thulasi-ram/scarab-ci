@@ -112,23 +112,9 @@ pub(crate) enum NotOwnCode {
     ForkCode,
 }
 
-impl NotOwnCode {
-    /// Why, for a log line.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            NotOwnCode::NoTenant => "the Run has no tenant",
-            NotOwnCode::NoTrigger => "the Run recorded no trigger",
-            NotOwnCode::Comment => "a comment-triggered Run",
-            NotOwnCode::NoRef => "the Run names no branch or tag",
-            NotOwnCode::ForkCode => "the Run is treated as code from a fork",
-        }
-    }
-}
-
 /// Whether a Step of Run `run`, bound to no Environment, may act as the
-/// repository: the rules the step OIDC token's subject without an
-/// Environment used, and that a cloud identity in a Run with no Environment
-/// uses (ADR-0090). Fails closed: a Run with no tenant, no recorded
+/// repository: the rules a cloud identity in a Run with no Environment uses
+/// (ADR-0090). Fails closed: a Run with no tenant, no recorded
 /// `trigger`, a comment trigger, a ref that is unknown or `HEAD`, or one that
 /// is fork code or may be ([`builds_repository_code`]) is [`NotOwnCode`]. A
 /// failed read of the tenant or of an upstream Run's trigger is an error.

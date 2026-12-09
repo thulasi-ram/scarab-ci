@@ -5,8 +5,7 @@
 //! [`Principal`]; a [`Session`] issued for that principal is kept in a
 //! [`SessionStore`] and presented on later requests. Authorization is
 //! **Scarab-native RBAC** — roles `{Owner, Admin, Member, Viewer}` (ADR-0032),
-//! defined in our own terms and merely *seeded* from a forge. [`OidcIssuer`]
-//! mints short-lived per-run JWTs for keyless cloud federation (slice 5).
+//! defined in our own terms and merely *seeded* from a forge.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -1174,109 +1173,6 @@ pub async fn resolve_principal(
         .map(|p| p.id))
 }
 
-/// Claims to embed in a minted per-run OIDC JWT for keyless cloud federation
-/// (ADR-0015, 0032). Minted per **attempt**, short-lived.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Claims {
-    /// `iss` — the configured Scarab issuer URL.
-    pub issuer: String,
-    /// `sub` — `scarab:org/<org>/repo/<repo>/env/<env>/ref/<ref>` (see
-    /// [`Claims::run_subject`]).
-    pub subject: String,
-    /// `aud` — configurable per cloud.
-    pub audience: String,
-    pub run_id: String,
-    pub attempt: String,
-    /// `event` — the Run's trigger kind (`push`, `pull_request`, `manual`,
-    /// ...). `None` when the Run recorded none; the claim is then left out.
-    pub event: Option<String>,
-    pub git_ref: String,
-    /// `sha` — the commit the Run builds. `None` when the trigger names no
-    /// commit (a tag or release event); the claim is then left out.
-    pub sha: Option<String>,
-    /// `iat` and `nbf` — unix seconds. The minter sets it a little before
-    /// now, so a verifier whose clock runs behind still accepts the token.
-    pub issued_at: i64,
-    /// `exp` — unix-seconds expiry (short TTL).
-    pub expires_at: i64,
-}
-
-/// The `env` segment of the subject of a Step in an Environment that the
-/// Environment does not admit: fork code, or a Step before its approval.
-/// No Environment may be named this (`scarab_project`'s
-/// `RESERVED_ORG_ENVIRONMENT_NAME`), and a Step of one created before that
-/// rule gets no token.
-pub const NO_ENVIRONMENT_SUBJECT: &str = "none";
-
-// Both subject forms name a repository by `<org>/<repo>` alone, with no forge
-// host. That is unique only because `forge_repos` is keyed on (owner, name)
-// (migration 0023_forge_connections): one Scarab serves at most one repository
-// of that owner and name, whichever forge it is on. Relaxing that key, so two
-// forges can each have an `acme/app`, requires adding the forge host to the
-// subject first; otherwise a trust policy for one repository also trusts the
-// other.
-impl Claims {
-    /// The workload-identity subject a cloud's trust policy matches against
-    /// (ADR-0015, 0032): `scarab:org/<org>/repo/<repo>/env/<env>/ref/<ref>`.
-    /// For a Run bound to an Environment.
-    pub fn run_subject(org: &str, repo: &str, env: &str, git_ref: &str) -> String {
-        format!("scarab:org/{org}/repo/{repo}/env/{env}/ref/{git_ref}")
-    }
-
-    /// The subject for a Run bound to no Environment, building the
-    /// repository's own code: `scarab:org/<org>/repo/<repo>/ref/<ref>`, with
-    /// no `env/` segment. A trust policy written for an Environment's subject
-    /// never matches it, since the text after `repo/<repo>/` is `ref/`, not
-    /// `env/`.
-    pub fn run_subject_without_environment(org: &str, repo: &str, git_ref: &str) -> String {
-        format!("scarab:org/{org}/repo/{repo}/ref/{git_ref}")
-    }
-
-    /// Why a subject built from these values could be read with one value's
-    /// text standing in for another segment, or `None` when it cannot. `env`
-    /// is `None` for [`Claims::run_subject_without_environment`].
-    ///
-    /// `org`, `repo` and `env` must be non-empty and hold no `/`, so each is
-    /// exactly one segment. `git_ref` is the last segment and may hold `/`
-    /// (`refs/heads/main`), but not `/env/` or `/ref/`, and may not start with
-    /// `env/` or `ref/`, so the subject holds exactly the `/env/` and `/ref/`
-    /// its form puts there. Every `refs/heads/<branch>`, `refs/tags/<tag>`
-    /// and `refs/pull/<n>/head` passes unless the branch or tag name has a
-    /// path component named `env` or `ref` (`refs/heads/ref/x` is refused).
-    pub fn subject_refusal(
-        org: &str,
-        repo: &str,
-        env: Option<&str>,
-        git_ref: &str,
-    ) -> Option<String> {
-        let mut segments = vec![("org", org), ("repo", repo)];
-        segments.extend(env.map(|env| ("env", env)));
-        for (name, value) in segments {
-            if value.is_empty() {
-                return Some(format!("the {name} is empty"));
-            }
-            if value.contains('/') {
-                return Some(format!("the {name} `{value}` holds a `/`"));
-            }
-        }
-        if git_ref.is_empty() {
-            return Some("the ref is empty".into());
-        }
-        for marker in ["env/", "ref/"] {
-            if git_ref.starts_with(marker) || git_ref.contains(&format!("/{marker}")) {
-                return Some(format!(
-                    "the ref `{git_ref}` holds `{marker}`, which would read as a subject segment"
-                ));
-            }
-        }
-        None
-    }
-}
-
-/// A signed JSON Web Token (compact serialization).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Jwt(pub String);
-
 /// Errors from identity operations.
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
@@ -1298,12 +1194,6 @@ pub enum IdentityError {
 pub trait Authenticator: Send + Sync {
     /// Exchange an OAuth/OIDC credential (code or token) for a [`Principal`].
     async fn authenticate(&self, credential: &str) -> Result<Principal, IdentityError>;
-}
-
-/// Mints per-run JWTs for keyless federation.
-#[async_trait]
-pub trait OidcIssuer: Send + Sync {
-    async fn issue(&self, claims: Claims) -> Result<Jwt, IdentityError>;
 }
 
 #[cfg(test)]
@@ -1403,70 +1293,6 @@ mod tests {
         };
         assert!(p.can(Action::Write)); // via Member
         assert!(!p.can(Action::Administer));
-    }
-
-    #[test]
-    fn run_subject_encodes_org_repo_env_ref() {
-        assert_eq!(
-            Claims::run_subject("acme", "app", "prod", "refs/heads/main"),
-            "scarab:org/acme/repo/app/env/prod/ref/refs/heads/main"
-        );
-    }
-
-    /// Each segment is exactly one segment and the ref adds no `/env/` or
-    /// `/ref/` of its own, or the subject is refused before it is signed.
-    #[test]
-    fn subject_refusal_names_each_value_that_could_stand_in_for_another_segment() {
-        let refused = |org, repo, env, git_ref| Claims::subject_refusal(org, repo, env, git_ref);
-        for git_ref in ["refs/heads/main", "refs/tags/v1.2", "refs/pull/7/head"] {
-            assert_eq!(
-                refused("acme", "app", Some("prod"), git_ref),
-                None,
-                "{git_ref}"
-            );
-            assert_eq!(refused("acme", "app", None, git_ref), None, "{git_ref}");
-        }
-        assert_eq!(
-            refused("", "app", Some("prod"), "refs/heads/main").as_deref(),
-            Some("the org is empty")
-        );
-        assert_eq!(
-            refused("acme", "", None, "refs/heads/main").as_deref(),
-            Some("the repo is empty")
-        );
-        assert_eq!(
-            refused("acme", "app", Some(""), "refs/heads/main").as_deref(),
-            Some("the env is empty")
-        );
-        assert_eq!(
-            refused("acme/x", "app", Some("prod"), "refs/heads/main").as_deref(),
-            Some("the org `acme/x` holds a `/`")
-        );
-        assert_eq!(
-            refused("acme", "app/env/prod", None, "refs/heads/main").as_deref(),
-            Some("the repo `app/env/prod` holds a `/`")
-        );
-        assert_eq!(
-            refused("acme", "app", Some("prod/ref/x"), "refs/heads/main").as_deref(),
-            Some("the env `prod/ref/x` holds a `/`")
-        );
-        assert_eq!(
-            refused("acme", "app", Some("prod"), "").as_deref(),
-            Some("the ref is empty")
-        );
-        for git_ref in [
-            "env/prod",
-            "ref/x",
-            "refs/heads/env/prod",
-            "refs/heads/ref/x",
-        ] {
-            let why = refused("acme", "app", None, git_ref);
-            assert!(
-                why.as_deref()
-                    .is_some_and(|w| w.starts_with(&format!("the ref `{git_ref}` holds"))),
-                "{git_ref}: {why:?}"
-            );
-        }
     }
 
     #[test]

@@ -210,8 +210,8 @@ impl Executor for LocalExecutor {
         _step: &scarab_engine::StepRun,
         _spec: &scarab_engine::StepSpec,
     ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
-        // The local executor writes no cloud identity token (nor an OIDC
-        // token): there is no file to replace.
+        // The local executor writes no cloud identity token: there is no
+        // file to replace.
         Ok(scarab_engine::IdentityRefresh::Gone)
     }
 

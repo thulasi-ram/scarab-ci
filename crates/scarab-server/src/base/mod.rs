@@ -16,7 +16,6 @@ pub mod forge;
 pub mod library_fetch;
 pub mod metrics;
 pub mod oauth;
-pub mod oidc;
 /// Org names and scopes: which names are reserved, the RBAC scope of an org
 /// or a repo, and a typed subject resolved to a Principal.
 pub mod orgs;

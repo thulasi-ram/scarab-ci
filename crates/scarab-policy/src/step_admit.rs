@@ -4,8 +4,8 @@
 //! Environment's fields are absent and no built-in rule applies.
 //!
 //! The Environment's launch-time re-check (allowed refs, the approver set
-//! recorded at release, the maximum approval age) and the `env=none` OIDC
-//! subject before the gate are a built-in rule at this checkpoint
+//! recorded at release, the maximum approval age) and the cloud identities
+//! withheld before the gate are a built-in rule at this checkpoint
 //! ([`launch_recheck`](crate::environment_rules::launch_recheck)).
 
 use crate::policy_struct;

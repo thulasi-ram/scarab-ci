@@ -5,15 +5,15 @@ use super::K8sExecutor;
 use crate::admission::{dry_run_create, DryRun};
 use crate::executor::logs::has_value_ledger_label;
 use crate::names::{
-    forge_token_secret_name, identity_secret_name, oidc_secret_name, pod_name,
-    registry_secret_name, step_secrets_secret_name, workspace_secret_name,
+    forge_token_secret_name, identity_secret_name, pod_name, registry_secret_name,
+    step_secrets_secret_name, workspace_secret_name,
 };
 use crate::overlay::apply_placement;
 use crate::pod::process_sandbox::{
     made_without_process_sandbox, process_sandbox_refusal, SandboxCheck,
 };
 use crate::pod::secrets::{
-    forge_token_secret, identity_secret, oidc_secret, registry_secret, step_secrets_secret,
+    forge_token_secret, identity_secret, registry_secret, step_secrets_secret,
 };
 use crate::pod::workspace::step_token_claims;
 use crate::pod::{pod_deadline_secs, WorkspaceFetch};
@@ -27,8 +27,7 @@ use scarab_engine::{ExecError, StepRun, StepSpec};
 
 impl K8sExecutor {
     /// Upsert every per-Pod Secret a step may need before it can run: the forge
-    /// credential (ADR-0076 §9), the per-attempt OIDC token (ADR-0015), the
-    /// cloud identity tokens (ADR-0090), and a build step's registry
+    /// credential (ADR-0076 §9), the cloud identity tokens (ADR-0090), and a build step's registry
     /// dockerconfig (ADR-0018). Each helper is a no-op when the
     /// step doesn't use that credential. Idempotent (create-or-replace), so it
     /// is safe on the fresh-create path, on re-drive re-attach, and after a
@@ -44,7 +43,6 @@ impl K8sExecutor {
         self.ensure_forge_token_secret(pod_name, pod, spec).await?;
         self.ensure_step_secrets_secret(pod_name, pod, spec).await?;
         self.ensure_registry_secret(pod_name, pod, spec).await?;
-        self.ensure_oidc_secret(pod_name, pod, spec).await?;
         self.ensure_identity_secret(pod_name, pod, spec).await?;
         self.ensure_workspace_secret(pod_name, pod, step, spec)
             .await?;
@@ -394,33 +392,6 @@ impl K8sExecutor {
                 .map(|_| ())
                 .map_err(|e| ExecError::Launch(format!("registry secret: {e}"))),
             Err(e) => Err(ExecError::Launch(format!("registry secret: {e}"))),
-        }
-    }
-
-    /// Upsert the per-Pod Secret carrying the per-attempt OIDC token
-    /// (ADR-0015): mounted read-only on tmpfs, pointed at by
-    /// `SCARAB_OIDC_TOKEN_FILE`. Owner-referenced to the Pod; re-drives
-    /// refresh the short-lived token.
-    async fn ensure_oidc_secret(
-        &self,
-        pod_name: &str,
-        pod: &Pod,
-        spec: &StepSpec,
-    ) -> Result<(), ExecError> {
-        let Some(secret) = oidc_secret(pod_name, &self.namespace, pod, spec) else {
-            return Ok(());
-        };
-        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
-        let secrets: Api<k8s_openapi::api::core::v1::Secret> =
-            Api::namespaced(client, &self.namespace);
-        match secrets.create(&PostParams::default(), &secret).await {
-            Ok(_) => Ok(()),
-            Err(kube::Error::Api(ae)) if ae.code == 409 => secrets
-                .replace(&oidc_secret_name(pod_name), &PostParams::default(), &secret)
-                .await
-                .map(|_| ())
-                .map_err(|e| ExecError::Launch(format!("oidc secret: {e}"))),
-            Err(e) => Err(ExecError::Launch(format!("oidc secret: {e}"))),
         }
     }
 }

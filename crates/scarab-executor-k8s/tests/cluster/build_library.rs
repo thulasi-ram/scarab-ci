@@ -245,7 +245,6 @@ fn library_spec_with(
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
         identities: Vec::new(),

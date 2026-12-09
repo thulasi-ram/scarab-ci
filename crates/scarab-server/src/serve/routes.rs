@@ -248,7 +248,7 @@ fn route_list(routes: Routes) -> Routes {
         unsilence_secret_cell,
     };
     use crate::api::step_up::ceremony;
-    use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
+    use crate::api::system::{about, healthz, livez, metrics, readyz};
 
     use crate::serve::openapi_document;
 
@@ -258,7 +258,6 @@ fn route_list(routes: Routes) -> Routes {
         .get("/readyz", &ops::SERVER_READ, readyz)
         .get("/metrics", &ops::SERVER_READ, metrics)
         .get("/openapi.json", &ops::SERVER_READ, openapi_document)
-        .get("/.well-known/jwks.json", &ops::SERVER_READ, jwks)
         // ADR-0086 §7: the OAuth authorization server for plugin endpoints.
         .get(
             "/.well-known/oauth-authorization-server",
@@ -305,11 +304,6 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}",
             &ops::OAUTH_CLIENT_METADATA_HOST_REMOVE,
             crate::api::plugin::oauth_server::delete_client_metadata_host,
-        )
-        .get(
-            "/.well-known/openid-configuration",
-            &ops::SERVER_READ,
-            openid_configuration,
         )
         .post("/v1/auth/login", &ops::AUTH_LOGIN, login)
         .get("/v1/auth/login", &ops::SERVER_READ, oauth_login_redirect)
@@ -1295,7 +1289,6 @@ mod plugin_api_tests {
             ("GET", "/v1/me/tokens"),
             ("POST", "/v1/auth/login"),
             ("GET", "/v1/auth/callback"),
-            ("GET", "/.well-known/jwks.json"),
             ("GET", "/healthz"),
         ] {
             assert!(

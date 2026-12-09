@@ -62,7 +62,7 @@ pub use base::clock::SystemClock;
 pub use base::error::ApiError;
 pub use base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use base::run_facts::trigger_is_fork_code;
-pub use base::{config, forge, library_fetch, metrics, oauth, oidc};
+pub use base::{config, forge, library_fetch, metrics, oauth};
 pub use depot::{depot_expiry, workspaced};
 pub use exec::infra_observer::{live_fences, InfraObserver};
 pub use exec::log_ledger::{build_executor_stack, RedactionLedgerExecutor};

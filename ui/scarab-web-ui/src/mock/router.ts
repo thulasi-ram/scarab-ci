@@ -403,8 +403,8 @@ export function route(pathname: string, search: string, method: string, body = "
             { id: "pol-1", name: "no-friday-deploys", project: null, environments: [old] },
           ],
           projects_with_runs: ["scarab", "web-app"],
-          old_oidc_subject: `scarab:org/acme/repo/*/env/${old}/ref/*`,
-          new_oidc_subject: `scarab:org/acme/repo/*/env/${name}/ref/*`,
+          old_environment_id: source.id,
+          new_environment_id: copy.id,
           notes: [
             `Run history, approvals included, and the Cache stay with ${old}, which is not changed and stays until an admin deletes it.`,
           ],

@@ -30,13 +30,6 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ("GET", "/readyz", "server.read", "READ"),
     ("GET", "/metrics", "server.read", "READ"),
     ("GET", "/openapi.json", "server.read", "READ"),
-    ("GET", "/.well-known/jwks.json", "server.read", "READ"),
-    (
-        "GET",
-        "/.well-known/openid-configuration",
-        "server.read",
-        "READ",
-    ),
     ("POST", "/v1/auth/login", "auth.login", "NG"),
     ("GET", "/v1/auth/login", "server.read", "READ"),
     ("GET", "/v1/auth/callback", "server.read", "READ"),

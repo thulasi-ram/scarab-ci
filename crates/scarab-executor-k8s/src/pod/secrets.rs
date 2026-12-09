@@ -1,11 +1,10 @@
 //! The Secrets a step Pod mounts (forge token, step secrets, registry
-//! credential, OIDC token, cloud identity tokens) and the volumes that
+//! credential, cloud identity tokens) and the volumes that
 //! mount them as files.
 
 use crate::names::{
-    forge_token_secret_name, identity_secret_name, oidc_secret_name, registry_secret_name,
-    step_secrets_secret_name, ANNOTATION_FORGE_MINTED, ANNOTATION_FORGE_NAME,
-    ANNOTATION_FORGE_OWNER,
+    forge_token_secret_name, identity_secret_name, registry_secret_name, step_secrets_secret_name,
+    ANNOTATION_FORGE_MINTED, ANNOTATION_FORGE_NAME, ANNOTATION_FORGE_OWNER,
 };
 use k8s_openapi::api::core::v1::{EnvVar, Pod, Volume};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -170,15 +169,6 @@ pub(crate) const REGISTRY_AUTH_VOLUME: &str = "scarab-registry-auth";
 /// The file name inside the mount — what `DOCKER_CONFIG` clients expect.
 const REGISTRY_AUTH_KEY: &str = "config.json";
 
-/// Where the per-attempt OIDC federation token is mounted (ADR-0015):
-/// a per-Pod Secret volume (tmpfs on the node), pointed at by
-/// `SCARAB_OIDC_TOKEN_FILE` — never env, never argv.
-pub(crate) const OIDC_TOKEN_MOUNT_PATH: &str = "/scarab/oidc";
-
-pub(crate) const OIDC_TOKEN_VOLUME: &str = "scarab-oidc-token";
-
-pub(crate) const OIDC_TOKEN_KEY: &str = "token";
-
 /// The names of every Secret `pod` references: Secret and projected
 /// volumes, `secretKeyRef` and `envFrom` of every container and init
 /// container, and image pull Secrets.
@@ -239,25 +229,6 @@ pub(crate) fn registry_secret(
         string_data: Some(std::collections::BTreeMap::from([(
             REGISTRY_AUTH_KEY.to_string(),
             config_json,
-        )])),
-        ..Default::default()
-    })
-}
-
-/// The per-Pod Secret carrying the per-attempt OIDC token, or `None` when
-/// the launch carries none.
-pub(crate) fn oidc_secret(
-    pod_name: &str,
-    namespace: &str,
-    pod: &Pod,
-    spec: &StepSpec,
-) -> Option<k8s_openapi::api::core::v1::Secret> {
-    let token = spec.oidc_token.as_ref()?;
-    Some(k8s_openapi::api::core::v1::Secret {
-        metadata: pod_owned_meta(oidc_secret_name(pod_name), namespace, pod_name, pod),
-        string_data: Some(std::collections::BTreeMap::from([(
-            OIDC_TOKEN_KEY.to_string(),
-            token.clone(),
         )])),
         ..Default::default()
     })
@@ -385,7 +356,7 @@ fn registry_dockerconfig(
 #[cfg(test)]
 mod tests {
     use super::{
-        forge_token_secret, identity_secret, oidc_secret, pod_secret_names, registry_secret,
+        forge_token_secret, identity_secret, pod_secret_names, registry_secret,
         step_secrets_secret, FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
     };
     use crate::executor::logs::has_value_ledger_label;
@@ -742,7 +713,6 @@ mod tests {
             ),
             ..Default::default()
         });
-        spec.oidc_token = Some("eyJ.oidc.sig".into());
         spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
             name: "deploy-aws".into(),
             id: "ci0123456789abcdefghijklmnop".into(),
@@ -872,7 +842,6 @@ mod tests {
             step_secrets_secret("scarab-x", "ns", &p, &spec),
             registry_secret("scarab-x", "ns", &p, &spec),
             forge_token_secret("scarab-x", "ns", &p, &spec),
-            oidc_secret("scarab-x", "ns", &p, &spec),
             identity_secret("scarab-x", "ns", &p, &spec),
         ]
         .into_iter()
@@ -951,7 +920,6 @@ mod tests {
             step_secrets_secret("scarab-x", "ns", &p, spec),
             registry_secret("scarab-x", "ns", &p, spec),
             forge_token_secret("scarab-x", "ns", &p, spec),
-            oidc_secret("scarab-x", "ns", &p, spec),
             identity_secret("scarab-x", "ns", &p, spec),
         ]
         .into_iter()
@@ -1062,7 +1030,8 @@ mod tests {
     /// policy lets a step Pod mount, evaluated with the CEL interpreter for
     /// a Pod named `scarab-x`, are exactly the names a Pod this version
     /// builds with every credential and a workspace refers to, plus the four
-    /// names a server before 0.7 wrote. Another Pod's `-v-` Secret is not
+    /// names a server before 0.7 wrote and the `-v-oidc` Secret 0.17 and
+    /// earlier wrote (a Pod an older replica creates during an upgrade). Another Pod's `-v-` Secret is not
     /// one of them. Kills: a `-v-` name missing from the policy (every such
     /// Pod refused on upgrade); a new per-Pod Secret the policy does not
     /// know.
@@ -1115,7 +1084,7 @@ mod tests {
             );
         }
         expected.extend(
-            ["secrets", "token", "registry", "oidc"]
+            ["secrets", "token", "registry", "oidc", "v-oidc"]
                 .iter()
                 .map(|s| format!("scarab-x-{s}")),
         );

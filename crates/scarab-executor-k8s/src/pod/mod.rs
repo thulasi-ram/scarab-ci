@@ -8,16 +8,14 @@ mod tests;
 pub(crate) mod workspace;
 
 use crate::names::{
-    forge_token_secret_name, oidc_secret_name, registry_secret_name, sanitize_label,
-    ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS,
-    ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL,
-    WORKSPACE_EGRESS_CONTAINER,
+    forge_token_secret_name, registry_secret_name, sanitize_label, ANNOTATION_ARTIFACT_GLOBS,
+    ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS,
+    RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::secrets::{
     identity_volume, step_registry_dockerconfig, step_secret_env, step_secrets_volume,
     FORGE_SECRETS_MOUNT_PATH, FORGE_SECRETS_VOLUME, IDENTITY_MOUNT_PATH, IDENTITY_VOLUME,
-    OIDC_TOKEN_KEY, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME, REGISTRY_AUTH_MOUNT_PATH,
-    REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
+    REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
 };
 use crate::pod::services::{
     service_pinned_gid, service_sidecar, service_uses_label, SERVICE_TAKE_LABEL,
@@ -342,31 +340,6 @@ pub fn build_pod(
         });
     }
 
-    // Per-attempt OIDC token (ADR-0015): tmpfs Secret mount + a pointer env
-    // var. The token itself NEVER rides in env or argv.
-    let mut oidc_volume: Option<Volume> = None;
-    if spec.oidc_token.is_some() {
-        env.push(EnvVar {
-            name: "SCARAB_OIDC_TOKEN_FILE".to_string(),
-            value: Some(format!("{OIDC_TOKEN_MOUNT_PATH}/{OIDC_TOKEN_KEY}")),
-            value_from: None,
-        });
-        step_mounts.push(VolumeMount {
-            name: OIDC_TOKEN_VOLUME.to_string(),
-            mount_path: OIDC_TOKEN_MOUNT_PATH.to_string(),
-            read_only: Some(true),
-            ..Default::default()
-        });
-        oidc_volume = Some(Volume {
-            name: OIDC_TOKEN_VOLUME.to_string(),
-            secret: Some(k8s_openapi::api::core::v1::SecretVolumeSource {
-                secret_name: Some(oidc_secret_name(name)),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
-    }
-
     // Cloud identity tokens (ADR-0090): the per-Pod identity Secret as a
     // whole volume on the Step container only, so the kubelet writes each
     // refreshed token into the running container, and one pointer env var
@@ -454,9 +427,6 @@ pub fn build_pod(
         volumes.push(v);
     }
     if let Some(v) = registry_volume {
-        volumes.push(v);
-    }
-    if let Some(v) = oidc_volume {
         volumes.push(v);
     }
     if let Some(v) = identity_vol {

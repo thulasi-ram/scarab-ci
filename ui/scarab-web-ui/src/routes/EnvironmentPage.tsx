@@ -10,7 +10,7 @@
 // screen had (`…/<name>` and `…/<name>/edit`) redirect here.
 //
 // The name cannot be changed: it is the key every pipeline's `environment:`
-// and the OIDC subject (`…/env/<name>/…`) use. The display name can: headings
+// uses. The display name can: headings
 // show it, with the name beside it in mono. To move to another name, Duplicate
 // copies the Environment, its rules, eligibility, overlays, grants and
 // secrets under the new name, and lists what it did not copy.

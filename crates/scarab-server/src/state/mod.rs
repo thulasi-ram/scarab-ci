@@ -15,7 +15,7 @@ use axum::extract::FromRef;
 use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config;
-use crate::base::{library_fetch, oauth, oidc, people};
+use crate::base::{library_fetch, oauth, people};
 use crate::govern::state::GovernState;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
 use crate::launch::ports::LaunchPorts;
@@ -178,8 +178,6 @@ pub struct AppState {
     /// Advisory annotations only — `None` disables marking, and the matrix simply
     /// reports nothing silenced. Never consulted on a run path.
     pub secret_coverage: Option<Arc<dyn scarab_project::SecretCoverageStore>>,
-    /// The OIDC issuer. When set, serves JWKS + discovery for keyless federation.
-    pub oidc: Option<Arc<oidc::Rs256Issuer>>,
     /// HMAC secret for external-gate release tokens (ADR-0034). `None` disables
     /// the token-release endpoint (rejects with 404).
     pub gate_token_secret: Option<Vec<u8>>,
@@ -385,7 +383,6 @@ impl AppState {
             plugin_api_tokens: None,
             plugin_policy: Arc::new(plugin::policy::PluginPolicy::off()),
             secret_coverage: None,
-            oidc: None,
             gate_token_secret: None,
             secrets: None,
             cloud_identities: None,
@@ -580,12 +577,6 @@ impl AppState {
         signer: Arc<scarab_cloud_identity::signing::CloudIdentitySigner>,
     ) -> Self {
         self.cloud_identity_signer = Some(signer);
-        self
-    }
-
-    /// Enable the OIDC issuer (JWKS + discovery endpoints).
-    pub fn with_oidc(mut self, issuer: Arc<oidc::Rs256Issuer>) -> Self {
-        self.oidc = Some(issuer);
         self
     }
 

@@ -116,7 +116,7 @@ export function mockDispatch(raw: string): Response {
 // A spec shows the notices of a run treated as code from a fork by setting
 // `window.__scarabMockSecretsWithheld` to a step id before the app boots: the
 // ENVIRONMENT GATE run, and that step of it, say the step gets none of its
-// secrets and an OIDC token whose subject names no Environment.
+// secrets and no credential for its cloud identity.
 export function withSecretsWithheld(run: RunStatusDto): RunStatusDto {
   const step = (globalThis as unknown as { __scarabMockSecretsWithheld?: string }).__scarabMockSecretsWithheld;
   if (!step) return run;
@@ -127,10 +127,10 @@ export function withSecretsWithheld(run: RunStatusDto): RunStatusDto {
       reason: "the run is treated as code from a fork, so this step gets none of the secrets it declares: `DEPLOY_TOKEN`",
     },
     {
-      kind: "oidc_token",
+      kind: "cloud_identity",
       cause: "fork_code",
       reason:
-        "the run is treated as code from a fork, so the subject of this step's OIDC token names no Environment (`env/none`), not `production`",
+        "the run is treated as code from a fork, so this step gets no credential for cloud identity `deploy-aws`",
     },
   ];
   return {

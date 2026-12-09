@@ -904,7 +904,7 @@ fn started_by_an_agent(trail: Option<&scarab_forge::DelegationTrail>) -> bool {
 /// ([`add_fork_run_approval_gate`](scarab_policy::fork_run_approval_gate::add_fork_run_approval_gate)).
 /// It is a setting, not a Policy: no Policy adds a gate (ADR-0075). The gate
 /// unlocks nothing: a released Run is still fork code, so Environment
-/// secrets, registry credentials and the OIDC subject stay locked out. A
+/// secrets, registry credentials and cloud identities stay locked out. A
 /// store that cannot answer refuses the Run: the gate is never skipped by
 /// default. `store` `None` (a hand-built state): the default applies.
 async fn fork_run_approval_ir(

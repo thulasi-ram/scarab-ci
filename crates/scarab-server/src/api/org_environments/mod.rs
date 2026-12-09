@@ -130,7 +130,7 @@ pub struct OrgEnvironmentDto {
     /// credential names.
     pub id: String,
     pub org: String,
-    /// The key pipeline YAML and the OIDC subject use. Fixed once created.
+    /// The key pipeline YAML uses. Fixed once created.
     pub name: String,
     /// What people see in place of the name; `null` shows the name.
     pub display_name: Option<String>,

@@ -1,7 +1,7 @@
-//! Slice-5 ACCEPTANCE (ADR-0017, 0014, 0015, 0018): secrets + OIDC + BuildKit
-//! proven together. A step consumes an envelope-encrypted secret from *real*
-//! Postgres and it never reaches the logs; a run-scoped OIDC token verifies
-//! against the JWKS; and the build library's Step compiles to a rootless-BuildKit
+//! Slice-5 ACCEPTANCE (ADR-0017, 0014, 0018): secrets + BuildKit proven
+//! together. A step consumes an envelope-encrypted secret from *real*
+//! Postgres and it never reaches the logs, and the build library's Step
+//! compiles to a rootless-BuildKit
 //! Pod running the library's pinned image (the live build is #[ignore]-gated in
 //! the executor's cluster test). Skips cleanly without SCARAB_TEST_DATABASE_URL.
 
@@ -11,16 +11,10 @@ use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{Db, RunId, StepId, StepRun};
 use scarab_executor_k8s::{build_pod, DEFAULT_STEP_TIMEOUT_SECS};
-use scarab_identity::{Claims, OidcIssuer};
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_secrets_postgres::PostgresSecrets;
-use scarab_server::oidc::{verify, Rs256Issuer};
 use scarab_server::{resolve_step_secrets, LogService};
 use scarab_testkit::InMemoryObjectStore;
-
-const ISSUER: &str = "https://scarab.example";
-const AUD: &str = "sts.amazonaws.com";
-const EXP_2100: i64 = 4_102_444_800;
 
 fn scope() -> SecretScope {
     SecretScope::Repo {
@@ -30,7 +24,7 @@ fn scope() -> SecretScope {
 }
 
 #[tokio::test]
-async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
+async fn secret_used_not_logged_and_build_produces_digest() {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
@@ -100,34 +94,7 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
     );
     assert!(stored.contains("DEPLOY_TOKEN=***"));
 
-    // --- 2. A run-scoped OIDC token verifies against the JWKS. ---
-    let issuer = Rs256Issuer::generate(ISSUER).unwrap();
-    let claims = Claims {
-        issuer: ISSUER.into(),
-        subject: Claims::run_subject("acme", "app", "prod", "refs/heads/main"),
-        audience: AUD.into(),
-        run_id: "run-1".into(),
-        attempt: "a1".into(),
-        event: Some("push".into()),
-        git_ref: "refs/heads/main".into(),
-        sha: Some("cafebabe".into()),
-        issued_at: 0,
-        expires_at: EXP_2100,
-    };
-    let token = issuer.issue(claims).await.unwrap();
-    let jwks = issuer.jwks();
-    let (n, e) = (
-        jwks["keys"][0]["n"].as_str().unwrap(),
-        jwks["keys"][0]["e"].as_str().unwrap(),
-    );
-    let verified = verify(&token.0, n, e, AUD).expect("run token verifies against JWKS");
-    assert_eq!(
-        verified["sub"],
-        "scarab:org/acme/repo/app/env/prod/ref/refs/heads/main"
-    );
-    assert_eq!(verified["run_id"], "run-1");
-
-    // --- 3. The build library's build Step compiles to a rootless-BuildKit Pod. ---
+    // --- 2. The build library's build Step compiles to a rootless-BuildKit Pod. ---
     let ir = scarab_pipeline::compile_with_libraries(
         "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with: { image: registry.example/app:1.0, push: \"true\" }\n",
         &scarab_pipeline::Libraries {
@@ -179,7 +146,6 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
         identities: Vec::new(),

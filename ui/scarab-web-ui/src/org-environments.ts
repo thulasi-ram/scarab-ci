@@ -6,8 +6,7 @@
 // protection, eligibility and privilege grants each have their own write. The
 // PUT is a FULL replace, so `toPutBody` always sends every field.
 //
-// The name is fixed once created: pipeline YAML and the OIDC subject
-// (`…/env/<name>/…`) use it. The display name is what headings, lists and
+// The name is fixed once created: pipeline YAML uses it. The display name is what headings, lists and
 // pickers show; where the name matters it is shown beside it in mono.
 //
 // The server enforces every rule here; mirroring them only lets the form say
@@ -566,8 +565,8 @@ export type DuplicateResultLike = {
   not_copied: {
     policies: { id: string; name: string; project?: string | null; environments: string[] }[];
     projects_with_runs: string[];
-    old_oidc_subject: string;
-    new_oidc_subject: string;
+    old_environment_id: string;
+    new_environment_id: string;
     notes: string[];
   };
 };
@@ -598,7 +597,7 @@ export type ChecklistItem = { title: string; detail: string; items: string[] };
 
 /** The checklist of what the duplicate did not copy, in the order to work
  *  through it. Policies and projects appear only when there are some; the
- *  OIDC subject always does, since Scarab cannot see cloud trust policies. */
+ *  cloud trust item always does, since Scarab cannot see cloud trust rules. */
 export function duplicateChecklist(old: string, r: DuplicateResultLike): ChecklistItem[] {
   const fresh = r.environment.name;
   const out: ChecklistItem[] = [];
@@ -618,7 +617,7 @@ export function duplicateChecklist(old: string, r: DuplicateResultLike): Checkli
   }
   out.push({
     title: "Update cloud trust policies",
-    detail: `A cloud role that trusts ${r.not_copied.old_oidc_subject} must also trust ${r.not_copied.new_oidc_subject} before a run in ${fresh} can assume it.`,
+    detail: `Cloud identities are not copied. A cloud role that trusts environment id ${r.not_copied.old_environment_id} must also trust ${r.not_copied.new_environment_id}, and the cloud identities you define for ${fresh}, before a run in ${fresh} can assume it.`,
     items: [],
   });
   for (const note of r.not_copied.notes) out.push({ title: "Note", detail: note, items: [] });
