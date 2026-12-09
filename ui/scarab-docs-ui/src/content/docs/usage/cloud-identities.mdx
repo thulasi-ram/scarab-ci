@@ -225,9 +225,125 @@ GCP takes an uploaded JWKS for an OIDC provider in a workload identity pool. The
 The access token GCP issues for an exchange lives about an hour. Scarab cannot revoke a token or a
 credential once issued: how long a leaked one works is set by the cloud.
 
+## Certificate identities
+
+Some clouds take a certificate, not a token: AWS IAM Roles Anywhere takes an X.509 certificate
+signed by a CA you uploaded. A `certificate` identity is served by a plugin. For each step that
+asks for it, Scarab signs a 5-minute certificate for a key the plugin holds, the plugin exchanges
+the certificate with the cloud, and the step gets the credential the cloud returned. The
+certificate and its key never reach the step container.
+
+Scarab has no code for any one cloud. What it knows of the cloud is what the plugin's manifest
+declares and an org admin approved when installing it: the settings an identity holds, each
+request the plugin may send the cloud, and the variables the step gets. Scarab checks names and
+values against those declarations; it does not know what they mean.
+
+To use one:
+
+1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
+   each setting, request and variable on its own line.
+2. Bind the plugin's passthrough connection to the cloud's address (base URL only: it holds no
+   credential).
+3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
+   `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
+   required one, and a value that does not match the plugin's pattern for it.
+4. Upload the CA bundle from `scarab identity export --ca` to the cloud, and pin the identity id
+   (the certificate's CN) and the Environment id (its OU, `none` in a Run with no Environment) in
+   the cloud's trust rule. The plugin's docs give the exact rule.
+
+The step container has the credential document at `/scarab/identity/<name>/credentials.json`,
+and the variables the plugin's manifest binds. Scarab replaces the document at half its remaining
+life (at least a minute and at most 6.5 minutes apart) while the Attempt runs. Each document, and
+each string of 16 bytes or more in it, is recorded in the step's value ledger before it is
+written, so a step that prints one stores `***`.
+
+The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
+infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
+the plugin is not installed, is killed or held by the plugin runtime, or was not approved to
+provide step credentials; Run creation refuses a Run whose step asks for such an identity. A
+variable the plugin binds that the step's `env:` or another of its identities also sets refuses
+the launch.
+
+The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
+header and body field the manifest pins.
+
 ## AWS
 
-AWS IAM Roles Anywhere takes certificates, not tokens. A `certificate` identity is served by a
-plugin, which exchanges the certificate with the cloud so the certificate and its key never
-reach the step container. The AWS plugin is coming. Until then this server gives no credential
-for a `certificate` identity, and the Run page says so on the step.
+AWS IAM Roles Anywhere takes certificates, so AWS roles are `certificate` identities served by the
+AWS plugin, which is coming. Until it is installed, this server gives no credential for a
+`certificate` identity, and the Run page says so on the step.
+
+## For plugin authors: serving certificate identities
+
+A plugin serves `certificate` identities with the `provide_step_credentials` capability and one
+`step_credential` extension registration. A manifest for a cloud that exchanges a certificate for
+a session might read:
+
+```yaml
+plugin: cloud-sessions
+image: ghcr.io/acme/plugin-cloud-sessions
+capabilities: [use_connection, provide_step_credentials]
+connections:
+  - name: sessions
+    auth_schemes: [none]          # passthrough: no credential, no read rules
+extensions:
+  - point: step_credential
+    settings:
+      role: { pattern: "role/[a-z0-9-]+" }
+      region: { pattern: "[a-z]{2}-[a-z]+-[0-9]" }
+    exchange:
+      connection: sessions
+      requests:
+        create_session:
+          method: POST
+          path: /sessions
+          headers:
+            content-type: { constant: application/json }
+            x-cert: issued_certificate
+            x-date: { pattern: "[0-9]{8}T[0-9]{6}Z" }
+            authorization: { pattern: "SIG [A-Za-z0-9/+=]+" }
+          body:
+            roleArn: { setting: role }
+            durationSeconds: { constant: 900 }
+    env:
+      CLOUD_CREDENTIALS_URI: credential_server_url
+      CLOUD_TOKEN_FILE: credential_server_token_file
+      CLOUD_REGION: { setting: region }
+```
+
+- **`settings`**: each identity setting, with a pattern its whole value must match. `optional:
+  true` lets an identity leave it out.
+- **`exchange`**: the passthrough connection and every request the plugin may send there, by
+  name. Each is an **exchange rule**: a method (`POST`, `PUT` or `GET`), a literal path, and every
+  header and top-level JSON body field, each bound to `setting: <name>`, `issued_certificate`
+  (base64 of the DER of the certificate Scarab issued for this exchange), `constant: <value>` or
+  `pattern: <regex>` for a value that cannot be known in advance, such as a signature or a date.
+  The broker refuses a request with any other header or field, a field twice, a value its binding
+  does not admit, or a query. `host`, `content-length` and the other hop headers are set by the
+  broker and may not be declared.
+- **`env`**: each variable of the step container, bound to `setting: <name>`,
+  `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
+  `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a
+  value. Scarab refuses loader, interpreter, shell, proxy, TLS and endpoint names (`LD_*`,
+  `DYLD_*`, `NODE_OPTIONS`, `PYTHON*`, `BASH_ENV`, `*_PROXY`, `*_ENDPOINT_URL*`, `*_CA_BUNDLE`,
+  `SSL_CERT_*`, `PATH`, `HOME`, `GIT_*` and the like) and every name Scarab sets (`SCARAB_*`).
+
+The credential server that will serve the document at `credential_server_url` is not built yet;
+until it is, a step reads `credentials.json` itself.
+
+For each step and each refresh:
+
+1. Scarab sends `POST /step-credential` to the plugin's port 8080 with
+   `{"exchange_token", "identity": {"id", "name"}, "settings"}`. The token is single use and
+   lasts a minute.
+2. The plugin makes a key and sends `POST /_scarab/plugin/v1/step-credential/sign` to the broker,
+   with its broker token and `{"exchange_token", "csr"}` (the CSR's DER, base64). Scarab answers
+   `{"certificate", "chain", "expires_at"}`. The certificate's subject is Scarab's, never the
+   CSR's: CN is the identity id, OU the Environment id or `none`, O the org. A token signs once.
+3. The plugin sends its signed request to
+   `/_scarab/plugin/v1/step-credential/connections/<slot>/<path>` on the broker, with its broker
+   token in `x-scarab-broker-token` (its `Authorization` header is the cloud's) and the exchange
+   token in `x-scarab-exchange-token`. The broker forwards the request unchanged to the bound
+   address when an exchange rule admits it, returns the response, and journals the call.
+4. The plugin answers step 1 with `{"credential_document", "expires_at"}`: the document, base64,
+   at most 16 KiB, and when it expires (unix seconds, no more than 12 hours ahead).
