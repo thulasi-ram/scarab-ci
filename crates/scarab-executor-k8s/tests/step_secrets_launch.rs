@@ -216,6 +216,7 @@ fn spec() -> StepSpec {
         registry_auth_decided_off: false,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: ResolvedSecrets(vec![
             // Not UTF-8: the Secret must carry the bytes (git-bug c1f61c9).
             (

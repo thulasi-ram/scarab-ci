@@ -518,6 +518,7 @@ pub(crate) fn busybox_spec(cmd: &str, run_as_root: bool) -> StepSpec {
         registry_auth_decided_off: false,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

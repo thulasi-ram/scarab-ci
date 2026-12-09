@@ -1096,6 +1096,15 @@ pub struct StepSpec {
     /// withheld is not here; the Step's withheld list says why.
     #[serde(skip)]
     pub admitted_identities: Vec<AdmittedCloudIdentity>,
+    /// The token a process in the Step container presents to the
+    /// credential server, drawn at LAUNCH when an admitted identity is read
+    /// through it ([`StepSpec::served_identities`]) and **never
+    /// serialized**, like [`resolved_secrets`](Self::resolved_secrets). The
+    /// ledger layer records it and the backend writes it to
+    /// [`CLOUD_IDENTITY_SERVER_TOKEN_FILE`](scarab_pipeline::CLOUD_IDENTITY_SERVER_TOKEN_FILE).
+    /// A refresh carries none, and leaves the file as the launch wrote it.
+    #[serde(skip)]
+    pub credential_server_token: Option<String>,
     /// The generation of the Run's shared services this Step's
     /// [`uses`](Self::uses) reach (ADR-0058): the Run's newest service Take
     /// when its launch was still wanted, stamped at LAUNCH and **never
@@ -1271,6 +1280,9 @@ pub enum AdmittedCredential {
     Document {
         document: Vec<u8>,
         env: Vec<(String, String)>,
+        /// The Step reads the document through the credential server: the
+        /// manifest binds a variable to the server's address.
+        served: bool,
     },
 }
 
@@ -1298,6 +1310,24 @@ impl AdmittedCloudIdentity {
             AdmittedCredential::Token(_) => &[],
             AdmittedCredential::Document { env, .. } => env,
         }
+    }
+
+    /// Whether the Step reads this credential through the credential
+    /// server.
+    pub fn served(&self) -> bool {
+        matches!(
+            self.credential,
+            AdmittedCredential::Document { served: true, .. }
+        )
+    }
+}
+
+impl StepSpec {
+    /// The admitted identities the Step reads through the credential server
+    /// (ADR-0090). The backend runs the server in the Step's Pod when there
+    /// is one, serving each of them.
+    pub fn served_identities(&self) -> impl Iterator<Item = &AdmittedCloudIdentity> {
+        self.admitted_identities.iter().filter(|a| a.served())
     }
 }
 

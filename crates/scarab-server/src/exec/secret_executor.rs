@@ -1137,7 +1137,14 @@ impl Executor for SecretInjectingExecutor {
         )
         .await?;
         if !admitted.is_empty() {
-            base.get_or_insert_with(|| spec.clone()).admitted_identities = admitted;
+            let s = base.get_or_insert_with(|| spec.clone());
+            // A credential server in the Pod when the Step reads an
+            // identity through it, with a token drawn for this launch.
+            s.credential_server_token = admitted
+                .iter()
+                .any(|a| a.served())
+                .then(crate::exec::cloud_identity::credential_server_token);
+            s.admitted_identities = admitted;
         }
         let spec = base.as_ref().unwrap_or(spec);
         // A Step of a Run locked out of its Environment (fork code) gets

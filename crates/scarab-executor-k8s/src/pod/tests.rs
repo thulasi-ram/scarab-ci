@@ -78,6 +78,7 @@ fn admitted_grants_are_applied_as_exceptions() {
         registry_auth_decided_off: false,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: vec![],
         uses: vec![],
@@ -1011,6 +1012,7 @@ fn a_certificate_identity_is_a_credentials_file_and_its_bound_variables() {
         credential: scarab_engine::AdmittedCredential::Document {
             document: br#"{"Token":"sekret-session"}"#.to_vec(),
             env: vec![("CLOUD_REGION".into(), "eu-west-1".into())],
+            served: false,
         },
         expires_at: 1_700_000_600,
     }];

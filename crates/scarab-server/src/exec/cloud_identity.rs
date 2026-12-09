@@ -423,7 +423,8 @@ pub(crate) async fn admit_credentials(
                 (AdmittedCredential::Token(signed.jwt), signed.expires_at)
             }
             Some(installation) => {
-                let Some(env) = certificate_env(&identity, &installation, withheld) else {
+                let Some((env, served)) = certificate_env(&identity, &installation, withheld)
+                else {
                     continue;
                 };
                 if let Some(name) = env.iter().map(|(n, _)| n).find(|n| {
@@ -458,6 +459,7 @@ pub(crate) async fn admit_credentials(
                     AdmittedCredential::Document {
                         document: exchanged.document,
                         env,
+                        served,
                     },
                     exchanged.expires_at,
                 )
@@ -474,14 +476,25 @@ pub(crate) async fn admit_credentials(
     Ok(admitted)
 }
 
+/// A new token for the credential server of one launch's Pod: 32 bytes
+/// from the OS RNG, base64url without padding. The Step presents it as an
+/// HTTP header, so it is printable.
+pub(crate) fn credential_server_token() -> String {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 /// The environment `installation`'s manifest binds for the `certificate`
-/// identity `identity`, when its settings still satisfy the manifest;
+/// identity `identity`, and whether the Step reads the document through
+/// the credential server, when its settings still satisfy the manifest;
 /// `None` after pushing why onto `withheld` when they do not.
 fn certificate_env(
     identity: &CloudIdentity,
     installation: &PluginInstallation,
     withheld: &mut Vec<Withheld>,
-) -> Option<Vec<(String, String)>> {
+) -> Option<(Vec<(String, String)>, bool)> {
     let settings = match identity.service.settings() {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -492,10 +505,11 @@ fn certificate_env(
         .ok_or_else(|| "it registers no step credential".to_string())
         .and_then(|registration| {
             registration.check_identity_settings(&settings)?;
-            registration.resolve_env(identity.name.as_str(), &settings)
+            let env = registration.resolve_env(identity.name.as_str(), &settings)?;
+            Ok((env, registration.reads_through_credential_server()))
         });
     match checked {
-        Ok(env) => Some(env),
+        Ok(found) => Some(found),
         Err(why) => {
             withheld.push(withheld::cloud_identity(
                 Cause::FormNotServed,

@@ -459,6 +459,9 @@ pub enum MountedValueKind {
     /// A `certificate` cloud identity's credential document (ADR-0090), or
     /// a string in it, at a launch or a refresh.
     CloudIdentityCredential,
+    /// The token a Step presents to the credential server in its Pod
+    /// (ADR-0090), at a launch.
+    CredentialServerToken,
     /// A kind this server does not mount, read from a stored ledger: the
     /// per-step OIDC token 0.17 and earlier minted (`oidc_token`), or a kind
     /// a newer server records. Its value is redacted like any other. Never
@@ -547,8 +550,8 @@ impl crate::StepSpec {
     /// Every value this launch spec mounts where the unit's containers can
     /// read it: the forge token, each resolved secret, the
     /// registry dockerconfigjson with each credential in it, the
-    /// forge-derived registry credential, and each cloud identity's token.
-    /// Empty values are left out. The workspace and results tokens are not
+    /// forge-derived registry credential, each cloud identity's token, and
+    /// the credential server's token. Empty values are left out. The workspace and results tokens are not
     /// here: the fetcher and the egress sidecar hold them, and their output
     /// is not stored.
     pub fn mounted_secret_values(&self) -> Vec<MountedValue> {
@@ -599,6 +602,14 @@ impl crate::StepSpec {
                     None,
                 );
             }
+        }
+        if let Some(token) = &self.credential_server_token {
+            push(
+                MountedValueKind::CredentialServerToken,
+                token.clone().into_bytes(),
+                None,
+                None,
+            );
         }
         out.extend(self.identity_credential_values());
         out

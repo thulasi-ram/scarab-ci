@@ -150,6 +150,7 @@ async fn secret_used_not_logged_and_build_produces_digest() {
         registry_auth_decided_off: false,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

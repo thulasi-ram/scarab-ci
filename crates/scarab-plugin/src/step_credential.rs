@@ -430,6 +430,15 @@ impl StepCredentialRegistration {
         Ok(())
     }
 
+    /// Whether a Step reads the credential document through the credential
+    /// server: a variable is bound to its address. Core then runs the
+    /// server in the Step's Pod.
+    pub fn reads_through_credential_server(&self) -> bool {
+        self.env
+            .values()
+            .any(|b| matches!(b, EnvBinding::CredentialServerUrl))
+    }
+
     /// The Step container's environment for identity `identity_name` with
     /// `settings`: each declared variable with its value, by name. A
     /// variable bound to an optional setting the identity leaves out is not

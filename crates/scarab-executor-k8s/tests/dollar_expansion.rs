@@ -90,6 +90,7 @@ fn curl_spec() -> StepSpec {
         registry_auth_decided_off: false,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
