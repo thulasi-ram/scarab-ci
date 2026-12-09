@@ -925,6 +925,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/cloud-identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List cloud identities */
+        get: operations["list_cloud_identities"];
+        put?: never;
+        /**
+         * Define a cloud identity
+         * @description Its scope, name and form are fixed once it exists. To move an identity
+         *     to another scope, create a new one there (it gets a new id) and delete
+         *     the old one: the cloud's trust rule pins the id, so it has to be
+         *     changed on purpose to trust the new identity.
+         *
+         *     A `project` that is no Project of the org, or an `environment` that does
+         *     not exist, is refused (409), as is a name the scope already holds.
+         */
+        post: operations["create_cloud_identity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/cloud-identities/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a cloud identity */
+        get: operations["get_cloud_identity"];
+        /**
+         * Change a cloud identity
+         * @description Only these three change. Its scope, name and form are fixed: to move
+         *     it to another scope, create a new identity there, which gets a new id,
+         *     so the cloud's trust rule has to be changed on purpose to trust it.
+         */
+        put: operations["update_cloud_identity"];
+        post?: never;
+        /** Delete a cloud identity */
+        delete: operations["delete_cloud_identity"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/diagnoses": {
         parameters: {
             query?: never;
@@ -1032,19 +1083,21 @@ export interface paths {
         put: operations["put_org_environment"];
         post?: never;
         /**
-         * Delete an org Environment, with its overlays, grants and secrets when asked
+         * Delete an org Environment, with its overlays, grants, secrets and cloud identities when asked
          * @description Refused (409) while any Project holds an overlay or privilege grant in
          *     it (those are never dropped as a side effect), and while
          *     any Project holds a secret in it (git-bug 52964b4): a secret never
          *     outlives its Environment, and is never dropped as a side effect either.
-         *     The refusal's JSON body lists them, with a count per kind.
+         *     A cloud identity at one of its scopes holds it the same way. The
+         *     refusal's JSON body lists them, with a count per kind.
          *
          *     With `?cascade=true` the admin asks for them to go too (git-bug
          *     a144fb1): every Project's overlay and privilege grant, deleted with the
          *     Environment and its eligibility in one transaction, and the
-         *     Environment's secrets. The secret store cannot share that transaction,
-         *     so the secrets are deleted first, under the Environment's name claim
-         *     (no secret write into the Environment can land meanwhile). If a secret
+         *     Environment's secrets and cloud identities. Their stores cannot share
+         *     that transaction, so they are deleted first, under the Environment's
+         *     name claim (no secret or identity write into the Environment can land
+         *     meanwhile). If a secret
          *     delete or the transaction fails, the Environment stays, and a retry
          *     deletes what is left. What was deleted, by name, is recorded on the
          *     operation's `op.completed` event in the OrgSecurityEventLog.
@@ -3850,6 +3903,40 @@ export interface components {
              */
             name: string;
         };
+        /** @description A cloud identity. */
+        CloudIdentityDto: {
+            audience?: string | null;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            created_at: number;
+            created_by: string;
+            /** @description The Environment of an Environment or Environment+Project identity. */
+            environment?: string | null;
+            form: components["schemas"]["CloudIdentityFormDto"];
+            /**
+             * @description Opaque, made by the server: the subject of every credential signed
+             *     for it, which the cloud's trust rule pins.
+             */
+            id: string;
+            name: string;
+            org: string;
+            plugin?: string | null;
+            /** @description The Project of a Project or Environment+Project identity. */
+            project?: string | null;
+            settings: Record<string, never>;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            updated_at: number;
+        };
+        /**
+         * @description How a Step receives an identity's credential.
+         * @enum {string}
+         */
+        CloudIdentityFormDto: "token" | "certificate";
         /**
          * @description One compile error with the fields a reader acts on: the Step,
          *     the command index and the template it reads, and for a library Step the
@@ -4064,6 +4151,41 @@ export interface components {
             consumed: {
                 [key: string]: string;
             };
+        };
+        /**
+         * @description `POST /v1/orgs/{org}/cloud-identities` body. Another key is 400, naming
+         *     it.
+         */
+        CreateCloudIdentityRequest: {
+            /**
+             * @description The token's audience. Required for `token`, refused for
+             *     `certificate`.
+             */
+            audience?: string | null;
+            /** @description The Environment, for an Environment or Environment+Project identity. */
+            environment?: string | null;
+            form: components["schemas"]["CloudIdentityFormDto"];
+            /**
+             * @description The name a Step asks for it by: `[a-z0-9][a-z0-9-]{0,62}`, unique in
+             *     its scope.
+             */
+            name: string;
+            /**
+             * @description The name of the org's plugin installation that serves the
+             *     certificate. Required for `certificate`, refused for `token`.
+             */
+            plugin?: string | null;
+            /**
+             * @description The Project, for a Project or Environment+Project identity. Matched
+             *     ignoring ASCII case; stored as the Project is spelled.
+             */
+            project?: string | null;
+            /**
+             * @description The plugin's settings (for AWS: the role, profile and trust anchor
+             *     ARNs and the region), a JSON object Scarab does not read. Refused
+             *     for `token` unless empty.
+             */
+            settings?: Record<string, never> | null;
         };
         /**
          * @description `POST /v1/connections` body (the manual path): the forge to
@@ -4462,11 +4584,27 @@ export interface components {
              */
             wait_timer_s: number;
         };
+        /** @description A cloud identity defined at one of an Environment's scopes. */
+        EnvironmentCloudIdentityDto: {
+            id: string;
+            name: string;
+            /**
+             * @description The Project of an Environment+Project identity; `null` for the org's
+             *     own.
+             */
+            project?: string | null;
+        };
         /**
          * @description Why a plain delete was refused (409): what the Environment still holds.
          *     `?cascade=true` deletes all of it with the Environment.
          */
         EnvironmentDeleteBlockersDto: {
+            /**
+             * @description The cloud identities defined at its scopes, the org's and each
+             *     Project's.
+             */
+            cloud_identities: components["schemas"]["EnvironmentCloudIdentityDto"][];
+            cloud_identity_count: number;
             /** @description `environment_in_use`. */
             code: string;
             message: string;
@@ -8399,6 +8537,16 @@ export interface components {
             reason: string;
         };
         /**
+         * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
+         *     audience, plugin and settings, under the rules of its form. Another key
+         *     (`name`, `form`, `project`, `environment`) is 400, naming it.
+         */
+        UpdateCloudIdentityRequest: {
+            audience?: string | null;
+            plugin?: string | null;
+            settings?: Record<string, never> | null;
+        };
+        /**
          * @description `PUT …/policies/{id}`: the whole Policy, replaced. Name exactly one of
          *     `policy` and `yaml`; a `policy` save drops the stored YAML.
          */
@@ -10538,6 +10686,254 @@ export interface operations {
             };
         };
     };
+    list_cloud_identities: {
+        parameters: {
+            query?: {
+                /** @description The Project (matched ignoring ASCII case). */
+                project?: string;
+                /** @description The Environment. */
+                environment?: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityDto"][];
+                };
+            };
+            /** @description no Administer on the scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description cloud identities not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_cloud_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCloudIdentityRequest"];
+            };
+        };
+        responses: {
+            /** @description defined */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityDto"];
+                };
+            };
+            /** @description a name, form, audience, plugin or settings that break their rules */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no Administer on the scope, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description cloud identities not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such Project or Environment, or the scope holds an identity of that name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_cloud_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description cloud identity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityDto"];
+                };
+            };
+            /** @description no Administer on its scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such identity, or not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_cloud_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description cloud identity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCloudIdentityRequest"];
+            };
+        };
+        responses: {
+            /** @description changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityDto"];
+                };
+            };
+            /** @description an audience, plugin or settings its form does not take */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no Administer on its scope, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such identity, or not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_cloud_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description cloud identity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no Administer on its scope, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such identity, or not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_diagnoses: {
         parameters: {
             query?: never;
@@ -10884,8 +11280,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description `true`: delete every Project's overlay, privilege grant and secret
-                 *     in the Environment with it. Without it a delete is refused (409)
+                 * @description `true`: delete every Project's overlay, privilege grant, secret and
+                 *     cloud identity in the Environment with it. Without it a delete is refused (409)
                  *     while any exists, and the refusal lists them.
                  */
                 cascade?: boolean;
@@ -10924,7 +11320,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description project overlays, grants or secrets still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed */
+            /** @description project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed */
             409: {
                 headers: {
                     [name: string]: unknown;
