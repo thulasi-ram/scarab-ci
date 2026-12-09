@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-09
+
 ### Breaking changes
 
 - **Upgrade every replica before you move a Project to another connection.** This release adds
@@ -44,6 +46,13 @@ release.yml uses that version's section as the GitHub Release text. See
 - A repository listed in a configuration-declared connection's `repos:` but bound through
   another connection of its org no longer stops the server's start: the start warns and leaves
   the binding where it is.
+
+### Tests
+
+- The web UI's Playwright specs load the dev server once before the first spec, so a cold Vite
+  start no longer makes `boot.spec.ts` time out on a loaded runner (ececbff49).
+- `just test` runs the Rust suite and the browser specs under `caffeinate -i` on macOS, so an
+  idle sleep does not freeze a run (aed27964d).
 
 ## [0.16.0] - 2026-12-09
 
@@ -4213,7 +4222,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.2...v0.14.0
