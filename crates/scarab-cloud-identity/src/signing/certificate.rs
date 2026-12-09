@@ -32,6 +32,8 @@ const MIN_RSA_KEY_BITS: usize = 2048;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedCertificate {
     pub pem: String,
+    /// The same certificate as DER.
+    pub der: Vec<u8>,
     /// Its notAfter, unix seconds.
     pub expires_at: i64,
 }
@@ -98,6 +100,11 @@ impl CertificateAuthority {
         Ok(Self { bundle, issuer })
     }
 
+    /// The signing CA certificate as DER: the issuer of every leaf.
+    pub fn signing_certificate_der(&self) -> &[u8] {
+        &self.bundle[0]
+    }
+
     /// Every CA certificate as PEM, the signing one first.
     pub fn bundle_pem(&self) -> String {
         let blocks: Vec<pem::Pem> = self
@@ -148,6 +155,7 @@ impl CertificateAuthority {
             .map_err(|e| SigningError::Sign(e.to_string()))?;
         Ok(SignedCertificate {
             pem: cert.pem(),
+            der: cert.der().to_vec(),
             expires_at,
         })
     }

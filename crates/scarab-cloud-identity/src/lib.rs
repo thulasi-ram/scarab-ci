@@ -11,10 +11,18 @@
 //! [`CloudIdentity`] that exists follows the rules.
 //!
 //! [`signing`] signs an identity's credential for one Step: an RS256 token
-//! or an X.509 client certificate. It names crypto crates but, like the
+//! or an X.509 client certificate. A certificate is signed during a
+//! [`StepCredentialExchange`], whose [`StepCredentialExchangeStore`] port
+//! Postgres implements too. It names crypto crates but, like the
 //! rest, does no I/O and reads no clock.
 
+mod exchange;
 pub mod signing;
+
+pub use exchange::{
+    exchange_token_sha256, StepCredentialExchange, StepCredentialExchangeStore,
+    STEP_CREDENTIAL_EXCHANGE_TTL_MS,
+};
 
 use async_trait::async_trait;
 use scarab_secrets::SecretScope;

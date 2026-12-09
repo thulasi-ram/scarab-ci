@@ -67,6 +67,9 @@ mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
 mod schedules;
+/// `StepCredentialExchangeStore` (ADR-0090): open step credential
+/// exchanges, by the SHA-256 of their token.
+mod step_credential_exchanges;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
