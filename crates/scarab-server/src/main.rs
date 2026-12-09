@@ -1121,6 +1121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         scarab_server::identity_refresh::IdentityRefresher::new(
                             executor.clone(),
                             db.clone(),
+                            logs.clone(),
                             clock.clone(),
                             replica_id.clone(),
                         ),

@@ -18,6 +18,16 @@
 //! Which identities the unit holds a token for is read from its value
 //! ledger by the launch decorator.
 //!
+//! # The first refresh
+//!
+//! A replica that knows nothing of an Attempt reads, once, when the
+//! credentials its launch recorded in the unit's value ledger expire, and
+//! counts the first refresh from the Attempt's start at half that life
+//! ([`next_refresh_in_ms`]): a credential document shorter than a token is
+//! renewed in time, one longer is renewed no later than the bound. A ledger
+//! that records none yet (the launch has not landed) gives a token's
+//! [`REFRESH_EVERY_MS`], and is read again next pass.
+//!
 //! # One replica per Attempt
 //!
 //! An Attempt's refresh is owned by one lease, `identity-refresh:<run>:
@@ -52,9 +62,11 @@ use scarab_engine::{
     StepSpec, StepStatus, Timestamp,
 };
 
+use crate::logs::LogService;
+
 /// How long after a token is written the next one is: half its life. Also
 /// when an Attempt's first refresh is due, counted from its start, when
-/// this replica knows nothing of it.
+/// its value ledger records no credential yet.
 pub const REFRESH_EVERY_MS: i64 = TOKEN_LIFETIME_SECS * 1000 / 2;
 
 /// The shortest time between two refreshes of one Attempt.
@@ -121,6 +133,7 @@ struct Known {
 pub struct IdentityRefresher {
     executor: Arc<dyn Executor>,
     db: Arc<dyn Db>,
+    logs: Arc<LogService>,
     clock: Arc<dyn Clock>,
     owner: String,
     known: Mutex<HashMap<Fence, Known>>,
@@ -130,12 +143,14 @@ impl IdentityRefresher {
     pub fn new(
         executor: Arc<dyn Executor>,
         db: Arc<dyn Db>,
+        logs: Arc<LogService>,
         clock: Arc<dyn Clock>,
         owner: String,
     ) -> Self {
         Self {
             executor,
             db,
+            logs,
             clock,
             owner,
             known: Mutex::new(HashMap::new()),
@@ -192,9 +207,10 @@ impl IdentityRefresher {
         fence: Fence,
     ) -> Result<(), DbError> {
         let now = self.clock.now().await.0;
-        let known = self.known.lock().unwrap().get(&fence).cloned();
-        // With nothing known, the launch wrote the tokens about when the
-        // Attempt started.
+        let mut known = self.known.lock().unwrap().get(&fence).cloned();
+        if known.is_none() {
+            known = self.first_refresh(step, &attempt, &fence).await;
+        }
         let due_at = known
             .as_ref()
             .map_or(attempt.started_at.0 + REFRESH_EVERY_MS, |k| k.next_at);
@@ -262,6 +278,42 @@ impl IdentityRefresher {
         }
         self.known.lock().unwrap().insert(fence, known);
         Ok(())
+    }
+
+    /// When `attempt`'s first refresh is due, from the expiry of the
+    /// credentials its launch recorded in the unit's value ledger, cached
+    /// for `fence`. `None`, cached nowhere, when the ledger records none yet
+    /// or cannot be read: the caller falls back to [`REFRESH_EVERY_MS`] from
+    /// the Attempt's start and this is asked again next pass.
+    async fn first_refresh(
+        &self,
+        step: &StepRun,
+        attempt: &Attempt,
+        fence: &Fence,
+    ) -> Option<Known> {
+        let unit = scarab_engine::LogStreamId::new(&step.run, &step.step, &attempt.id);
+        let held = match self.logs.held_identity_tokens(&unit).await {
+            Ok(held) => held,
+            Err(e) => {
+                tracing::warn!(
+                    run = %step.run.0, step = %step.step.0, attempt = %attempt.id.0, error = %e,
+                    "cloud identity refresh: the unit's value ledger could not be read; \
+                     the first refresh is counted as a token's"
+                );
+                return None;
+            }
+        };
+        let expires_at = held.iter().map(|h| h.expires_at).min()?;
+        let start = attempt.started_at.0;
+        let known = Known {
+            next_at: start + next_refresh_in_ms(start, expires_at),
+            ..Known::default()
+        };
+        self.known
+            .lock()
+            .unwrap()
+            .insert(fence.clone(), known.clone());
+        Some(known)
     }
 
     /// Note a refresh of `step`'s `attempt` that wrote nothing: logged, and

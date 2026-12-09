@@ -619,8 +619,20 @@ async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replic
     let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
     s.tick(&run, ExecState::Running).await;
     let (_, handle) = s.build(&run).await;
-    let one = IdentityRefresher::new(s.executor(), s.db.clone(), s.clock.clone(), "one".into());
-    let two = IdentityRefresher::new(s.executor(), s.db.clone(), s.clock.clone(), "two".into());
+    let one = IdentityRefresher::new(
+        s.executor(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    );
+    let two = IdentityRefresher::new(
+        s.executor(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "two".into(),
+    );
 
     one.pass().await.unwrap();
     assert!(s.backend.identity_refreshes(&handle).is_empty());
