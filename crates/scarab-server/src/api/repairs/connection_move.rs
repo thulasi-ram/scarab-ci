@@ -215,25 +215,38 @@ pub(super) fn target(f: &ConnectionMove) -> String {
 
 /// Repair the move `f`: confirm it on the forge (for a Forgejo target, put
 /// the new connection's webhook on the repository), apply it, then remove
-/// the old webhook. What is left for a person. A Repair refused after the
-/// forge was read is recorded (`repair.refused`), with what was done to the
-/// webhook.
+/// the old webhook. What is left for a person. A Repair refused here is
+/// recorded (`repair.refused`), with what was done to the webhook.
 pub(super) async fn repair(
     mut r: Repairing<'_>,
     f: &ConnectionMove,
 ) -> Result<(Diagnosis, Vec<String>), ApiError> {
     let ports = ports(r.st).ok_or(ApiError::NotFound)?;
+    r.event.detail = moves::config_detail(ports.connections, f).await;
     if let Some(id) = recreated_open(r.st, f).await {
-        return Err(conflict("repair_blocked", recreated_first(&f.repo(), &id)));
+        let err = conflict("repair_blocked", recreated_first(&f.repo(), &id));
+        record_refused(&r, &err, &moves::Settled::default()).await;
+        return Err(err);
     }
-    let hook_ready = moves::confirm(ports, r.org, f).await.map_err(refused)?;
+    let hook_ready = match moves::confirm(ports, r.org, f).await {
+        Ok(ready) => ready,
+        Err(refusal) => {
+            // A move no longer bound as checked is closed now, as the hourly
+            // check would, so the answer's "it was closed" holds.
+            if refusal.code == moves::RefusalCode::DiagnosisStale {
+                crate::api::forge::repo_identity::sweep_diagnoses(r.st).await;
+            }
+            let err = refused(refusal);
+            record_refused(&r, &err, &moves::Settled::default()).await;
+            return Err(err);
+        }
+    };
     let how = RepairHow {
         by: r.by.clone(),
         confirmed_on_forge: true,
         owner_unchecked: false,
         hook_ready,
     };
-    r.event.detail = moves::config_detail(ports.connections, f).await;
     let applied = r.store.apply(r.id, &how, &r.event, r.now).await;
     let settled = moves::settle(ports, f, hook_ready, matches!(applied, Ok(Ok(_)))).await;
     let err = match applied {
@@ -255,8 +268,8 @@ pub(super) async fn repair(
     Err(err)
 }
 
-/// Record a Repair refused after the forge was read: its reason, and what
-/// was done to the webhook put for it.
+/// Record a refused Repair of a move: its reason, and what was done to the
+/// webhook put for it.
 async fn record_refused(r: &Repairing<'_>, err: &ApiError, settled: &moves::Settled) {
     let Some(log) = r.st.security_events.as_deref() else {
         return;
@@ -267,6 +280,7 @@ async fn record_refused(r: &Repairing<'_>, err: &ApiError, settled: &moves::Sett
         "diagnosis": r.id,
         "reason": match err {
             ApiError::Coded { code, message, .. } => format!("{code}: {message}"),
+            ApiError::NotFound => "not_found: the Diagnosis or its Project is gone".to_string(),
             _ => "the Diagnosis store failed".to_string(),
         },
         "hook_put": settled.hook_withdrawn.is_some(),

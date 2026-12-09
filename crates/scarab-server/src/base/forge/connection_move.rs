@@ -616,6 +616,16 @@ pub async fn settle(
 /// Remove the target's webhook [`confirm`] put on the repository, unless
 /// the Project is bound through the target (or that cannot be read):
 /// `Ok(true)` removed, `Ok(false)` kept on purpose.
+///
+/// The binding is read without its lock, which the forge call cannot be
+/// held under. Another Repair of the same move that commits between that
+/// read and the removal leaves the Project bound through the target with
+/// no webhook. For that, this Repair must have been refused for a reason
+/// the other's passes milliseconds later: a Diagnosis of the repository
+/// created again that is closed in that time, or a database error that
+/// ends. A refusal because the move was repaired or closed reads the
+/// binding after that commit and keeps the webhook. The Settings tab's
+/// Register webhook puts it back.
 async fn withdraw(ports: MovePorts<'_>, f: &ConnectionMove) -> Result<bool, String> {
     let repo = f.repo();
     let bound = ports
@@ -757,8 +767,8 @@ async fn notes(ports: MovePorts<'_>, f: &ConnectionMove, applied: bool) -> Vec<S
 /// reached by its connection, and clear its mark when it is. GitHub: a
 /// token minted for the repository's id. Forgejo: through the connection
 /// the forge answers the recorded id (a repository created again under the
-/// name is no proof), owned by the connection's account when it is known;
-/// then the connection's webhook is put on the repository, replacing the
+/// name is no proof), owned by the connection's account (none known: no
+/// proof); then the connection's webhook is put on the repository, replacing the
 /// old connection's. `Ok(false)`: the forge refused; the mark stays.
 pub async fn prove_moved_reach(ports: MovePorts<'_>, u: &UnprovenReach) -> Result<bool, String> {
     let Some(conn) = ports
@@ -779,8 +789,9 @@ pub async fn prove_moved_reach(ports: MovePorts<'_>, u: &UnprovenReach) -> Resul
             };
             let owner_holds = match (conn.account_id, answer.owner_id) {
                 (Some(account), Some(owner)) => account == owner,
-                (Some(_), None) => false,
-                (None, _) => true,
+                // As at the check: an owner is proven only against a
+                // known account.
+                (_, None) | (None, _) => false,
             };
             if answer.id != u.forge_repo_id || !owner_holds {
                 return Ok(false);

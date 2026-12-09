@@ -749,9 +749,11 @@ pub mod security_event_kind {
     /// ids; the detail holds the Diagnosis's id and facts, and for an
     /// operator the host, OS user and reason.
     pub const REPAIR_APPLIED: &str = "repair.applied";
-    /// A Repair an org admin or an operator asked for was refused after the
-    /// forge was read for it (git-bug ea2fa30): the Diagnosis no longer
-    /// held, was closed already, or was blocked. The target is the
+    /// A Repair of a move an org admin or an operator asked for was refused
+    /// while it was checked again (git-bug ea2fa30): the Project, the
+    /// connections or the forge no longer matched (a Project or connections
+    /// changed closes the move), the webhook could not be put, the move was
+    /// closed already, or it was blocked. The target is the
     /// Project; the detail holds the Diagnosis's id, the reason, and for a
     /// move to a Forgejo connection whether the new connection's webhook was
     /// put on the repository and removed again.

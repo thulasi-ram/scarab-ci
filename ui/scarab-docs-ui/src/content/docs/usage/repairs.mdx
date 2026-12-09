@@ -119,8 +119,12 @@ What does not move:
 connection the way the server does: it resolves the server's own configuration from the same
 flags and environment and opens the secret store with the server's master keys, so run it where
 the server runs. When it cannot, or when `SCARAB_PUBLIC_URL` is not set there (the webhook would
-post to a loopback address), it refuses (exit 3) and changes nothing. A move refused after the
-forge was read is recorded as `repair.refused`.
+post to a loopback address), it refuses (exit 3) and changes nothing.
+
+A move refused while its Repair checks it again is recorded as `repair.refused`, from the web UI
+and from the command line: the Project, the connections or the forge no longer match the check,
+the webhook could not be put, or a Diagnosis of the repository created again is open. When the
+Project or the connections changed since the check, the move is closed too.
 
 `--forge-unchecked` applies the move without reading the forge. The Project is then marked: its
 repository's Settings tab says that nobody has checked that the new connection reaches it, and

@@ -30,8 +30,9 @@
 //! read and the connection's webhook put on the repository). The mark shows
 //! on the Project's Settings tab and in the record; until it is cleared a
 //! Forgejo repository's events reach only the old connection's endpoint,
-//! which refuses them. A move refused after the forge was read is recorded
-//! as `repair.refused`.
+//! which refuses them. A move refused once its Diagnosis is found open is
+//! recorded as `repair.refused`; one the Project or the connections
+//! changed under is closed too.
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::security_event_kind as kind;
@@ -75,15 +76,20 @@ struct ServerForge {
 }
 
 impl ServerForge {
-    /// Resolve the server's configuration from `cli` (its flags and
-    /// environment) and open what its forge reads with: the secret store
+    /// Resolve the server's configuration from `cli` and `env` (its flags
+    /// and environment) and open what its forge reads with: the secret store
     /// under its master keys and the forge the server builds from it
     /// ([`RegistryForge::from_config`](crate::forge::router::RegistryForge::from_config)).
     /// Never migrates, never rewraps. Refused when the public URL is loopback
     /// (`SCARAB_PUBLIC_URL` not set here): a webhook put with it would post
     /// where no forge delivers, and the old one would not be found.
-    async fn open(cli: &Cli, pg: Arc<PostgresDb>, url: &str) -> Result<Self, String> {
-        let config = Config::resolve(cli).map_err(|e| {
+    async fn open(
+        cli: &Cli,
+        env: &dyn Fn(&str) -> Option<String>,
+        pg: Arc<PostgresDb>,
+        url: &str,
+    ) -> Result<Self, String> {
+        let config = Config::resolve_from(cli, env).map_err(|e| {
             format!(
                 "the server's configuration does not resolve here ({e}): run the command where \
                  the server runs, with its environment"
@@ -133,6 +139,16 @@ impl ServerForge {
 /// Run `command` against the database `cli` names; the process's exit
 /// code: 0 done, 1 an error, 2 a usage error, 3 refused (nothing changed).
 pub async fn run(cli: &Cli, command: &RepairCommand) -> i32 {
+    run_in(cli, command, &|key| std::env::var(key).ok()).await
+}
+
+/// [`run`], the server's configuration read from `env` in place of the
+/// process environment.
+pub async fn run_in(
+    cli: &Cli,
+    command: &RepairCommand,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> i32 {
     let Some(url) = cli.database_url.as_deref() else {
         eprintln!("scarab-server admin repair: set --database-url or SCARAB_DATABASE_URL");
         return 2;
@@ -191,7 +207,7 @@ pub async fn run(cli: &Cli, command: &RepairCommand) -> i32 {
                 let forge = if *forge_unchecked {
                     None
                 } else {
-                    match ServerForge::open(cli, pg.clone(), url).await {
+                    match ServerForge::open(cli, env, pg.clone(), url).await {
                         Ok(f) => {
                             println!(
                                 "repair: reading the forge with the server's configuration and \
@@ -466,13 +482,6 @@ pub async fn apply_move(
             d.state
         )));
     }
-    let hook_ready = match forge {
-        Some(ports) => match moves::confirm(ports, &d.org, f).await {
-            Ok(ready) => ready,
-            Err(r) => return Ok(OperatorMove::Refused(r.message)),
-        },
-        None => false,
-    };
     let mut ev = crate::step_up::event(
         kind::REPAIR_APPLIED,
         OPERATOR_REPAIR_CALLER,
@@ -494,6 +503,24 @@ pub async fn apply_move(
     ] {
         ev.detail[k] = v;
     }
+    let hook_ready = match forge {
+        Some(ports) => match moves::confirm(ports, &d.org, f).await {
+            Ok(ready) => ready,
+            Err(r) => {
+                // A move no longer bound as checked is closed now, as the
+                // hourly check would, so it is not offered again.
+                if r.code == moves::RefusalCode::DiagnosisStale {
+                    if let Err(e) = DiagnosisStore::sweep(db, now_ms).await {
+                        tracing::warn!(error = %e, "the open Diagnoses could not be checked");
+                    }
+                }
+                let why = format!("{}: {}", r.code.as_str(), r.message);
+                record_refused(db, ev, id, &why, &moves::Settled::default()).await;
+                return Ok(OperatorMove::Refused(r.message));
+            }
+        },
+        None => false,
+    };
     let how = RepairHow {
         by: OPERATOR_REPAIR_CALLER.to_string(),
         confirmed_on_forge: forge.is_some(),
@@ -531,8 +558,8 @@ pub async fn apply_move(
     Ok(OperatorMove::Refused(why))
 }
 
-/// Record the operator's move refused after the forge was read, with what
-/// was done to the webhook put for it (`repair.refused`). Best effort: the
+/// Record the operator's move refused once the Diagnosis was found open,
+/// with what was done to the webhook put for it (`repair.refused`). Best effort: the
 /// command says why on stderr either way.
 async fn record_refused(
     db: &PostgresDb,

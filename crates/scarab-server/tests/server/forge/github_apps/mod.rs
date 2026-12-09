@@ -69,13 +69,16 @@ struct Seen {
     body: String,
 }
 
+/// A scripted reply: status, body, and one header.
+type Reply = (u16, String, Option<(&'static str, String)>);
+
 #[derive(Default)]
 struct StubState {
     /// `"METHOD /path"` → what was asked, in order.
     seen: HashMap<String, Vec<Seen>>,
     /// `"METHOD /path"` → scripted replies (status, body, one header), before
     /// the defaults.
-    replies: HashMap<String, VecDeque<(u16, String, Option<(&'static str, String)>)>>,
+    replies: HashMap<String, VecDeque<Reply>>,
     /// `"METHOD /path"` → a request there signals the first, then waits for
     /// the second before it is answered.
     parked: HashMap<String, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
