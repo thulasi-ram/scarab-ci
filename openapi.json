@@ -13121,7 +13121,7 @@
       },
       "CloudIdentityTrustDto": {
         "type": "object",
-        "description": "What a cloud is configured with once to trust this install's cloud\nidentity credentials (ADR-0090). Public material only: no key.",
+        "description": "What a cloud is configured with once to trust this install's cloud\nidentity credentials. Public material only: no key.",
         "required": [
           "issuer",
           "jwks",

@@ -526,7 +526,7 @@ pub(crate) async fn delete_cloud_identity(
 }
 
 /// What a cloud is configured with once to trust this install's cloud
-/// identity credentials (ADR-0090). Public material only: no key.
+/// identity credentials. Public material only: no key.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CloudIdentityTrustDto {
     /// The `iss` of every token. Nothing fetches it.
