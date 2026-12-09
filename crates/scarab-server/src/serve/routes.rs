@@ -400,12 +400,12 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/orgs/{org}/security/leak-checks",
             &ops::SECURITY_READ,
-            crate::api::secret_match::get_leak_check_limits,
+            crate::api::secrets::secret_match::get_leak_check_limits,
         )
         .put(
             "/v1/orgs/{org}/security/leak-checks",
             &ops::LEAK_CHECK_LIMITS_PUT,
-            crate::api::secret_match::put_leak_check_limits,
+            crate::api::secrets::secret_match::put_leak_check_limits,
         )
         // An org's Fork Run approval setting (ADR-0086 §9): members read
         // it, admins change it from a browser.
@@ -723,7 +723,7 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/secrets/match",
             &ops::SECRET_MATCH,
-            crate::api::secret_match::org_secret_match,
+            crate::api::secrets::secret_match::org_secret_match,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}",

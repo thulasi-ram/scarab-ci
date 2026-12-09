@@ -23,7 +23,8 @@ pub mod repairs;
 pub mod runs;
 /// A Project's cron schedules and their fires.
 pub mod schedules;
-pub mod secret_match;
+/// Secrets: writing, listing and deleting them, their coverage matrix, and
+/// the leak check that compares pasted text with them.
 pub mod secrets;
 /// Step-up (ADR-0073): the passkey ceremonies, confirmation requests, the
 /// security event log, passkey resets and the guard middleware.

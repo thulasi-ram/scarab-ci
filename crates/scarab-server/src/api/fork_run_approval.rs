@@ -185,7 +185,7 @@ pub(crate) async fn put_fork_run_approval(
     let caller = authenticate(&st, &headers, Action::Administer).await?;
     // A person in a browser only, before anything else: no token, and no
     // app acting for someone, may change it, so it is never delegated.
-    if let Some(refused) = crate::api::secret_match::refuse_unless_browser(
+    if let Some(refused) = crate::api::secrets::secret_match::refuse_unless_browser(
         &caller,
         "The Fork Run approval setting can be changed",
     ) {

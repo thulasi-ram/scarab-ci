@@ -56,7 +56,7 @@ use crate::api::runs::read::{
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
-use crate::api::secret_match;
+use crate::api::secrets::secret_match;
 use crate::api::secrets::{
     OrgSecretMatrix, OrgSecretMatrixRow, PutSecretRequest, SecretListResponse, SecretMatrix,
     SecretMatrixRow, SilenceCellRequest,

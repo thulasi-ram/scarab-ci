@@ -1,6 +1,9 @@
 //! Secrets and per-repo Environments: writing, listing and deleting a
 //! secret, the coverage matrix of a repo and of an org, and silencing a
-//! cell of it.
+//! cell of it. [`secret_match`] is the leak check: pasted text compared
+//! with every value the org holds.
+
+pub mod secret_match;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
