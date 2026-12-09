@@ -108,7 +108,9 @@ export function RepairReview(props: { org: string; id: string; onClose: () => vo
     });
   const copy = () => {
     const d = detail.latest;
-    return d ? reviewCopy(d.diagnosis.facts) : { title: "Repair", purpose: "", caution: "" };
+    return d
+      ? reviewCopy(d.diagnosis.facts)
+      : { title: "Repair", purpose: "", caution: "", action: "Repair", busyAction: "Repairing…" };
   };
   return (
     <Modal
@@ -129,11 +131,11 @@ export function RepairReview(props: { org: string; id: string; onClose: () => vo
               class="btn btn-danger"
               type="button"
               busy={busy.busy("repair")}
-              busyLabel="Repairing…"
+              busyLabel={copy().busyAction}
               disabled={blocked() !== null}
               onClick={() => void repair()}
             >
-              Repair
+              {copy().action}
             </BusyButton>
           </Show>
         </>

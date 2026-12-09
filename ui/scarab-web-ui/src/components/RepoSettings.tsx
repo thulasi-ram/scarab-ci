@@ -75,11 +75,13 @@ export default function RepoSettings(props: {
   repo: string;
   /** The repository's project from `GET /v1/repos`; null when it has none. */
   project: Project | null;
+  /** The Project changed here (moved to another connection): read it again. */
+  onProjectChanged: () => void;
 }) {
   const canAdmin = () => administers(me(), props.org);
   // Connections are listed to org admins only. A failed list is said, not
   // read as "no connection": that would hide Disable and Register webhook.
-  const [loaded] = createResource(
+  const [loaded, { refetch: refetchConnections }] = createResource(
     () => (canAdmin() && props.project ? { org: props.org, id: props.project.connection_id } : false),
     async (k) => {
       try {
@@ -216,7 +218,7 @@ export default function RepoSettings(props: {
             )}
           </Show>
           <Show when={candidates().length > 0 && props.project}>
-            <div class="repo-disable">
+            <div class="repo-move">
               <button class="btn btn-ghost btn-sm" type="button" onClick={() => setMoving(true)}>
                 Move to another connection
               </button>
@@ -250,7 +252,10 @@ export default function RepoSettings(props: {
             org={props.org}
             id={id()}
             onClose={() => setReviewing(null)}
-            onChanged={() => undefined}
+            onChanged={() => {
+              props.onProjectChanged();
+              void refetchConnections();
+            }}
           />
         )}
       </Show>
@@ -339,17 +344,17 @@ function MoveRepository(props: {
         </>
       }
     >
-      <Field label="Connection" help="The org's other connections to the same forge.">
-          <Select mono value={to()} onValue={setTo}>
-            <For each={props.candidates}>
-              {(c) => (
-                <option value={c.id}>
-                  {c.id}
-                  {c.account_login ? ` (${c.account_login})` : ""}
-                </option>
-              )}
-            </For>
-          </Select>
+      <Field label="Connection" help="The org's other connections to the same forge and account.">
+        <Select mono value={to()} onValue={setTo}>
+          <For each={props.candidates}>
+            {(c) => (
+              <option value={c.id}>
+                {c.id}
+                {c.account_login ? ` (${c.account_login})` : ""}
+              </option>
+            )}
+          </For>
+        </Select>
       </Field>
     </Modal>
   );

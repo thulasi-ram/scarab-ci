@@ -72,6 +72,9 @@ export const EVENT_KINDS: readonly string[] = [
   "left_org.approver_removed",
   "left_org.approver_kept",
   "left_org.token_revoked",
+  "diagnosis.move_requested",
+  "repair.applied",
+  "repair.refused",
 ];
 
 const KIND_LABELS: Record<string, string> = {
@@ -96,6 +99,9 @@ const KIND_LABELS: Record<string, string> = {
   "left_org.approver_removed": "Left the org: removed as approver",
   "left_org.approver_kept": "Left the org: kept as approver",
   "left_org.token_revoked": "Left the org: API token revoked",
+  "diagnosis.move_requested": "Move to another connection asked for",
+  "repair.applied": "Repair applied",
+  "repair.refused": "Repair refused",
 };
 
 /** A kind in words; an unknown (newer) kind is shown verbatim. */
@@ -113,7 +119,8 @@ export function eventTone(kind: string): "danger" | "warn" | "ok" | "plain" {
     kind === "passkey.break_glass_reset" ||
     kind === "passkey.removed" ||
     kind === "passkey.removed_on_merge" ||
-    kind === "left_org.approver_kept"
+    kind === "left_org.approver_kept" ||
+    kind === "repair.refused"
   )
     return "warn";
   if (kind === "step_up.confirmed" || kind === "op.completed" || kind === "request.executed")

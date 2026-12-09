@@ -46,12 +46,21 @@ export function factRows(f: DiagnosisFacts): FactRow[] {
 
 /** What the review dialog says of a kind: its title, what the Repair does,
  *  and what to check before applying it. */
-export function reviewCopy(f: DiagnosisFacts): { title: string; purpose: string; caution: string } {
+export function reviewCopy(f: DiagnosisFacts): {
+  title: string;
+  purpose: string;
+  caution: string;
+  /** The apply button's label, and its label while it runs. */
+  action: string;
+  busyAction: string;
+} {
   if (f.kind === "connection_move") {
     return {
       title: "Move to another connection",
-      purpose: `The Project is bound through ${f.to_connection_id}: its events, clones and commit statuses use that connection. Its secrets, grants, role bindings and history stay.`,
+      purpose: `After the move, the Project is bound through ${f.to_connection_id}: its events, clones and commit statuses use that connection. Its secrets, grants, role bindings and history stay.`,
       caution: `The forge answered through ${f.to_connection_id} with the repository id the Project records. Events sent within seconds of the move may be taken twice or not at all.`,
+      action: "Move",
+      busyAction: "Moving…",
     };
   }
   return {
@@ -59,16 +68,25 @@ export function reviewCopy(f: DiagnosisFacts): { title: string; purpose: string;
     purpose: "The new repository takes over the Project: its secrets, grants, role bindings and history.",
     caution:
       "Repair only if your org deleted the repository and created it again. Anyone who can create a repository of this name could have done so, and the Project's secrets would reach their code.",
+    action: "Repair",
+    busyAction: "Repairing…",
   };
 }
 
 /** The connections a Project bound through `current` may be moved to: the
- *  org's other connections to the same forge. The server checks the rest
- *  (one account, the forge's answer through the new connection). */
+ *  org's other connections to the same forge, serving the same known
+ *  account. The server checks the rest (the forge's answer through the new
+ *  connection). */
 export function moveCandidates(connections: Connection[], current: Connection): Connection[] {
   const host = (c: Connection) => c.base_url.replace(/\/+$/, "");
   return connections.filter(
-    (c) => c.id !== current.id && c.org === current.org && c.kind === current.kind && host(c) === host(current),
+    (c) =>
+      c.id !== current.id &&
+      c.org === current.org &&
+      c.kind === current.kind &&
+      host(c) === host(current) &&
+      current.account_id != null &&
+      c.account_id === current.account_id,
   );
 }
 

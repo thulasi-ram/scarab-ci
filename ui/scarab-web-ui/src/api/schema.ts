@@ -7894,7 +7894,8 @@ export interface components {
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
              *     `fork_run_approval.changed`,
-             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked`.
+             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked`,
+             *     `diagnosis.move_requested`, `repair.applied|refused`.
              */
             kind: string;
             op?: string | null;
@@ -10589,6 +10590,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description the same move was open already; it is the one shown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosisDetailDto"];
+                };
+            };
+            /** @description a new open move */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -10611,7 +10622,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description JSON `{code, message}`: `move_refused` (the connections or the forge's answers do not allow the move), `repair_blocked` (the Project has an open Diagnosis of a repository created again), `forge_unread` (the forge could not be read) or `diagnosis_stale` (the Project changed while it was checked). Nothing was recorded */
+            /** @description JSON `{code, message}`: `connection_mismatch`, `app_webhook_unconfirmed`, `ids_differ`, `owner_differs`, `not_reached` or `forge_unread` (see the Repair's answer), `repair_blocked` (the Project has an open Diagnosis of a repository created again) or `diagnosis_stale` (the Project changed while it was checked). Nothing was recorded */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10707,7 +10718,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account, or a move waits for a Diagnosis of a repository created again), `move_refused` (the forge's answers through the new connection no longer allow the move), `hook_failed` (the new connection's webhook could not be put on the repository) or `forge_unread` (the forge could not be read). Nothing changed */
+            /** @description JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account, or a move waits for a Diagnosis of a repository created again); for a move, `connection_mismatch` (the connections are not of one forge and one known account, or the target's GitHub App is another Org's or not registered), `app_webhook_unconfirmed` (GitHub has not confirmed the target App's webhook), `ids_differ` (through the new connection the forge answers another repository id), `owner_differs` (another account owns the repository), `not_reached` (the new connection does not reach the repository: GitHub refused its installation a token for the repository's id), `hook_failed` (the new connection's webhook could not be put on the repository) or `forge_unread` (the forge or the registry could not be read, or the forge is limiting requests). Nothing changed */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, DiagnosisDetail, DiagnosisFacts } from "./api/connections";
-import { createdAt, factRows, moveCandidates, repairBlocked, stateLabel } from "./repairs";
+import { createdAt, factRows, moveCandidates, repairBlocked, reviewCopy, stateLabel } from "./repairs";
 
 const facts: DiagnosisFacts = {
   kind: "repository_recreated",
@@ -75,13 +75,14 @@ describe("repairs", () => {
     expect(rows.find((r) => r.label === "Moves to")?.value).toBe("github-install-2");
   });
 
-  it("offers the org's other connections to the same forge", () => {
+  it("offers the org's other connections to the same forge and account", () => {
     const conn = (over: Partial<Connection>): Connection =>
       ({
         id: "a",
         org: "acme",
         kind: "forgejo",
         base_url: "https://git.acme.dev",
+        account_id: 7,
         ...over,
       }) as Connection;
     const current = conn({});
@@ -92,9 +93,26 @@ describe("repairs", () => {
         conn({ id: "other-org", org: "globex" }),
         conn({ id: "other-host", base_url: "https://git.globex.dev" }),
         conn({ id: "other-kind", kind: "github" }),
+        conn({ id: "other-account", account_id: 8 }),
+        conn({ id: "account-unknown", account_id: null }),
       ],
       current,
     );
     expect(offered.map((c) => c.id)).toEqual(["b"]);
+    expect(moveCandidates([current, conn({ id: "b" })], conn({ account_id: null }))).toEqual([]);
+  });
+
+  it("labels a move's apply button Move", () => {
+    const move = reviewCopy({
+      kind: "connection_move",
+      owner: "acme",
+      name: "app",
+      from_connection_id: "a",
+      to_connection_id: "b",
+      forge_repo_id: 11,
+      account_id: 7,
+    } as DiagnosisFacts);
+    expect([move.action, move.busyAction]).toEqual(["Move", "Moving…"]);
+    expect(move.purpose.startsWith("After the move")).toBe(true);
   });
 });
