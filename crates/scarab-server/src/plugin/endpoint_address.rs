@@ -2,7 +2,7 @@
 //! installation has at a path, its canonical URL (what an `oauth` token's
 //! audience and OAuth's `resource` name), and that URL read back.
 
-use scarab_plugin::{PluginExtensionPoint, PluginExtensionRegistration, PluginInstallation};
+use scarab_plugin::{PluginEndpointRegistration, PluginInstallation};
 
 /// The endpoint's canonical URL: what an `oauth` token's audience must equal,
 /// byte for byte, and what OAuth's `resource` names.
@@ -23,12 +23,8 @@ pub fn canonical_endpoint_url(
 pub fn endpoint_registration<'i>(
     installation: &'i PluginInstallation,
     path: &str,
-) -> Option<&'i PluginExtensionRegistration> {
-    installation
-        .manifest
-        .extensions
-        .iter()
-        .find(|r| r.point == PluginExtensionPoint::Endpoint && r.path == path)
+) -> Option<&'i PluginEndpointRegistration> {
+    installation.manifest.endpoints().find(|r| r.path == path)
 }
 
 /// `org`, installation id and endpoint path of a resource URL, when it is

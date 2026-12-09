@@ -998,6 +998,33 @@ pub fn cloud_identity_token_file(name: &str) -> String {
     format!("{CLOUD_IDENTITY_DIR}/{name}/token")
 }
 
+/// The file a Step's SDK reads the credential document of its `certificate`
+/// cloud identity `name` from, through the credential server:
+/// `/scarab/identity/<name>/credentials.json`. The plugin that serves the
+/// identity made the document; Scarab replaces it before it expires.
+pub fn cloud_identity_credentials_file(name: &str) -> String {
+    format!("{CLOUD_IDENTITY_DIR}/{name}/credentials.json")
+}
+
+/// The port the credential server listens on inside a Step's Pod, on
+/// `127.0.0.1` only. It starts before any service container, so none can
+/// take the port first. Chosen below the Linux ephemeral range
+/// (32768-60999) and away from the ports common services use.
+pub const CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT: u16 = 29090;
+
+/// The file the credential server's token is in, mounted in the Step
+/// container only: a process asking the credential server for a
+/// credential document presents it. The name starts with `.`, so no
+/// identity directory (`[a-z0-9]…`) is ever this path.
+pub const CLOUD_IDENTITY_SERVER_TOKEN_FILE: &str = "/scarab/identity/.server-token";
+
+/// The address the credential server serves the credential document of the
+/// `certificate` cloud identity `name` at:
+/// `http://127.0.0.1:<port>/<name>`.
+pub fn cloud_identity_credential_server_url(name: &str) -> String {
+    format!("http://127.0.0.1:{CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT}/{name}")
+}
+
 /// The env name that holds [`cloud_identity_token_file`] for the cloud
 /// identity `name`: `SCARAB_IDENTITY_<NAME>_TOKEN_FILE`, the name upper-cased
 /// with `-` as `_`. A name has no `_`, so two names never share one.

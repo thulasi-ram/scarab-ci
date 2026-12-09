@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
-use scarab_plugin::{PluginEndpointJsonCheck, PluginExtensionRegistration};
+use scarab_plugin::{PluginEndpointJsonCheck, PluginEndpointRegistration};
 
 /// The most request windows kept at once: past it, a request that needs a
 /// new client-address window is refused (see `admit_all`).
@@ -179,7 +179,7 @@ pub fn parse_json_without_duplicate_keys(bytes: &[u8]) -> Result<Value, String> 
 /// body itself) must match exactly one operation. `equals` compares JSON
 /// strings only. Only POST requests reach here.
 pub fn matched_endpoint_operations(
-    registration: &PluginExtensionRegistration,
+    registration: &PluginEndpointRegistration,
     body: &Value,
 ) -> Result<Vec<String>, String> {
     let elements: Vec<&Value> = match body {
@@ -450,9 +450,8 @@ impl PluginEndpointLimits {
 mod tests {
     use super::*;
 
-    fn registration() -> PluginExtensionRegistration {
+    fn registration() -> PluginEndpointRegistration {
         serde_json::from_value(serde_json::json!({
-            "point": "endpoint",
             "path": "mcp",
             "operations": {
                 "initialize": {

@@ -11,7 +11,9 @@
 //! gate (a gate whose definition changed counts as added), an endpoint
 //! operation (one whose match, `may` or writes changed counts as added:
 //! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
-//! as added), a link slot, or it stops naming the image repository it named,
+//! as added), a link slot, a `step_credential` line (a setting, exchange
+//! request or environment variable; a changed one counts as added), or it
+//! stops naming the image repository it named,
 //! or names another. An added link slot is wider so that the upgrade's
 //! review names it; setting the slot's first base URL later asks for a
 //! passkey of its own as well. Removing anything and adding a config key
@@ -82,6 +84,11 @@ pub struct ManifestDiff {
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed: kept, with their binding.
     pub links_changed: Vec<LinkSlotChange>,
+    /// The `step_credential` registration's approval lines (ADR-0090): one
+    /// per setting, exchange request and environment variable
+    /// ([`crate::StepCredentialRegistration::describe`]). A line that
+    /// changed is in both `removed` and `added`.
+    pub step_credential: SetDiff<String>,
     /// Endpoint operations only the new manifest has, each with its approval
     /// line (match, `may`, writes).
     pub new_endpoint_operations: Vec<ItemAdded>,
@@ -260,7 +267,13 @@ impl ManifestDiff {
                 .map(|c| c.point.as_str().to_string())
                 .collect::<Vec<_>>()
         };
+        let step_credential = |m: &PluginManifest| -> Vec<String> {
+            m.step_credential()
+                .map(crate::StepCredentialRegistration::describe)
+                .unwrap_or_default()
+        };
         Self {
+            step_credential: SetDiff::of(&step_credential(old), &step_credential(new)),
             capabilities: SetDiff::of(&old.capabilities, &new.capabilities),
             connections: SetDiff::of(&slots(old), &slots(new)),
             auth_schemes: SetDiff::of(&schemes(old), &schemes(new)),
@@ -361,6 +374,12 @@ impl ManifestDiff {
                 Some(what) => out.push(format!("changes UI at `{point}`: {what}")),
                 None => out.push(format!("adds UI at `{point}`")),
             }
+        }
+        // A step credential line is a setting, a request the plugin may send
+        // with a Step's certificate, or a variable it sets in the Step: a
+        // new or changed one is asked about again.
+        for line in &self.step_credential.added {
+            out.push(format!("adds to its step credential registration: {line}"));
         }
         // A new link slot is named in the review; its first base URL asks
         // for a passkey of its own when it is set.
@@ -866,7 +885,10 @@ mod tests {
     /// [`with_endpoint`] with `trigger_run`'s JSON checks replaced by `json`.
     fn with_checks(json: serde_json::Value) -> PluginManifest {
         let mut m = with_endpoint(&["run.read"], 0);
-        let op = m.extensions[0]
+        let crate::PluginExtensionRegistration::Endpoint(endpoint) = &mut m.extensions[0] else {
+            panic!("with_endpoint registers an endpoint");
+        };
+        let op = endpoint
             .operations
             .get_mut("trigger_run")
             .expect("with_endpoint registers trigger_run");

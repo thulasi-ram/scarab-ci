@@ -51,24 +51,32 @@ pub const MAX_CONNECTION_CA_PEM_BYTES: usize = 64 * 1024;
 /// header value; a few KiB covers JWTs with fat claims.
 pub const MAX_CONNECTION_CREDENTIAL_BYTES: usize = 8 * 1024;
 
-/// How the broker presents a PluginConnection's credential upstream. Only
-/// `bearer` exists in the MMP ([`crate::KNOWN_AUTH_SCHEMES`]).
+/// How the broker presents a PluginConnection's credential upstream
+/// ([`crate::KNOWN_AUTH_SCHEMES`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PluginConnectionAuthScheme {
     /// `Authorization: Bearer <credential>`.
     Bearer,
+    /// Passthrough (ADR-0090): no credential is stored or added. The broker
+    /// forwards the plugin's own signed request to the bound destination,
+    /// only while an exchange core started is open and only when it matches
+    /// one of the manifest's exchange rules
+    /// ([`crate::match_exchange_request`]).
+    None,
 }
 
 impl PluginConnectionAuthScheme {
     pub fn as_str(self) -> &'static str {
         match self {
             PluginConnectionAuthScheme::Bearer => "bearer",
+            PluginConnectionAuthScheme::None => "none",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "bearer" => Some(PluginConnectionAuthScheme::Bearer),
+            "none" => Some(PluginConnectionAuthScheme::None),
             _ => None,
         }
     }
@@ -90,7 +98,9 @@ pub struct PluginConnection {
     /// or fragment. Every proxied request goes here and nowhere else.
     pub base_url: String,
     pub auth_scheme: PluginConnectionAuthScheme,
-    /// The SecretProvider key the credential is stored under.
+    /// The SecretProvider key the credential is stored under. A passthrough
+    /// connection ([`PluginConnectionAuthScheme::None`]) has none: a
+    /// server-minted key that names no secret, so the column stays unique.
     pub credential_ref: String,
     /// PEM certificates that are the ONLY trust anchors for `base_url` when
     /// set (an internal CA); `None` = the platform's roots. There is no

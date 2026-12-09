@@ -39,15 +39,14 @@ fn audience_names_an_endpoint_of(
     public_url: &str,
     installation: &PluginInstallation,
 ) -> bool {
-    installation.manifest.extensions.iter().any(|r| {
-        r.point == scarab_plugin::PluginExtensionPoint::Endpoint
-            && audience
-                == crate::plugin::endpoint_address::canonical_endpoint_url(
-                    public_url,
-                    &installation.org,
-                    &installation.id,
-                    &r.path,
-                )
+    installation.manifest.endpoints().any(|r| {
+        audience
+            == crate::plugin::endpoint_address::canonical_endpoint_url(
+                public_url,
+                &installation.org,
+                &installation.id,
+                &r.path,
+            )
     })
 }
 

@@ -399,12 +399,16 @@ pub fn serves_endpoint(installation: &PluginInstallation) -> bool {
 }
 
 /// Does `installation` take HTTP requests from the server on
-/// [`PLUGIN_ENDPOINT_PORT`]: an endpoint ([`serves_endpoint`]) or UI pages
-/// (its manifest's `ui`, served under `/ui/`)? Such a Plugin gets the
-/// endpoint Service, the port and [`LABEL_PLUGIN_ENDPOINT`]; it is not made
-/// `trusted_service` by UI pages alone.
+/// [`PLUGIN_ENDPOINT_PORT`]: an endpoint ([`serves_endpoint`]), UI pages
+/// (its manifest's `ui`, served under `/ui/`), or step credentials (its
+/// `step_credential` registration, served at `/step-credential`, ADR-0090)?
+/// Such a Plugin gets the endpoint Service, the port and
+/// [`LABEL_PLUGIN_ENDPOINT`]; it is not made `trusted_service` by UI pages
+/// or step credentials alone.
 pub fn serves_http(installation: &PluginInstallation) -> bool {
-    serves_endpoint(installation) || !installation.manifest.ui.is_empty()
+    serves_endpoint(installation)
+        || !installation.manifest.ui.is_empty()
+        || installation.manifest.step_credential().is_some()
 }
 
 /// Was `service_account` applied for an installation that serves HTTP: it

@@ -30,6 +30,9 @@ pub enum PluginCapabilityDto {
     ApproveGates,
     /// Resolve this installation's own gates of kind `plugin` (ADR-0076 §7).
     ResolveGates,
+    /// Serve the `certificate` cloud identities that name this installation
+    /// (ADR-0090), as its `step_credential` registration declares.
+    ProvideStepCredentials,
 }
 
 impl From<PluginCapability> for PluginCapabilityDto {
@@ -42,6 +45,7 @@ impl From<PluginCapability> for PluginCapabilityDto {
             PluginCapability::ContributeUi => Self::ContributeUi,
             PluginCapability::ApproveGates => Self::ApproveGates,
             PluginCapability::ResolveGates => Self::ResolveGates,
+            PluginCapability::ProvideStepCredentials => Self::ProvideStepCredentials,
         }
     }
 }
@@ -98,6 +102,12 @@ pub struct PluginManifestDto {
     /// <method> <JSON checks>; may <operations>; writes <n>`. Empty when it
     /// registers no endpoint.
     pub endpoint_operations: Vec<String>,
+    /// What it declares to serve `certificate` cloud identities, one line
+    /// each: every identity setting with its pattern, every request it may
+    /// send the cloud with a Step's certificate (method, path, and what each
+    /// header and body field must hold), and every environment variable it
+    /// sets in the Step. Empty without `provide_step_credentials`.
+    pub step_credential: Vec<String>,
     /// The pages it shows on the Run page, each in a sandboxed frame. Empty
     /// without `contribute_ui`.
     pub ui: Vec<PluginUiContributionDto>,
@@ -223,6 +233,10 @@ impl From<&PluginManifest> for PluginManifestDto {
                 .into_iter()
                 .map(|(name, op)| format!("{name}: {}", op.describe()))
                 .collect(),
+            step_credential: m
+                .step_credential()
+                .map(scarab_plugin::StepCredentialRegistration::describe)
+                .unwrap_or_default(),
             ui: m
                 .ui
                 .iter()
@@ -573,6 +587,10 @@ pub struct ManifestDiffDto {
     /// slot's binding is deleted when the upgrade applies, and its last base
     /// URL is kept.
     pub links: ManifestDiffGroupDto,
+    /// The `step_credential` registration's approval lines: settings,
+    /// exchange requests and environment variables. One that changed is both
+    /// removed and added; an added one asks for a step-up.
+    pub step_credential: ManifestDiffGroupDto,
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed, as each manifest has them; their
     /// bindings are kept.
@@ -663,6 +681,7 @@ impl From<&ManifestDiff> for ManifestDiffDto {
             endpoint_operations: (&d.endpoint_operations).into(),
             ui: (&d.ui).into(),
             links: (&d.links).into(),
+            step_credential: (&d.step_credential).into(),
             links_changed: d.links_changed.iter().map(Into::into).collect(),
             new_endpoint_operations: d
                 .new_endpoint_operations
@@ -745,7 +764,9 @@ pub struct UninstalledPluginDto {
 pub struct PluginConnectionDto {
     /// The manifest's slot name.
     pub slot: String,
-    /// The schemes the manifest allows; `bearer` is the only one today.
+    /// The schemes the manifest allows: `bearer`, or `none` for a
+    /// passthrough slot, which holds no credential and carries only the
+    /// requests of a step credential exchange.
     pub auth_schemes: Vec<String>,
     /// What the plugin may send through it: reads only.
     pub read_rules: Vec<RequestRuleDto>,
@@ -798,10 +819,12 @@ pub struct PutPluginConnectionRequest {
     /// request the plugin sends on this slot goes here; it cannot pick
     /// another host.
     pub base_url: String,
-    /// The bearer token the broker adds upstream. Required on every bind —
-    /// a new destination never inherits a credential entered for another —
-    /// and never readable back.
-    pub credential: String,
+    /// The bearer token the broker adds upstream. Required on every bind of
+    /// a `bearer` slot — a new destination never inherits a credential
+    /// entered for another — and never readable back. Refused for a
+    /// passthrough (`none`) slot, which holds none.
+    #[serde(default)]
+    pub credential: Option<String>,
     /// PEM CA certificates to trust INSTEAD of the platform roots, for an
     /// internal CA (https only). There is no skip-verify.
     #[serde(default)]

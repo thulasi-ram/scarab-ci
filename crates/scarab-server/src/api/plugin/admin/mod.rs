@@ -1216,12 +1216,16 @@ async fn credential_keys(st: &PluginState) -> Result<std::collections::BTreeSet<
 /// failure leaves an unreachable secret (logged), never a broken binding.
 async fn delete_connection_credential(st: &PluginState, credential_ref: &str) {
     if let Some(secrets) = st.secrets.as_deref() {
-        if let Err(e) = secrets
+        match secrets
             .delete(&plugin_connection_secret_scope(), credential_ref)
             .await
         {
-            tracing::warn!(credential_ref, error = %e,
-                "plugin connection: an unreferenced credential could not be deleted");
+            // A passthrough binding's key names no secret.
+            Ok(()) | Err(scarab_secrets::SecretError::NotFound) => {}
+            Err(e) => {
+                tracing::warn!(credential_ref, error = %e,
+                    "plugin connection: an unreferenced credential could not be deleted");
+            }
         }
     }
 }
@@ -1306,38 +1310,59 @@ pub(crate) async fn put_plugin_connection(
     // answer, as for forge connections (ADR-0060 part D).
     let secrets = st.secrets.as_deref().ok_or(ApiError::NotFound)?;
     let (installation, slot) = installation_and_slot(&st, &org, &name, &slot).await?;
-    if !slot
+    // A passthrough slot (ADR-0090) holds no credential: the broker forwards
+    // the plugin's own signed exchange requests to the destination alone.
+    let auth_scheme = if slot.is_passthrough() {
+        if body.credential.is_some() {
+            return Err(ApiError::BadRequest(format!(
+                "connection slot `{}` is a passthrough slot: it holds no credential",
+                slot.name
+            )));
+        }
+        PluginConnectionAuthScheme::None
+    } else if slot
         .auth_schemes
         .iter()
         .any(|s| s == PluginConnectionAuthScheme::Bearer.as_str())
     {
+        PluginConnectionAuthScheme::Bearer
+    } else {
         return Err(ApiError::BadRequest(format!(
             "connection slot `{}` allows no scheme the broker can inject",
             slot.name
         )));
-    }
+    };
     let base_url = normalize_connection_base_url(&body.base_url)?;
-    let credential = check_connection_credential(&body.credential)?;
     let ca_pem = check_connection_ca(body.ca_pem.as_deref(), &base_url)?;
 
     // Secret first, row second: a failure in between leaves an orphan
     // secret (deleted below), never a binding whose credential never landed.
+    // A passthrough binding's key names no secret.
     let credential_ref = mint_connection_credential_ref();
-    secrets
-        .put(
-            &plugin_connection_secret_scope(),
-            scarab_secrets::Secret {
-                key: credential_ref.clone(),
-                value: credential.into_bytes(),
-            },
-        )
-        .await
-        .map_err(crate::base::orgs::secret_err)?;
+    if auth_scheme == PluginConnectionAuthScheme::Bearer {
+        let credential =
+            check_connection_credential(body.credential.as_deref().ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "connection slot `{}` needs a `credential`",
+                    slot.name
+                ))
+            })?)?;
+        secrets
+            .put(
+                &plugin_connection_secret_scope(),
+                scarab_secrets::Secret {
+                    key: credential_ref.clone(),
+                    value: credential.into_bytes(),
+                },
+            )
+            .await
+            .map_err(crate::base::orgs::secret_err)?;
+    }
     let connection = PluginConnection {
         installation_id: installation.id.clone(),
         slot: slot.name.clone(),
         base_url,
-        auth_scheme: PluginConnectionAuthScheme::Bearer,
+        auth_scheme,
         credential_ref: credential_ref.clone(),
         ca_pem,
         updated_by: by.clone(),
