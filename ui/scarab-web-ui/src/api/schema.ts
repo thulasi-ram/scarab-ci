@@ -942,6 +942,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/diagnoses/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check a Project's move to another connection, for review (admin) */
+        post: operations["check_move"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/diagnoses/{id}": {
         parameters: {
             query?: never;
@@ -4167,7 +4184,8 @@ export interface components {
         DiagnosisDto: {
             /**
              * @description Why it was cleared: `condition_gone`, `superseded`,
-             *     `project_disabled`, `project_moved` or `repository_gone`.
+             *     `project_disabled`, `project_moved`, `repository_gone` or `expired`
+             *     (a move nobody applied within a day).
              */
             cleared_because?: string | null;
             /** Format: int64 */
@@ -4225,6 +4243,38 @@ export interface components {
              * @description The forge id the Project records.
              */
             recorded_id: number;
+        } | {
+            /**
+             * Format: int64
+             * @description The account both connections serve, and that owns the repository.
+             */
+            account_id: number;
+            /** @description That account's login, when the forge reported it. */
+            account_login?: string | null;
+            /**
+             * Format: int64
+             * @description The forge id the Project records; through the new connection the
+             *     forge answered the same.
+             */
+            forge_repo_id: number;
+            /** @description The connection the Project is bound through now. */
+            from_connection_id: string;
+            /** @enum {string} */
+            kind: "connection_move";
+            name: string;
+            owner: string;
+            /** @description The connection it moves to. */
+            to_connection_id: string;
+            /**
+             * Format: int64
+             * @description The registered GitHub App the new connection uses.
+             */
+            to_github_app_id?: number | null;
+            /**
+             * Format: int64
+             * @description The GitHub installation the new connection uses.
+             */
+            to_installation_id?: number | null;
         };
         /** @description An org's Diagnoses: every open one, then the latest closed ones. */
         DiagnosisListDto: {
@@ -4244,6 +4294,11 @@ export interface components {
              *     be read.
              */
             forge_answers_id?: number | null;
+            /**
+             * @description What to know beside what the Repair changes, one line each (for a
+             *     move: what stays with the old connection, configuration to edit).
+             */
+            notes?: string[];
             /**
              * @description The name the repository the Project records has now, when it still
              *     exists under another name: it was renamed, not deleted.
@@ -5638,6 +5693,17 @@ export interface components {
          */
         MissingGateModeDto: "add" | "refuse";
         /**
+         * @description `POST …/diagnoses/moves` body: the Project and the connection it is to
+         *     be bound through.
+         */
+        MoveRequest: {
+            name: string;
+            /** @description The Project's repository owner (the Org's name on the forge). */
+            owner: string;
+            /** @description A connection of the Org, on the same forge and account. */
+            to_connection_id: string;
+        };
+        /**
          * @description What a human is asked to confirm: the server-rendered, redacted
          *     description of one operation (shown in the 403, on the confirm page and
          *     in the event log).
@@ -5799,6 +5865,14 @@ export interface components {
             owner: string;
             /** @description The Project's name when enabled (the repo name). */
             project?: string | null;
+            /**
+             * @description Set when an operator moved the Project to its connection without
+             *     reading the forge (`admin repair apply --forge-unchecked`): the
+             *     connection it was moved from. The new connection's reach is
+             *     unproven until the hourly repository check proves it; `null` once it
+             *     has.
+             */
+            reach_unproven_from?: string | null;
             /** @description The repository's page on the forge. */
             repo_url: string;
             /**
@@ -6873,6 +6947,14 @@ export interface components {
             owner: string;
             project: string;
             /**
+             * @description Set when an operator moved the Project to its connection without
+             *     reading the forge (`admin repair apply --forge-unchecked`): the
+             *     connection it was moved from. The new connection's reach is
+             *     unproven until the hourly repository check proves it; `null` once it
+             *     has.
+             */
+            reach_unproven_from?: string | null;
+            /**
              * @description The forge WEB base for this repo (e.g. `https://github.com/owner/name`) —
              *     what the UI appends `/commit/<sha>` or `/pull/<n>` to for deep links.
              *     Derived from the connection's kind + base_url (the stored base is the API
@@ -7173,7 +7255,7 @@ export interface components {
             diagnosis: components["schemas"]["DiagnosisDto"];
             /**
              * @description What is left for a person to do, one line each (a webhook that could
-             *     not be registered on the new repository).
+             *     not be registered or removed, configuration to edit).
              */
             follow_up: string[];
         };
@@ -10491,6 +10573,53 @@ export interface operations {
             };
         };
     };
+    check_move: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosisDetailDto"];
+                };
+            };
+            /** @description not an admin of the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such Project or connection in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description JSON `{code, message}`: `move_refused` (the connections or the forge's answers do not allow the move), `repair_blocked` (the Project has an open Diagnosis of a repository created again), `forge_unread` (the forge could not be read) or `diagnosis_stale` (the Project changed while it was checked). Nothing was recorded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_diagnosis: {
         parameters: {
             query?: never;
@@ -10578,7 +10707,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account) or `forge_unread` (the forge could not be read). Nothing changed */
+            /** @description JSON `{code, message}`: `diagnosis_closed` (repaired or cleared already), `diagnosis_stale` (the forge or the Project no longer matches its facts; it was closed or replaced), `repair_blocked` (the Repair would hand the Project to the wrong repository or account, or a move waits for a Diagnosis of a repository created again), `move_refused` (the forge's answers through the new connection no longer allow the move), `hook_failed` (the new connection's webhook could not be put on the repository) or `forge_unread` (the forge could not be read). Nothing changed */
             409: {
                 headers: {
                     [name: string]: unknown;

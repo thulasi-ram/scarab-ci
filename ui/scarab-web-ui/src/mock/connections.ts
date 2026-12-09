@@ -1,6 +1,7 @@
 // Forge connections in the mock, the org page's repository list, and the
-// org's Diagnoses and their Repair (one repository created again on the forge;
-// a Repair from the page closes it for the life of the page).
+// org's Diagnoses and their Repair (one repository created again on the forge,
+// and a move checked from a repository's Settings tab; a Repair from the page
+// closes it for the life of the page).
 import type { components } from "../api/schema";
 import { paginate } from "../org-page";
 import { ago, json, min, now } from "./base";
@@ -273,8 +274,39 @@ export function repairsRoute(p: string, method: string): Response | null {
     d.closed_at = Date.now();
     return json({ diagnosis: d, follow_up: ["The webhook of acme/web was registered."] });
   }
+  const answers = d.facts.kind === "connection_move" ? d.facts.forge_repo_id : d.facts.new_id;
   return json({
     diagnosis: d,
-    review: d.state === "open" ? { forge_answers_id: d.facts.new_id } : null,
+    review: d.state === "open" ? { forge_answers_id: answers } : null,
   });
+}
+
+/** `POST /v1/orgs/{org}/diagnoses/moves`: the move is recorded as an open
+ *  Diagnosis, confirmed as asked. */
+export function checkMoveRoute(p: string, method: string, body: string): Response | null {
+  const m = p.match(/^\/v1\/orgs\/([^/]+)\/diagnoses\/moves$/);
+  if (!m || method !== "POST") return null;
+  const org = decodeURIComponent(m[1]!);
+  const req = JSON.parse(body || "{}") as { owner: string; name: string; to_connection_id: string };
+  const from = projects.find((x) => x.name === req.name)?.connection_id ?? "gh-acme";
+  const d: Diagnosis = {
+    id: `dg_move${diagnoses.length}`,
+    org,
+    state: "open",
+    summary: `${req.owner}/${req.name} moves from ${from} to ${req.to_connection_id}`,
+    opened_at: Date.now(),
+    last_seen_at: Date.now(),
+    facts: {
+      kind: "connection_move",
+      owner: req.owner,
+      name: req.name,
+      from_connection_id: from,
+      to_connection_id: req.to_connection_id,
+      forge_repo_id: 4102,
+      account_id: 12,
+      account_login: req.owner,
+    },
+  };
+  diagnoses.push(d);
+  return json({ diagnosis: d, review: { forge_answers_id: 4102 } }, { status: 201 });
 }

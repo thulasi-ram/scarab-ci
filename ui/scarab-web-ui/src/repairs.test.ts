@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { DiagnosisDetail, DiagnosisFacts } from "./api/connections";
-import { createdAt, factRows, repairBlocked, stateLabel } from "./repairs";
+import type { Connection, DiagnosisDetail, DiagnosisFacts } from "./api/connections";
+import { createdAt, factRows, moveCandidates, repairBlocked, stateLabel } from "./repairs";
 
 const facts: DiagnosisFacts = {
   kind: "repository_recreated",
@@ -59,5 +59,42 @@ describe("repairs", () => {
     expect(stateLabel({ ...detail().diagnosis, state: "repaired", repaired_by: "operator:repair" })).toBe(
       "repaired by operator:repair",
     );
+  });
+
+  it("shows a move's connections the way round the admin confirms", () => {
+    const rows = factRows({
+      kind: "connection_move",
+      owner: "acme",
+      name: "app",
+      from_connection_id: "github-install-1",
+      to_connection_id: "github-install-2",
+      forge_repo_id: 11,
+      account_id: 7,
+    });
+    expect(rows.find((r) => r.label === "Bound through now")?.value).toBe("github-install-1");
+    expect(rows.find((r) => r.label === "Moves to")?.value).toBe("github-install-2");
+  });
+
+  it("offers the org's other connections to the same forge", () => {
+    const conn = (over: Partial<Connection>): Connection =>
+      ({
+        id: "a",
+        org: "acme",
+        kind: "forgejo",
+        base_url: "https://git.acme.dev",
+        ...over,
+      }) as Connection;
+    const current = conn({});
+    const offered = moveCandidates(
+      [
+        current,
+        conn({ id: "b", base_url: "https://git.acme.dev/" }),
+        conn({ id: "other-org", org: "globex" }),
+        conn({ id: "other-host", base_url: "https://git.globex.dev" }),
+        conn({ id: "other-kind", kind: "github" }),
+      ],
+      current,
+    );
+    expect(offered.map((c) => c.id)).toEqual(["b"]);
   });
 });

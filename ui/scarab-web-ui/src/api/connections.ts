@@ -410,3 +410,22 @@ export async function repairDiagnosis(
   }
   return data;
 }
+
+/** `POST /v1/orgs/{org}/diagnoses/moves`: check a Project's move to
+ *  another connection of the org on the forge, and record it as a
+ *  Diagnosis to review and repair. Moves nothing. */
+export async function checkMove(
+  org: string,
+  owner: string,
+  name: string,
+  toConnectionId: string,
+): Promise<DiagnosisDetail> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/diagnoses/moves", {
+    params: { path: { org } },
+    body: { owner, name, to_connection_id: toConnectionId },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `the move was not checked (${response.status})`);
+  }
+  return data;
+}
