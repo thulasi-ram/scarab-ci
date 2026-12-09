@@ -2873,6 +2873,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "scarab-credential-server"
+version = "0.17.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "scarab-db-postgres"
 version = "0.17.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "scarab-credential-server"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The credential server (ADR-0090): a native sidecar in a Step's Pod that
+# serves files over HTTP on 127.0.0.1 to a caller presenting a token. It
+# knows nothing of clouds or identities: the executor tells it, on its
+# command line, which paths serve which files and where the token is. Its
+# own image (docker/credential-server); it depends on no Scarab crate, so the
+# image builds this crate's few dependencies and nothing else.
+[dependencies]
+tokio = { workspace = true, features = ["fs", "signal", "io-util"] }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

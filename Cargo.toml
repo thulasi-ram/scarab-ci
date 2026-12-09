@@ -110,6 +110,13 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "net"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 axum = "0.8"
+# The credential server (crates/scarab-credential-server, ADR-0090), an
+# HTTP/1 server on loopback inside a Step's Pod. All three are already in the
+# tree through axum and reqwest, at these versions; the server names them so
+# its binary links neither axum nor a TLS stack.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 utoipa = { version = "5" }
 uuid = { version = "1", features = ["v4", "v7"] }
 futures = "0.3"
