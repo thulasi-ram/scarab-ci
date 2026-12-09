@@ -305,7 +305,10 @@ impl LogService {
                 entries,
             });
         }
-        let mut set = ValueSet::from_generations(gen, generations, self.limits.clone());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let mut set = ValueSet::from_generations(gen, generations, self.limits.clone(), now);
         let mut cache = self.cache.lock().unwrap();
         if let Some(c) = cache.get(&unit_key(unit)) {
             set.keep_automata_of(&c.set);

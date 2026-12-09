@@ -494,6 +494,20 @@ pub struct MountedValue {
     pub identity: Option<MountedIdentity>,
 }
 
+impl MountedValue {
+    /// When the value stops being usable, unix seconds, for a kind that
+    /// records one: a cloud identity token's expiry, beside it in
+    /// [`MountedIdentity`]. `None` for a value that never expires as far as
+    /// the ledger knows (a secret, a forge token, a registry credential).
+    /// A later credential kind with an expiry returns it here.
+    pub fn expires_at(&self) -> Option<i64> {
+        match self.kind {
+            MountedValueKind::CloudIdentityToken => self.identity.as_ref().map(|i| i.expires_at),
+            _ => None,
+        }
+    }
+}
+
 mod b64 {
     use base64::Engine;
     use serde::{Deserialize, Deserializer, Serializer};

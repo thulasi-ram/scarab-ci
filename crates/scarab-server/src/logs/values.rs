@@ -12,11 +12,15 @@ use crate::base::config::AUTOMATA_BUDGET_BYTES;
 use crate::base::redact::{Sam, Trie};
 
 /// The secret values of one unit, as its ledger holds them at generation
-/// `gen`: the union of every generation `1..=gen`. Built only from a loaded
-/// ledger (there is no empty default).
+/// `gen`: the union of every generation `1..=gen`, less the values that had
+/// expired when it was loaded ([`EXPIRED_VALUE_GRACE_SECS`]). Built only
+/// from a loaded ledger (there is no empty default).
 pub struct ValueSet {
     pub(super) gen: i64,
+    /// Every entry of every generation, expired ones included.
     entries: Vec<MountedValue>,
+    /// The values a log is redacted with: each distinct value of `entries`
+    /// that has not expired.
     pub(super) values: Vec<Vec<u8>>,
     generations: Vec<LedgerGeneration>,
     /// The bytes of `values`, added up.
@@ -155,13 +159,27 @@ impl ValueSet {
                 entries,
             }],
             Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+            0,
         )
     }
 
+    /// The set of `generations` at generation `gen`, as loaded at `now`
+    /// (unix seconds).
+    ///
+    /// A value whose expiry ([`MountedValue::expires_at`]) passed more than
+    /// [`EXPIRED_VALUE_GRACE_SECS`] before `now` is left out of the values
+    /// a log is redacted with, and so out of the size [`MAX_VALUE_BYTES`]
+    /// checks. Every refresh of a cloud identity adds a generation with a
+    /// new token, so a Step that runs for hours would otherwise pass the
+    /// cap and lose the rest of its log. An expired token cannot be used,
+    /// and its claims (identity id, Run, Step) are not secret, so printing
+    /// it reveals nothing a reader could use. Its entry is kept: which
+    /// identities a unit holds is read from the entries.
     pub(super) fn from_generations(
         gen: i64,
         generations: Vec<LedgerGeneration>,
         limits: Arc<AutomataLimits>,
+        now: i64,
     ) -> Self {
         let entries: Vec<MountedValue> = generations
             .iter()
@@ -172,8 +190,12 @@ impl ValueSet {
         // size the cap checks is known here, before any automaton work.
         let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
         let mut values: Vec<Vec<u8>> = Vec::new();
+        let expired = |e: &MountedValue| {
+            e.expires_at()
+                .is_some_and(|at| at.saturating_add(EXPIRED_VALUE_GRACE_SECS) < now)
+        };
         for e in &entries {
-            if !e.value.is_empty() && seen.insert(e.value.as_slice()) {
+            if !e.value.is_empty() && !expired(e) && seen.insert(e.value.as_slice()) {
                 values.push(e.value.clone());
             }
         }
@@ -388,8 +410,8 @@ impl ValueSet {
     }
 }
 
-/// The most value bytes (every value of a unit, added up) a log is
-/// redacted with. A unit over it has its log not stored
+/// The most value bytes (every value of a unit that has not expired, added
+/// up) a log is redacted with. A unit over it has its log not stored
 /// ([`NotStoredReason::ValuesTooLarge`]) and its failure causes replaced
 /// with [`CAUSE_NOT_STORED`]: a value is never redacted in part.
 ///
@@ -400,6 +422,11 @@ impl ValueSet {
 /// built (its lookup map). A PEM key is about 3 KiB, a kubeconfig under
 /// 10 KiB, the Mozilla CA bundle about 220 KiB.
 pub const MAX_VALUE_BYTES: usize = 256 * 1024;
+
+/// How long after its expiry a value is still redacted: a cloud may accept
+/// a token for a few minutes past its `exp` (clock skew), and this server's
+/// clock may run ahead of the cloud's.
+pub const EXPIRED_VALUE_GRACE_SECS: i64 = 300;
 
 /// A value set over this many bytes is built on a blocking thread, not on
 /// an async worker.
@@ -457,5 +484,50 @@ mod tests {
             .map(|m| m.value.clone())
             .collect();
         assert_eq!(minted, vec![b"t1".to_vec(), b"t2".to_vec()]);
+    }
+
+    /// A cloud identity token stops counting toward the cap, and stops
+    /// being redacted, once it has expired; its entry stays.
+    #[test]
+    fn an_expired_identity_token_is_not_redacted_or_counted() {
+        let token = |v: &str, expires_at| MountedValue {
+            kind: MountedValueKind::CloudIdentityToken,
+            value: v.as_bytes().to_vec(),
+            repo: None,
+            minted: None,
+            identity: Some(scarab_engine::MountedIdentity {
+                name: "deploy".into(),
+                expires_at,
+            }),
+        };
+        let secret = MountedValue {
+            kind: MountedValueKind::Secret,
+            value: b"hunter2".to_vec(),
+            repo: None,
+            minted: None,
+            identity: None,
+        };
+        let now = 10_000;
+        let s = ValueSet::from_generations(
+            1,
+            vec![LedgerGeneration {
+                gen: 1,
+                revoked_at: None,
+                entries: vec![
+                    token("old", now - EXPIRED_VALUE_GRACE_SECS - 1),
+                    token("skew", now - 1),
+                    token("live", now + 600),
+                    secret,
+                ],
+            }],
+            Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+            now,
+        );
+        assert_eq!(
+            s.values(),
+            &[b"skew".to_vec(), b"live".to_vec(), b"hunter2".to_vec()]
+        );
+        assert_eq!(s.value_bytes(), 4 + 4 + 7);
+        assert_eq!(s.entries().len(), 4);
     }
 }
