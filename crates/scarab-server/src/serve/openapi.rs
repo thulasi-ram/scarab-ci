@@ -16,7 +16,8 @@ use crate::api::auth::tokens::{
     ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
 };
 use crate::api::cloud_identities::{
-    CloudIdentityDto, CloudIdentityFormDto, CreateCloudIdentityRequest, UpdateCloudIdentityRequest,
+    CloudIdentityDto, CloudIdentityFormDto, CloudIdentityTrustDto, CreateCloudIdentityRequest,
+    UpdateCloudIdentityRequest,
 };
 use crate::api::forge::connections::{
     AssignConnectionOrgRequest, CapabilityRequirementDto, ConnectionDto, ConnectionOrgDto,
@@ -617,6 +618,7 @@ impl utoipa::Modify for StepUpResponses {
         api::cloud_identities::get_cloud_identity,
         api::cloud_identities::update_cloud_identity,
         api::cloud_identities::delete_cloud_identity,
+        api::cloud_identities::cloud_identity_trust,
         api::step_up::ceremony::me_security,
         api::step_up::ceremony::passkey_registration_options,
         api::step_up::ceremony::passkey_registration,
@@ -677,6 +679,7 @@ impl utoipa::Modify for StepUpResponses {
         PutSecretRequest,
         CloudIdentityDto,
         CloudIdentityFormDto,
+        CloudIdentityTrustDto,
         CreateCloudIdentityRequest,
         UpdateCloudIdentityRequest,
         ApproveGateRequest,

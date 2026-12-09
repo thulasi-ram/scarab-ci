@@ -4,7 +4,8 @@
 //! An identity lives at a secret scope (the Org, an Environment, a Project,
 //! or one Project in one Environment) and is administered like a secret
 //! there: every route needs Administer on that scope, and a write needs a
-//! step-up.
+//! step-up. The one exception is `GET /v1/cloud-identities/trust`, the
+//! install's public signing material, which any signed-in caller reads.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -20,7 +21,7 @@ use utoipa::ToSchema;
 
 use crate::api::org_environments::while_environment_exists;
 use crate::api::secrets::secret_scope;
-use crate::auth::authorize_scoped;
+use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_org, stored_project_name};
 use crate::state::AppState;
@@ -480,4 +481,51 @@ pub(crate) async fn delete_cloud_identity(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+/// What a cloud is configured with once to trust this install's cloud
+/// identity credentials (ADR-0090). Public material only: no key.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CloudIdentityTrustDto {
+    /// The `iss` of every token. Nothing fetches it.
+    pub issuer: String,
+    /// Every token public key, as a JWKS document (`{"keys": [...]}`): what
+    /// a cloud that takes tokens (a GCP workload identity provider, Vault)
+    /// is given.
+    #[schema(value_type = Object)]
+    pub jwks: serde_json::Value,
+    /// Every CA certificate, PEM blocks one after the other: what a cloud
+    /// that takes certificates (an AWS Roles Anywhere trust anchor) is
+    /// given, through the plugin that serves it.
+    pub ca_bundle_pem: String,
+}
+
+/// **This install's cloud identity trust material**: the token issuer, the
+/// JWKS and the CA bundle, as `scarab identity export` prints them. Any
+/// signed-in caller may read it.
+#[utoipa::path(
+    get,
+    path = "/v1/cloud-identities/trust",
+    summary = "The issuer, JWKS and CA bundle clouds are given to trust cloud identity credentials",
+    responses(
+        (status = 200, body = CloudIdentityTrustDto),
+        (status = 401, description = "not signed in"),
+        (status = 404, description = "cloud identities are off")
+    )
+)]
+pub(crate) async fn cloud_identity_trust(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CloudIdentityTrustDto>, ApiError> {
+    authenticate(&st, &headers, Action::Read).await?;
+    let signer = st
+        .cloud_identity_signer
+        .as_deref()
+        .ok_or(ApiError::NotFound)?;
+    let trust = signer.trust();
+    Ok(Json(CloudIdentityTrustDto {
+        issuer: trust.issuer,
+        jwks: trust.jwks,
+        ca_bundle_pem: trust.ca_bundle_pem,
+    }))
 }

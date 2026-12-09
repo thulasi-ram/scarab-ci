@@ -9,10 +9,12 @@
 //! `run.create` Policies through the policy test API (ADR-0075 §2); `logs` replays + tails a run's logs over SSE;
 //! `rerun` reruns a step and its dependents, `retry` tries a failed step
 //! again — all wired, not stubs.
-//! `security setup|status` enroll and inspect passkeys (ADR-0073 §10); `api`
-//! calls any endpoint. Every command reports a `403 step_up_required` as the
+//! `security setup|status` enroll and inspect passkeys (ADR-0073 §10);
+//! `identity export` prints the cloud identity trust material (ADR-0090);
+//! `api` calls any endpoint. Every command reports a `403 step_up_required` as the
 //! one-time browser link its human confirms the operation at.
 
+mod identity;
 mod security;
 mod sse;
 mod validate;
@@ -45,6 +47,10 @@ enum Command {
     /// Passkeys and step-up confirmation (ADR-0073).
     #[command(subcommand)]
     Security(security::SecurityCommand),
+    /// Cloud identities (ADR-0090): `export` prints what a cloud is given
+    /// to trust this install's credentials.
+    #[command(subcommand)]
+    Identity(identity::IdentityCommand),
     /// Call any API endpoint (`scarab api /v1/me`), printing the answer.
     ///
     /// A crown-jewel operation answers with a one-time link its human
@@ -235,6 +241,7 @@ async fn main() {
         Command::Rerun(args) => step_action(args, StepAction::Rerun).await,
         Command::Retry(args) => step_action(args, StepAction::Retry).await,
         Command::Security(cmd) => security::run(cmd).await,
+        Command::Identity(cmd) => identity::run(cmd).await,
         Command::Api(args) => api(args).await,
     };
     std::process::exit(code);

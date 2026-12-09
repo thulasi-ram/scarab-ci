@@ -686,6 +686,11 @@ fn route_list(routes: Routes) -> Routes {
             ci::delete_cloud_identity,
         )
         .get(
+            "/v1/cloud-identities/trust",
+            &ops::SETTINGS_READ,
+            ci::cloud_identity_trust,
+        )
+        .get(
             "/v1/repos/{org}/{repo}/environments",
             &ops::SETTINGS_READ,
             list_environments,

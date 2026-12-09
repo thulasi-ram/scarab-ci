@@ -349,6 +349,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "GET",
+        "/v1/cloud-identities/trust",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "GET",
         "/v1/repos/{org}/{repo}/environments",
         "settings.read",
         "READ",
