@@ -596,7 +596,9 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
         "{withheld:?}"
     );
 
-    // A unit whose Secrets are gone is not written to.
+    // A unit whose Secrets are gone is not written to. (A new Run: the
+    // identity this one launched with is gone for good, even when one of
+    // the name is created again.)
     assert!(s
         .pg
         .insert_cloud_identity(&token_identity(
@@ -606,8 +608,47 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
         ))
         .await
         .unwrap());
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
     s.backend.delete_unit_secrets(&handle).await.unwrap();
     assert_eq!(s.refresh(&run).await, IdentityRefresh::Gone);
+}
+
+/// Kills: a refresh that signs for whatever the name resolves to now: a
+/// more specific identity of the name defined since the launch is another
+/// subject, and the Pod mounts no key for it.
+#[tokio::test]
+async fn a_refresh_stops_an_identity_whose_name_now_names_another() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+    assert!(s
+        .pg
+        .insert_cloud_identity(&token_identity(
+            5,
+            "sccache",
+            SecretScope::Repo {
+                org: "acme".into(),
+                repo: "web".into(),
+            },
+        ))
+        .await
+        .unwrap());
+
+    s.clock.advance(300_000);
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Stopped);
+    assert!(s.backend.identity_refreshes(&handle).is_empty());
+    let withheld = s.withheld(&run).await;
+    assert!(
+        withheld
+            .iter()
+            .any(|(k, c, r)| k == "cloud_identity" && c == "changed" && r.contains("`sccache`")),
+        "{withheld:?}"
+    );
 }
 
 /// Kills: a refresher that renews before half a token's life, renews twice

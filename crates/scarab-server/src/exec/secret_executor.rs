@@ -38,6 +38,7 @@ use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, Log
 use scarab_engine::{Db, ExecError, StepRun, StepSpec, WithheldCause};
 use scarab_secrets::{SecretProvider, SecretScope};
 
+use crate::exec::cloud_identity::Occasion;
 use crate::exec::withheld::{self, attempt_number};
 use crate::logs::LogService;
 
@@ -745,7 +746,7 @@ impl SecretInjectingExecutor {
         &self,
         step: &StepRun,
         spec: &StepSpec,
-        names: &[String],
+        held: &[scarab_engine::MountedIdentity],
     ) -> Result<IdentityRefresh, ExecError> {
         let now = self.clock.now().await;
         let mut withheld = Vec::new();
@@ -760,7 +761,7 @@ impl SecretInjectingExecutor {
                     self.cloud_identities.as_ref(),
                     self.db.as_ref(),
                     step,
-                    names,
+                    &Occasion::Refresh { held },
                     ctx.as_ref(),
                     admission.before_approval,
                     admission.environment.as_ref(),
@@ -776,7 +777,7 @@ impl SecretInjectingExecutor {
                 .await?
             }
             Err(ExecError::Refused(_)) => {
-                withheld.extend(names.iter().map(|n| {
+                withheld.extend(held.iter().map(|h| &h.name).map(|n| {
                     withheld::cloud_identity(
                         WithheldCause::NoLongerAdmitted,
                         format!(
@@ -1122,7 +1123,9 @@ impl Executor for SecretInjectingExecutor {
             self.cloud_identities.as_ref(),
             self.db.as_ref(),
             step,
-            &spec.identities,
+            &Occasion::Launch {
+                names: &spec.identities,
+            },
             ctx.as_ref(),
             admission.before_approval,
             admission.environment.as_ref(),
@@ -1316,8 +1319,7 @@ impl Executor for SecretInjectingExecutor {
             return Ok(IdentityRefresh::Stopped);
         }
         let expires_at = held.iter().map(|h| h.expires_at).min();
-        let names: Vec<String> = held.into_iter().map(|h| h.name).collect();
-        match self.refresh_held(step, spec, &names).await {
+        match self.refresh_held(step, spec, &held).await {
             Ok(refresh) => Ok(refresh),
             Err(e) => Ok(IdentityRefresh::Failed {
                 error: e.to_string(),

@@ -64,6 +64,7 @@ const CAUSE_WORDS: Record<string, string> = {
   not_repository_code: "the run may not build the repository's own code",
   form_not_served: "this server does not give a credential of this form yet",
   no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
+  changed: "its name now names another identity than the step launched with, so it is not renewed",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 

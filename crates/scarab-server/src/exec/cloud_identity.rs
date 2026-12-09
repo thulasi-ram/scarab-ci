@@ -21,8 +21,8 @@ use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
 };
 use scarab_engine::{
-    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, StepRun, Withheld,
-    WithheldCause as Cause,
+    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, MountedIdentity,
+    StepRun, Withheld, WithheldCause as Cause,
 };
 use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
@@ -161,6 +161,34 @@ impl CloudIdentityLaunch {
     }
 }
 
+/// What the identities are decided for.
+pub(crate) enum Occasion<'a> {
+    /// A launch of a Step that asks for `names`.
+    Launch { names: &'a [String] },
+    /// A refresh of `held`, the identities the unit holds a credential
+    /// for, each with the id it was made for.
+    Refresh { held: &'a [MountedIdentity] },
+}
+
+impl Occasion<'_> {
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Occasion::Launch { names, .. } => names.iter().map(String::as_str).collect(),
+            Occasion::Refresh { held } => held.iter().map(|h| h.name.as_str()).collect(),
+        }
+    }
+
+    /// The id `name` was launched with, at a refresh.
+    fn launched_id(&self, name: &str) -> Option<&str> {
+        match self {
+            Occasion::Launch { .. } => None,
+            Occasion::Refresh { held } => {
+                held.iter().find(|h| h.name == name).map(|h| h.id.as_str())
+            }
+        }
+    }
+}
+
 /// One launch's decision for one identity a Step asks for.
 #[derive(Clone)]
 pub(crate) enum CloudIdentityDecision {
@@ -177,9 +205,9 @@ pub(crate) enum CloudIdentityDecision {
     Withheld(Withheld),
 }
 
-/// The decision for each of `names`, the cloud identities `step` asks for,
-/// at this launch, in order. With `launch` `None` or no signer, each is
-/// withheld.
+/// The decision for each cloud identity `occasion` names (the ones `step`
+/// asks for at a launch, the ones its unit holds at a refresh), in order.
+/// With `launch` `None` or no signer, each is withheld.
 ///
 /// - In an Environment-governed Run (deploy context `ctx`) an identity is the
 ///   Environment's authority. The launch passed the Environment's launch
@@ -194,16 +222,22 @@ pub(crate) enum CloudIdentityDecision {
 /// Each name is resolved again, for the Run's org, Project and Environment:
 /// one deleted since Run creation is withheld, and so is a `certificate`
 /// identity whose plugin does not serve it now ([`installation_serves`]).
-/// A failed read is an error, which fails the launch.
+/// At a refresh, a name that resolves to another id than the one the unit
+/// holds a credential for (deleted and created again, perhaps in another
+/// form, or a more specific identity of the name defined since) is
+/// withheld as `changed`: renewing it would sign for another subject, or
+/// write a key the Pod does not mount. A failed read is an error, which
+/// fails the launch.
 pub(crate) async fn decide_cloud_identities(
     launch: Option<&CloudIdentityLaunch>,
     db: &dyn Db,
     step: &StepRun,
-    names: &[String],
+    occasion: &Occasion<'_>,
     ctx: Option<&DeployContext>,
     before_approval: bool,
     admitted_in: Option<&EnvironmentId>,
 ) -> Result<Vec<CloudIdentityDecision>, ExecError> {
+    let names = occasion.names();
     if names.is_empty() {
         return Ok(Vec::new());
     }
@@ -320,7 +354,19 @@ pub(crate) async fn decide_cloud_identities(
                 .map_err(|e| ExecError::Other(e.to_string()))?,
             Err(_) => None,
         };
+        let changed = occasion
+            .launched_id(name)
+            .zip(found.as_ref())
+            .is_some_and(|(launched, now)| now.id.to_string() != launched);
         decisions.push(match found {
+            Some(_) if changed => CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                Cause::Changed,
+                format!(
+                    "cloud identity `{name}` now names another identity than the one this step \
+                     launched with (it was deleted and created again, or one of the name was \
+                     defined for a narrower scope), so its credential is not renewed"
+                ),
+            )),
             Some(identity) if identity.form() == CloudIdentityForm::Certificate => {
                 let plugin = identity.service.plugin().unwrap_or_default().to_string();
                 let serving = match &launch.step_credentials {

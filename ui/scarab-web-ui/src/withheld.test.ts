@@ -103,6 +103,7 @@ describe("wording", () => {
       "not_set_up",
       "not_repository_code",
       "no_longer_admitted",
+      "changed",
       "form_not_served",
     ];
     for (const cause of causes) {

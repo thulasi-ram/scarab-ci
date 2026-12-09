@@ -498,6 +498,7 @@ mod tests {
             minted: None,
             identity: Some(scarab_engine::MountedIdentity {
                 name: "deploy".into(),
+                id: "cideploy".into(),
                 expires_at,
             }),
         };

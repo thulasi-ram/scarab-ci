@@ -572,6 +572,9 @@ impl crate::StepSpec {
 pub struct MountedIdentity {
     /// The name the Step asked for it by.
     pub name: String,
+    /// The identity's id when the credential was made: a refresh renews
+    /// the credential only while the name still resolves to this id.
+    pub id: String,
     /// When the token expires, unix seconds.
     pub expires_at: i64,
 }
@@ -714,6 +717,7 @@ impl crate::StepSpec {
         for a in &self.admitted_identities {
             let identity = MountedIdentity {
                 name: a.name.clone(),
+                id: a.id.clone(),
                 expires_at: a.expires_at,
             };
             let mut push = |kind: MountedValueKind, value: Vec<u8>| {

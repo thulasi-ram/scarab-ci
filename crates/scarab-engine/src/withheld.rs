@@ -123,6 +123,11 @@ pub enum WithheldCause {
     /// The launch-time check no longer admits the Step: at a refresh, its
     /// cloud identity is not renewed for the rest of the Attempt.
     NoLongerAdmitted,
+    /// At a refresh, the cloud identity's name resolves to another
+    /// identity than the one the Step launched with (deleted and created
+    /// again, or a more specific one of the name defined since): it is not
+    /// renewed for the rest of the Attempt.
+    Changed,
 }
 
 impl WithheldCause {
@@ -147,6 +152,7 @@ impl WithheldCause {
             Self::NotRepositoryCode => "not_repository_code",
             Self::FormNotServed => "form_not_served",
             Self::NoLongerAdmitted => "no_longer_admitted",
+            Self::Changed => "changed",
         }
     }
 
@@ -161,6 +167,7 @@ impl WithheldCause {
                 | Self::NotSet
                 | Self::NotSetUp
                 | Self::NoLongerAdmitted
+                | Self::Changed
                 | Self::Skipped
                 | Self::NoMatch
                 | Self::Unreadable
@@ -229,6 +236,7 @@ impl Withheld {
             NotRepositoryCode,
             FormNotServed,
             NoLongerAdmitted,
+            Changed,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)
