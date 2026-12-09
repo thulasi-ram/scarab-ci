@@ -430,15 +430,18 @@ impl K8sExecutor {
     }
 
     /// Replace the data of `pod_name`'s identity Secret with `spec`'s
-    /// tokens, one merge patch over its keys. A Secret that is not there
-    /// (404: the Pod ended and took it) is [`IdentityRefresh::Gone`]: a
-    /// patch never creates one.
+    /// credentials: get it, change its data
+    /// ([`refreshed_identity_data`](crate::pod::secrets::refreshed_identity_data)),
+    /// and replace it at the `resourceVersion` it was read at (the chart
+    /// grants `update`, not `patch`). A Secret that is not there (404: the
+    /// Pod ended and took it) is [`IdentityRefresh::Gone`]: a refresh never
+    /// creates one. A Secret changed between the read and the replace (409)
+    /// is a failed refresh, tried again at the refresher's next try.
     pub(crate) async fn replace_identity_tokens(
         &self,
         pod_name: &str,
         spec: &StepSpec,
     ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
-        use kube::api::{Patch, PatchParams};
         use scarab_engine::IdentityRefresh;
         let Some(expires_at) = spec.admitted_identities.iter().map(|a| a.expires_at).min() else {
             return Ok(IdentityRefresh::Stopped);
@@ -446,19 +449,26 @@ impl K8sExecutor {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let secrets: Api<k8s_openapi::api::core::v1::Secret> =
             Api::namespaced(client, &self.namespace);
-        let patch = serde_json::json!({
-            "data": crate::pod::secrets::identity_secret_data(spec),
-        });
+        let name = identity_secret_name(pod_name);
+        let mut secret = match secrets.get(&name).await {
+            Ok(secret) => secret,
+            Err(kube::Error::Api(ae)) if ae.code == 404 => return Ok(IdentityRefresh::Gone),
+            Err(e) => return Err(ExecError::Other(format!("identity secret: {e}"))),
+        };
+        secret.data = Some(crate::pod::secrets::refreshed_identity_data(
+            secret.data.take().unwrap_or_default(),
+            spec,
+        ));
         match secrets
-            .patch(
-                &identity_secret_name(pod_name),
-                &PatchParams::default(),
-                &Patch::Merge(&patch),
-            )
+            .replace(&name, &PostParams::default(), &secret)
             .await
         {
             Ok(_) => Ok(IdentityRefresh::Replaced { expires_at }),
             Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(IdentityRefresh::Gone),
+            Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(IdentityRefresh::Failed {
+                error: "the identity Secret changed while it was replaced".to_string(),
+                expires_at: None,
+            }),
             Err(e) => Err(ExecError::Other(format!("identity secret: {e}"))),
         }
     }

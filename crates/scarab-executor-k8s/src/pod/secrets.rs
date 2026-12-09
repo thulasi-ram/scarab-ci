@@ -6,8 +6,11 @@ use crate::names::{
     forge_token_secret_name, identity_secret_name, registry_secret_name, step_secrets_secret_name,
     ANNOTATION_FORGE_MINTED, ANNOTATION_FORGE_NAME, ANNOTATION_FORGE_OWNER,
 };
+use std::collections::BTreeMap;
+
 use k8s_openapi::api::core::v1::{EnvVar, Pod, Volume};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use k8s_openapi::ByteString;
 use scarab_engine::StepSpec;
 
 /// The forge-token Secret for `spec`'s credential, or `None` when the
@@ -258,34 +261,43 @@ fn identity_key_and_path(a: &scarab_engine::AdmittedCloudIdentity) -> (String, S
     }
 }
 
-/// The data of the identity Secret for `spec`'s admitted identities, one
-/// key per identity, and the credential server's token when the launch drew
-/// one ([`CREDENTIAL_SERVER_TOKEN_KEY`]): what a launch creates it with and
-/// what a refresh replaces it with. A refresh carries no token, and its
-/// merge patch leaves the launch's in place.
-pub(crate) fn identity_secret_data(
-    spec: &StepSpec,
-) -> std::collections::BTreeMap<String, k8s_openapi::ByteString> {
-    spec.admitted_identities
-        .iter()
-        .map(|a| {
-            (
-                identity_key_and_path(a).0,
-                k8s_openapi::ByteString(match &a.credential {
-                    scarab_engine::AdmittedCredential::Token(t) => t.clone().into_bytes(),
-                    scarab_engine::AdmittedCredential::Document { document, .. } => {
-                        document.clone()
-                    }
-                }),
-            )
-        })
+/// One key per admitted identity of `spec`, its credential the value.
+fn identity_credential_data(spec: &StepSpec) -> impl Iterator<Item = (String, ByteString)> + '_ {
+    spec.admitted_identities.iter().map(|a| {
+        (
+            identity_key_and_path(a).0,
+            ByteString(match &a.credential {
+                scarab_engine::AdmittedCredential::Token(t) => t.clone().into_bytes(),
+                scarab_engine::AdmittedCredential::Document { document, .. } => document.clone(),
+            }),
+        )
+    })
+}
+
+/// The data of the identity Secret a launch of `spec` creates: one key per
+/// admitted identity, and the credential server's token when the launch
+/// drew one ([`CREDENTIAL_SERVER_TOKEN_KEY`]).
+pub(crate) fn identity_secret_data(spec: &StepSpec) -> BTreeMap<String, ByteString> {
+    identity_credential_data(spec)
         .chain(spec.credential_server_token.as_ref().map(|t| {
             (
                 CREDENTIAL_SERVER_TOKEN_KEY.to_string(),
-                k8s_openapi::ByteString(t.clone().into_bytes()),
+                ByteString(t.clone().into_bytes()),
             )
         }))
         .collect()
+}
+
+/// The identity Secret's data after a refresh of `spec`'s identities, from
+/// `existing`, the data it holds: each refreshed identity's key replaced,
+/// and every other key kept, the credential server's token among them (a
+/// refresh carries none, and the Pod's volume names it).
+pub(crate) fn refreshed_identity_data(
+    mut existing: BTreeMap<String, ByteString>,
+    spec: &StepSpec,
+) -> BTreeMap<String, ByteString> {
+    existing.extend(identity_credential_data(spec));
+    existing
 }
 
 /// The key of the credential server's token in the identity Secret, and
@@ -396,8 +408,9 @@ fn registry_dockerconfig(
 #[cfg(test)]
 mod tests {
     use super::{
-        forge_token_secret, identity_secret, pod_secret_names, registry_secret,
-        step_secrets_secret, FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
+        forge_token_secret, identity_secret, identity_secret_data, pod_secret_names,
+        refreshed_identity_data, registry_secret, step_secrets_secret, CREDENTIAL_SERVER_TOKEN_KEY,
+        FORGE_SECRETS_VOLUME, FORGE_TOKEN_KEY, STEP_SECRETS_VOLUME,
     };
     use crate::executor::logs::has_value_ledger_label;
     use crate::names::{
@@ -717,6 +730,29 @@ mod tests {
         // No credential on the launch: no Secret.
         spec.forge_token.as_mut().unwrap().credential = None;
         assert!(forge_token_secret("scarab-x", "ns", &Pod::default(), &spec).is_none());
+    }
+
+    /// A refresh replaces each refreshed identity's key and keeps the rest:
+    /// the credential server's token, which the refresh does not carry and
+    /// the Pod's volume names.
+    /// Kills: a replace that writes only the refreshed keys, so the volume
+    /// loses `.server-token`.
+    #[test]
+    fn a_refresh_replaces_the_identity_keys_and_keeps_the_server_token() {
+        let launched = credentialed_spec();
+        let mut launched_with_server = launched.clone();
+        launched_with_server.credential_server_token = Some("server-token".into());
+        let existing = identity_secret_data(&launched_with_server);
+        let mut refreshed = launched.clone();
+        refreshed.admitted_identities[0].credential =
+            scarab_engine::AdmittedCredential::Token("eyJ.renewed.sig".into());
+        let data = refreshed_identity_data(existing, &refreshed);
+        assert_eq!(
+            data.keys().map(String::as_str).collect::<Vec<_>>(),
+            [CREDENTIAL_SERVER_TOKEN_KEY, "deploy-aws.token"]
+        );
+        assert_eq!(data["deploy-aws.token"].0, b"eyJ.renewed.sig");
+        assert_eq!(data[CREDENTIAL_SERVER_TOKEN_KEY].0, b"server-token");
     }
 
     /// A step spec that carries every credential a launch can mount, and a
