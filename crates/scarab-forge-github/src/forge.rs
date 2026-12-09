@@ -1304,6 +1304,16 @@ impl ForgePort for GithubForge {
             .await?;
         let status = resp.status();
         if matches!(status.as_u16(), 403 | 404 | 422) {
+            // A secondary rate limit GitHub sent without `Retry-After` is a
+            // 403 too: it says nothing of the repository, so it is no
+            // refusal.
+            let body = error_text(resp).await;
+            if status.as_u16() == 403 && body.to_ascii_lowercase().contains("rate limit") {
+                return Err(ForgeError::RateLimited {
+                    retry_after_secs: None,
+                    detail: format!("{status}: {body}"),
+                });
+            }
             return Ok(false);
         }
         let token = ok_json(resp)

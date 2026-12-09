@@ -347,3 +347,49 @@ async fn an_app_call_answered_429_is_made_again() {
     assert_eq!((app.id, app.owner_id), (4323648, 7));
     assert_eq!(stub.seen().len(), 2, "one call, made twice");
 }
+
+/// The proof that an installation reaches a repository (git-bug ea2fa30): a
+/// token minted for the repository's id alone, with the permissions the
+/// server uses it for (reading contents, posting commit statuses), revoked
+/// at once. GitHub's refusal is "not reached"; a secondary rate limit, a
+/// 403 too, is not a refusal.
+#[tokio::test]
+async fn a_reach_proof_mints_for_the_repository_id_and_tells_a_rate_limit_apart() {
+    let stub = Stub::start(vec![
+        Reply::new(StatusCode::CREATED, r#"{"token": "ghs_reach"}"#),
+        Reply::new(StatusCode::NO_CONTENT, ""),
+        Reply::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"message": "There is at least one repository that does not exist or is not accessible to the parent installation."}"#,
+        ),
+        Reply::new(
+            StatusCode::FORBIDDEN,
+            r#"{"message": "You have exceeded a secondary rate limit."}"#,
+        ),
+    ])
+    .await;
+    let forge = stub.app_forge().with_installation(77);
+    assert!(forge.prove_reach(&repo(), 11).await.unwrap());
+    let seen = stub.seen();
+    assert_eq!(seen[0].path, "/app/installations/77/access_tokens");
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body["repository_ids"], serde_json::json!([11]));
+    assert_eq!(
+        body["permissions"],
+        serde_json::json!({ "contents": "read", "metadata": "read", "statuses": "write" })
+    );
+    assert_eq!(
+        (seen[1].method.as_str(), seen[1].path.as_str()),
+        ("DELETE", "/installation/token"),
+        "the proof's token is revoked"
+    );
+    assert_eq!(seen[1].authorization.as_deref(), Some("Bearer ghs_reach"));
+
+    assert!(!forge.prove_reach(&repo(), 12).await.unwrap(), "refused");
+    match forge.prove_reach(&repo(), 11).await {
+        Err(scarab_forge::ForgeError::RateLimited { detail, .. }) => {
+            assert!(detail.contains("secondary rate limit"), "{detail}")
+        }
+        other => panic!("a rate limit is not a refusal: {other:?}"),
+    }
+}
