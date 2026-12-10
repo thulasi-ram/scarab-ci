@@ -40,8 +40,8 @@ use scarab_cloud_identity::{
 use scarab_engine::Clock;
 use scarab_engine::MIN_DOCUMENT_STRING_BYTES;
 use scarab_plugin::{
-    InstallationState, PluginInstallation, PluginStore, StepCredentialAnswer,
-    StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
+    InstallationState, PluginConnectionAuthScheme, PluginInstallation, PluginStore,
+    StepCredentialAnswer, StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
 };
 
 use crate::plugin::upstream::PluginUpstream;
@@ -67,29 +67,58 @@ pub const REFRESH_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::f
 /// document base64-encoded, and room for the JSON around it.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
-/// Whether `installation` serves `certificate` identities now: installed,
-/// enabled (not killed), not held by the plugin runtime, and approved with
-/// `provide_step_credentials` and a `step_credential` registration. `Err`
-/// says why not, naming the plugin installation `plugin`.
-pub(crate) fn installation_serves(
+/// The installation of `org` named `plugin` when it serves `certificate`
+/// identities now (`Ok(Ok)`), or why not (`Ok(Err)`, naming the plugin):
+/// installed, enabled (not killed), not held by the plugin runtime,
+/// approved with `provide_step_credentials` and a `step_credential`
+/// registration, and with the connection its exchange uses bound as
+/// passthrough, so the broker forwards the plugin's requests to the cloud.
+/// A store failure is the outer `Err`. Run creation and every launch and
+/// refresh ask it.
+pub(crate) async fn serving(
+    plugins: &dyn PluginStore,
+    org: &str,
     plugin: &str,
-    installation: Option<&PluginInstallation>,
-) -> Result<(), String> {
-    let Some(installation) = installation else {
-        return Err(format!("plugin `{plugin}` is not installed in the org"));
+) -> Result<Result<PluginInstallation, String>, String> {
+    let store_err = |e: scarab_plugin::PluginStoreError| format!("plugin store: {e}");
+    let Some(installation) = plugins.installation(org, plugin).await.map_err(store_err)? else {
+        return Ok(Err(format!(
+            "plugin `{plugin}` is not installed in the org"
+        )));
     };
     if installation.state == InstallationState::Killed {
-        return Err(format!("plugin `{plugin}` is killed"));
+        return Ok(Err(format!("plugin `{plugin}` is killed")));
     }
     if installation.held_by_the_runtime() {
-        return Err(format!("plugin `{plugin}` is held by the plugin runtime"));
+        return Ok(Err(format!(
+            "plugin `{plugin}` is held by the plugin runtime"
+        )));
     }
-    if !installation.manifest.provides_step_credentials() {
-        return Err(format!(
+    let Some(registration) = installation
+        .manifest
+        .step_credential()
+        .filter(|_| installation.manifest.provides_step_credentials())
+    else {
+        return Ok(Err(format!(
             "plugin `{plugin}` was not approved to provide step credentials"
-        ));
-    }
-    Ok(())
+        )));
+    };
+    let slot = &registration.exchange.connection;
+    let connection = plugins
+        .connection(&installation.id, slot)
+        .await
+        .map_err(store_err)?;
+    Ok(match connection {
+        Some(c) if c.auth_scheme == PluginConnectionAuthScheme::None => Ok(installation),
+        Some(_) => Err(format!(
+            "plugin `{plugin}`'s connection `{slot}` is bound with a credential; an org admin \
+             must bind it as passthrough"
+        )),
+        None => Err(format!(
+            "plugin `{plugin}`'s connection `{slot}` is not bound: an org admin has not set \
+             where its exchange requests go"
+        )),
+    })
 }
 
 /// A credential document a plugin returned for one Step.
@@ -132,23 +161,13 @@ impl StepCredentialExchanger {
     }
 
     /// The installation of `org` named `plugin` when it serves `certificate`
-    /// identities now (`Ok(Ok)`), or why not (`Ok(Err)`). A store failure is
-    /// the outer `Err`.
+    /// identities now ([`serving`]).
     pub(crate) async fn serving(
         &self,
         org: &str,
         plugin: &str,
     ) -> Result<Result<PluginInstallation, String>, String> {
-        let installation = self
-            .plugins
-            .installation(org, plugin)
-            .await
-            .map_err(|e| format!("plugin store: {e}"))?;
-        Ok(
-            installation_serves(plugin, installation.as_ref()).and_then(|()| {
-                installation.ok_or_else(|| format!("plugin `{plugin}` is not installed"))
-            }),
-        )
+        serving(self.plugins.as_ref(), org, plugin).await
     }
 
     /// One exchange for `identity` and `step` with `installation`: start

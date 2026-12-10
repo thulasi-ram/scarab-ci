@@ -10,8 +10,8 @@
 //! serves it returns from an exchange
 //! ([`crate::exec::step_credential`]), with the environment variables its
 //! manifest binds; it is withheld (`form_not_served`) while that plugin is
-//! not installed, is killed or held, or was not approved to provide step
-//! credentials.
+//! not installed, is killed or held, was not approved to provide step
+//! credentials, or has no passthrough binding for its exchange connection.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
-use crate::exec::step_credential::{installation_serves, StepCredentialExchanger};
+use crate::exec::step_credential::{serving, StepCredentialExchanger};
 use crate::exec::withheld;
 use crate::logs::HeldIdentity;
 
@@ -40,9 +40,8 @@ const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 /// its Step: a Step that asks for one on a server with no cloud identity
 /// signer or store, a name that resolves to nothing for the Run's org,
 /// Project and Environment (`tenant` and `environment`), and a `certificate`
-/// identity whose plugin does not serve it now: not installed in the org
-/// (`plugins` `None`: no plugin is), killed, held by the plugin runtime, or
-/// not approved to provide step credentials. An identity defined at an
+/// identity whose plugin does not serve it now ([`serving`]; `plugins`
+/// `None`: no plugin is installed). An identity defined at an
 /// Environment scope resolves to nothing in a Run with no Environment. A
 /// store failure is an `Err`.
 pub(crate) async fn cloud_identity_refusals(
@@ -91,14 +90,11 @@ pub(crate) async fn cloud_identity_refusals(
             };
             if identity.form() == CloudIdentityForm::Certificate {
                 let plugin = identity.service.plugin().unwrap_or_default();
-                let installation = match plugins {
-                    Some(p) => p
-                        .installation(org, plugin)
-                        .await
-                        .map_err(|e| format!("plugin store: {e}"))?,
-                    None => None,
+                let served = match plugins {
+                    Some(p) => serving(p, org, plugin).await?.map(|_| ()),
+                    None => Err(format!("plugin `{plugin}` is not installed in the org")),
                 };
-                if let Err(why) = installation_serves(plugin, installation.as_ref()) {
+                if let Err(why) = served {
                     refusals.push(format!(
                         "step `{}`: cloud identity `{name}` is served by plugin `{plugin}`, \
                          and it cannot serve it in org `{org}`: {why}",
@@ -264,7 +260,7 @@ pub(crate) enum CloudIdentityDecision {
 ///
 /// Each name is resolved again, for the Run's org, Project and Environment:
 /// one deleted since Run creation is withheld, and so is a `certificate`
-/// identity whose plugin does not serve it now ([`installation_serves`]).
+/// identity whose plugin does not serve it now ([`serving`]).
 /// At a refresh, a name that resolves to another id than the one the unit
 /// holds a credential for (deleted and created again, perhaps in another
 /// form, or a more specific identity of the name defined since) is

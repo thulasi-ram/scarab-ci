@@ -334,8 +334,9 @@ Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERV
 
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
 infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
-the plugin is not installed, is killed or held by the plugin runtime, or was not approved to
-provide step credentials; Run creation refuses a Run whose step asks for such an identity. A
+the plugin is not installed, is killed or held by the plugin runtime, was not approved to
+provide step credentials, or the connection its exchange uses is not bound as passthrough; Run
+creation refuses a Run whose step asks for such an identity, with the reason. A
 variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
 another of its identities also sets refuses the launch.
 
