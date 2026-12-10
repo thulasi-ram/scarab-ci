@@ -11,8 +11,8 @@ export function PluginChosenValues(props: { lines: readonly string[] }) {
   return (
     <Show when={props.lines.length > 0}>
       <p class="plg-warn">
-        The plugin chooses these values. Scarab checks only that each matches the pattern listed
-        above:
+        The plugin chooses these values. Scarab checks only that each matches the pattern the
+        plugin's step credential registration gives it:
       </p>
       <ul class="plg-review-list">
         <For each={props.lines}>{(line) => <li class="mono">{line}</li>}</For>
