@@ -212,12 +212,25 @@ async fn deliver_installation(
     account_id: u64,
     repos: &[&str],
 ) -> StatusCode {
+    deliver_installation_action(h, "created", delivery, id, login, account_id, repos).await
+}
+
+/// [`deliver_installation`] with the delivery's `action`.
+async fn deliver_installation_action(
+    h: &Harness,
+    action: &str,
+    delivery: &str,
+    id: u64,
+    login: &str,
+    account_id: u64,
+    repos: &[&str],
+) -> StatusCode {
     let repositories: Vec<serde_json::Value> = repos
         .iter()
         .map(|r| serde_json::json!({ "full_name": r }))
         .collect();
     let body = serde_json::to_vec(&serde_json::json!({
-        "action": "created",
+        "action": action,
         "installation": { "id": id, "account": { "login": login, "id": account_id } },
         "repositories": repositories,
     }))
@@ -1013,6 +1026,26 @@ async fn an_installation_by_a_new_holder_of_a_renamed_login_does_not_join_its_or
     assert_eq!(c.org.as_deref(), Some("acme"));
     assert!(h.db.repos_of("github-install-10").await.unwrap().is_empty());
     assert!(h.db.resolve(&repo("acme", "more")).await.unwrap().is_none());
+}
+
+/// An uninstall or suspension of the server App's installation that has no
+/// connection creates none, as on a registered App's path (flow audit
+/// 0.18.0 L7). Kills: a connection, waiting for an Org, made for an
+/// installation that is gone.
+#[tokio::test]
+async fn an_uninstall_with_no_connection_creates_none() {
+    let h = harness(forge()).await;
+    for (action, delivery) in [("deleted", "gone-1"), ("suspend", "gone-2")] {
+        let st = deliver_installation_action(&h, action, delivery, 11, "initech", 3, &[]).await;
+        assert_eq!(st, StatusCode::OK, "{action}");
+        assert!(
+            h.db.get_connection("github-install-11")
+                .await
+                .unwrap()
+                .is_none(),
+            "{action} created a connection"
+        );
+    }
 }
 
 /// git-bug bb8d644. A GitHub installation left waiting for an organization

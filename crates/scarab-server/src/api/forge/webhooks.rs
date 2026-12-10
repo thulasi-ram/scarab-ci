@@ -941,6 +941,15 @@ async fn register_installation(
             })),
         ));
     }
+    // An uninstall or suspension of an installation with no connection
+    // changes nothing, as on a registered App's path (flow audit 0.18.0 L7):
+    // it must not create a connection for an installation that is gone.
+    if existing.is_none() && sync.covers_nothing {
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({ "ignored": "no connection of this installation" })),
+        ));
+    }
     let mut org = match &existing {
         Some(conn) => {
             connections
