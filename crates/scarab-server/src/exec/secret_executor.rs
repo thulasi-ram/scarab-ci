@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, LogChunks};
-use scarab_engine::{Db, ExecError, StepRun, StepSpec, WithheldCause};
+use scarab_engine::{Db, ExecError, StepRun, StepSpec};
 use scarab_secrets::{SecretProvider, SecretScope};
 
 use crate::exec::cloud_identity::Occasion;
@@ -741,8 +741,8 @@ impl SecretInjectingExecutor {
     /// nothing recorded), then each identity decided again and a token
     /// signed for each admitted one, then the layer below records and writes
     /// them. Each withheld one, and every one when the Step is no longer
-    /// admitted, is recorded as stopped in `unit`'s value ledger, then goes
-    /// on the Step's withheld list. The stop is in the ledger before anyone
+    /// admitted (with the refusal's reason), is recorded as stopped in
+    /// `unit`'s value ledger, then goes on the Step's withheld list. The stop is in the ledger before anyone
     /// is told, so no replica, and no restart, renews it again for the
     /// Attempt; a crash between the two loses the withheld entry, which is
     /// best effort anyway, never the stop.
@@ -751,7 +751,7 @@ impl SecretInjectingExecutor {
         step: &StepRun,
         unit: &scarab_engine::LogStreamId,
         spec: &StepSpec,
-        held: &[scarab_engine::MountedIdentity],
+        held: &[crate::logs::HeldIdentity],
     ) -> Result<IdentityRefresh, ExecError> {
         let now = self.clock.now().await;
         let mut withheld = Vec::new();
@@ -782,24 +782,18 @@ impl SecretInjectingExecutor {
                 )
                 .await?
             }
-            Err(ExecError::Refused(_)) => {
-                withheld.extend(held.iter().map(|h| &h.name).map(|n| {
-                    withheld::cloud_identity(
-                        WithheldCause::NoLongerAdmitted,
-                        format!(
-                            "the step's launch checks no longer admit it (an approval past its \
-                             maximum age, a ref no longer allowed, an Environment that no longer \
-                             admits the Project, or a step.admit Policy), so the token of cloud \
-                             identity `{n}` is not renewed and expires within 10 minutes"
-                        ),
-                    )
-                }));
+            Err(ExecError::Refused(why)) => {
+                withheld.extend(
+                    held.iter()
+                        .map(|h| crate::exec::cloud_identity::no_longer_admitted(h, &why)),
+                );
                 Vec::new()
             }
             Err(e) => return Err(e),
         };
         let stopped: Vec<scarab_engine::MountedIdentity> = held
             .iter()
+            .map(|h| &h.identity)
             .filter(|h| !admitted.iter().any(|a| a.name == h.name))
             .cloned()
             .collect();
@@ -1338,7 +1332,7 @@ impl Executor for SecretInjectingExecutor {
         if held.is_empty() {
             return Ok(IdentityRefresh::Stopped);
         }
-        let expires_at = held.iter().map(|h| h.expires_at).min();
+        let expires_at = held.iter().map(|h| h.identity.expires_at).min();
         match self.refresh_held(step, &unit, spec, &held).await {
             Ok(refresh) => Ok(refresh),
             Err(e) => Ok(IdentityRefresh::Failed {

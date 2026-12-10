@@ -660,6 +660,44 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
     assert_eq!(s.refresh(&run).await, IdentityRefresh::Gone);
 }
 
+/// Kills: a refresh of a Step its launch checks no longer admit that
+/// tells the Step fixed causes and a 10-minute token, instead of why it was
+/// refused and when its credential expires.
+#[tokio::test]
+async fn a_refresh_of_a_step_no_longer_admitted_says_why_and_when() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+    let launched = s
+        .backend
+        .launched_spec(&handle)
+        .unwrap()
+        .admitted_identities;
+    assert_eq!(launched.len(), 1);
+
+    s.governance.remove_environment("acme", "prod");
+    s.clock.advance(300_000);
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Stopped);
+    let withheld = s.withheld(&run).await;
+    let (_, _, reason) = withheld
+        .iter()
+        .find(|(k, c, _)| k == "cloud_identity" && c == "no_longer_admitted")
+        .unwrap_or_else(|| panic!("{withheld:?}"));
+    let expires = scarab_policy::schema::Timestamp::from_unix_millis(launched[0].expires_at * 1000)
+        .unwrap()
+        .0
+        .format("%Y-%m-%d %H:%M:%S");
+    assert!(
+        reason.contains("environment `prod` no longer exists in org `acme`")
+            && reason.contains("the token of cloud identity `deploy-aws` is not renewed")
+            && reason.ends_with(&format!("it expires at {expires} UTC")),
+        "{reason}"
+    );
+}
+
 /// Kills: a stop that lives in one replica's memory: a peer, or a
 /// restarted server, decides the identity again and renews what the Step
 /// was told stops, and records the withheld entry again.

@@ -21,8 +21,8 @@ use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
 };
 use scarab_engine::{
-    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, MountedIdentity,
-    StepRun, Withheld, WithheldCause as Cause,
+    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, StepRun, Withheld,
+    WithheldCause as Cause,
 };
 use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
@@ -30,6 +30,7 @@ use scarab_project::EnvironmentId;
 use crate::base::run_facts::{own_code_run, NotOwnCode};
 use crate::exec::step_credential::{installation_serves, StepCredentialExchanger};
 use crate::exec::withheld;
+use crate::logs::HeldIdentity;
 
 /// Why every identity of a Run cannot be given, when the server cannot give
 /// any.
@@ -174,14 +175,14 @@ pub(crate) enum Occasion<'a> {
     /// A refresh of `held`, the identities the unit holds a credential
     /// for, each with the id it was made for. It writes no environment:
     /// the Pod's was set at its launch.
-    Refresh { held: &'a [MountedIdentity] },
+    Refresh { held: &'a [HeldIdentity] },
 }
 
 impl Occasion<'_> {
     fn names(&self) -> Vec<&str> {
         match self {
             Occasion::Launch { names, .. } => names.iter().map(String::as_str).collect(),
-            Occasion::Refresh { held } => held.iter().map(|h| h.name.as_str()).collect(),
+            Occasion::Refresh { held } => held.iter().map(|h| h.identity.name.as_str()).collect(),
         }
     }
 
@@ -220,9 +221,10 @@ impl Occasion<'_> {
     fn launched_id(&self, name: &str) -> Option<&str> {
         match self {
             Occasion::Launch { .. } => None,
-            Occasion::Refresh { held } => {
-                held.iter().find(|h| h.name == name).map(|h| h.id.as_str())
-            }
+            Occasion::Refresh { held } => held
+                .iter()
+                .find(|h| h.identity.name == name)
+                .map(|h| h.identity.id.as_str()),
         }
     }
 }
@@ -585,6 +587,34 @@ pub(crate) async fn admit_credentials(
     Ok(admitted)
 }
 
+/// Why a refresh stops renewing `held`: the Step's launch checks refuse it
+/// now, for `why` (the words a refused launch fails the Step with). Names
+/// the credential by its form and says when it expires.
+pub(crate) fn no_longer_admitted(held: &HeldIdentity, why: &str) -> Withheld {
+    let credential = match held.form {
+        CloudIdentityForm::Token => "token",
+        CloudIdentityForm::Certificate => "credential document",
+    };
+    let expires = expiry_words(held.identity.expires_at)
+        .map(|when| format!("; it expires {when}"))
+        .unwrap_or_default();
+    withheld::cloud_identity(
+        Cause::NoLongerAdmitted,
+        format!(
+            "the step's launch checks no longer admit it ({why}), so the {credential} of cloud \
+             identity `{}` is not renewed{expires}",
+            held.identity.name
+        ),
+    )
+}
+
+/// When a credential that expires at `unix_secs` does, as a Run's viewers
+/// read it: `at 2026-12-11 09:30:00 UTC`. `None` for a time out of range.
+pub(crate) fn expiry_words(unix_secs: i64) -> Option<String> {
+    scarab_policy::schema::Timestamp::from_unix_millis(unix_secs.checked_mul(1000)?)
+        .map(|t| format!("at {} UTC", t.0.format("%Y-%m-%d %H:%M:%S")))
+}
+
 /// A new token for the credential server of one launch's Pod: 32 bytes
 /// from the OS RNG, base64url without padding. The Step presents it as an
 /// HTTP header, so it is printable.
@@ -635,8 +665,45 @@ fn certificate_env(
 
 #[cfg(test)]
 mod tests {
-    use super::Occasion;
+    use super::{no_longer_admitted, Occasion};
+    use crate::logs::HeldIdentity;
+    use scarab_cloud_identity::CloudIdentityForm;
     use scarab_pipeline::SecretRef;
+
+    /// Kills: a reason that calls every credential a token living 10
+    /// minutes, and gives fixed causes instead of the refusal's own.
+    #[test]
+    fn a_step_no_longer_admitted_is_told_which_credential_expires_when() {
+        let held = |form| HeldIdentity {
+            identity: scarab_engine::MountedIdentity {
+                name: "deploy".into(),
+                id: "cideploy".into(),
+                issued_at: 1_765_440_000,
+                // 15 minutes later.
+                expires_at: 1_765_440_900,
+            },
+            form,
+        };
+        let why = "step `build` uses `lib:acme/build` version 0123456789ab, which an org admin \
+                   yanked: broken";
+        let document = no_longer_admitted(&held(CloudIdentityForm::Certificate), why);
+        assert_eq!(
+            document.reason,
+            format!(
+                "the step's launch checks no longer admit it ({why}), so the credential \
+                 document of cloud identity `deploy` is not renewed; it expires at \
+                 2025-12-11 08:15:00 UTC"
+            )
+        );
+        let token = no_longer_admitted(&held(CloudIdentityForm::Token), why);
+        assert!(
+            token
+                .reason
+                .contains("so the token of cloud identity `deploy`"),
+            "{}",
+            token.reason
+        );
+    }
 
     /// Kills: a secret read as a variable left out of the names a
     /// plugin-bound variable is checked against, which let the identity's

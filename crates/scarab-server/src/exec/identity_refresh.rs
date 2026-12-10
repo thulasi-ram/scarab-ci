@@ -341,7 +341,7 @@ impl IdentityRefresher {
                 return None;
             }
         };
-        let expires_at = held.iter().map(|h| h.expires_at).min()?;
+        let expires_at = held.iter().map(|h| h.identity.expires_at).min()?;
         let start = attempt.started_at.0;
         let known = Known {
             next_at: start + next_refresh_in_ms(start, expires_at),
@@ -377,8 +377,7 @@ impl IdentityRefresher {
             return Ok(());
         }
         let when = expires_at
-            .and_then(|s| scarab_policy::schema::Timestamp::from_unix_millis(s * 1000))
-            .map(|t| format!("at {} UTC", t.0.format("%Y-%m-%d %H:%M:%S")))
+            .and_then(crate::exec::cloud_identity::expiry_words)
             .unwrap_or_else(|| "within 10 minutes of the last renewal".to_string());
         self.db
             .append_event(&EventKind {
