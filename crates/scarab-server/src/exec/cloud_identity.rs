@@ -203,6 +203,19 @@ impl Occasion<'_> {
         }
     }
 
+    /// How long to wait for a plugin's credential: as long as the plugin
+    /// client allows at a launch, [`REFRESH_EXCHANGE_TIMEOUT`] at a refresh.
+    ///
+    /// [`REFRESH_EXCHANGE_TIMEOUT`]: crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT
+    fn exchange_timeout(&self) -> Option<std::time::Duration> {
+        match self {
+            Occasion::Launch { .. } => None,
+            Occasion::Refresh { .. } => {
+                Some(crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT)
+            }
+        }
+    }
+
     /// The id `name` was launched with, at a refresh.
     fn launched_id(&self, name: &str) -> Option<&str> {
         match self {
@@ -540,7 +553,7 @@ pub(crate) async fn admit_credentials(
                     .and_then(|l| l.step_credentials.as_deref())
                     .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
                 let exchanged = exchanger
-                    .exchange(&installation, &identity, &step)
+                    .exchange(&installation, &identity, &step, occasion.exchange_timeout())
                     .await
                     .map_err(|e| {
                         tracing::warn!(identity = %identity.id, plugin = %installation.name,

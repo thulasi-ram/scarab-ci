@@ -55,6 +55,14 @@ pub const MAX_CREDENTIAL_DOCUMENT_BYTES: usize = 16 * 1024;
 /// the plugin reports ([`scarab_engine::MountedValue::redacted_until`]).
 pub const MAX_CREDENTIAL_LIFETIME_SECS: i64 = scarab_engine::MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS;
 
+/// How long a refresh waits for a plugin's answer to `/step-credential`.
+/// A launch waits as long as the plugin client allows (a minute); a
+/// refresh runs beside other Attempts' refreshes
+/// ([`crate::identity_refresh`]) and is retried a minute later, so a plugin
+/// that does not answer is given up on sooner. A plugin's exchange is a CSR
+/// signed on the broker and one or two calls to its cloud.
+pub const REFRESH_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// The largest answer core reads from a plugin's `/step-credential`: the
 /// document base64-encoded, and room for the JSON around it.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
@@ -144,15 +152,17 @@ impl StepCredentialExchanger {
     }
 
     /// One exchange for `identity` and `step` with `installation`: start
-    /// it, ask the plugin, end it, and check the answer. `Err` says why
-    /// there is no credential; it may name the plugin's address inside the
-    /// cluster, so it belongs in a log and a launch failure, not in an
-    /// answer to the plugin.
+    /// it, ask the plugin (waiting at most `answer_within` when it is
+    /// given), end it, and check the answer. `Err` says why there is no
+    /// credential; it may name the plugin's address inside the cluster, so
+    /// it belongs in a log and a launch failure, not in an answer to the
+    /// plugin.
     pub(crate) async fn exchange(
         &self,
         installation: &PluginInstallation,
         identity: &CloudIdentity,
         step: &CredentialStep,
+        answer_within: Option<std::time::Duration>,
     ) -> Result<ExchangedCredential, String> {
         let token_bytes: [u8; 32] = rand::random();
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(token_bytes);
@@ -185,7 +195,18 @@ impl StepCredentialExchanger {
             },
             settings,
         };
-        let answer = self.ask(installation, &request).await;
+        let answer = match answer_within {
+            Some(limit) => tokio::time::timeout(limit, self.ask(installation, &request))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!(
+                        "plugin `{}` did not answer the step credential request within {} s",
+                        installation.name,
+                        limit.as_secs()
+                    ))
+                }),
+            None => self.ask(installation, &request).await,
+        };
         // Ended whatever the answer: the token must not outlive this call.
         let carried = match self.exchanges.end_exchange(&token_sha256).await {
             Ok(Some(carried)) => carried,

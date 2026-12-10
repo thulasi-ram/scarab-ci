@@ -42,9 +42,18 @@
 //! both are in the ledger before they are written, so the overlap costs a
 //! token, not a leak.
 //!
+//! # One task per Attempt
+//!
+//! Each pass refreshes each Attempt in a task of its own, at most
+//! [`MAX_CONCURRENT_REFRESHES`] at once, and waits for them all. A plugin
+//! that does not answer holds one of those tasks for at most
+//! [`REFRESH_EXCHANGE_TIMEOUT`](crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT)
+//! per identity, while the other Attempts' refreshes go on.
+//!
 //! # Failures
 //!
-//! A refresh that writes nothing is retried after [`RETRY_AFTER_MS`]. The
+//! A refresh that writes nothing is retried [`RETRY_AFTER_MS`] after it
+//! ends, so one that took long is not due again at once. The
 //! first failure of a run of them is recorded on the Run's event log with
 //! the time the tokens the Step holds expire, as a `Raw` entry with a
 //! `note` (the activity log shows it as a warning on the Step); the error
@@ -90,6 +99,17 @@ pub const RETRY_AFTER_MS: i64 = 60_000;
 
 /// How often the refresher looks for refreshes that are due.
 pub const PASS_EVERY: Duration = Duration::from_secs(15);
+
+/// How many Attempts one pass refreshes at once. Each refresh makes at most
+/// one plugin exchange per identity (bounded by
+/// [`REFRESH_EXCHANGE_TIMEOUT`](crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT))
+/// and one Secret write to the cluster. Eight keeps a burst of due
+/// refreshes from loading the cluster's API server and the plugins, and
+/// leaves room for other Attempts while a few wait on a plugin that does
+/// not answer. With every slot held by such Attempts, a pass still gets
+/// through eight of them per timeout; a token has five minutes left when
+/// its refresh is due.
+pub const MAX_CONCURRENT_REFRESHES: usize = 8;
 
 /// The TTL of an Attempt's refresh lease: more than [`REFRESH_EVERY_MS`],
 /// so a live holder keeps it, and less than a token's life less the
@@ -157,13 +177,17 @@ impl IdentityRefresher {
         }
     }
 
-    /// Refresh every Attempt whose refresh is due, and forget the Attempts
-    /// that no longer run. A store error ends the pass; an error of one
-    /// Attempt is logged and the pass goes on.
-    pub async fn pass(&self) -> Result<(), DbError> {
+    /// Refresh every Attempt whose refresh is due, each in a task of its
+    /// own, at most [`MAX_CONCURRENT_REFRESHES`] at once, and forget the
+    /// Attempts that no longer run. Returns once every refresh it started
+    /// has ended. A store error while listing the Attempts ends the pass;
+    /// an error of one Attempt is logged and the others go on.
+    pub async fn pass(self: &Arc<Self>) -> Result<(), DbError> {
         let runs = self.db.active_runs().await?;
         let steps = self.db.steps_of_runs(&runs).await?;
         let mut live = HashSet::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_REFRESHES));
+        let mut tasks = tokio::task::JoinSet::new();
         for step in steps.into_values().flatten() {
             if step.status != StepStatus::Running {
                 continue;
@@ -187,11 +211,22 @@ impl IdentityRefresher {
                 attempt.id.0.clone(),
             );
             live.insert(fence.clone());
-            if let Err(e) = self.refresh_one(&step, attempt, &spec, fence).await {
-                tracing::warn!(
-                    run = %step.run.0, step = %step.step.0, error = %e,
-                    "cloud identity refresh: the store failed; tried again next pass"
-                );
+            let this = self.clone();
+            let slots = slots.clone();
+            tasks.spawn(async move {
+                // Never closed, so the permit always comes.
+                let _slot = slots.acquire_owned().await;
+                if let Err(e) = this.refresh_one(&step, attempt, &spec, fence).await {
+                    tracing::warn!(
+                        run = %step.run.0, step = %step.step.0, error = %e,
+                        "cloud identity refresh: the store failed; tried again next pass"
+                    );
+                }
+            });
+        }
+        while let Some(ended) = tasks.join_next().await {
+            if let Err(e) = ended {
+                tracing::warn!(error = %e, "cloud identity refresh: a refresh task ended early; tried again next pass");
             }
         }
         self.known.lock().unwrap().retain(|f, _| live.contains(f));
@@ -246,6 +281,9 @@ impl IdentityRefresher {
             ..step.clone()
         };
         let outcome = self.executor.refresh_identity_tokens(&fenced, spec).await;
+        // A refresh may take as long as a plugin's exchange: the next one
+        // counts from when this one ended.
+        let now = self.clock.now().await.0;
         match outcome {
             Ok(IdentityRefresh::Replaced { expires_at }) => {
                 known.next_at = now + next_refresh_in_ms(now, expires_at);
@@ -375,6 +413,7 @@ pub fn spawn_identity_refresher(
     refresher: IdentityRefresher,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
+    let refresher = Arc::new(refresher);
     tokio::spawn(async move {
         tokio::pin!(stop);
         loop {

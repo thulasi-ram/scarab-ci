@@ -749,20 +749,20 @@ async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replic
     let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
     s.tick(&run, ExecState::Running).await;
     let (_, handle) = s.build(&run).await;
-    let one = IdentityRefresher::new(
+    let one = Arc::new(IdentityRefresher::new(
         s.executor(),
         s.db.clone(),
         s.logs.clone(),
         s.clock.clone(),
         "one".into(),
-    );
-    let two = IdentityRefresher::new(
+    ));
+    let two = Arc::new(IdentityRefresher::new(
         s.executor(),
         s.db.clone(),
         s.logs.clone(),
         s.clock.clone(),
         "two".into(),
-    );
+    ));
 
     one.pass().await.unwrap();
     assert!(s.backend.identity_refreshes(&handle).is_empty());
@@ -775,4 +775,166 @@ async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replic
     two.pass().await.unwrap();
     one.pass().await.unwrap();
     assert_eq!(s.backend.identity_refreshes(&handle).len(), 2);
+}
+
+/// The launch stack, with `refresh_identity_tokens` going through `during`
+/// first: what a slow or hung plugin exchange looks like to the refresher.
+struct DuringRefresh {
+    inner: Arc<dyn Executor>,
+    during:
+        Box<dyn Fn() -> futures::future::BoxFuture<'static, Option<IdentityRefresh>> + Send + Sync>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Executor for DuringRefresh {
+    async fn launch(
+        &self,
+        step: &StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<ExecHandle, scarab_engine::ExecError> {
+        self.inner.launch(step, spec).await
+    }
+    async fn poll(&self, h: &ExecHandle) -> Result<ExecState, scarab_engine::ExecError> {
+        self.inner.poll(h).await
+    }
+    async fn cancel(&self, h: &ExecHandle) -> Result<(), scarab_engine::ExecError> {
+        self.inner.cancel(h).await
+    }
+    fn unit_handle(&self, s: &StepRun) -> Option<ExecHandle> {
+        self.inner.unit_handle(s)
+    }
+    async fn torn_down(&self, h: &ExecHandle) -> Result<bool, scarab_engine::ExecError> {
+        self.inner.torn_down(h).await
+    }
+    async fn results_delivery_failure(
+        &self,
+        h: &ExecHandle,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        self.inner.results_delivery_failure(h).await
+    }
+    async fn workspace_provisioning(
+        &self,
+        h: &ExecHandle,
+    ) -> Result<Option<scarab_engine::ProvisioningReport>, scarab_engine::ExecError> {
+        self.inner.workspace_provisioning(h).await
+    }
+    async fn gate_refusal(&self, g: &StepRun) -> Result<Option<String>, scarab_engine::ExecError> {
+        self.inner.gate_refusal(g).await
+    }
+    async fn infra_condition(
+        &self,
+        h: &ExecHandle,
+    ) -> Result<Option<scarab_engine::InfraCondition>, scarab_engine::ExecError> {
+        self.inner.infra_condition(h).await
+    }
+    async fn delete_unit_secrets(&self, h: &ExecHandle) -> Result<(), scarab_engine::ExecError> {
+        self.inner.delete_unit_secrets(h).await
+    }
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<IdentityRefresh, scarab_engine::ExecError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match (self.during)().await {
+            Some(answer) => Ok(answer),
+            None => self.inner.refresh_identity_tokens(step, spec).await,
+        }
+    }
+    async fn log_source_state(
+        &self,
+        s: &scarab_engine::LogSourceRef,
+    ) -> Result<scarab_engine::LogSourceState, scarab_engine::ExecError> {
+        self.inner.log_source_state(s).await
+    }
+}
+
+/// Kills: a refresher that refreshes one Attempt after another, so one
+/// whose plugin does not answer holds back every other Attempt's renewal.
+/// Each refresh here waits until two are in flight at once: one at a time,
+/// the pass never ends.
+#[tokio::test]
+async fn the_refresher_renews_attempts_side_by_side() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS};
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+        s.tick(&run, ExecState::Running).await;
+        handles.push(s.build(&run).await.1);
+    }
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let exec = Arc::new(DuringRefresh {
+        inner: s.executor(),
+        during: Box::new(move || {
+            let both = both.clone();
+            Box::pin(async move {
+                both.wait().await;
+                None
+            })
+        }),
+        calls: Default::default(),
+    });
+    let refresher = Arc::new(IdentityRefresher::new(
+        exec,
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    s.clock.advance(REFRESH_EVERY_MS);
+    tokio::time::timeout(std::time::Duration::from_secs(10), refresher.pass())
+        .await
+        .expect("both refreshes were in flight at once")
+        .unwrap();
+    for handle in &handles {
+        assert_eq!(s.backend.identity_refreshes(handle).len(), 1);
+    }
+}
+
+/// Kills: a retry counted from before a refresh that took long, so an
+/// Attempt whose plugin hangs is due again the moment its refresh fails,
+/// and takes a slot every pass.
+#[tokio::test]
+async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS, RETRY_AFTER_MS};
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let clock = s.clock.clone();
+    let exec = Arc::new(DuringRefresh {
+        inner: s.executor(),
+        // Two minutes pass in the call, which then fails.
+        during: Box::new(move || {
+            clock.advance(2 * RETRY_AFTER_MS);
+            Box::pin(async {
+                Some(IdentityRefresh::Failed {
+                    error: "the plugin did not answer".into(),
+                    expires_at: None,
+                })
+            })
+        }),
+        calls: Default::default(),
+    });
+    let refresher = Arc::new(IdentityRefresher::new(
+        exec.clone(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    let calls = || exec.calls.load(std::sync::atomic::Ordering::SeqCst);
+    s.clock.advance(REFRESH_EVERY_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 1);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 1, "not due again until a minute after it ended");
+    s.clock.advance(RETRY_AFTER_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 2);
 }
