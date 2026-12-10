@@ -66,6 +66,23 @@ release.yml uses that version's section as the GitHub Release text. See
   line. shadow 4.20, in that image, refuses such a file, so rootlesskit could not map the ids and
   buildkitd never started. The file now ends in a newline. Build Pods created before the upgrade
   keep the old file (#292).
+- **Enabling a repository did not read its `on: cron` schedules.** They were read only at the next
+  push to the default branch, so a nightly Pipeline of a newly enabled repository, or of one
+  disabled and enabled again, never ran until then. Enabling now reads them from the default
+  branch. If the forge cannot be read, the repository is still enabled, the enable answer's new
+  `schedules_error` field and the page say why, and the next push reads them.
+- **The enable answer claimed a GitHub webhook nobody had checked.** `webhook_registered` was true
+  for every GitHub repository. It is now true only once the GitHub App's webhook is known to
+  deliver, and a new `webhook` field says what is known: `registered`, `not_recorded`, `failed`,
+  `not_requested`, `github_app`, `github_app_unconfirmed` or `github_token`.
+- **A Forgejo repository whose hook was made but not recorded said its pushes start no runs.** It
+  now reads "no webhook recorded".
+- **A connection's "Last delivery" was the latest delivery to any connection of the same forge.**
+  It is now the connection's own, or its GitHub App's.
+- **An uninstall or suspend delivery of the server's GitHub App created a connection** for an
+  installation that had none. It is now ignored, as it is for an organization's own App.
+- **`DELETE /v1/orgs/{org}/environments/{env}?cascade=true` on a name with no Environment deleted
+  that name's leftover secrets** before it answered 404. It now answers 404 and deletes nothing.
 
 ## [0.17.0] - 2026-12-09
 

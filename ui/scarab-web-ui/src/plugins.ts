@@ -417,7 +417,7 @@ export type DiffGroupView = {
 const DIFF_GROUPS: [string, string][] = [
   ["capabilities", "Capabilities"],
   ["connections", "Connections"],
-  ["auth_schemes", "Auth schemes"],
+  ["auth_schemes", "Auth schemes (a binding whose scheme is removed is dropped, with its credential)"],
   ["read_rules", "Read rules"],
   ["gates", "Gates"],
   ["endpoint_operations", "Endpoint operations"],

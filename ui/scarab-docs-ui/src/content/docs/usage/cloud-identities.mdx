@@ -272,10 +272,10 @@ To use one:
 1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
    each setting, request and variable on its own line.
 2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. Give
-   the base URL with no path (`https://sessions.example.com`, not
+   an `https://` base URL with no path (`https://sessions.example.com`, not
    `https://sessions.example.com/v1`): the plugin signs each request with the path its exchange
    rule names, and a path prefix in the connection would make the cloud see a different path than
-   the one signed.
+   the one signed. Scarab refuses an `http://` URL or one with a path.
 3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
    `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
    required one, and a value that does not match the plugin's pattern for it.
