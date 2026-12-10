@@ -124,6 +124,7 @@ import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestruct
 import { Checkbox, Field, Input, Select, Textarea } from "../components/Field";
 import Modal, { ModalMessage, ModalSection } from "../components/Modal";
 import Pill from "../components/Pill";
+import { PluginChosenValues, StepCredentialLines } from "../components/StepCredentials";
 
 /** `/orgs/:org/settings/plugins/:id/manage`. */
 export default function PluginManage() {
@@ -374,6 +375,15 @@ function Installation(props: {
           </p>
         </Show>
       </Section>
+
+      <Show when={p().manifest.step_credential.length > 0}>
+        <Section title="Step credentials">
+          <StepCredentialLines
+            lines={p().manifest.step_credential}
+            pluginChosen={p().manifest.step_credential_plugin_chosen}
+          />
+        </Section>
+      </Show>
 
       <Section title="Storage">
         <StorageEditor org={props.org} plugin={p()} onChanged={() => props.onDone(null)} />
@@ -1397,6 +1407,7 @@ function UpgradeDialog(props: {
               </dd>
             </dl>
             <UpgradeDiff groups={groups()} />
+            <PluginChosenValues lines={f().manifest.step_credential_plugin_chosen} />
             <div classList={{ "f-help": true, "plg-warn": f().needs_step_up }} data-testid="upgrade-step-up">
               <p>
                 <Icon icon={f().needs_step_up ? "alert-triangle" : "shield-check"} size={12} />{" "}
