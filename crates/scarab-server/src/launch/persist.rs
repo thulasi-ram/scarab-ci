@@ -407,6 +407,9 @@ async fn write_run_from_ir(
                 // A fork PR is locked out of this environment's secrets (ADR-0015)
                 // and — by extension — its governed privilege grants (ADR-0039).
                 locked_out,
+                // The Environment's id now, so a launch can tell it from one
+                // created later under the name (ADR-0090).
+                environment_id: gov.environment_id().map(|id| id.as_str().to_string()),
             },
         )
         .await?;
@@ -629,9 +632,11 @@ async fn write_run_from_ir(
                     .to_vec(),
                 resources: step.resources.clone(),
                 k8s_overlay,
-                oidc_token: None,
                 service_take: None,
                 registry_auth_decided_off: admitted.registry_auth_off.contains(&step.id),
+                identities: step.identities.clone(),
+                admitted_identities: Vec::new(),
+                credential_server_token: None,
                 resolved_secrets: Default::default(),
                 // Sidecar services (ADR-0058) co-locate in this executed step's Pod.
                 services: step.services.clone(),

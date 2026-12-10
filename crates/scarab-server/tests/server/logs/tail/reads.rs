@@ -480,6 +480,14 @@ impl Executor for GoneSource {
     async fn delete_unit_secrets(&self, h: &ExecHandle) -> Result<(), ExecError> {
         self.0.delete_unit_secrets(h).await
     }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        self.0.refresh_identity_tokens(step, spec).await
+    }
     async fn log_source_state(&self, s: &LogSourceRef) -> Result<LogSourceState, ExecError> {
         self.0.log_source_state(s).await
     }

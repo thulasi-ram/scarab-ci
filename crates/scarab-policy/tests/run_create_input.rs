@@ -93,6 +93,25 @@ fn env_secrets_lists_the_env_true_entries() {
     );
 }
 
+/// ADR-0090: a Policy reads the cloud identities a Step asks for, and
+/// asking for one uses the Environment's authority, as declaring a secret
+/// does, so an Environment with approvers puts its gate in front of it.
+#[test]
+fn identities_are_listed_and_use_environment_authority() {
+    let ir = scarab_pipeline::compile_yaml(
+        "environment: prod\nsteps:\n  - { id: s, image: busybox, identities: [deploy-aws] }\n  - { id: t, image: busybox }\n",
+    )
+    .unwrap();
+    let input = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
+    assert_eq!(
+        input["steps"][0]["identities"],
+        serde_json::json!(["deploy-aws"])
+    );
+    assert_eq!(input["steps"][0]["uses_environment_authority"], true);
+    assert_eq!(input["steps"][1]["identities"], serde_json::json!([]));
+    assert_eq!(input["steps"][1]["uses_environment_authority"], false);
+}
+
 #[test]
 fn a_list_over_its_cap_names_the_cap() {
     let secrets: Vec<String> = (0..=MAX_SECRETS).map(|i| format!("S{i}")).collect();

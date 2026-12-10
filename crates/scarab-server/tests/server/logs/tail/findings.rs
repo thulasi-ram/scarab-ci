@@ -82,6 +82,14 @@ impl Executor for TwoSources {
     async fn delete_unit_secrets(&self, h: &ExecHandle) -> Result<(), ExecError> {
         self.main.delete_unit_secrets(h).await
     }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        self.main.refresh_identity_tokens(step, spec).await
+    }
     async fn log_source_state(&self, s: &LogSourceRef) -> Result<LogSourceState, ExecError> {
         match s {
             LogSourceRef::Sidecar { .. } => self.side.log_source_state(s).await,
@@ -509,6 +517,7 @@ fn minted(token: &str) -> scarab_engine::MountedValue {
             name: "web".into(),
         }),
         minted: Some(true),
+        identity: None,
     }
 }
 
@@ -677,6 +686,7 @@ async fn ledger_rows_under_an_old_key_keep_the_rotation_metric_above_zero() {
         value: v.to_vec(),
         repo: None,
         minted: None,
+        identity: None,
     };
     let (u1, u2) = (
         LogStreamId::new(&run(), &StepId("one".into()), &AttemptId("a1".into())),

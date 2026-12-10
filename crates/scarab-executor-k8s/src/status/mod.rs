@@ -488,7 +488,7 @@ fn outlived_deadline(pod: &Pod, now: i64) -> bool {
 /// or terminated state now, a prior terminated state, or the kubelet's
 /// `started` flag. Point-in-time observations of an evicted/failed Pod retain
 /// these fields, so this distinguishes never-started from post-start.
-fn step_container_started(pod: &Pod) -> bool {
+pub(crate) fn step_container_started(pod: &Pod) -> bool {
     let Some(c) = step_container_status(pod) else {
         return false;
     };

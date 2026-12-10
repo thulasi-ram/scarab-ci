@@ -39,6 +39,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 _img_repo="${IMAGE_REPOSITORY:-}"
 _img_sidecar="${SCARAB_SIDECAR_IMAGE:-}"
 _img_wsfetch="${SCARAB_WSFETCH_IMAGE:-}"
+_img_credential_server="${SCARAB_CREDENTIAL_SERVER_IMAGE:-}"
 
 # Load .env. It is authoritative (file-wins) for durable config + secrets: a
 # stale ambient value must NOT silently override what the public demo runs.
@@ -89,6 +90,7 @@ fi
 [ -n "$_img_repo" ] && export IMAGE_REPOSITORY="$_img_repo"
 [ -n "$_img_sidecar" ] && export SCARAB_SIDECAR_IMAGE="$_img_sidecar"
 [ -n "$_img_wsfetch" ] && export SCARAB_WSFETCH_IMAGE="$_img_wsfetch"
+[ -n "$_img_credential_server" ] && export SCARAB_CREDENTIAL_SERVER_IMAGE="$_img_credential_server"
 
 # HARD GUARD: only ever touch this box's own k3s. The ambient kubeconfig and
 # context are not trusted: every kubectl and helm call below names the k3s
@@ -143,6 +145,10 @@ if [ -n "${1:-}" ]; then
     _i="${SCARAB_WSFETCH_IMAGE:-ghcr.io/thulasi-ram/scarab-wsfetch:edge}"
     export SCARAB_WSFETCH_IMAGE="${_i%:*}:$TAG"
   fi
+  if [ -z "$_img_credential_server" ]; then
+    _i="${SCARAB_CREDENTIAL_SERVER_IMAGE:-ghcr.io/thulasi-ram/scarab-credential-server:edge}"
+    export SCARAB_CREDENTIAL_SERVER_IMAGE="${_i%:*}:$TAG"
+  fi
   unset _i
 fi
 
@@ -168,7 +174,11 @@ pinned() {
 pinned SERVER_IMAGE "${IMAGE_REPOSITORY:-ghcr.io/thulasi-ram/scarab-server}:${TAG}"
 pinned SCARAB_SIDECAR_IMAGE "${SCARAB_SIDECAR_IMAGE:-ghcr.io/thulasi-ram/scarab-results-sidecar:edge}"
 pinned SCARAB_WSFETCH_IMAGE "${SCARAB_WSFETCH_IMAGE:-ghcr.io/thulasi-ram/scarab-wsfetch:edge}"
-export SCARAB_SIDECAR_IMAGE SCARAB_WSFETCH_IMAGE
+# The credential server rides in a Step Pod that reads a certificate cloud
+# identity. The chart's own default is the release its appVersion names, which
+# a `sha-<sha>` deploy has not published; so it follows the server's ref too.
+pinned SCARAB_CREDENTIAL_SERVER_IMAGE "${SCARAB_CREDENTIAL_SERVER_IMAGE:-ghcr.io/thulasi-ram/scarab-credential-server:edge}"
+export SCARAB_SIDECAR_IMAGE SCARAB_WSFETCH_IMAGE SCARAB_CREDENTIAL_SERVER_IMAGE
 # The chart writes `<repository>:<tag>`, so the tag value carries the digest:
 # `0.3.2@sha256:…` renders `ghcr.io/…/scarab-server:0.3.2@sha256:…`.
 PINNED_TAG="${TAG}@${SERVER_IMAGE##*@}"
@@ -176,6 +186,7 @@ echo "==> images pinned by digest"
 echo "    $SERVER_IMAGE"
 echo "    $SCARAB_SIDECAR_IMAGE"
 echo "    $SCARAB_WSFETCH_IMAGE"
+echo "    $SCARAB_CREDENTIAL_SERVER_IMAGE"
 
 # Force a fresh Pod on every deploy. `edge` is a MUTABLE tag — it never changes
 # string-wise — so a re-run of `helm upgrade` renders a byte-identical Deployment,
@@ -326,6 +337,18 @@ OAUTH_SECRET_KEY=oauth-client-secret
 # and the image source. Deleted on exit: no secrets on the CLI, none left on
 # disk. The DURABLE half (sizing, retention, OAuth endpoints) is the committed
 # deploy/demo-oracle/values.yaml, passed first so this one wins on any overlap.
+# Cloud identities (ADR-0090) are on when .env names an issuer: an https://
+# URL naming this install, never fetched. The signing keys live in a Secret
+# this script makes once on the box (see "cloud identity signing keys" below)
+# and never replaces: each cloud trusts the keys it was given.
+CLOUD_IDENTITY_SECRET=scarab-cloud-identity
+CLOUD_IDENTITY_VALUES=""
+if [ -n "${SCARAB_CLOUD_IDENTITY_ISSUER:-}" ]; then
+  CLOUD_IDENTITY_VALUES="  cloudIdentity:
+    issuer: \"${SCARAB_CLOUD_IDENTITY_ISSUER}\"
+    keysSecret: \"${CLOUD_IDENTITY_SECRET}\""
+fi
+
 VALUES="$(mktemp)"
 trap 'rm -f "$VALUES"' EXIT
 cat > "$VALUES" <<YAML
@@ -345,6 +368,8 @@ scarab:
   githubAppId: "${SCARAB_GITHUB_APP_ID:-}"
   publicUrl: "${SCARAB_PUBLIC_URL}"
   sidecarImage: "${SCARAB_SIDECAR_IMAGE:-ghcr.io/thulasi-ram/scarab-results-sidecar:edge}"
+  credentialServerImage: "${SCARAB_CREDENTIAL_SERVER_IMAGE}"
+${CLOUD_IDENTITY_VALUES}
   oauth:
     clientId: "${SCARAB_OAUTH_CLIENT_ID}"
     # The demo signs in with GitHub, so its identities ARE GitHub accounts: a
@@ -565,6 +590,36 @@ echo "==> Cloudflare tunnel token (scarab-cloudflared)"
 kc create secret generic scarab-cloudflared -n "$NS" \
   --from-literal="token=$CLOUDFLARE_TUNNEL_TOKEN" \
   --dry-run=client -o yaml | kc apply -f -
+
+# Cloud identity signing keys (ADR-0090), when .env names an issuer. Made ONCE
+# and never replaced or re-applied: a new key would break every cloud trust
+# set up against the old one. `scarab-server identity keygen` runs in a
+# throwaway Pod of the server image, and each file is read straight into the
+# Secret through `kubectl exec`, so the private keys stay on this box and in no
+# log. To rotate, delete the Secret on purpose and upload the new trust.
+if [ -n "${SCARAB_CLOUD_IDENTITY_ISSUER:-}" ] \
+   && ! kc get secret "$CLOUD_IDENTITY_SECRET" -n "$NS" >/dev/null 2>&1; then
+  echo "==> cloud identity signing keys ($CLOUD_IDENTITY_SECRET): generating, once"
+  keygen_pod=scarab-identity-keygen
+  kc delete pod -n "$NS" "$keygen_pod" --ignore-not-found --wait >/dev/null 2>&1 || true
+  kc run "$keygen_pod" -n "$NS" --restart=Never --image="$SERVER_IMAGE" \
+    --command -- sh -c 'scarab-server identity keygen /tmp/keys --name scarab-demo >/dev/null && touch /tmp/keys/.done && sleep 600' >/dev/null
+  kc wait -n "$NS" "pod/$keygen_pod" --for=condition=Ready --timeout=300s >/dev/null
+  for _ in $(seq 1 60); do
+    kc exec -n "$NS" "$keygen_pod" -- test -f /tmp/keys/.done 2>/dev/null && break
+    sleep 1
+  done
+  keys_dir="$(mktemp -d)"
+  chmod 700 "$keys_dir"
+  for f in token-key.pem ca.pem ca-key.pem; do
+    (umask 077; kc exec -n "$NS" "$keygen_pod" -- cat "/tmp/keys/$f" > "$keys_dir/$f")
+    [ -s "$keys_dir/$f" ] || { rm -rf "$keys_dir"; echo "refusing: keygen wrote no $f" >&2; exit 1; }
+  done
+  kc create secret generic "$CLOUD_IDENTITY_SECRET" -n "$NS" \
+    --from-file="$keys_dir/token-key.pem" --from-file="$keys_dir/ca.pem" --from-file="$keys_dir/ca-key.pem" >/dev/null
+  rm -rf "$keys_dir"
+  kc delete pod -n "$NS" "$keygen_pod" --wait=false >/dev/null
+fi
 
 # The nightly pg_dump CronJob's own credentials. Its OWN Secret rather than the
 # chart's: a backup must not depend on chart-internal key names it does not own.

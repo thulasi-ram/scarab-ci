@@ -75,7 +75,7 @@ but none of them has carried production load.
 - **Tested against real Postgres, in CI.** The durable engine: crash-mid-run → resume,
   exactly-once step execution, restart-a-step, durable gates, content-addressed workspace,
   `invoke` inlining, scheduler (concurrency/fairness/supersede), secrets + fork-PR lockout, and
-  a self-hosted OIDC issuer. `.github/workflows/ci.yml` runs the workspace suite against real
+  cloud identity tokens. `.github/workflows/ci.yml` runs the workspace suite against real
   Postgres and MinIO on every push to main and on every PR that touches Rust code. In CI a
   Postgres-backed test that would skip fails instead.
 - **Tested against a *fake* forge.** The forge-native flow end-to-end: signed webhook →
@@ -152,7 +152,7 @@ Here a flaky step was retried automatically, then the run paused on a manual
 |---|---|
 | **Forge CI and engine together** | A forge-native CI (DSL, secrets, approvals, identity, UI) on a durable engine. You don't have to build a CI on top of a workflow engine, or accept a job runner with nothing durable underneath. |
 | **Runs are state, not processes** | A DBOS-pattern durable state machine on Postgres. When the control plane restarts, the run resumes from its last completed step, and each step runs exactly once. |
-| **Keyless identity** | Forge-agnostic OIDC, with Scarab itself as an OIDC issuer for keyless federation to your cloud. *(GitHub + Forgejo adapters implemented; the live-forge loop is not yet hardened; see Status.)* |
+| **Keyless identity** | Forge-agnostic OIDC login, and cloud identities: a step asks for one by name and gets a short-lived token, signed with keys only your install holds, that your cloud exchanges for its own credentials. No public URL. *(GitHub + Forgejo adapters implemented; the live-forge loop is not yet hardened; see Status.)* |
 | **A real DSL** | You write YAML with CEL expressions. Scarab compiles it to a typed IR, and the IR (not the YAML) defines what a valid pipeline is. Every pipeline is a flat recursive DAG: `invoke` handles reuse and matrix is a modifier. |
 
 Every other design decision gets checked against the durable core. The reason to use
@@ -170,7 +170,7 @@ claim yet.
 | DSL | Typed **IR** (the real DSL) + YAML frontend + **CEL** expressions |
 | API | **REST/OpenAPI + SSE** (dogfooded by UI & CLI); roles coordinate through the Postgres outbox, and the Data Depot speaks HTTP |
 | Code | **Hexagonal**, compiler-pure domain crates + per-vendor adapter crates; one converged binary |
-| Security | Forge-agnostic OIDC identity; **Scarab as OIDC issuer** for keyless federation |
+| Security | Forge-agnostic OIDC identity; **cloud identities** a step asks for by name, trusted through keys uploaded to the cloud once |
 | UI | SolidJS + generated OpenAPI client |
 
 ## Workspace layout
@@ -182,7 +182,7 @@ crates/
   scarab-engine       durable core (pure): DAG state machine, scheduler, ports
   scarab-pipeline     IR, YAML→IR, CEL, validation (pure)
   scarab-forge        ForgePort + canonical Event/Status (pure)
-  scarab-identity     Authenticator, OidcIssuer, RBAC (pure)
+  scarab-identity     Authenticator, RBAC (pure)
   scarab-secrets      SecretProvider (pure)
   scarab-storage      ObjectStore + Cas (pure)
   scarab-project      Org/Repo/Project/Environment (pure)

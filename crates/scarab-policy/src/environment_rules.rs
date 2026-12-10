@@ -18,9 +18,9 @@
 //!   the Environment's authority, the ref is still allowed and one
 //!   Environment approval gate upstream has released, with the approver set
 //!   its release recorded unchanged, within the maximum approval age.
-//!   Any Step, authority or not, that no such gate admits gets the
-//!   `env=none` OIDC subject: the subject is itself authority over the
-//!   Environment's cloud roles.
+//!   Any Step, authority or not, that no such gate admits gets no
+//!   credentials for its cloud identities: they are themselves authority
+//!   over the Environment's cloud roles.
 //!
 //! A built-in rule's result names it by a `builtin:` id, as the plugin
 //! default's does ([`PLUGINS_DEFAULT_ID`](crate::evaluate::PLUGINS_DEFAULT_ID)).
@@ -270,9 +270,9 @@ pub struct LaunchCheck {
     /// Environment with approvers: none has released, or none that did
     /// passes the checks an authority Step's launch makes (the ref, the
     /// approver set, the maximum approval age). In an Environment with no
-    /// approvers, the Run's ref is no longer allowed. The Step's OIDC subject is
-    /// `env=none` (ADR-0075 §3); the Step is refused only when it uses the
-    /// Environment's authority.
+    /// approvers, the Run's ref is no longer allowed. The Step gets no cloud
+    /// identity credentials (ADR-0075 §3, ADR-0090); the Step is refused
+    /// only when it uses the Environment's authority.
     pub before_approval: bool,
 }
 
@@ -288,10 +288,10 @@ pub struct LaunchCheck {
 /// External, timer and plugin gates are never approval gates, so a Step
 /// behind only those is refused whatever released them.
 ///
-/// The same test decides every Step's OIDC subject, whether or not the Step
-/// uses the authority otherwise: a cloud role trusts `env=<name>`, so a
-/// Step that no qualifying gate admits launches with `env=none`
-/// ([`LaunchCheck::before_approval`]).
+/// The same test decides whether every Step gets its cloud identities,
+/// whether or not the Step uses the authority otherwise: a cloud role
+/// trusts the Environment's id, so a Step that no qualifying gate admits
+/// gets no credential naming it ([`LaunchCheck::before_approval`]).
 pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
     let p = f.protection;
     // With no approvers only the ref is checked again (flow audit B5): an
@@ -652,13 +652,13 @@ steps:
     }
 
     /// Review round 2 (red team): a Step that does not use the
-    /// Environment's authority is never refused, but it gets the
-    /// Environment's OIDC subject only when an approval gate upstream
+    /// Environment's authority is never refused, but it gets its cloud
+    /// identities only when an approval gate upstream
     /// passes the checks an authority Step's launch makes: released, within
     /// the maximum approval age, the approver set unchanged, the ref still
     /// allowed.
     #[test]
-    fn the_oidc_subject_needs_a_qualifying_gate_for_any_step() {
+    fn cloud_identities_need_a_qualifying_gate_for_any_step() {
         let p = protection(&["amy"], false);
         let day_ms = 24 * 3600 * 1000;
         let now_ms = 3 * day_ms;

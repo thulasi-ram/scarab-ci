@@ -1474,6 +1474,22 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
     // (the gate note), then to 0.7.5 (the leak-check limits), then to 0.7.2
     // (the saved Pipeline file, the supersede mark and the pull request
     // head), then to 0.7.1 (ADR-0083's migrations), then to 0.6.
+    sqlx::raw_sql(include_str!("../../../../rollback/0139_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0138_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0137_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0136_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0135_revert.sql"))
         .execute(&tdb.pool)
         .await

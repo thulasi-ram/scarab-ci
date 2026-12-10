@@ -39,6 +39,8 @@ pub const MAX_UPSTREAM_GATES: usize = MAX_GATES;
 pub const MAX_GRANTS: usize = 16;
 /// The most secrets one Step may declare.
 pub const MAX_SECRETS: usize = 32;
+/// The most cloud identities one Step may ask for: the Pipeline's cap.
+pub const MAX_IDENTITIES: usize = scarab_pipeline::MAX_STEP_IDENTITIES;
 /// The most placement profiles one Step may name.
 pub const MAX_PLACEMENT_PROFILES: usize = 8;
 /// The most sidecar services one Step may have. A rule over every Step's
@@ -215,6 +217,10 @@ policy_struct! {
         /// inputs recorded before it existed, so a rule reads it as
         /// `has(step.env_secrets) && 'NAME' in step.env_secrets`.
         pub env_secrets: Option<Capped<String, MAX_SECRETS>>,
+        /// The cloud identities the Step asks for by name (`identities:`).
+        /// Absent from inputs recorded before it existed, so a rule reads it
+        /// as `has(step.identities) && 'NAME' in step.identities`.
+        pub identities: Option<Capped<String, MAX_IDENTITIES>>,
         pub placement_profiles: Capped<String, MAX_PLACEMENT_PROFILES>,
         pub deploy: bool,
         pub forge_token: Option<ForgeToken>,
@@ -237,8 +243,8 @@ policy_struct! {
         /// `has(step.services) && step.services.exists(v, v.run_as_root)`.
         pub services: Option<Capped<SidecarService, MAX_SIDECAR_SERVICES>>,
         /// The Step uses the Environment's authority: it declares secrets,
-        /// requests a governed grant or a raw overlay, is a deploy Step, or
-        /// asks for `forge_token: write`.
+        /// asks for a cloud identity, requests a governed grant or a raw
+        /// overlay, is a deploy Step, or asks for `forge_token: write`.
         pub uses_environment_authority: bool,
         /// Empty for a Step written in the Pipeline file itself.
         pub origin: Capped<Origin, MAX_ORIGIN>,
@@ -377,9 +383,10 @@ pub fn gate_kind(step: &scarab_pipeline::StepSpec) -> Result<GateKind, CapExceed
 }
 
 /// Whether `step` uses the Environment's authority (ADR-0075 §5): it
-/// declares secrets, requests a governed grant or a raw overlay, or is a
-/// deploy Step (itself, or every non-gate Step of a `deploy: true`
-/// Pipeline), or asks for `forge_token: write` (ADR-0076 §9).
+/// declares secrets, asks for a cloud identity (ADR-0090), requests a
+/// governed grant or a raw overlay, or is a deploy Step (itself, or every
+/// non-gate Step of a `deploy: true` Pipeline), or asks for
+/// `forge_token: write` (ADR-0076 §9).
 pub fn uses_environment_authority(
     ir: &scarab_pipeline::PipelineIr,
     step: &scarab_pipeline::StepSpec,
@@ -392,6 +399,7 @@ pub fn uses_environment_authority(
         .as_ref()
         .is_some_and(|s| s.privileged || !s.add_capabilities.is_empty());
     !step.secrets.is_empty()
+        || !step.identities.is_empty()
         || governed_grant
         || step.k8s_overlay.is_some()
         || step.deploy
@@ -632,6 +640,7 @@ pub fn input_from_pipeline(
                 &what,
                 "secrets",
             )?),
+            identities: Some(capped(s.identities.clone(), &what, "cloud identities")?),
             // A compiled Step holds a list; a map left by a Step that was not
             // inlined is refused, never read as no profile.
             placement_profiles: capped(

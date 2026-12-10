@@ -111,6 +111,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // Cloud identity signing keys (ADR-0090): write a new set and exit. No
+    // database, no configuration: run it once per install, then mount the
+    // files and point the SCARAB_CLOUD_IDENTITY_* settings at them.
+    if let Some(scarab_server::config::ServerCommand::Identity {
+        command: scarab_server::config::IdentityCommand::Keygen { dir, name },
+    }) = &cli.command
+    {
+        match scarab_server::config::generate_cloud_identity_keys(std::path::Path::new(dir), name) {
+            Ok(files) => {
+                println!(
+                    "wrote the cloud identity signing keys (mode 0600):\n\
+                     SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE={}\n\
+                     SCARAB_CLOUD_IDENTITY_CA_FILE={}\n\
+                     SCARAB_CLOUD_IDENTITY_CA_KEY_FILE={}\n\
+                     Set SCARAB_CLOUD_IDENTITY_ISSUER too, then `scarab identity export` \
+                     prints what each cloud is given.",
+                    files.token_key.display(),
+                    files.ca.display(),
+                    files.ca_key.display(),
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("scarab-server identity keygen: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // Operator break-glass (ADR-0073 §10): straight at the database, before
     // the config gate — it needs nothing but the database URL, and it never
     // migrates. There is no route for this, and no `scarab` CLI command.
@@ -298,7 +327,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The early return is deliberately HERE, before anything below it runs.
     // Everything that follows is the durable core's composition root: it
     // migrates Postgres, connects and migrates the secrets store, reads the
-    // OIDC PEM, and provisions forge connections — none of which the
+    // cloud identity keys, and provisions forge connections — none of which the
     // workspace service has, needs, or may be allowed to do from N per-failure-
     // domain replicas. Do not move this down, and do not restructure the code
     // below it to make the role a branch: a branch is something a future edit
@@ -539,6 +568,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // keys, so every replica opens what any replica sealed (git-bug 2d78464).
     let logs = Arc::new(
         LogService::new(store.clone(), db.clone())
+            .with_clock(clock.clone())
             .with_sealer(pg_secrets.clone() as Arc<dyn scarab_secrets::Sealer>)
             .with_automata_budget(config.log_automata_budget_mib as usize * 1024 * 1024),
     );
@@ -698,32 +728,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // The OIDC issuer (ADR-0015), built BEFORE the driver so the launch path
-    // can mint per-attempt federation tokens; also serves JWKS + discovery.
-    // The signing key is the configured PEM — persistent across restarts and
-    // replicas — and any failure here is a boot failure (ADR-0048).
-    let oidc_issuer: Option<Arc<scarab_server::oidc::Rs256Issuer>> = match &config.oidc {
-        Some(oidc) => {
-            let pem = std::fs::read_to_string(&oidc.signing_key_file).map_err(|e| {
-                format!(
-                    "cannot read SCARAB_OIDC_SIGNING_KEY_FILE {}: {e}",
-                    oidc.signing_key_file
-                )
-            })?;
-            let mut issuer =
-                scarab_server::oidc::Rs256Issuer::from_pem(oidc.issuer_url.clone(), &pem).map_err(
-                    |e| format!("invalid OIDC signing key {}: {e}", oidc.signing_key_file),
-                )?;
-            // The previous and next public keys of a key change, listed in
-            // the JWKS beside the signing key. A bad block is a boot failure:
-            // a JWKS missing a key another replica signs with breaks trust.
-            if let Some(public) = &oidc.public_keys_pem {
-                issuer = issuer
-                    .with_public_keys(public)
-                    .map_err(|e| format!("invalid SCARAB_OIDC_PUBLIC_KEYS: {e}"))?;
-            }
-            Some(Arc::new(issuer))
-        }
+    // The cloud identity signing keys (ADR-0090): three files, read once
+    // here. A file that cannot be read, a weak key or a CA that is not a CA
+    // (or whose key is another's) is a boot failure.
+    let cloud_identity_signer = match &config.cloud_identity {
+        Some(c) => Some(Arc::new(c.load_signer()?)),
         None => None,
     };
 
@@ -911,6 +920,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // host (dev/CLI, ADR-0036).
     let mut driver_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut ledger_sweep_handle: Option<tokio::task::JoinHandle<()>> = None;
+    let mut identity_refresh_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut attempt_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
     // The Attempts whose step Pod changed (GH 287): the k8s attempt watch
     // records them, the driver's reconcile polls them without waiting out
@@ -929,7 +939,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::warn!(
                     "the local executor ignores these step settings: privileged, \
                      add_capabilities, run_as_root, resources, placement_profiles, k8s_overlay, \
-                     artifacts, cache, outputs and the OIDC token (a minted token is not \
+                     artifacts, cache, outputs and cloud identities (no token is \
                      delivered); use the k8s executor for a run that needs them"
                 );
                 Some(Arc::new(
@@ -942,6 +952,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .with_default_step_timeout_secs(config.step_timeout_secs)
                         .with_unschedulable_grace_secs(config.unschedulable_grace_secs)
                         .with_buildkit_process_sandbox(config.buildkit_process_sandbox)
+                        .with_credential_server_image(config.credential_server_image.clone())
                         // Workspace flow (ADR-0029/0045): materialize `needs`
                         // into /workspace, snapshot it back after the step.
                         // This is the drain's READ half (tiered, falls through
@@ -1011,7 +1022,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The executor stack: Forge(SecretInjecting(Ledger(backend))).
             // The ledger layer records each launch's mounted values before
             // the backend writes them (git-bug 2d78464).
-            let oidc = oidc_issuer.clone().zip(config.oidc.clone());
             let executor: Arc<dyn Executor> = scarab_server::build_executor_stack(
                 executor,
                 logs.clone(),
@@ -1034,7 +1044,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // recorded once per Attempt.
                     .with_policies(pg.clone())
                     // ADR-0080 §3: a recorded approver set compares as ids.
-                    .with_identities(pg.clone());
+                    .with_identities(pg.clone())
+                    // ADR-0090: the cloud identities a Step asks for, decided
+                    // again at each launch.
+                    .with_cloud_identities(pg.clone(), cloud_identity_signer.clone());
+                    // ADR-0090: a `certificate` identity's credential comes
+                    // from the plugin that serves it, which runs only with
+                    // plugins on.
+                    if config.plugins.enabled {
+                        secret_exec = secret_exec.with_step_credentials(Arc::new(
+                            scarab_server::exec::step_credential::StepCredentialExchanger::new(
+                                pg.clone(),
+                                pg.clone(),
+                                config.plugins.namespace.clone(),
+                                clock.clone(),
+                            ),
+                        ));
+                    }
                     // flow audit 0.14.0 L9: at a timer release an approval
                     // counts only while its approver holds Write on the
                     // Project and has not left the org since. With
@@ -1049,18 +1075,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .collect(),
                             pg.clone(),
                         );
-                    }
-                    // Per-attempt OIDC federation tokens (ADR-0015),
-                    // tmpfs-delivered.
-                    if let Some((issuer, oidc_cfg)) = oidc {
-                        secret_exec = secret_exec
-                            .with_oidc(
-                                issuer,
-                                oidc_cfg.issuer_url.clone(),
-                                oidc_cfg.audience.clone(),
-                            )
-                            .with_oidc_token_max_ttl(oidc_cfg.token_max_ttl_secs);
-                        tracing::info!("per-run OIDC token injection enabled (ADR-0015)");
                     }
                     secret_exec
                 },
@@ -1099,6 +1113,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Duration::from_secs(config.driver_stalled_after_secs),
             ));
             driver_health = Some(health.clone());
+            // Renew the cloud identity tokens of running Steps at half their
+            // life (ADR-0090): a task of its own, so a cluster that does not
+            // answer never holds the driver's cycle. Without signing keys no
+            // Step holds a token.
+            if cloud_identity_signer.is_some() {
+                identity_refresh_handle =
+                    Some(scarab_server::identity_refresh::spawn_identity_refresher(
+                        scarab_server::identity_refresh::IdentityRefresher::new(
+                            executor.clone(),
+                            db.clone(),
+                            logs.clone(),
+                            clock.clone(),
+                            replica_id.clone(),
+                        ),
+                        shutdown_signal(),
+                    ));
+            }
             driver_handle = Some(converged::spawn_driver(
                 db.clone(),
                 clock.clone(),
@@ -1212,6 +1243,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_schedules(pg.clone())
         // /v1/secrets management with the secrets store built above (ADR-0014).
         .with_secrets(secrets.clone())
+        // Cloud identities (ADR-0090): their admin API.
+        .with_cloud_identities(pg.clone())
+        // Open step credential exchanges (ADR-0090), which the broker's sign
+        // and passthrough routes read.
+        .with_step_credential_exchanges(pg.clone())
         // Artifact list/download (ADR-0052), served from the object store.
         .with_artifact_store(store.clone())
         // Read-only workspace browser (ADR-0029): serves a step's output
@@ -1525,10 +1561,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "step-up: SCARAB_STEP_UP=enforce but no login is configured; nothing is enforced"
         );
     }
-    // OIDC issuer for keyless federation (ADR-0014): serve JWKS + discovery so a
-    // cloud provider can verify Scarab-minted tokens. The signing key is loaded
-    // from the configured PEM — persistent across restarts/replicas — and any
-    // failure here is a boot failure, not a degraded warn (ADR-0048).
     // The OAuth authorization server for plugin endpoints (ADR-0086 §7):
     // config refused boot when it is on without its refresh key.
     if let Some(oauth_server) = &config.oauth_server {
@@ -1538,9 +1570,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         tracing::info!("OAuth authorization server on (plugin endpoints)");
     }
-    if let Some(issuer) = oidc_issuer.clone() {
-        state = state.with_oidc(issuer);
-        tracing::info!("OIDC issuer enabled (persistent signing key)");
+    if let Some(signer) = cloud_identity_signer {
+        state = state.with_cloud_identity_signer(signer);
+        tracing::info!("cloud identities on (ADR-0090)");
     }
     // The embedded web UI (ADR-0054): served when the baked dist exists
     // (the production image sets SCARAB_UI_DIR); dev stays API-only.
@@ -1673,6 +1705,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             state
                 .clone()
                 .with_broker_plugin_store(broker_db.clone())
+                .with_step_credential_exchanges(broker_db.clone())
                 .with_delegated_calls(broker_db),
         );
         let listener = tokio::net::TcpListener::bind(&config.plugins.broker_addr).await?;
@@ -1834,6 +1867,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(handle) = attempt_watch_handle {
         handle.abort();
+    }
+    if let Some(handle) = identity_refresh_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
     }
     if let Some(handle) = ledger_sweep_handle {
         // It got the same signal and lets its lease go, so another replica

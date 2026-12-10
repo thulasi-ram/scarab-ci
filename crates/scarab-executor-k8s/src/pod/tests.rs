@@ -74,9 +74,11 @@ fn admitted_grants_are_applied_as_exceptions() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: vec![],
         uses: vec![],
@@ -994,11 +996,27 @@ fn a_registry_auth_step_gets_the_credential_as_a_file_never_env() {
     );
 }
 
+/// A `certificate` identity's credential document is the file
+/// `<name>/credentials.json` of the same volume, and the Step container gets
+/// the variables its plugin binds, as the server resolved them, and no token
+/// pointer. Kills: the document in env; the document under `token`; the
+/// plugin's variables dropped.
 #[test]
-fn oidc_token_is_tmpfs_mounted_never_env() {
+fn a_certificate_identity_is_a_credentials_file_and_its_bound_variables() {
     let step = step_with_attempt("run-1", "deploy", "a1");
     let mut spec = busybox();
-    spec.oidc_token = Some("eyJhbGciOi.sekret-oidc-jwt.sig".into());
+    spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        name: "deploy-aws".into(),
+        id: "ci0123456789abcdefghijklmnop".into(),
+        environment: None,
+        credential: scarab_engine::AdmittedCredential::Document {
+            document: br#"{"Token":"sekret-session"}"#.to_vec(),
+            env: vec![("CLOUD_REGION".into(), "eu-west-1".into())],
+            served: false,
+        },
+        issued_at: 1_700_000_000,
+        expires_at: 1_700_000_600,
+    }];
     let pod = build_pod(
         "scarab-x",
         "ns",
@@ -1009,35 +1027,120 @@ fn oidc_token_is_tmpfs_mounted_never_env() {
         false,
         None,
     );
-    let c = &pod.spec.as_ref().unwrap().containers[0];
+    let ps = pod.spec.as_ref().unwrap();
+    let c = ps.containers.iter().find(|c| c.name == "step").unwrap();
+    let env = c.env.as_ref().unwrap();
+    assert!(env
+        .iter()
+        .any(|e| e.name == "CLOUD_REGION" && e.value.as_deref() == Some("eu-west-1")));
+    assert!(env
+        .iter()
+        .all(|e| e.name != "SCARAB_IDENTITY_DEPLOY_AWS_TOKEN_FILE"));
+    assert!(env
+        .iter()
+        .all(|e| !e.value.as_deref().unwrap_or("").contains("sekret-session")));
+    let v = ps
+        .volumes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|v| v.name == "scarab-identity")
+        .unwrap();
+    let items = v.secret.as_ref().unwrap().items.as_ref().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "deploy-aws.credentials");
+    assert_eq!(items[0].path, "deploy-aws/credentials.json");
+}
+
+/// ADR-0090: each admitted cloud identity's token is a file under
+/// `/scarab/identity/<name>/token` in the Step container only, from the
+/// per-Pod identity Secret mounted as a whole volume (no `subPath`, so the
+/// kubelet writes a refreshed token into the running container), and
+/// `SCARAB_IDENTITY_<NAME>_TOKEN_FILE` points at it. Kills: a token in env;
+/// a `subPath` mount that never sees a refresh; the volume on a service
+/// container; a file path the env var does not name.
+#[test]
+fn cloud_identity_tokens_are_files_the_kubelet_can_replace() {
+    let step = step_with_attempt("run-1", "deploy", "a1");
+    let mut spec = busybox();
+    spec.services = vec![scarab_pipeline::ServiceSpec {
+        image: "postgres:16".into(),
+        ..Default::default()
+    }];
+    spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        name: "deploy-aws".into(),
+        id: "ci0123456789abcdefghijklmnop".into(),
+        environment: None,
+        credential: scarab_engine::AdmittedCredential::Token(
+            "eyJhbGciOi.sekret-identity-jwt.sig".into(),
+        ),
+        issued_at: 1_700_000_000,
+        expires_at: 1_700_000_600,
+    }];
+    let pod = build_pod(
+        "scarab-x",
+        "ns",
+        &step,
+        &spec,
+        None,
+        DEFAULT_STEP_TIMEOUT_SECS,
+        false,
+        None,
+    );
+    let ps = pod.spec.as_ref().unwrap();
+    let c = ps.containers.iter().find(|c| c.name == "step").unwrap();
     let env = c.env.as_ref().unwrap();
     assert_eq!(
         env.iter()
-            .find(|e| e.name == "SCARAB_OIDC_TOKEN_FILE")
+            .find(|e| e.name == "SCARAB_IDENTITY_DEPLOY_AWS_TOKEN_FILE")
             .and_then(|e| e.value.clone()),
-        Some("/scarab/oidc/token".to_string())
+        Some("/scarab/identity/deploy-aws/token".to_string())
     );
-    // THE INVARIANT (ADR-0015): the token itself never rides in env.
     assert!(env
         .iter()
-        .all(|e| e.value.as_deref() != spec.oidc_token.as_deref()));
+        .all(|e| !e.value.as_deref().unwrap_or("").contains("sekret-identity")));
     let m = c
         .volume_mounts
         .as_ref()
         .unwrap()
         .iter()
-        .find(|m| m.name == "scarab-oidc-token")
+        .find(|m| m.name == "scarab-identity")
         .unwrap();
-    assert_eq!(m.mount_path, "/scarab/oidc");
+    assert_eq!(m.mount_path, "/scarab/identity");
     assert_eq!(m.read_only, Some(true));
-    let vols = pod.spec.as_ref().unwrap().volumes.as_ref().unwrap();
-    let v = vols.iter().find(|v| v.name == "scarab-oidc-token").unwrap();
-    assert_eq!(
-        v.secret.as_ref().unwrap().secret_name.as_deref(),
-        Some("scarab-x-v-oidc")
-    );
+    assert!(m.sub_path.is_none() && m.sub_path_expr.is_none());
+    let v = ps
+        .volumes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|v| v.name == "scarab-identity")
+        .unwrap();
+    let secret = v.secret.as_ref().unwrap();
+    assert_eq!(secret.secret_name.as_deref(), Some("scarab-x-v-identity"));
+    let items = secret.items.as_ref().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "deploy-aws.token");
+    assert_eq!(items[0].path, "deploy-aws/token");
+    // Only the Step container mounts it.
+    for other in ps
+        .containers
+        .iter()
+        .chain(ps.init_containers.iter().flatten())
+        .filter(|c| c.name != "step")
+    {
+        assert!(
+            other
+                .volume_mounts
+                .iter()
+                .flatten()
+                .all(|m| m.name != "scarab-identity"),
+            "{} mounts the identity volume",
+            other.name
+        );
+    }
 
-    // OIDC disabled (no token) => none of the machinery appears.
+    // No admitted identity: none of the machinery appears.
     let pod = build_pod(
         "scarab-x",
         "ns",
@@ -1051,10 +1154,9 @@ fn oidc_token_is_tmpfs_mounted_never_env() {
     let c = &pod.spec.as_ref().unwrap().containers[0];
     assert!(c
         .env
-        .as_ref()
-        .unwrap()
         .iter()
-        .all(|e| e.name != "SCARAB_OIDC_TOKEN_FILE"));
+        .flatten()
+        .all(|e| !e.name.starts_with("SCARAB_IDENTITY_")));
     assert!(pod.spec.as_ref().unwrap().volumes.is_none());
 }
 
@@ -1289,7 +1391,14 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
     let mut spec = busybox();
     spec.env.clear();
     spec.workspace_inputs = vec!["tree-a".into()];
-    spec.oidc_token = Some("jwt".into());
+    spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        name: "sccache".into(),
+        id: "ci0123456789abcdefghijklmnop".into(),
+        environment: None,
+        credential: scarab_engine::AdmittedCredential::Token("jwt".into()),
+        issued_at: 1_700_000_000,
+        expires_at: 1,
+    }];
     spec.secrets = vec!["TOKEN".into()];
     spec.resolved_secrets = scarab_engine::ResolvedSecrets(vec![("TOKEN".into(), "v".into())]);
     spec.artifacts = vec!["dist/*".into()];
@@ -1326,7 +1435,7 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
         .collect();
     for expected in [
         "SCARAB_RESULTS",
-        "SCARAB_OIDC_TOKEN_FILE",
+        "SCARAB_IDENTITY_SCCACHE_TOKEN_FILE",
         "SCARAB_CACHE_ROOTS",
         "SCARAB_SECRETS",
     ] {

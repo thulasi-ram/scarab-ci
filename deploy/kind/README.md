@@ -33,7 +33,7 @@ Requires docker, kind, kubectl, Helm 4, cargo, python3 and curl, plus zig and
 1. `cargo zigbuild -p scarab-server --target aarch64-unknown-linux-gnu.2.36`
    (on macOS; `x86_64-...` on an amd64 docker) builds a Linux binary against
    bookworm's glibc, the glibc of the runtime image. It also builds
-   `scarab-wsfetch`. On Linux, cargo-zigbuild is used when installed and a
+   `scarab-wsfetch` and `scarab-credential-server`. On Linux, cargo-zigbuild is used when installed and a
    plain `cargo build` otherwise.
 2. The binaries are copied into `deploy/kind/.mount/bin/` (copy, then rename,
    so the directory never holds a half-written file), and the web UI's `dist`
@@ -69,6 +69,7 @@ the mount. `just stack up` builds them locally and loads them into the node:
 |---|---|---|
 | `scarab-wsfetch:dev` | `docker/runtime/wsfetch.Dockerfile`: the runtime image plus the zigbuilt `scarab-wsfetch` | the fetch init container and the drain helper (`workspace.fetcherImage`) |
 | `scarab-results-sidecar:dev` | `docker/sidecar` | the results sidecar (`scarab.sidecarImage`) |
+| `scarab-credential-server:dev` | `docker/runtime/credential-server.Dockerfile`: the runtime image plus the zigbuilt `scarab-credential-server` | the credential server a Step Pod runs for a cloud identity read through it (`scarab.credentialServerImage`) |
 
 Local builds keep these helpers in step with the tree. A published `edge` tag
 is built from `main`, and a `scarab-wsfetch` older than the server fails every

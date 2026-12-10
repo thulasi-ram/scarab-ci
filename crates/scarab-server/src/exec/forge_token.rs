@@ -1177,6 +1177,16 @@ impl Executor for ForgeCredentialExecutor {
         self.inner.delete_unit_secrets(handle).await
     }
 
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
+        // Forward: this layer gives no cloud identity; the one below renews
+        // them.
+        self.inner.refresh_identity_tokens(step, spec).await
+    }
+
     async fn log_source_state(
         &self,
         src: &scarab_engine::LogSourceRef,
@@ -1223,6 +1233,7 @@ impl Executor for ForgeCredentialExecutor {
                         // every launch passes through after this one.
                         None,
                         self.clock.now().await.0,
+                        crate::exec::secret_executor::AdmitDecision::Attempt,
                     )
                     .await?);
                 }

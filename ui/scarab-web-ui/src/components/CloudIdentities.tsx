@@ -1,0 +1,336 @@
+// Cloud identities at the scopes a page holds, beside its secrets: Org
+// settings › Cloud identities lists the Org and Environment scopes, a
+// repository's Secrets tab its Project and Environment+Project scopes. One
+// row per identity with its id, which the cloud's trust rule pins, so it can
+// be copied. Org settings also shows the trust material a cloud is given once.
+import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  deleteCloudIdentity,
+  getCloudIdentityTrust,
+  listCloudIdentities,
+  listEnvironments,
+  listOrgEnvironments,
+  type CloudIdentity,
+} from "../api/client";
+import {
+  CLOUD_IDENTITIES_DOCS,
+  identityScopeLabel,
+  jwksText,
+  mayChange,
+  orgLevel,
+  pageScopes,
+  sortIdentities,
+} from "../cloud-identities";
+import { absTime, relTime } from "../fmt";
+import { me } from "../session";
+import { administers } from "../settings-nav";
+import CloudIdentityDialog from "./CloudIdentityDialog";
+import ConfirmDestructive from "./ConfirmDestructive";
+import Icon from "./Icon";
+import Pill from "./Pill";
+
+/** A button that copies `text`, and says so for two seconds. With no
+ *  `label` it is the icon alone, named by `aria-label`. */
+function CopyButton(props: { text: string; label?: string; "aria-label"?: string }) {
+  const [copied, setCopied] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+  const copy = async () => {
+    try {
+      await navigator.clipboard?.writeText(props.text);
+      setCopied(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* the clipboard refused; the text is on screen to select */
+    }
+  };
+  return (
+    <button
+      class="btn btn-ghost btn-sm"
+      type="button"
+      aria-label={props["aria-label"]}
+      title={props.label ? undefined : props["aria-label"]}
+      onClick={() => void copy()}
+    >
+      <Icon icon={copied() ? "check" : "copy"} size={12} />
+      <Show when={props.label}>{copied() ? " copied" : ` ${props.label}`}</Show>
+    </button>
+  );
+}
+
+/** The Environments a page's identities can be defined in. */
+async function pageEnvironments(org: string, project: string | undefined): Promise<string[]> {
+  if (project === undefined) return ((await listOrgEnvironments(org)) ?? []).map((e) => e.name).sort();
+  return (await listEnvironments(org, project)).map((e) => e.name).sort();
+}
+
+export default function CloudIdentities(props: {
+  org: string;
+  /** The repository's Project; none is the Org's own list. */
+  project?: string;
+}) {
+  const isOrg = () => props.project === undefined;
+  // Only an org admin defines, changes or deletes an identity in an
+  // Environment; the server refuses anyone else.
+  const orgAdmin = () => administers(me(), props.org);
+  const [environments] = createResource(
+    () => ({ org: props.org, project: props.project }),
+    (k) => pageEnvironments(k.org, k.project).catch(() => [] as string[]),
+  );
+  const [identities, { refetch }] = createResource(
+    () => (environments() ? { org: props.org, project: props.project, envs: environments()! } : null),
+    async (k) => {
+      const list = await listCloudIdentities(k.org, pageScopes(k.project, k.envs));
+      return list === null ? null : sortIdentities(k.project === undefined ? list.filter(orgLevel) : list);
+    },
+  );
+  // `latest` keeps the rows on screen while a write refetches them.
+  const rows = () => identities.latest ?? [];
+  const off = () => !identities.loading && !identities.error && identities.latest === null;
+
+  const [creating, setCreating] = createSignal(false);
+  const [editing, setEditing] = createSignal<CloudIdentity | null>(null);
+  const [deleting, setDeleting] = createSignal<CloudIdentity | null>(null);
+
+  return (
+    <div class="panel">
+      <div class="panel-h">
+        <span>
+          {isOrg() ? `Cloud identities · ${props.org}` : "Cloud identities"}{" "}
+          <Show when={rows().length > 0}>
+            <span class="tok-count">{rows().length}</span>
+          </Show>
+        </span>
+        <Show when={!off()}>
+          <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
+            <Icon icon="plus" size={14} /> New cloud identity
+          </button>
+        </Show>
+      </div>
+      <div class="secrets-body">
+        <Show when={identities.error && !identities.latest}>
+          <p class="error">
+            Could not load {isOrg() ? "the org's" : "this repository's"} cloud identities.
+          </p>
+        </Show>
+        <Show when={identities.latest !== undefined || identities.error} fallback={<p class="empty">loading…</p>}>
+          <Show when={!off()} fallback={<OffNote />}>
+            <Show
+              when={rows().length > 0}
+              fallback={
+                <Show when={!identities.error}>
+                  <p class="empty">
+                    No cloud identities {isOrg() ? "in the org" : "for this repository"} yet. A cloud
+                    identity lets a Step that asks for it by name act as one role in an outside cloud,
+                    such as an AWS role or a GCP service account.{" "}
+                    <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
+                      How cloud identities work
+                    </a>
+                  </p>
+                </Show>
+              }
+            >
+              <IdentityTable
+                label={isOrg() ? `Cloud identities of ${props.org}` : "Cloud identities"}
+                rows={rows()}
+                orgAdmin={orgAdmin()}
+                onEdit={setEditing}
+                onDelete={setDeleting}
+              />
+            </Show>
+            <p class="subtle">
+              <small>
+                A Step gets an identity only when it lists its name under <code>identities:</code>,
+                from the most specific scope that defines it. The cloud's trust rule pins the id.
+              </small>
+            </p>
+          </Show>
+        </Show>
+      </div>
+
+      <Show when={creating()}>
+        <CloudIdentityDialog
+          org={props.org}
+          project={props.project}
+          environments={orgAdmin() ? (environments() ?? []) : []}
+          environmentsWithheld={!orgAdmin() && (environments() ?? []).length > 0}
+          onClose={() => setCreating(false)}
+          onSaved={() => void refetch()}
+        />
+      </Show>
+      <Show when={editing()}>
+        {(identity) => (
+          <CloudIdentityDialog
+            org={props.org}
+            project={props.project}
+            environments={environments() ?? []}
+            identity={identity()}
+            onClose={() => setEditing(null)}
+            onSaved={() => void refetch()}
+          />
+        )}
+      </Show>
+      <Show when={deleting()}>
+        {(identity) => (
+          <ConfirmDestructive
+            title={`Delete ${identity().name}?`}
+            purpose="Steps that ask for it get none from the next launch. Credentials already signed for it work until they expire."
+            eyebrow={`${identityScopeLabel(identity())} · cloud identities`}
+            name={identity().name}
+            confirmLabel="Delete cloud identity"
+            busyLabel="Deleting…"
+            onConfirm={async () => {
+              await deleteCloudIdentity(props.org, identity().id);
+              await refetch();
+            }}
+            onClose={() => setDeleting(null)}
+          >
+            <p>
+              A new identity of the same name gets a new id, so the cloud's trust rule would have to
+              change to trust it.
+            </p>
+          </ConfirmDestructive>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** One row per identity: name, form, what it serves, scope, id, last change.
+ *  A row in an Environment offers edit and delete to an org admin only. */
+function IdentityTable(props: {
+  label: string;
+  rows: readonly CloudIdentity[];
+  orgAdmin: boolean;
+  onEdit: (i: CloudIdentity) => void;
+  onDelete: (i: CloudIdentity) => void;
+}) {
+  return (
+    <div class="tok-table-scroll">
+      <table class="table tok-table" aria-label={props.label}>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Audience or plugin</th>
+            <th>Scope</th>
+            <th>Id</th>
+            <th>Updated</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <For each={props.rows}>
+            {(i) => (
+              <tr>
+                <td class="nw">
+                  <span class="tok-name">{i.name}</span>
+                  <span class="chips">
+                    <Pill title={i.form === "token" ? "a signed token file in the Step" : "exchanged by a plugin"}>
+                      {i.form}
+                    </Pill>
+                  </span>
+                </td>
+                <td>
+                  <span class="mono ci-serves" title={(i.form === "token" ? i.audience : i.plugin) ?? undefined}>
+                    {i.form === "token" ? i.audience : i.plugin}
+                  </span>
+                </td>
+                <td class="nw" classList={{ mono: !!i.environment }}>{identityScopeLabel(i)}</td>
+                <td class="nw">
+                  <span class="mono">{i.id}</span>{" "}
+                  <CopyButton text={i.id} aria-label={`Copy the id of ${i.name}`} />
+                </td>
+                <td class="nw" title={absTime(i.updated_at)}>
+                  {relTime(i.updated_at)}
+                </td>
+                <td class="nw">
+                  <Show
+                    when={mayChange(i, props.orgAdmin)}
+                    fallback={<span class="subtle" title="Only an org admin changes an identity in an Environment.">org admin</span>}
+                  >
+                    <button
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      aria-label={`Edit ${i.name}`}
+                      onClick={() => props.onEdit(i)}
+                    >
+                      edit
+                    </button>
+                    <button
+                      class="btn btn-danger btn-sm"
+                      type="button"
+                      aria-label={`Delete ${i.name}`}
+                      onClick={() => props.onDelete(i)}
+                    >
+                      Delete
+                    </button>
+                  </Show>
+                </td>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** What the page says when the server gives no cloud identities. */
+function OffNote() {
+  return (
+    <p class="empty">
+      Cloud identities are off: this server has no signing keys. An operator mounts them from a
+      Kubernetes Secret.{" "}
+      <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
+        How cloud identities work
+      </a>
+    </p>
+  );
+}
+
+/** Org settings: the issuer, JWKS and CA bundle a cloud is given once to
+ *  trust this install's credentials. Public material, no key. */
+export function TrustMaterial() {
+  const [trust] = createResource(() => getCloudIdentityTrust());
+  return (
+    <div class="panel">
+      <div class="panel-h">
+        <span>Trust material</span>
+      </div>
+      <div class="secrets-body">
+        <Show when={!trust.loading} fallback={<p class="empty">loading…</p>}>
+          <Show when={!trust.error} fallback={<p class="error">Could not load the trust material.</p>}>
+            <Show when={trust()} fallback={<OffNote />}>
+              {(t) => (
+                <>
+                  <p>
+                    Upload these to the cloud once, for every identity of this install. Nothing is
+                    fetched from Scarab.
+                  </p>
+                  <dl class="kv">
+                    <dt>Issuer</dt>
+                    <dd>
+                      <span class="mono">{t().issuer}</span>{" "}
+                      <CopyButton text={t().issuer} aria-label="Copy the issuer" />
+                    </dd>
+                    <dt>JWKS</dt>
+                    <dd>
+                      For clouds that take tokens (a GCP workload identity provider, Vault).{" "}
+                      <CopyButton text={jwksText(t().jwks)} label="Copy JWKS" />
+                    </dd>
+                    <dt>CA bundle</dt>
+                    <dd>
+                      For clouds that take certificates (an AWS Roles Anywhere trust anchor).{" "}
+                      <CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" />
+                    </dd>
+                  </dl>
+                </>
+              )}
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    </div>
+  );
+}

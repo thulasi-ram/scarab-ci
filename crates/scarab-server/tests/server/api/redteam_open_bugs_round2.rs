@@ -148,6 +148,14 @@ impl Executor for HookExec {
         self.inner.delete_unit_secrets(handle).await
     }
 
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        self.inner.refresh_identity_tokens(step, spec).await
+    }
+
     async fn log_source_state(
         &self,
         src: &scarab_engine::LogSourceRef,
@@ -171,6 +179,7 @@ impl World {
         let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
         pg.migrate().await.unwrap();
         pg.put_org_environment(&OrgEnvironment {
+            id: scarab_testkit::environment_id_for(ORG, ENV),
             org: ORG.into(),
             name: ENV.into(),
             display_name: None,

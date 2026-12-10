@@ -1,6 +1,5 @@
 //! A Step given fewer credentials than its Pipeline declares says so
-//! (git-bug 869e9e3): secrets, the OIDC token, the forge token, the
-//! registry credential. (`injection.rs` tests the secrets decorator alone.)
+//! (git-bug 869e9e3): secrets, the forge token, the registry credential. (`injection.rs` tests the secrets decorator alone.)
 //! The Run detail lists, on the Step and in the Run's roll-up, what was
 //! withheld and why, and the launch logs a warning naming the Run and the
 //! Step, once per Step.
@@ -28,7 +27,6 @@ use scarab_engine::{Attempt, AttemptId, AttemptOutcome, Clock, Db, RunId, Schedu
 use scarab_forge::{Event, RepoRef};
 use scarab_project::EnvironmentProtectionRules;
 use scarab_server::forge_token::ForgeCredentialExecutor;
-use scarab_server::oidc::Rs256Issuer;
 use scarab_server::{
     router, trigger_run_from_event, AdmissionPorts, AppState, LogService, SecretInjectingExecutor,
 };
@@ -39,15 +37,15 @@ use scarab_testkit::{
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
-/// An ordinary CI Pipeline: no Environment. `build` has a timeout longer
-/// than the server's OIDC limit, `fetch` asks for a forge read token. (A
+/// An ordinary CI Pipeline: no Environment. `fetch` asks for a forge read
+/// token. (A
 /// Step that declares secrets, or the repository's own `registry_auth`
 /// Step, is refused when the Run is created: flow audit S2, R2.)
 const CI_YAML: &str = r#"
 on:
   push: {}
 steps:
-  - { id: build, image: busybox, command: ["true"], timeout: 7200 }
+  - { id: build, image: busybox, command: ["true"] }
   - { id: fetch, image: busybox, command: ["true"], forge_token: read }
 "#;
 
@@ -66,22 +64,13 @@ steps:
       push: "true"
 "#;
 
-/// CI on pull requests, naming no Environment.
+/// CI on pull requests, naming no Environment, whose Step asks for forge
+/// write access: a fork's pull request gets `read`.
 const FORK_CI_YAML: &str = r#"
 on:
   pull_request: {}
 steps:
-  - { id: test, image: busybox, command: ["true"] }
-"#;
-
-/// A deploy into `prod`, whose approvers add an approval gate before `ship`.
-const GATED_YAML: &str = r#"
-on:
-  push: {}
-environment: prod
-steps:
-  - { id: build, image: busybox, command: ["true"] }
-  - { id: ship, image: busybox, command: ["true"], deploy: true, needs: [build] }
+  - { id: test, image: busybox, command: ["true"], forge_token: write }
 "#;
 
 /// A deploy into `prod` whose Step declares a secret no scope sets.
@@ -92,9 +81,6 @@ environment: prod
 steps:
   - { id: ship, image: busybox, command: ["true"], secrets: [DEPLOY_TOKEN] }
 "#;
-
-/// The longest a step's OIDC token lives on this server.
-const OIDC_MAX_TTL: u32 = 3600;
 
 fn repo() -> RepoRef {
     RepoRef {
@@ -205,14 +191,12 @@ impl Stack {
         runs[0].clone()
     }
 
-    /// The production executor stack over the fake backend, with an OIDC
-    /// issuer whose tokens live at most [`OIDC_MAX_TTL`].
+    /// The production executor stack over the fake backend.
     fn executor(&self) -> Arc<dyn Executor> {
         let logs = Arc::new(LogService::new(
             Arc::new(InMemoryObjectStore::new()),
             self.db.clone(),
         ));
-        let issuer = Arc::new(Rs256Issuer::generate("https://scarab.example").unwrap());
         let (db, clock, secrets, governance, forge, libraries) = (
             self.db.clone(),
             self.clock.clone(),
@@ -233,8 +217,6 @@ impl Stack {
             self.clock.clone(),
             move |ledger| {
                 SecretInjectingExecutor::new(ledger, db, secrets, logs)
-                    .with_oidc(issuer, "https://scarab.example", "sts.example.com")
-                    .with_oidc_token_max_ttl(OIDC_MAX_TTL)
                     .with_environment_governance(governance)
                     .with_clock(clock)
             },
@@ -354,8 +336,8 @@ fn rolled_up(detail: &Value, kind: &str, cause: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A Run that names no Environment: `build`'s OIDC token is capped below
-/// its timeout (O7); `fetch`'s read token cannot be minted (F2). On both
+/// A Run that names no Environment: `fetch`'s read token cannot be minted
+/// (F2). On both
 /// stores, so a launch's record is read back from the events table.
 async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
     let Some(s) = Stack::new(store, CI_YAML, Default::default()).await else {
@@ -366,11 +348,6 @@ async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
     s.tick(&run, 4).await.unwrap();
     let detail = s.detail(&run).await;
 
-    let ttl = reason(&detail, "build", "oidc_token", "capped");
-    assert!(
-        ttl.contains("7200 s") && ttl.contains(&format!("{OIDC_MAX_TTL} s")),
-        "{ttl}"
-    );
     let forge = reason(&detail, "fetch", "forge_token", "unavailable");
     assert!(forge.contains("no read token"), "{forge}");
     assert!(
@@ -379,7 +356,6 @@ async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
     );
     // Not fork code: no fork notice.
     assert!(detail.get("secrets_withheld").is_none(), "{detail}");
-    assert_eq!(rolled_up(&detail, "oidc_token", "capped"), ["build"]);
     assert_eq!(rolled_up(&detail, "forge_token", "unavailable"), ["fetch"]);
 }
 
@@ -394,7 +370,7 @@ async fn an_ungoverned_run_says_what_its_steps_are_withheld_on_postgres() {
 }
 
 /// A fork's pull request into a deploy Pipeline: `ship` gets none of its
-/// secrets (S1), the `env/none` OIDC subject (O1) and `read` for the
+/// secrets (S1) and `read` for the
 /// `write` it asks (F1); the build library's push Step gets no registry
 /// credential (R1). The Run's roll-up names each, all for the cause
 /// `fork_code`.
@@ -411,62 +387,15 @@ async fn a_governed_fork_run_lists_everything_withheld_as_fork_code() {
     assert_eq!(detail["secrets_withheld"], true, "{detail}");
     let secrets = reason(&detail, "ship", "secrets", "fork_code");
     assert!(secrets.contains("`DEPLOY_TOKEN`"), "{secrets}");
-    let subject = reason(&detail, "ship", "oidc_token", "fork_code");
-    assert!(subject.contains("`env/none`"), "{subject}");
     let write = reason(&detail, "ship", "forge_token", "fork_code");
     assert!(write.contains("`forge_token: write`"), "{write}");
     reason(&detail, PUSH_STEP, "registry_credential", "fork_code");
     assert_eq!(rolled_up(&detail, "secrets", "fork_code"), ["ship"]);
-    let token = rolled_up(&detail, "oidc_token", "fork_code");
-    assert!(
-        token.iter().any(|t| t == "ship") && token.iter().any(|t| t == PUSH_STEP),
-        "{token:?}"
-    );
     assert_eq!(rolled_up(&detail, "forge_token", "fork_code"), ["ship"]);
     assert_eq!(
         rolled_up(&detail, "registry_credential", "fork_code"),
         [PUSH_STEP]
     );
-}
-
-/// A fork's pull request into a Pipeline that names no Environment: `test`
-/// gets no OIDC token (O5).
-#[tokio::test]
-async fn an_ungoverned_fork_run_says_its_steps_get_no_oidc_token() {
-    let s = Stack::new(Store::InMemory, FORK_CI_YAML, Default::default())
-        .await
-        .unwrap();
-    let run = s.trigger(&fork_pr()).await;
-    s.tick(&run, 2).await.unwrap();
-    let detail = s.detail(&run).await;
-
-    let token = reason(&detail, "test", "oidc_token", "fork_code");
-    assert!(token.contains("no OIDC token"), "{token}");
-    // No secrets are declared, so none are withheld.
-    assert!(detail.get("secrets_withheld").is_none(), "{detail}");
-}
-
-/// A Step before its Environment's approval gate gets the `env/none` OIDC
-/// subject (O2); `ship`, not launched yet, lists nothing.
-#[tokio::test]
-async fn a_step_before_approval_says_its_token_names_no_environment() {
-    let rules = EnvironmentProtectionRules {
-        approvers: vec!["amy".into()],
-        ..Default::default()
-    };
-    let s = Stack::new(Store::InMemory, GATED_YAML, rules)
-        .await
-        .unwrap();
-    let run = s.trigger(&push()).await;
-    s.tick(&run, 3).await.unwrap();
-    let detail = s.detail(&run).await;
-
-    let subject = reason(&detail, "build", "oidc_token", "before_approval");
-    assert!(
-        subject.contains("Environment `prod`") && subject.contains("`env/none`"),
-        "{subject}"
-    );
-    assert!(step_withheld(&detail, "ship").is_empty(), "{detail}");
 }
 
 /// A declared secret set in no scope: the launch fails as before (the
@@ -1006,7 +935,7 @@ async fn the_warning_names_run_and_step_once_per_step() {
     let run = s.trigger(&fork_pr()).await;
     s.tick(&run, 2).await.unwrap();
     let first = out.lines();
-    assert_eq!(first.len(), 1, "the OIDC token: {first:#?}");
+    assert_eq!(first.len(), 1, "forge write access: {first:#?}");
     for line in &first {
         assert!(
             line.contains(" WARN ")

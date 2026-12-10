@@ -34,6 +34,9 @@ flate2 = { workspace = true }
 tokio-stream = { workspace = true }
 jsonwebtoken = { workspace = true }
 rsa = { workspace = true }
+# `scarab-server identity keygen` makes the cloud identity CA's P-256 key
+# (ADR-0090); scarab-cloud-identity signs with it through the same crate.
+rcgen = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 base64 = { workspace = true }
@@ -55,6 +58,8 @@ scarab-pipeline = { workspace = true }
 scarab-forge = { workspace = true }
 scarab-identity = { workspace = true }
 scarab-secrets = { workspace = true }
+# ADR-0090: cloud identities and their store port.
+scarab-cloud-identity = { workspace = true }
 scarab-storage = { workspace = true }
 scarab-project = { workspace = true }
 # ADR-0075: the policy engine and its PolicyStore port, consulted at run.create.
@@ -106,6 +111,9 @@ proptest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 # Fakes for the tests.
 scarab-testkit = { workspace = true }
+# The certificate identity test reads the subject of the leaf core signed
+# (ADR-0090), as scarab-cloud-identity's own tests do.
+x509-parser = { workspace = true }
 # A K8sExecutor against a fake kube API server (the true external): the
 # BuildKit process sandbox startup check reaches the Org summary.
 kube = { workspace = true }

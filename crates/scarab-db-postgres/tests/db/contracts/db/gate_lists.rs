@@ -83,6 +83,7 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await

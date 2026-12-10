@@ -16,7 +16,7 @@
 use async_trait::async_trait;
 
 use crate::{
-    admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules,
+    admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules, EnvironmentId,
     EnvironmentProjectEligibility, EnvironmentProtectionRules, GrantRequest, ImageGrant,
     NewEnvironmentProjectEligibility, NewOrgEnvironmentName, OrgEnvironment,
     OrgEnvironmentDisplayName, OrgEnvironmentError,
@@ -766,18 +766,22 @@ pub trait EnvironmentGovernanceStore: Send + Sync {
     /// d002a0c): its description, its baseline protection rules (every
     /// field), its eligibility, and every Project's overlay and privilege
     /// grant — all in **one** transaction, so a failure leaves no partial
-    /// copy. The copy shows `display_name` and is stamped created and
-    /// updated by `updated_by` at `updated_at`. `from` is not changed.
+    /// copy. The copy has the id `id`, never `from`'s: a cloud trust rule
+    /// that pins `from`'s id does not trust the copy (ADR-0090). It shows
+    /// `display_name` and is stamped created and updated by `updated_by` at
+    /// `updated_at`. `from` is not changed.
     ///
     /// [`OrgEnvironmentError::NotFound`] when `from` does not exist;
     /// [`OrgEnvironmentError::Conflict`] when `to` already does (nothing
     /// changed either way). The name and display name passed their rules
     /// when they were parsed. Returns the copy as stored.
+    #[allow(clippy::too_many_arguments)]
     async fn duplicate_environment(
         &self,
         org: &str,
         from: &str,
         to: &NewOrgEnvironmentName,
+        id: &EnvironmentId,
         display_name: Option<&OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
@@ -1056,6 +1060,7 @@ mod tests {
     #[test]
     fn project_records_merge_overlays_and_grants_per_project() {
         let env = OrgEnvironment {
+            id: EnvironmentId::from_random_bytes([0; 24]),
             org: "acme".into(),
             name: "prod".into(),
             display_name: None,

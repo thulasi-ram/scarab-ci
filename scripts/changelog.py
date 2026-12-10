@@ -36,7 +36,8 @@ helm install scarab oci://ghcr.io/thulasi-ram/charts/scarab --version {v} -n sca
 ```
 
 Images (linux/amd64 + linux/arm64), all tagged `{v}`:
-`ghcr.io/thulasi-ram/scarab-server`, `scarab-wsfetch`, `scarab-results-sidecar`.
+`ghcr.io/thulasi-ram/scarab-server`, `scarab-wsfetch`, `scarab-results-sidecar`,
+`scarab-credential-server`.
 The Argo CD and MCP plugins are released from github.com/scarab-ci/plugin-argocd and
 github.com/scarab-ci/plugin-mcp, the clone and build libraries from
 github.com/scarab-ci/source and github.com/scarab-ci/image.

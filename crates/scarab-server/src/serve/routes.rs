@@ -22,6 +22,7 @@ use axum::http::Method;
 use axum::routing::MethodRouter;
 use axum::Router;
 
+use crate::api::cloud_identities as ci;
 use crate::api::libraries as lib;
 use crate::api::org_environments as oe;
 use crate::api::policies as pol;
@@ -247,7 +248,7 @@ fn route_list(routes: Routes) -> Routes {
         unsilence_secret_cell,
     };
     use crate::api::step_up::ceremony;
-    use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
+    use crate::api::system::{about, healthz, livez, metrics, readyz};
 
     use crate::serve::openapi_document;
 
@@ -257,7 +258,6 @@ fn route_list(routes: Routes) -> Routes {
         .get("/readyz", &ops::SERVER_READ, readyz)
         .get("/metrics", &ops::SERVER_READ, metrics)
         .get("/openapi.json", &ops::SERVER_READ, openapi_document)
-        .get("/.well-known/jwks.json", &ops::SERVER_READ, jwks)
         // ADR-0086 §7: the OAuth authorization server for plugin endpoints.
         .get(
             "/.well-known/oauth-authorization-server",
@@ -304,11 +304,6 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}",
             &ops::OAUTH_CLIENT_METADATA_HOST_REMOVE,
             crate::api::plugin::oauth_server::delete_client_metadata_host,
-        )
-        .get(
-            "/.well-known/openid-configuration",
-            &ops::SERVER_READ,
-            openid_configuration,
         )
         .post("/v1/auth/login", &ops::AUTH_LOGIN, login)
         .get("/v1/auth/login", &ops::SERVER_READ, oauth_login_redirect)
@@ -399,12 +394,12 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/orgs/{org}/security/leak-checks",
             &ops::SECURITY_READ,
-            crate::api::secret_match::get_leak_check_limits,
+            crate::api::secrets::secret_match::get_leak_check_limits,
         )
         .put(
             "/v1/orgs/{org}/security/leak-checks",
             &ops::LEAK_CHECK_LIMITS_PUT,
-            crate::api::secret_match::put_leak_check_limits,
+            crate::api::secrets::secret_match::put_leak_check_limits,
         )
         // An org's Fork Run approval setting (ADR-0086 §9): members read
         // it, admins change it from a browser.
@@ -657,6 +652,39 @@ fn route_list(routes: Routes) -> Routes {
         .delete("/v1/secrets", &ops::SECRET_DELETE, delete_secret)
         .strict_query::<crate::api::secrets::SecretScopeQuery>()
         .get(
+            "/v1/orgs/{org}/cloud-identities",
+            &ops::SETTINGS_READ,
+            ci::list_cloud_identities,
+        )
+        .strict_query::<ci::CloudIdentityScopeQuery>()
+        .post(
+            "/v1/orgs/{org}/cloud-identities",
+            &ops::CLOUD_IDENTITY_CREATE,
+            ci::create_cloud_identity,
+        )
+        .strict_body::<ci::CreateCloudIdentityRequest>()
+        .get(
+            "/v1/orgs/{org}/cloud-identities/{id}",
+            &ops::SETTINGS_READ,
+            ci::get_cloud_identity,
+        )
+        .put(
+            "/v1/orgs/{org}/cloud-identities/{id}",
+            &ops::CLOUD_IDENTITY_UPDATE,
+            ci::update_cloud_identity,
+        )
+        .strict_body::<ci::UpdateCloudIdentityRequest>()
+        .delete(
+            "/v1/orgs/{org}/cloud-identities/{id}",
+            &ops::CLOUD_IDENTITY_DELETE,
+            ci::delete_cloud_identity,
+        )
+        .get(
+            "/v1/cloud-identities/trust",
+            &ops::SETTINGS_READ,
+            ci::cloud_identity_trust,
+        )
+        .get(
             "/v1/repos/{org}/{repo}/environments",
             &ops::SETTINGS_READ,
             list_environments,
@@ -694,7 +722,7 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/secrets/match",
             &ops::SECRET_MATCH,
-            crate::api::secret_match::org_secret_match,
+            crate::api::secrets::secret_match::org_secret_match,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}",
@@ -1261,7 +1289,6 @@ mod plugin_api_tests {
             ("GET", "/v1/me/tokens"),
             ("POST", "/v1/auth/login"),
             ("GET", "/v1/auth/callback"),
-            ("GET", "/.well-known/jwks.json"),
             ("GET", "/healthz"),
         ] {
             assert!(

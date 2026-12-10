@@ -18,7 +18,9 @@ export const FORK_CODE = "fork_code";
 /** What a Step was given less of, as a noun phrase for a list. */
 const KIND_NOUN: Record<string, string> = {
   secrets: "secrets",
+  // The per-step OIDC token servers up to 0.17 minted: older Runs record it.
   oidc_token: "the OIDC token",
+  cloud_identity: "a cloud identity",
   forge_token: "the forge token",
   registry_credential: "the registry credential",
   results: "results",
@@ -32,6 +34,7 @@ const KIND_NOUN: Record<string, string> = {
 const KIND_LABEL: Record<string, string> = {
   secrets: "Secrets withheld",
   oidc_token: "OIDC token",
+  cloud_identity: "Cloud identity",
   forge_token: "Forge token",
   registry_credential: "Registry credential",
   results: "Results",
@@ -52,10 +55,17 @@ const CAUSE_WORDS: Record<string, string> = {
   no_ref: "the run names no branch or tag",
   skipped: "files not read",
   no_match: "a glob matched nothing",
+  unreadable: "a file could not be read",
   not_collected: "this server collects none",
   overridden: "replaced by the operator's placement config",
   too_large: "too large",
   not_confirmed: "the build library did not confirm it",
+  not_set_up: "this server is not set up to give it",
+  not_repository_code: "the run may not build the repository's own code",
+  form_not_served: "this server does not give a credential of this form yet",
+  no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
+  changed: "its name now names another identity than the step launched with, so it is not renewed",
+  environment_replaced: "the run's Environment was deleted and created again since the run was created",
   queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 
@@ -64,6 +74,7 @@ const CAUSE_WORDS: Record<string, string> = {
 const KIND_CAUSE_WORDS: Record<string, Record<string, string>> = {
   results: { unavailable: "not delivered to the server" },
   process_sandbox: { not_collected: "this server collects no results, so the confirmation is not read" },
+  cloud_identity: { not_set: "no identity of that name is defined at a scope the step reads" },
 };
 
 export function withheldNoun(kind: string, cause?: string): string {

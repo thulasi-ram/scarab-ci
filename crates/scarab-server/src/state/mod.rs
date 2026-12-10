@@ -15,7 +15,7 @@ use axum::extract::FromRef;
 use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config;
-use crate::base::{library_fetch, oauth, oidc, people};
+use crate::base::{library_fetch, oauth, people};
 use crate::govern::state::GovernState;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
 use crate::launch::ports::LaunchPorts;
@@ -178,14 +178,24 @@ pub struct AppState {
     /// Advisory annotations only — `None` disables marking, and the matrix simply
     /// reports nothing silenced. Never consulted on a run path.
     pub secret_coverage: Option<Arc<dyn scarab_project::SecretCoverageStore>>,
-    /// The OIDC issuer. When set, serves JWKS + discovery for keyless federation.
-    pub oidc: Option<Arc<oidc::Rs256Issuer>>,
     /// HMAC secret for external-gate release tokens (ADR-0034). `None` disables
     /// the token-release endpoint (rejects with 404).
     pub gate_token_secret: Option<Vec<u8>>,
     /// Secret store (envelope-encrypted, ADR-0014). `None` disables the secrets
     /// management endpoints.
     pub secrets: Option<Arc<dyn scarab_secrets::SecretProvider>>,
+    /// Cloud identities (ADR-0090). `None` disables
+    /// `/v1/orgs/{org}/cloud-identities` (404).
+    pub cloud_identities: Option<Arc<dyn scarab_cloud_identity::CloudIdentityStore>>,
+    /// The cloud identity signing keys (ADR-0090), loaded from the
+    /// `SCARAB_CLOUD_IDENTITY_*` files. `None`: cloud identities are off,
+    /// `GET /v1/cloud-identities/trust` answers 404, and a Run that asks for
+    /// an identity is refused.
+    pub cloud_identity_signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
+    /// Open step credential exchanges (ADR-0090), which the broker's sign
+    /// and passthrough routes read. `None`: both refuse every call.
+    pub step_credential_exchanges:
+        Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
     /// HMAC secret for the fence-scoped step-results ingest token (ADR-0042).
     /// `None` disables the results-ingest endpoint (rejects with 404). Shared with
     /// the k8s executor, which mints the per-step token the egress sidecar presents.
@@ -377,9 +387,11 @@ impl AppState {
             plugin_api_tokens: None,
             plugin_policy: Arc::new(plugin::policy::PluginPolicy::off()),
             secret_coverage: None,
-            oidc: None,
             gate_token_secret: None,
             secrets: None,
+            cloud_identities: None,
+            cloud_identity_signer: None,
+            step_credential_exchanges: None,
             results_token_secret: None,
             artifact_store: None,
             workspace_cas: None,
@@ -563,9 +575,13 @@ impl AppState {
         self
     }
 
-    /// Enable the OIDC issuer (JWKS + discovery endpoints).
-    pub fn with_oidc(mut self, issuer: Arc<oidc::Rs256Issuer>) -> Self {
-        self.oidc = Some(issuer);
+    /// Turn cloud identities on: sign their credentials with `signer` and
+    /// export its public material.
+    pub fn with_cloud_identity_signer(
+        mut self,
+        signer: Arc<scarab_cloud_identity::signing::CloudIdentitySigner>,
+    ) -> Self {
+        self.cloud_identity_signer = Some(signer);
         self
     }
 
@@ -622,6 +638,8 @@ impl AppState {
             author_overlay: Some(&self.author_overlay),
             placement: self.placement.as_deref(),
             fork_run_approval: self.fork_run_approval.as_deref(),
+            cloud_identities: self.cloud_identities.as_deref(),
+            cloud_identity_signer: self.cloud_identity_signer.as_deref(),
         }
     }
 
@@ -643,6 +661,8 @@ impl AppState {
             author_overlay: self.author_overlay.clone(),
             placement: self.placement.clone(),
             fork_run_approval: self.fork_run_approval.clone(),
+            cloud_identities: self.cloud_identities.clone(),
+            cloud_identity_signer: self.cloud_identity_signer.clone(),
             diagnoses: self.diagnoses.clone(),
         }
     }
@@ -654,6 +674,25 @@ impl AppState {
             identities: self.identities.as_deref(),
             providers: &self.oauth_providers,
         }
+    }
+
+    /// Enable the cloud identity endpoints (ADR-0090).
+    pub fn with_cloud_identities(
+        mut self,
+        store: Arc<dyn scarab_cloud_identity::CloudIdentityStore>,
+    ) -> Self {
+        self.cloud_identities = Some(store);
+        self
+    }
+
+    /// Let the broker's step credential routes read open exchanges from
+    /// `store` (ADR-0090).
+    pub fn with_step_credential_exchanges(
+        mut self,
+        store: Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>,
+    ) -> Self {
+        self.step_credential_exchanges = Some(store);
+        self
     }
 
     /// Enable the org-level Environment endpoints (ADR-0071).
@@ -1072,6 +1111,7 @@ impl FromRef<AppState> for GovernState {
             environment_governance: st.environment_governance.clone(),
             org_environments: st.org_environments.clone(),
             secrets: st.secrets.clone(),
+            cloud_identities: st.cloud_identities.clone(),
             policies: st.policies.clone(),
         }
     }

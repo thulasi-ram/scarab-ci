@@ -704,6 +704,7 @@ async fn external_gate_release_is_held_once_the_project_is_ineligible() {
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await
@@ -795,6 +796,14 @@ impl Executor for RecordingExec {
         Ok(())
     }
 
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
+    }
+
     async fn log_source_state(
         &self,
         _src: &scarab_engine::LogSourceRef,
@@ -860,9 +869,11 @@ fn secret_step() -> (StepRun, StepSpec) {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -887,6 +898,7 @@ async fn secret_launch_rechecks_eligibility_and_releases_nothing_to_an_ineligibl
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await
@@ -938,7 +950,7 @@ async fn secret_launch_rechecks_eligibility_and_releases_nothing_to_an_ineligibl
 }
 
 /// The launch re-check is not limited to credential use (c-full review F3):
-/// a step with **no** secret and no OIDC token can still carry an admitted
+/// a step with **no** secret and no cloud identity can still carry an admitted
 /// `privileged` grant frozen into its spec at Run creation. Once the Project
 /// is no longer eligible, a re-drive of that step (a rerun or retry of the old
 /// Run) must not launch: the scheduler fails it `Config` with the refusal as
@@ -988,6 +1000,7 @@ async fn a_revoked_projects_privileged_step_without_secrets_fails_config() {
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await
@@ -997,7 +1010,7 @@ async fn a_revoked_projects_privileged_step_without_secrets_fails_config() {
             db.clone(),
         ));
         let inner = Arc::new(FakeExecutor::new());
-        // No OIDC issuer: nothing about this launch is a credential use.
+        // No cloud identity: nothing about this launch is a credential use.
         let exec = SecretInjectingExecutor::new(
             inner.clone(),
             db.clone() as Arc<dyn Db>,
@@ -1171,6 +1184,7 @@ async fn launch_with(
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await

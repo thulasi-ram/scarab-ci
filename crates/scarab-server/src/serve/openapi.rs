@@ -15,6 +15,10 @@ use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
 use crate::api::auth::tokens::{
     ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
 };
+use crate::api::cloud_identities::{
+    CloudIdentityDto, CloudIdentityFormDto, CloudIdentityTrustDto, CreateCloudIdentityRequest,
+    UpdateCloudIdentityRequest,
+};
 use crate::api::forge::connections::{
     AssignConnectionOrgRequest, CapabilityRequirementDto, ConnectionDto, ConnectionOrgDto,
     ConnectionPreflightDto, CreateConnectionRequest, CreatedConnectionDto, GithubAppDto,
@@ -53,7 +57,7 @@ use crate::api::runs::read::{
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
-use crate::api::secret_match;
+use crate::api::secrets::secret_match;
 use crate::api::secrets::{
     OrgSecretMatrix, OrgSecretMatrixRow, PutSecretRequest, SecretListResponse, SecretMatrix,
     SecretMatrixRow, SilenceCellRequest,
@@ -118,6 +122,11 @@ const TAG_GROUPS: &[(&str, &str)] = &[
          matrix that resolves them.",
     ),
     (
+        "Cloud Identities",
+        "Named cloud roles defined at a secret scope, which a Step in an \
+         Environment-governed Run asks for by name.",
+    ),
+    (
         "Webhooks",
         "Forge delivery endpoints. Called by the forge, not by clients; each \
          verifies its own signature.",
@@ -130,8 +139,8 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     ),
     (
         "Auth & Identity",
-        "Login/session, issued API tokens, the current principal, OIDC \
-         discovery and JWKS, and RBAC role bindings.",
+        "Login/session, issued API tokens, the current principal, and RBAC \
+         role bindings.",
     ),
     ("System", "Liveness, readiness and Prometheus metrics."),
 ];
@@ -188,6 +197,8 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Environments"
     } else if path.contains("/secrets") {
         "Secrets"
+    } else if path.contains("/cloud-identities") {
+        "Cloud Identities"
     } else if path.contains("/runs") || path.starts_with("/v1/gates/") {
         "Runs"
     } else if path.starts_with("/v1/repos")
@@ -413,8 +424,6 @@ impl utoipa::Modify for StepUpResponses {
         api::system::livez,
         api::system::readyz,
         api::system::metrics,
-        api::system::jwks,
-        api::system::openid_configuration,
         api::auth::login::login,
         api::auth::rbac::search_principals,
         api::auth::login::oauth_login_redirect,
@@ -602,6 +611,12 @@ impl utoipa::Modify for StepUpResponses {
         api::secrets::put_secret,
         api::secrets::list_secrets,
         api::secrets::delete_secret,
+        api::cloud_identities::list_cloud_identities,
+        api::cloud_identities::create_cloud_identity,
+        api::cloud_identities::get_cloud_identity,
+        api::cloud_identities::update_cloud_identity,
+        api::cloud_identities::delete_cloud_identity,
+        api::cloud_identities::cloud_identity_trust,
         api::step_up::ceremony::me_security,
         api::step_up::ceremony::passkey_registration_options,
         api::step_up::ceremony::passkey_registration,
@@ -660,6 +675,11 @@ impl utoipa::Modify for StepUpResponses {
         WorkspaceEntryDto,
         WorkspaceListing,
         PutSecretRequest,
+        CloudIdentityDto,
+        CloudIdentityFormDto,
+        CloudIdentityTrustDto,
+        CreateCloudIdentityRequest,
+        UpdateCloudIdentityRequest,
         ApproveGateRequest,
         RejectGateRequest,
         ExternalGateVerdict,
@@ -740,6 +760,7 @@ impl utoipa::Modify for StepUpResponses {
         org_environments::OrphanedSecretsDto,
         org_environments::EnvironmentDeleteBlockersDto,
         org_environments::EnvironmentProjectSecretKeysDto,
+        org_environments::EnvironmentCloudIdentityDto,
         org_environments::PutOrgEnvironmentRequest,
         org_environments::DuplicateOrgEnvironmentRequest,
         org_environments::DuplicateOrgEnvironmentResponse,

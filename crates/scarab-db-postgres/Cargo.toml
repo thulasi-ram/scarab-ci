@@ -15,13 +15,15 @@ scarab-plugin = { workspace = true }
 scarab-policy = { workspace = true }
 # ADR-0076: `LibraryStore` hands the compiler `InstalledLibrary` values.
 scarab-pipeline = { workspace = true }
+# ADR-0090: cloud identities (`CloudIdentityStore`), keyed by a `SecretScope`.
+scarab-cloud-identity = { workspace = true }
+scarab-secrets = { workspace = true }
 async-trait = { workspace = true }
 sqlx = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-scarab-secrets = { workspace = true }
 scarab-secrets-postgres = { workspace = true }
 tokio = { workspace = true }
 scarab-testkit = { workspace = true }

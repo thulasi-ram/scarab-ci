@@ -65,15 +65,16 @@ pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange}
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
     ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,
-    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo,
-    MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
+    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedIdentity,
+    MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
     PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
     LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
-    PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
+    MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS, PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
-    SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
+    AdmittedCloudIdentity, AdmittedCredential, Clock, Db, Executor, IdentityRefresh, LogChunks,
+    LogFrom, LogSourceRef, LogSourceState, RunSettlement, SnapshotRetention, StepLaunch,
+    WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
 };
 pub use scheduler::{
     approvable_gate_wait, cancel_run_request, current_gate_wait, ending_outbox_message,
@@ -1079,11 +1080,32 @@ pub struct StepSpec {
     #[serde(default)]
     pub secrets: Vec<scarab_pipeline::SecretRef>,
     /// The values of [`secrets`](Self::secrets), resolved at LAUNCH —
-    /// **never serialized** (in-memory enrichment only, like
-    /// [`oidc_token`](Self::oidc_token)). The executor writes each one as a
+    /// **never serialized** (in-memory enrichment only). The executor writes each one as a
     /// file and never puts a value in a Pod spec or argv.
     #[serde(skip)]
     pub resolved_secrets: ResolvedSecrets,
+    /// The cloud identities the Step asks for by name (ADR-0090), as its
+    /// Pipeline lists them. Run creation checked that each resolves; each
+    /// launch resolves and admits them again into
+    /// [`admitted_identities`](Self::admitted_identities).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<String>,
+    /// The identities this launch admitted, each with the token signed for
+    /// it, decided by the launch path just before the Pod starts (and again
+    /// at each refresh) — **never serialized**, like
+    /// [`resolved_secrets`](Self::resolved_secrets). An identity the launch
+    /// withheld is not here; the Step's withheld list says why.
+    #[serde(skip)]
+    pub admitted_identities: Vec<AdmittedCloudIdentity>,
+    /// The token a process in the Step container presents to the
+    /// credential server, drawn at LAUNCH when an admitted identity is read
+    /// through it ([`StepSpec::served_identities`]) and **never
+    /// serialized**, like [`resolved_secrets`](Self::resolved_secrets). The
+    /// ledger layer records it and the backend writes it to
+    /// [`CLOUD_IDENTITY_SERVER_TOKEN_FILE`](scarab_pipeline::CLOUD_IDENTITY_SERVER_TOKEN_FILE).
+    /// A refresh carries none, and leaves the file as the launch wrote it.
+    #[serde(skip)]
+    pub credential_server_token: Option<String>,
     /// The generation of the Run's shared services this Step's
     /// [`uses`](Self::uses) reach (ADR-0058): the Run's newest service Take
     /// when its launch was still wanted, stamped at LAUNCH and **never
@@ -1190,12 +1212,6 @@ pub struct StepSpec {
     /// last. `None` for almost every step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k8s_overlay: Option<serde_json::Value>,
-    /// The per-attempt OIDC token for keyless cloud federation (ADR-0015),
-    /// minted at LAUNCH — **never serialized** (in-memory enrichment only;
-    /// delivery to the Pod is a tmpfs file, never env/argv). `None` when the
-    /// issuer is not configured.
-    #[serde(skip)]
-    pub oidc_token: Option<String>,
     /// Sidecar services: throwaway backing containers co-located in
     /// this Step's Pod, reachable at `localhost:<port>`. The executor injects
     /// each as a native sidecar (an `initContainer` with `restartPolicy: Always`,
@@ -1312,7 +1328,7 @@ pub struct CacheConfig {
     /// under the Environment's scope (`env:<name>`). Launch-time only. The
     /// launch uses them in place of `key` and `restore` only when an
     /// approved Environment approval gate upstream admits the Step (the test
-    /// that gives it the `env=<name>` OIDC subject); see
+    /// that lets its cloud identities name the Environment); see
     /// [`use_approved_scope`](Self::use_approved_scope). Until then the Step
     /// reads and writes its ref's scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1350,8 +1366,8 @@ impl CacheConfig {
 ///   `main`'s Cache and never writes it.
 /// - In an Environment-governed Run, a Step that an approved Environment
 ///   approval gate upstream admits uses `env:<name>` instead: it reads and
-///   writes only that scope, with no fallback. That is the test that gives
-///   a Step the `env=<name>` OIDC subject, so only Steps with the
+///   writes only that scope, with no fallback. That is the test that lets a
+///   Step's cloud identities name the Environment, so only Steps with the
 ///   Environment's authority write what its Steps restore (git-bug
 ///   31a2533). A Step before the gate uses the ref's scope.
 /// - A pull request never uses `env:<name>`, even when its Pipeline names an
@@ -1824,6 +1840,13 @@ pub struct DeployContext {
     /// true the launch path injects no secrets even for env-scoped steps.
     #[serde(default)]
     pub locked_out: bool,
+    /// The id of the Environment that admitted the Run at its creation
+    /// (ADR-0090): an Environment deleted and created again under the name
+    /// has another id, and a launch or refresh then gives the Step none of
+    /// its cloud identities. `None` for a Run created before Scarab
+    /// recorded it, or on a server with no governance store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
 }
 
 /// The Pipeline file a Run was created from, recorded at creation so the Run

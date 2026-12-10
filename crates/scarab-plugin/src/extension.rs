@@ -2,8 +2,9 @@
 //! PluginExtensionRegistrations, approved with it. Nothing registers at run
 //! time.
 //!
-//! The one PluginExtensionPoint this release knows is the **endpoint**: core
-//! forwards an authenticated outside request under
+//! This release knows two PluginExtensionPoints. The `step_credential`
+//! point (ADR-0090) is [`crate::StepCredentialRegistration`]'s. The
+//! **endpoint**: core forwards an authenticated outside request under
 //! `/v1/orgs/{org}/plugin-installations/{id}/endpoints/<path>` to the Plugin.
 //! Every request must match exactly one of the registration's
 //! PluginEndpointOperations, each naming the ApiOperations it **may** use
@@ -51,13 +52,17 @@ pub enum PluginExtensionPoint {
     /// Core forwards an authenticated outside request to the Plugin and
     /// returns its answer.
     Endpoint,
+    /// Core asks the Plugin for the credential of a Step's `certificate`
+    /// cloud identity (ADR-0090).
+    StepCredential,
 }
 
 impl PluginExtensionPoint {
-    /// The wire name (`endpoint`).
+    /// The wire name (`endpoint`, `step_credential`).
     pub fn as_str(self) -> &'static str {
         match self {
             PluginExtensionPoint::Endpoint => "endpoint",
+            PluginExtensionPoint::StepCredential => "step_credential",
         }
     }
 }
@@ -83,12 +88,48 @@ impl PluginTrustTier {
     }
 }
 
-/// One PluginExtensionRegistration: a point and what the Plugin registers
-/// there.
+/// One PluginExtensionRegistration: a point (`point`) and what the Plugin
+/// registers there. A manifest naming another point is refused when it is
+/// parsed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "point", rename_all = "snake_case")]
+pub enum PluginExtensionRegistration {
+    Endpoint(PluginEndpointRegistration),
+    StepCredential(crate::StepCredentialRegistration),
+}
+
+impl PluginExtensionRegistration {
+    pub fn point(&self) -> PluginExtensionPoint {
+        match self {
+            PluginExtensionRegistration::Endpoint(_) => PluginExtensionPoint::Endpoint,
+            PluginExtensionRegistration::StepCredential(_) => PluginExtensionPoint::StepCredential,
+        }
+    }
+
+    /// What makes it one of a kind in a manifest: an endpoint's path, or
+    /// nothing for the point that takes one registration.
+    pub(crate) fn key(&self) -> (PluginExtensionPoint, &str) {
+        match self {
+            PluginExtensionRegistration::Endpoint(e) => (self.point(), e.path.as_str()),
+            PluginExtensionRegistration::StepCredential(_) => (self.point(), ""),
+        }
+    }
+
+    pub(crate) fn validate(
+        &self,
+        connections: &[crate::ConnectionSlot],
+    ) -> Result<(), PluginError> {
+        match self {
+            PluginExtensionRegistration::Endpoint(e) => e.validate(),
+            PluginExtensionRegistration::StepCredential(s) => s.validate(connections),
+        }
+    }
+}
+
+/// What a Plugin registers at the endpoint point.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PluginExtensionRegistration {
-    pub point: PluginExtensionPoint,
+pub struct PluginEndpointRegistration {
     /// The path the endpoint claims under its installation's `endpoints/`:
     /// one or more DNS-1123 labels joined by `/` (`mcp`).
     pub path: String,
@@ -167,8 +208,8 @@ impl PluginEndpointRequestRule {
     }
 }
 
-impl PluginExtensionRegistration {
-    pub(crate) fn validate(&self) -> Result<(), PluginError> {
+impl PluginEndpointRegistration {
+    fn validate(&self) -> Result<(), PluginError> {
         let invalid = |m: String| Err(PluginError::InvalidManifest(m));
         if !is_endpoint_path(&self.path) {
             return invalid(format!(

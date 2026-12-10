@@ -120,9 +120,11 @@ fn token_spec(access: ForgeToken) -> StepSpec {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -402,6 +404,14 @@ impl Executor for LateFirstLaunch {
         h: &scarab_engine::ports::ExecHandle,
     ) -> Result<(), scarab_engine::ExecError> {
         self.inner.delete_unit_secrets(h).await
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &scarab_engine::StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        self.inner.refresh_identity_tokens(step, spec).await
     }
     async fn log_source_state(
         &self,
@@ -730,6 +740,7 @@ async fn a_refused_readmission_mints_no_credential() {
                 environment: "prod".into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await

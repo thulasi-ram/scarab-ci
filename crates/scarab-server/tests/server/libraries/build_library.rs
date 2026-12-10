@@ -454,9 +454,11 @@ fn build_spec() -> StepSpec {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -794,6 +796,7 @@ fn prod(locked_out: bool) -> DeployContext {
         environment: "prod".into(),
         git_ref: "refs/heads/main".into(),
         locked_out,
+        environment_id: None,
     }
 }
 

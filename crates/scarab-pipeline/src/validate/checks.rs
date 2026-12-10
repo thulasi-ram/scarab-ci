@@ -5,8 +5,9 @@ use crate::cel;
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
-    is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes, StepSpec, MAX_ALLOWED_EXIT_CODE,
-    MAX_ANY_EXIT_CODE, RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_cloud_identity_name, is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes, StepSpec,
+    MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES,
+    RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -236,6 +237,54 @@ pub(crate) fn validate_secrets(step: &StepSpec, diagnostics: &mut Vec<String>) {
             diagnostics.push(format!(
                 "step `{}`: secret `{name}` has `env: true`, and `env:` also sets `{name}`; \
                  keep one",
+                step.id
+            ));
+        }
+    }
+}
+
+/// A Step's `identities:` (ADR-0090): only on a Step that runs an image,
+/// only on a Step written in the Pipeline file (a library Step never names
+/// one), at most [`MAX_STEP_IDENTITIES`], each a cloud identity name
+/// ([`is_cloud_identity_name`]) listed once. A Run with no Environment may
+/// ask for identities, so `environment:` is not required.
+pub(crate) fn validate_identities(step: &StepSpec, diagnostics: &mut Vec<String>) {
+    if step.identities.is_empty() {
+        return;
+    }
+    if step.is_gate() {
+        diagnostics.push(format!(
+            "step `{}`: `identities` is only valid on a step that runs an image (not a gate)",
+            step.id
+        ));
+    }
+    if let Some(link) = step.origin.last() {
+        diagnostics.push(format!(
+            "step `{}`: `identities` is written in library `{}`; a library Step never names a \
+             cloud identity, only a Step in the Pipeline file does",
+            step.id, link.name
+        ));
+    }
+    if step.identities.len() > MAX_STEP_IDENTITIES {
+        diagnostics.push(format!(
+            "step `{}`: `identities` lists {} names; a step may ask for at most \
+             {MAX_STEP_IDENTITIES}",
+            step.id,
+            step.identities.len()
+        ));
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for name in &step.identities {
+        if !is_cloud_identity_name(name) {
+            diagnostics.push(format!(
+                "step `{}`: cloud identity name `{}` must be 1-{MAX_CLOUD_IDENTITY_NAME_CHARS} \
+                 characters of `a-z`, `0-9` and `-`, starting with a letter or digit",
+                step.id,
+                name.escape_debug()
+            ));
+        } else if !seen.insert(name.as_str()) {
+            diagnostics.push(format!(
+                "step `{}`: cloud identity `{name}` is listed more than once",
                 step.id
             ));
         }

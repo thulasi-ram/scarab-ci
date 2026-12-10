@@ -11,4 +11,5 @@ export * from "./connections";
 export * from "./environments";
 export * from "./plugins";
 export * from "./secrets";
+export * from "./cloud-identities";
 export * from "./security";

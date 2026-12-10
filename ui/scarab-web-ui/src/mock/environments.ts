@@ -21,6 +21,7 @@ import {
 // kept for the page load.
 export const orgEnvironments: OrgEnvironmentDto[] = [
   {
+    id: "enprodaaaaaaaaaaaaaaaaaaaa",
     org: "acme",
     name: "production",
     display_name: "Production",
@@ -43,6 +44,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
     updated_by: "a.kim",
   },
   {
+    id: "enqaaaaaaaaaaaaaaaaaaaaaaa",
     org: "acme",
     name: "qa",
     display_name: null,
@@ -62,6 +64,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
   {
     // A wait timer saved before the timer needed approvers: it does nothing,
     // and its pages say so.
+    id: "enstagingaaaaaaaaaaaaaaaaa",
     org: "acme",
     name: "staging",
     display_name: "Staging",
@@ -169,25 +172,31 @@ const environmentSecrets: Record<string, Record<string, string[]>> = {
   qa: { scarab: ["DATABASE_URL"] },
 };
 
-/** The 409 a plain `DELETE …/environments/{env}` answers while projects hold
- *  overlays, grants or secrets in it; `null` when nothing does. */
-export function deleteBlockers(env: string) {
+/** The 409 a plain `DELETE …/environments/{env}` answers while overlays,
+ *  grants, secrets or cloud identities (`identities`, those defined at its
+ *  scopes) are held in it; `null` when nothing does. */
+export function deleteBlockers(
+  env: string,
+  identities: readonly { id: string; name: string; project: string | null }[],
+) {
   const overlayProjects = Object.keys(overlays[env] ?? {}).sort();
   const grantProjects = Object.keys(grants[env] ?? {}).sort();
   const secrets = Object.entries(environmentSecrets[env] ?? {})
     .filter(([, keys]) => keys.length > 0)
     .map(([project, keys]) => ({ project, keys }));
   const secretCount = secrets.reduce((n, s) => n + s.keys.length, 0);
-  if (overlayProjects.length + grantProjects.length + secretCount === 0) return null;
+  if (overlayProjects.length + grantProjects.length + secretCount + identities.length === 0) return null;
   return {
     code: "environment_in_use",
-    message: `environment \`${env}\` still has project overlays, privilege grants or secrets`,
+    message: `environment \`${env}\` still has project overlays, privilege grants, secrets or cloud identities`,
     overlay_count: overlayProjects.length,
     privilege_grant_count: grantProjects.length,
     secret_count: secretCount,
     overlays: overlayProjects,
     privilege_grants: grantProjects,
     secrets,
+    cloud_identity_count: identities.length,
+    cloud_identities: identities,
   };
 }
 

@@ -107,7 +107,7 @@ impl RunFactStore for PostgresDb {
     ) -> Result<(), DbError> {
         sqlx::query(
             "UPDATE runs SET deploy_org = $2, deploy_project = $3, deploy_environment = $4,
-                 deploy_git_ref = $5, deploy_locked_out = $6,
+                 deploy_git_ref = $5, deploy_locked_out = $6, deploy_environment_id = $7,
                  updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE id = $1",
         )
@@ -117,6 +117,7 @@ impl RunFactStore for PostgresDb {
         .bind(&ctx.environment)
         .bind(&ctx.git_ref)
         .bind(ctx.locked_out)
+        .bind(&ctx.environment_id)
         .execute(self.pool())
         .await
         .map_err(db_err)?;
@@ -128,7 +129,8 @@ impl RunFactStore for PostgresDb {
         run: &RunId,
     ) -> Result<Option<scarab_engine::DeployContext>, DbError> {
         let row = sqlx::query(
-            "SELECT deploy_org, deploy_project, deploy_environment, deploy_git_ref, deploy_locked_out
+            "SELECT deploy_org, deploy_project, deploy_environment, deploy_git_ref, deploy_locked_out,
+                    deploy_environment_id
              FROM runs WHERE id = $1",
         )
         .bind(&run.0)
@@ -151,6 +153,7 @@ impl RunFactStore for PostgresDb {
                         environment,
                         git_ref,
                         locked_out: r.get::<bool, _>("deploy_locked_out"),
+                        environment_id: r.get::<Option<String>, _>("deploy_environment_id"),
                     })
                 }
                 _ => None,

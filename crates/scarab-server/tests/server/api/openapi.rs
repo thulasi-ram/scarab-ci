@@ -210,7 +210,8 @@ fn openapi_document_has_the_plugin_admin_api_but_not_the_broker() {
             "use_connection",
             "contribute_ui",
             "approve_gates",
-            "resolve_gates"
+            "resolve_gates",
+            "provide_step_credentials"
         ])
     );
 }

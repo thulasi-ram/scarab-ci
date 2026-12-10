@@ -9,8 +9,8 @@ pub(crate) use service::apply_service_placement;
 
 use crate::author_overlay::{self, author_overlay_refusals, AuthorOverlayConfig};
 use crate::names::{
-    RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
-    WORKSPACE_INIT_CONTAINER,
+    CREDENTIAL_SERVER_CONTAINER, RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX,
+    STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
 };
 use crate::placement::{registry_auth_only_applies, PlacementConfig};
 use crate::resources::step_container_resources;
@@ -273,8 +273,8 @@ fn refuse_patch_directives(source: &str, layer: &serde_json::Value) -> Result<()
 /// taken from the Pod's JSON before any layer is merged: the containers Scarab
 /// added beside the step container, every volume, and the step container's
 /// env and mounts. They carry Scarab's own wiring (the results sidecar and its
-/// fence token, the workspace fetch and drain, the forge, registry, OIDC and
-/// secret mounts, and the `{run, step, attempt}` fence the drain reads off the
+/// fence token, the workspace fetch and drain, the forge, registry, cloud
+/// identity and secret mounts, and the `{run, step, attempt}` fence the drain reads off the
 /// step's env). A layer may merge onto the step container and add containers,
 /// volumes, env and mounts under new names and paths.
 struct ScarabOwned {
@@ -532,6 +532,7 @@ fn is_scarab_container_name(name: &str) -> bool {
         RESULTS_EGRESS_CONTAINER,
         WORKSPACE_INIT_CONTAINER,
         WORKSPACE_EGRESS_CONTAINER,
+        CREDENTIAL_SERVER_CONTAINER,
     ]
     .contains(&name)
         || name

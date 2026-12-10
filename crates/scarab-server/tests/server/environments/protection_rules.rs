@@ -545,9 +545,11 @@ async fn drive_to_gate(pg: &Arc<PostgresDb>, run: &RunId) {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -595,6 +597,7 @@ async fn deploy_gate_releases_only_when_admitted() {
         environment: "prod".into(),
         git_ref: "refs/heads/main".into(),
         locked_out: false,
+        environment_id: None,
     };
     let approve = |id: &str, body: serde_json::Value| {
         json_req("POST", &format!("/v1/runs/{id}/gates/gate/approve"), body)

@@ -109,6 +109,7 @@ async fn governed() -> Option<Governed> {
 
 fn environment(name: &str) -> OrgEnvironment {
     OrgEnvironment {
+        id: scarab_testkit::environment_id_for("acme", name),
         org: "acme".into(),
         name: name.into(),
         display_name: None,
@@ -772,12 +773,13 @@ impl EnvironmentGovernanceStore for RacingGovernance {
         org: &str,
         from: &str,
         to: &scarab_project::NewOrgEnvironmentName,
+        id: &scarab_project::EnvironmentId,
         display_name: Option<&scarab_project::OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
         self.inner
-            .duplicate_environment(org, from, to, display_name, updated_by, updated_at)
+            .duplicate_environment(org, from, to, id, display_name, updated_by, updated_at)
             .await
     }
     async fn change_environment_governance(

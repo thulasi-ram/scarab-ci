@@ -4,8 +4,7 @@
 //! as its `ref`. The server recorded the SHA as the Run's ref, so an
 //! Environment that allows only `refs/heads/main` refused every manual Run
 //! from the UI, and a Run it let through was treated as fork code: its Steps
-//! got none of their declared secrets and an OIDC subject of `env/none`, and
-//! nothing said so. The UI tests mocked the server and these tests sent
+//! got none of their declared secrets, and nothing said so. The UI tests mocked the server and these tests sent
 //! CLI-shaped requests, so nothing tied the two together.
 //!
 //! The bodies the dialog sends live in one fixture both sides read: the UI
@@ -33,7 +32,6 @@ use scarab_project::{
     OrgEnvironmentStore,
 };
 use scarab_secrets::SecretScope;
-use scarab_server::oidc::{verify, Rs256Issuer};
 use scarab_server::{router, AppState, LogService, SecretInjectingExecutor};
 use scarab_testkit::{
     FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb, InMemoryEnvironmentGovernance,
@@ -109,7 +107,7 @@ fn forge() -> FakeForge {
 }
 
 /// `prod`'s baseline: the refs `allowed_refs` lists (any ref when empty).
-/// No approvers, so a Step's OIDC subject names `prod`.
+/// No approvers.
 fn prod_rules(allowed_refs: &[&str]) -> EnvironmentProtectionRules {
     EnvironmentProtectionRules {
         allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
@@ -167,6 +165,7 @@ async fn server(store: Store, allowed_refs: &[&str]) -> Option<Server> {
             let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
             pg.migrate().await.unwrap();
             pg.put_org_environment(&OrgEnvironment {
+                id: scarab_testkit::environment_id_for("acme", "prod"),
                 org: "acme".into(),
                 name: "prod".into(),
                 display_name: None,
@@ -255,9 +254,8 @@ impl Server {
     }
 
     /// Launch Step `ship` of `run` through the secret-injecting executor, as
-    /// the scheduler would, and return the spec the backend got and the
-    /// claims of the OIDC token mounted with it.
-    async fn launch_ship(&self, run: &str) -> (scarab_engine::StepSpec, Value) {
+    /// the scheduler would, and return the spec the backend got.
+    async fn launch_ship(&self, run: &str) -> scarab_engine::StepSpec {
         let run = RunId(run.into());
         let ship = StepId("ship".into());
         let step = self
@@ -278,7 +276,6 @@ impl Server {
             "DEPLOY_TOKEN",
             b"s3cr3t",
         );
-        let issuer = Arc::new(Rs256Issuer::generate("https://scarab.example").unwrap());
         let backend = Arc::new(FakeExecutor::new());
         let logs = Arc::new(LogService::new(
             Arc::new(InMemoryObjectStore::new()),
@@ -286,20 +283,9 @@ impl Server {
         ));
         let exec =
             SecretInjectingExecutor::new(backend.clone(), self.db.clone(), Arc::new(secrets), logs)
-                .with_oidc(issuer.clone(), "https://scarab.example", "sts.example.com")
                 .with_environment_governance(self.governance.clone());
         let handle = exec.launch(&step, &spec).await.expect("`ship` launches");
-        let launched = backend.launched_spec(&handle).unwrap();
-        let jwks = issuer.jwks();
-        let key = &jwks["keys"][0];
-        let claims = verify(
-            launched.oidc_token.as_deref().expect("a token is mounted"),
-            key["n"].as_str().unwrap(),
-            key["e"].as_str().unwrap(),
-            "sts.example.com",
-        )
-        .expect("the token verifies against the JWKS");
-        (launched, claims)
+        backend.launched_spec(&handle).unwrap()
     }
 }
 
@@ -332,7 +318,7 @@ macro_rules! both {
 /// What the server does with one of the dialog's bodies.
 enum Expect {
     /// 201: the Run records `git_ref`, is the repository's own code, and its
-    /// Step gets its declared secret and the `prod` OIDC subject.
+    /// Step gets its declared secret.
     Admitted { git_ref: &'static str },
     /// 400 with this text, and no Run.
     Refused(String),
@@ -400,18 +386,12 @@ async fn the_run_dialogs_requests_against_an_environment_that_allows_main(s: Ser
                     !ctx.locked_out,
                     "{name}: main at its own commit is not fork code"
                 );
-                let (launched, claims) = s.launch_ship(&run).await;
+                let launched = s.launch_ship(&run).await;
                 assert_eq!(
                     launched.resolved_secrets.0,
                     vec![("DEPLOY_TOKEN".to_string(), b"s3cr3t".to_vec())],
                     "{name}"
                 );
-                assert_eq!(
-                    claims["sub"],
-                    format!("scarab:org/acme/repo/web/env/prod/ref/{git_ref}"),
-                    "{name}"
-                );
-                assert_eq!(claims["sha"], sha().as_str(), "{name}");
                 let detail = s.run_detail(&run).await;
                 assert!(detail.get("secrets_withheld").is_none(), "{detail}");
                 // A reason sent is the Run's title.
@@ -522,15 +502,11 @@ async fn a_malformed_sha_is_a_400() {
 
 /// A dispatch of a commit, of a short SHA or of another repository's pull
 /// request is fork code (ADR-0086 §9), so `ship` gets none of the secrets it
-/// declares and the `env/none` subject. The Run detail says so for the Run
+/// declares. The Run detail says so for the Run
 /// and for `ship`, and not for `build`, which declares none. Kills: a
 /// lockout the Run page does not show.
 async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail(s: Server) {
-    for (name, git_ref) in [
-        ("commit", sha()),
-        ("short-sha", sha()),
-        ("pull-request", "refs/pull/7/head".to_string()),
-    ] {
+    for name in ["commit", "short-sha", "pull-request"] {
         let (status, text) = s.dispatch(&body(name)).await;
         assert_eq!(status, StatusCode::CREATED, "{name}: {text}");
         let run = run_id(&text);
@@ -548,13 +524,8 @@ async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail(s: Server) {
         assert_eq!(step("ship")["secrets_withheld"], true, "{name}");
         assert!(step("build").get("secrets_withheld").is_none(), "{name}");
 
-        let (launched, claims) = s.launch_ship(&run).await;
+        let launched = s.launch_ship(&run).await;
         assert!(launched.resolved_secrets.0.is_empty(), "{name}");
-        assert_eq!(
-            claims["sub"],
-            format!("scarab:org/acme/repo/web/env/none/ref/{git_ref}"),
-            "{name}"
-        );
     }
 }
 both!(
@@ -578,10 +549,6 @@ async fn a_tag_at_its_own_commit_is_the_repositorys_code() {
             .expect("prod governs the Run");
     assert_eq!(ctx.git_ref, "refs/tags/v1.0.0");
     assert!(!ctx.locked_out);
-    let (launched, claims) = s.launch_ship(&run).await;
+    let launched = s.launch_ship(&run).await;
     assert_eq!(launched.resolved_secrets.0.len(), 1);
-    assert_eq!(
-        claims["sub"],
-        "scarab:org/acme/repo/web/env/prod/ref/refs/tags/v1.0.0"
-    );
 }

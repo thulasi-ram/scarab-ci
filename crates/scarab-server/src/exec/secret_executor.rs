@@ -13,7 +13,7 @@
 //!
 //! A fork-PR run (its deploy context's `locked_out` flag) receives no secrets. A
 //! run without a deploy context (ordinary CI) resolves nothing here. Either
-//! way, and for an OIDC token withheld or narrowed, the launch says so
+//! way, and for a cloud identity withheld, the launch says so
 //! ([`crate::exec::withheld`]).
 //!
 //! With the Environment governance store wired, **every** launch of a step in a
@@ -22,7 +22,7 @@
 //! not enough on its own — a long Run outlives an admin withdrawing
 //! eligibility, and a rerun or retry of an old Run launches again long after.
 //! It is not limited to steps that carry a credential: a step with no secret
-//! and no OIDC token can still carry admitted `privileged` /
+//! and no cloud identity can still carry admitted `privileged` /
 //! `add_capabilities` / `k8s_overlay` grants, which are Environment authority
 //! too, so each launch also checks them against the Project's privilege grant
 //! as it stands then: a grant an admin narrowed after Run creation holds back
@@ -34,27 +34,21 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use scarab_engine::ports::{ExecHandle, ExecState, Executor, LogChunks};
-use scarab_engine::{Db, ExecError, StepRun, StepSpec, Withheld, WithheldCause};
+use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, LogChunks};
+use scarab_engine::{Db, ExecError, StepRun, StepSpec, WithheldCause};
 use scarab_secrets::{SecretProvider, SecretScope};
 
+use crate::exec::cloud_identity::Occasion;
 use crate::exec::withheld::{self, attempt_number};
 use crate::logs::LogService;
 
-/// Wraps an [`Executor`], resolving a step's declared secrets at launch
-/// time — and, when the OIDC issuer is configured, minting the
-/// per-attempt federation token (ADR-0015).
+/// Wraps an [`Executor`], resolving a step's declared secrets and the
+/// cloud identities it asks for (ADR-0090) at launch time.
 pub struct SecretInjectingExecutor {
     inner: Arc<dyn Executor>,
     db: Arc<dyn Db>,
     secrets: Arc<dyn SecretProvider>,
     logs: Arc<LogService>,
-    /// The OIDC issuer + token audience (ADR-0015). `None` = no token minted.
-    oidc: Option<(Arc<dyn scarab_identity::OidcIssuer>, String)>,
-    issuer_url: String,
-    /// The longest an OIDC token lives, in seconds: a Step's token lives for
-    /// its timeout, at most this long, and this long when it has no timeout.
-    oidc_max_ttl_secs: u32,
     /// Org Environment governance (ADR-0071). `None` = no launch-time
     /// re-check (a hand-built executor; `main.rs` wires it).
     governance: Option<Arc<dyn scarab_project::EnvironmentGovernanceStore>>,
@@ -75,6 +69,9 @@ pub struct SecretInjectingExecutor {
     /// `None` (authentication off, or a hand-built executor) counts every
     /// approval of an approver on the list.
     approver_standing: Option<ApproverStandingStores>,
+    /// Cloud identities (ADR-0090). `None` (a hand-built executor) withholds
+    /// every identity a Step asks for.
+    cloud_identities: Option<crate::exec::cloud_identity::CloudIdentityLaunch>,
 }
 
 /// The stores [`ApproverStanding`](crate::base::approval_standing::ApproverStanding)
@@ -86,14 +83,20 @@ struct ApproverStandingStores {
 }
 
 /// What the launch decorators learn from a Step's admission.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StepAdmission {
     /// No Environment approval gate upstream of the Step admits it now, in
     /// an Environment with approvers (none released, or none that did is
     /// within the maximum approval age, with the approver set unchanged, on
     /// a ref still allowed), or the Run's ref is no longer allowed in an
-    /// Environment with none: its OIDC subject is `env=none` (ADR-0075 §3).
+    /// Environment with none (ADR-0075 §3): it gets no cloud identity
+    /// credentials, and it keeps its ref's cache scope.
     pub(crate) before_approval: bool,
+    /// The id of the Environment that admitted the Step, read with the
+    /// rules it was admitted by: what a cloud identity's credential names
+    /// (ADR-0090). `None` in a Run no Environment governs, and where the
+    /// Environment is not checked at launch (no governance store).
+    pub(crate) environment: Option<scarab_project::EnvironmentId>,
 }
 
 /// Why `spec` may not launch with the privileges Run creation admitted into
@@ -134,6 +137,18 @@ pub(crate) fn launch_grant_refusal(
     None
 }
 
+/// Which `step.admit` decision a check acts on (ADR-0075 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdmitDecision {
+    /// A launch's: recorded once per Attempt, and a redelivered launch acts
+    /// on the one recorded.
+    Attempt,
+    /// A refresh's look at the Step as things stand now (ADR-0090): nothing
+    /// is recorded, and a recorded decision does not stand in for it, so
+    /// an approval that went stale since the launch counts.
+    Now,
+}
+
 /// Refuse when `step`'s run is a deploy whose Environment is gone or no
 /// longer admits its Project (ADR-0071 §2), when `spec` (given at a Step's
 /// launch) carries privileges the Project's grant there no longer allows
@@ -143,7 +158,10 @@ pub(crate) fn launch_grant_refusal(
 /// no deploy context is judged by those Policies alone, and admitted when
 /// there is none. Shared by the launch decorators, so each makes the check
 /// before it uses a credential. `now_ms` is what an approval's age is
-/// measured to.
+/// measured to; `decision` says whether the `step.admit` decision is the
+/// Attempt's or a look at the Step now.
+// Wiring seam: each input is a distinct store or fact of the check.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ensure_deploy_still_admitted(
     db: &dyn Db,
     governance: &dyn scarab_project::EnvironmentGovernanceStore,
@@ -152,6 +170,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
     step: &StepRun,
     spec: Option<&StepSpec>,
     now_ms: i64,
+    decision: AdmitDecision,
 ) -> Result<StepAdmission, ExecError> {
     let run = &step.run;
     let Some(ctx) = db
@@ -180,6 +199,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
             None,
             step,
             now_ms,
+            decision,
         )
         .await;
     };
@@ -205,7 +225,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
                 crate::base::people::canonical_protection(identities, &g.effective_protection())
                     .await;
             let tenant = (ctx.org.as_str(), ctx.project.as_str());
-            return step_admit(
+            let admission = step_admit(
                 db,
                 policies,
                 identities,
@@ -213,8 +233,13 @@ pub(crate) async fn ensure_deploy_still_admitted(
                 Some((&ctx, &protection)),
                 step,
                 now_ms,
+                decision,
             )
-            .await;
+            .await?;
+            return Ok(StepAdmission {
+                environment: Some(g.environment.id.clone()),
+                ..admission
+            });
         }
         Some(_) => format!(
             "project `{}` is no longer eligible to deploy to environment `{}` in org `{}`; \
@@ -258,8 +283,11 @@ async fn stored_pipeline(
 /// when an Environment governs the Run (`governed`: its deploy context and
 /// effective rules now), and, when `policies` is wired, the `step.admit`
 /// Policies of the Run's org and Project (`tenant`), governed or not. The
-/// decision is recorded once per Attempt (insert-if-absent); a launch that
-/// finds one already recorded acts on its own, as every launch did before.
+/// Attempt's decision is recorded once per Attempt (insert-if-absent), and
+/// a launch that finds one recorded acts on that one; a look at the Step
+/// now ([`AdmitDecision::Now`]) records nothing and acts on itself.
+// Wiring seam: each input is a distinct store or fact of the decision.
+#[allow(clippy::too_many_arguments)]
 async fn step_admit(
     db: &dyn Db,
     policies: Option<&dyn scarab_policy::store::PolicyStore>,
@@ -271,6 +299,7 @@ async fn step_admit(
     )>,
     step: &StepRun,
     now_ms: i64,
+    use_of: AdmitDecision,
 ) -> Result<StepAdmission, ExecError> {
     use scarab_policy::environment_rules::{
         launch_recheck, LaunchCheck, LaunchFacts, UpstreamGateFacts,
@@ -350,6 +379,7 @@ async fn step_admit(
     };
     let admission = StepAdmission {
         before_approval: check.before_approval,
+        environment: None,
     };
     let Some(policies) = policies.filter(|_| check.result.is_some() || !stored.is_empty()) else {
         return match check.refusal {
@@ -388,6 +418,21 @@ async fn step_admit(
     })
     .await
     .map_err(|e| ExecError::Other(e.to_string()))?;
+    if use_of == AdmitDecision::Now {
+        let admission = StepAdmission {
+            environment: None,
+            before_approval: decision
+                .results
+                .iter()
+                .find(|r| r.policy_id == scarab_policy::environment_rules::LAUNCH_RECHECK_ID)
+                .and_then(|r| r.before_approval)
+                .unwrap_or(admission.before_approval),
+        };
+        return match step_admit_refusal(&decision) {
+            Some(r) => Err(ExecError::Refused(r)),
+            None => Ok(admission),
+        };
+    }
     let attempt = attempt_number(step);
     let record = scarab_policy::store::DecisionRecord {
         id: uuid::Uuid::now_v7().to_string(),
@@ -426,10 +471,11 @@ async fn step_admit(
         Err(e) => return Err(ExecError::Other(format!("policy store: {e}"))),
     };
     // Whether an approval admits the Step is part of the decision too: the
-    // recorded value, so a redelivery keeps the OIDC subject and cache scope
+    // recorded value, so a redelivery keeps the cloud identities and cache scope
     // the first launch had. A record from before the field fell back to this
     // launch's own check.
     let admission = StepAdmission {
+        environment: None,
         before_approval: acted
             .results
             .iter()
@@ -533,6 +579,10 @@ fn step_admit_input(
                 )
                 .map_err(|e| e.to_string())?,
             ),
+            identities: Some(
+                rc::capped(s.identities.clone(), &what, "cloud identities")
+                    .map_err(|e| e.to_string())?,
+            ),
             forge_token: s.forge_token.map(|t| match t {
                 scarab_pipeline::ForgeToken::Read => rc::ForgeToken::Read,
                 scarab_pipeline::ForgeToken::Write => rc::ForgeToken::Write,
@@ -584,19 +634,6 @@ fn admitted_allow_failure(
     }
 }
 
-/// How long a Step's token lives: its timeout, capped at `max_secs`, and
-/// `max_secs` when it has no timeout.
-fn oidc_token_ttl_secs(timeout_seconds: Option<u32>, max_secs: u32) -> i64 {
-    let ttl = timeout_seconds
-        .filter(|t| *t > 0)
-        .map_or(max_secs, |t| t.min(max_secs));
-    i64::from(ttl)
-}
-
-/// How far before now a token's `iat` and `nbf` are set, so a cloud whose
-/// clock runs up to this far behind the server's still accepts the token.
-const OIDC_CLOCK_SKEW_SECS: i64 = 60;
-
 impl SecretInjectingExecutor {
     pub fn new(
         inner: Arc<dyn Executor>,
@@ -609,16 +646,43 @@ impl SecretInjectingExecutor {
             db,
             secrets,
             logs,
-            oidc: None,
-            issuer_url: String::new(),
-            oidc_max_ttl_secs: crate::base::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
             governance: None,
             libraries: None,
             clock: Arc::new(crate::base::clock::SystemClock),
             policies: None,
             identities: None,
             approver_standing: None,
+            cloud_identities: None,
         }
+    }
+
+    /// Decide at every launch the cloud identities a Step asks for
+    /// (ADR-0090), resolved in `store`. With no `signer`, every one is
+    /// withheld.
+    pub fn with_cloud_identities(
+        mut self,
+        store: Arc<dyn scarab_cloud_identity::CloudIdentityStore>,
+        signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
+    ) -> Self {
+        self.cloud_identities = Some(crate::exec::cloud_identity::CloudIdentityLaunch::new(
+            store, signer,
+        ));
+        self
+    }
+
+    /// Serve `certificate` cloud identities (ADR-0090) through `exchanger`,
+    /// which asks the plugin that serves each for the Step's credential.
+    /// Without it, every one is withheld. Call after
+    /// [`with_cloud_identities`](Self::with_cloud_identities).
+    pub fn with_step_credentials(
+        mut self,
+        exchanger: Arc<crate::exec::step_credential::StepCredentialExchanger>,
+    ) -> Self {
+        self.cloud_identities = self
+            .cloud_identities
+            .take()
+            .map(|launch| launch.with_step_credentials(exchanger));
+        self
     }
 
     /// Count an approval at a timer release only while its approver holds
@@ -669,6 +733,113 @@ impl SecretInjectingExecutor {
     ) -> Self {
         self.libraries = Some(libraries);
         self
+    }
+
+    /// Renew the tokens of `names`, the cloud identities `step`'s unit holds
+    /// a token for: the launch's checks again, as things stand now (a yank,
+    /// the Environment's launch-time re-check and the `step.admit` Policies,
+    /// nothing recorded), then each identity decided again and a token
+    /// signed for each admitted one, then the layer below records and writes
+    /// them. Each withheld one, and every one when the Step is no longer
+    /// admitted, is recorded as stopped in `unit`'s value ledger, then goes
+    /// on the Step's withheld list. The stop is in the ledger before anyone
+    /// is told, so no replica, and no restart, renews it again for the
+    /// Attempt; a crash between the two loses the withheld entry, which is
+    /// best effort anyway, never the stop.
+    async fn refresh_held(
+        &self,
+        step: &StepRun,
+        unit: &scarab_engine::LogStreamId,
+        spec: &StepSpec,
+        held: &[scarab_engine::MountedIdentity],
+    ) -> Result<IdentityRefresh, ExecError> {
+        let now = self.clock.now().await;
+        let mut withheld = Vec::new();
+        let admitted = match self.admit_now(step).await {
+            Ok(admission) => {
+                let ctx = self
+                    .db
+                    .run_deploy_context(&step.run)
+                    .await
+                    .map_err(|e| ExecError::Other(e.to_string()))?;
+                let occasion = Occasion::Refresh { held };
+                let decisions = crate::exec::cloud_identity::decide_cloud_identities(
+                    self.cloud_identities.as_ref(),
+                    self.db.as_ref(),
+                    step,
+                    &occasion,
+                    ctx.as_ref(),
+                    admission.before_approval,
+                    admission.environment.as_ref(),
+                )
+                .await?;
+                crate::exec::cloud_identity::admit_credentials(
+                    self.cloud_identities.as_ref(),
+                    decisions,
+                    now.0 / 1000,
+                    &occasion,
+                    &mut withheld,
+                )
+                .await?
+            }
+            Err(ExecError::Refused(_)) => {
+                withheld.extend(held.iter().map(|h| &h.name).map(|n| {
+                    withheld::cloud_identity(
+                        WithheldCause::NoLongerAdmitted,
+                        format!(
+                            "the step's launch checks no longer admit it (an approval past its \
+                             maximum age, a ref no longer allowed, an Environment that no longer \
+                             admits the Project, or a step.admit Policy), so the token of cloud \
+                             identity `{n}` is not renewed and expires within 10 minutes"
+                        ),
+                    )
+                }));
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
+        let stopped: Vec<scarab_engine::MountedIdentity> = held
+            .iter()
+            .filter(|h| !admitted.iter().any(|a| a.name == h.name))
+            .cloned()
+            .collect();
+        self.logs
+            .record_identity_stops(unit, &stopped, now)
+            .await
+            .map_err(|e| {
+                ExecError::Other(format!(
+                    "recording the cloud identities this refresh stops failed: {e}"
+                ))
+            })?;
+        withheld::record(Some(self.db.as_ref()), step, withheld, now).await;
+        // Down to the backend even with none admitted: it empties the key
+        // of each stopped identity, and answers Stopped.
+        let spec = StepSpec {
+            admitted_identities: admitted,
+            ..spec.clone()
+        };
+        self.inner.refresh_identity_tokens(step, &spec).await
+    }
+
+    /// The launch's checks of `step` as things stand now, for a refresh: a
+    /// yanked library version and the Environment's re-check refuse, and
+    /// the `step.admit` decision is made again and not recorded.
+    async fn admit_now(&self, step: &StepRun) -> Result<StepAdmission, ExecError> {
+        self.ensure_not_yanked(step).await?;
+        let Some(governance) = &self.governance else {
+            return Ok(StepAdmission::default());
+        };
+        ensure_deploy_still_admitted(
+            self.db.as_ref(),
+            governance.as_ref(),
+            self.policies.as_deref(),
+            self.identities.as_deref(),
+            step,
+            None,
+            self.clock.now().await.0,
+            AdmitDecision::Now,
+        )
+        .await
     }
 
     /// Refuse the launch when the step was inlined from a yanked library
@@ -727,6 +898,7 @@ impl SecretInjectingExecutor {
                     step,
                     spec,
                     now,
+                    AdmitDecision::Attempt,
                 )
                 .await
             }
@@ -902,305 +1074,6 @@ impl SecretInjectingExecutor {
             None => Ok(()),
         }
     }
-
-    /// Enable per-attempt OIDC token minting (ADR-0015): a launched step gets
-    /// a short-lived token whose subject the cloud's trust policy matches. In
-    /// a deploy-context run a fork-PR run's subject environment is downgraded
-    /// to `none` (it can never assume a real environment's role); a run bound
-    /// to no Environment gets a token only for the repository's own code.
-    pub fn with_oidc(
-        mut self,
-        issuer: Arc<dyn scarab_identity::OidcIssuer>,
-        issuer_url: impl Into<String>,
-        audience: impl Into<String>,
-    ) -> Self {
-        self.oidc = Some((issuer, audience.into()));
-        self.issuer_url = issuer_url.into();
-        self
-    }
-
-    /// Cap a step OIDC token's lifetime at `secs` (default
-    /// [`DEFAULT_OIDC_TOKEN_MAX_TTL_SECS`](crate::base::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS)).
-    pub fn with_oidc_token_max_ttl(mut self, secs: u32) -> Self {
-        self.oidc_max_ttl_secs = secs;
-        self
-    }
-
-    /// Mint the per-attempt token for `step`, if the issuer is configured.
-    /// A Run with a deploy context gets the Environment subject
-    /// (org/project/env/ref). A Run bound to no Environment gets the subject
-    /// without `env/` only when it builds the repository's own code
-    /// ([`subject_without_environment`]). Any other Step gets no token, and
-    /// its launch goes on without one. What the token gives the Step less
-    /// of (no token, `env/none`, a shorter life) is pushed onto `withheld`.
-    async fn mint_oidc_token(
-        &self,
-        step: &StepRun,
-        timeout_seconds: Option<u32>,
-        ctx: Option<&scarab_engine::DeployContext>,
-        admission: StepAdmission,
-        now_ms: i64,
-        withheld: &mut Vec<Withheld>,
-    ) -> Result<Option<String>, ExecError> {
-        let Some((issuer, audience)) = &self.oidc else {
-            return Ok(None);
-        };
-        // The trigger context recorded on the Run's event log: `event` and
-        // `sha` below, and on a Run with no deploy context, the fork fact and
-        // the ref. A failed read fails the launch, so the scheduler retries
-        // it; only a Run that is not eligible launches without a token.
-        let trigger = crate::base::run_facts::run_trigger(self.db.as_ref(), &step.run)
-            .await
-            .map_err(|e| ExecError::Other(format!("reading the Run's trigger: {e}")))?
-            .map(|(event, _actor)| event);
-        let (subject, git_ref) = match ctx {
-            Some(ctx) => {
-                // An Environment named `none` would share its subject with
-                // fork and pre-approval Steps, so its Steps get no token.
-                // New Environments cannot take the name.
-                if ctx.environment == scarab_identity::NO_ENVIRONMENT_SUBJECT {
-                    log_no_token(
-                        step,
-                        &NoToken::Refused(format!(
-                            "the Environment is named `{}`, the subject of Steps it does not admit",
-                            scarab_identity::NO_ENVIRONMENT_SUBJECT
-                        )),
-                    );
-                    return Ok(None);
-                }
-                // The fork-PR downgrade (ADR-0015): a locked-out run's subject
-                // says env `none` — no cloud trust policy for a real
-                // environment matches. So does a Step that no Environment
-                // approval gate upstream admits now, in an Environment with
-                // approvers (ADR-0075 §3): before the approval, or after it
-                // went stale, the approvers changed or the ref was disallowed,
-                // the cloud must not trust it as the Environment. The
-                // `step.admit` decision says which ([`StepAdmission`]).
-                let env = if ctx.locked_out || admission.before_approval {
-                    scarab_identity::NO_ENVIRONMENT_SUBJECT
-                } else {
-                    &ctx.environment
-                };
-                if let Some(reason) = scarab_identity::Claims::subject_refusal(
-                    &ctx.org,
-                    &ctx.project,
-                    Some(env),
-                    &ctx.git_ref,
-                ) {
-                    log_no_token(step, &NoToken::Refused(reason));
-                    return Ok(None);
-                }
-                if ctx.locked_out {
-                    withheld.push(withheld::oidc(
-                        WithheldCause::ForkCode,
-                        format!(
-                            "the run is treated as code from a fork, so the subject of this \
-                             step's OIDC token names no Environment (`env/{}`), not `{}`",
-                            scarab_identity::NO_ENVIRONMENT_SUBJECT,
-                            ctx.environment
-                        ),
-                    ));
-                } else if admission.before_approval {
-                    withheld.push(withheld::oidc(
-                        WithheldCause::BeforeApproval,
-                        format!(
-                            "Environment `{}` does not admit this step now (no approval \
-                             admits it, or the Run's ref is no longer allowed), so the \
-                             subject of its OIDC token names no Environment (`env/{}`)",
-                            ctx.environment,
-                            scarab_identity::NO_ENVIRONMENT_SUBJECT
-                        ),
-                    ));
-                }
-                let subject =
-                    scarab_identity::Claims::run_subject(&ctx.org, &ctx.project, env, &ctx.git_ref);
-                (subject, ctx.git_ref.clone())
-            }
-            None => {
-                match subject_without_environment(self.db.as_ref(), step, trigger.as_ref()).await? {
-                    Ok(subject_and_ref) => subject_and_ref,
-                    Err(NoToken::Withheld(w)) => {
-                        withheld.push(w);
-                        return Ok(None);
-                    }
-                    Err(no_token) => {
-                        log_no_token(step, &no_token);
-                        return Ok(None);
-                    }
-                }
-            }
-        };
-        let attempt = step
-            .current_attempt()
-            .map(|a| a.id.0.clone())
-            .unwrap_or_default();
-        // `event` is the trigger's kind and `sha` the commit it builds. A
-        // value the trigger did not record (a tag or release names no commit)
-        // leaves the claim out.
-        let trigger_field = |name: &str| {
-            trigger
-                .as_ref()
-                .and_then(|t| t[name].as_str())
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-        };
-        let claims = scarab_identity::Claims {
-            issuer: self.issuer_url.clone(),
-            subject,
-            audience: audience.clone(),
-            run_id: step.run.0.clone(),
-            attempt,
-            event: trigger_field("kind"),
-            git_ref,
-            sha: trigger_field("sha"),
-            issued_at: now_ms / 1000 - OIDC_CLOCK_SKEW_SECS,
-            expires_at: now_ms / 1000
-                + oidc_token_ttl_secs(timeout_seconds, self.oidc_max_ttl_secs),
-        };
-        let jwt = issuer
-            .issue(claims)
-            .await
-            .map_err(|e| ExecError::Other(format!("oidc mint: {e}")))?;
-        if let Some(timeout) = timeout_seconds.filter(|t| *t > self.oidc_max_ttl_secs) {
-            withheld.push(withheld::oidc(
-                WithheldCause::Capped,
-                format!(
-                    "the step's `timeout:` is {timeout} s, and its OIDC token lives at most {} s, \
-                     this server's limit; a call made with it after that is refused",
-                    self.oidc_max_ttl_secs
-                ),
-            ));
-        }
-        Ok(Some(jwt.0))
-    }
-}
-
-/// Why a Step gets no OIDC token. Either way its launch goes on without one.
-/// A failed read of the facts is none of these: it fails the launch.
-enum NoToken {
-    /// The Run is not one a token is minted for: a comment trigger, no
-    /// tenant, no recorded trigger. Expected, so logged at debug.
-    NotEligible(&'static str),
-    /// The Run builds fork code, or names no branch or tag: the Step is
-    /// told why it has no token, and the launch warns
-    /// ([`withheld::record`]).
-    Withheld(Withheld),
-    /// A token was due but is withheld: its subject could be misread.
-    /// Logged as a warning.
-    Refused(String),
-}
-
-/// Log why `step` gets no token, naming the Run and the Step, never a token.
-fn log_no_token(step: &StepRun, why: &NoToken) {
-    match why {
-        NoToken::NotEligible(reason) => tracing::debug!(
-            run = %step.run.0,
-            step = %step.step.0,
-            reason = %reason,
-            "no OIDC token for this step"
-        ),
-        NoToken::Refused(reason) => tracing::warn!(
-            run = %step.run.0,
-            step = %step.step.0,
-            reason = %reason,
-            "OIDC token withheld: the step launches without one"
-        ),
-        // Recorded and logged by the launch.
-        NoToken::Withheld(_) => {}
-    }
-}
-
-/// The subject and ref of a token for a Step whose Run is bound to no
-/// Environment: `scarab:org/<owner>/repo/<repo>/ref/<protection ref>`, from
-/// the Run's tenant and its recorded trigger. Fails closed: a Run with no
-/// tenant, no trigger, a comment trigger, a ref that is unknown or `HEAD`, or
-/// one that is fork code or may be, gets [`NoToken`]. A failed read of the
-/// tenant or of an upstream Run's trigger is an error, which fails the
-/// launch.
-async fn subject_without_environment(
-    db: &dyn Db,
-    step: &StepRun,
-    trigger: Option<&serde_json::Value>,
-) -> Result<Result<(String, String), NoToken>, ExecError> {
-    let read_failed = |what: &str, e: scarab_engine::DbError| {
-        ExecError::Other(format!("reading the Run's {what}: {e}"))
-    };
-    let Some((org, repo)) = db
-        .run_tenant(&step.run)
-        .await
-        .map_err(|e| read_failed("tenant", e))?
-    else {
-        return Ok(Err(NoToken::NotEligible("the Run has no tenant")));
-    };
-    let Some(trigger) = trigger else {
-        return Ok(Err(NoToken::NotEligible("the Run recorded no trigger")));
-    };
-    if trigger["kind"].as_str() == Some("comment") {
-        return Ok(Err(NoToken::NotEligible("a comment-triggered Run")));
-    }
-    let Some(git_ref) = trigger_protection_ref(trigger) else {
-        return Ok(Err(NoToken::Withheld(withheld::oidc(
-            WithheldCause::NoRef,
-            "the run names no branch or tag, so this step gets no OIDC token",
-        ))));
-    };
-    if !builds_repository_code(db, trigger)
-        .await
-        .map_err(|e| read_failed("upstream chain", e))?
-    {
-        return Ok(Err(NoToken::Withheld(withheld::oidc(
-            WithheldCause::ForkCode,
-            "the run is treated as code from a fork and names no Environment, so this step gets \
-             no OIDC token",
-        ))));
-    }
-    if let Some(reason) = scarab_identity::Claims::subject_refusal(&org, &repo, None, &git_ref) {
-        return Ok(Err(NoToken::Refused(reason)));
-    }
-    let subject = scarab_identity::Claims::run_subject_without_environment(&org, &repo, &git_ref);
-    Ok(Ok((subject, git_ref)))
-}
-
-/// The symbolic ref a recorded trigger runs on, as `Event::protection_ref`
-/// gives it at Run creation: the branch or tag ref, `refs/pull/<n>/head` for
-/// a pull request. `None` for a comment, an unknown kind, an empty ref,
-/// `HEAD` (the ref a Run with no ref of its own falls back to) and
-/// `refs/heads/HEAD` (a dispatch at `HEAD`, recorded as a branch name; it
-/// names no branch).
-fn trigger_protection_ref(trigger: &serde_json::Value) -> Option<String> {
-    let field = |name: &str| trigger[name].as_str().filter(|v| !v.is_empty());
-    let git_ref = match trigger["kind"].as_str()? {
-        "push" | "tag" | "manual" | "api" | "cron" | "upstream" => field("ref")?.to_string(),
-        "release" => format!("refs/tags/{}", field("tag")?),
-        "pull_request" => format!("refs/pull/{}/head", trigger["number"].as_u64()?),
-        _ => return None,
-    };
-    (git_ref != "HEAD" && git_ref != "refs/heads/HEAD").then_some(git_ref)
-}
-
-/// Whether a recorded trigger says its Run builds the repository's own code
-/// (ADR-0086 §9), for a step OIDC token. A push, tag, release or cron trigger
-/// does. A pull request, manual or api trigger does only when its recorded
-/// `fork` is `false`; a dispatch recorded before the flag was stored has
-/// none, so it counts as fork code. A follow-up (`upstream`) builds its
-/// upstream Run's commit, so the chain is followed to the Run that started
-/// it ([`crate::base::run_facts::trigger_chain_root`]). Anything else does not, a comment
-/// trigger included: unlike [`crate::base::run_facts::trigger_is_fork_code`], which counts a
-/// comment as the repository's own code for follow-ups and the forge token,
-/// a token is minted only for a trigger that names the code it builds.
-async fn builds_repository_code(
-    db: &dyn Db,
-    trigger: &serde_json::Value,
-) -> Result<bool, scarab_engine::DbError> {
-    Ok(
-        match crate::base::run_facts::trigger_chain_root(db, trigger).await? {
-            Some(root) => {
-                root["kind"].as_str() != Some("comment")
-                    && !crate::base::run_facts::root_trigger_is_fork_code(&root)
-            }
-            None => false,
-        },
-    )
 }
 
 #[async_trait]
@@ -1220,21 +1093,15 @@ impl Executor for SecretInjectingExecutor {
         // the run's age. Before any credential is used.
         self.ensure_not_yanked(step).await?;
         // ADR-0071 §2 at the point of use: every launch of a deploy-context
-        // step is re-admitted, not only one that mints a token or resolves a
-        // secret. A step with neither can still carry admitted privileges
+        // step is re-admitted, not only one that signs an identity or
+        // resolves a secret. A step with neither can still carry admitted privileges
         // (`privileged`, capabilities, a raw k8s overlay) frozen into its spec
         // at Run creation; gating only credential use let a revoked Project's
         // privileged rerun launch indefinitely. A run with no deploy context
         // (ordinary CI) returns early inside the check.
         let admission = self.ensure_still_admitted(step, Some(spec), true).await?;
-        // Per-attempt OIDC token (ADR-0015): minted fresh on every launch,
-        // in memory only — the k8s executor delivers it via a tmpfs file.
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        // The Run's deploy context, read once for the token, the cache scope
-        // and the secrets below.
+        // The Run's deploy context, read once for the cache scope, the cloud
+        // identities and the secrets below.
         let ctx = self
             .db
             .run_deploy_context(&step.run)
@@ -1243,29 +1110,11 @@ impl Executor for SecretInjectingExecutor {
         // What this launch gives the Step less of than its Pipeline
         // declares: recorded and logged before the Step launches.
         let mut withheld = Vec::new();
-        let oidc_token = self
-            .mint_oidc_token(
-                step,
-                spec.timeout_seconds,
-                ctx.as_ref(),
-                admission,
-                now_ms,
-                &mut withheld,
-            )
-            .await?;
-        // The token is mounted into the step container. The value ledger
-        // records it from the final spec before the backend writes it.
         let mut base = None;
-        if let Some(token) = oidc_token {
-            base = Some(StepSpec {
-                oidc_token: Some(token),
-                ..spec.clone()
-            });
-        }
-        // The Environment's cache scope (git-bug 31a2533) follows the OIDC
-        // subject: a Step uses `env:<name>` only when it would get
-        // `env=<name>`, an approved Environment approval gate upstream
-        // admitting it. Any other Step keeps its ref's scope. The scheduler
+        // The Environment's cache scope (git-bug 31a2533): a Step uses
+        // `env:<name>` only when the Environment admits it now, an approved
+        // Environment approval gate upstream admitting it, the rule its
+        // cloud identities follow. Any other Step keeps its ref's scope. The scheduler
         // resolved both; the Environment's is dropped unless it applies.
         if spec.cache.as_ref().is_some_and(|c| c.approved.is_some()) {
             let governed = ctx.as_ref().is_some_and(|ctx| !ctx.locked_out);
@@ -1282,6 +1131,44 @@ impl Executor for SecretInjectingExecutor {
                     );
                 }
             }
+        }
+        // The cloud identities the Step asks for (ADR-0090), resolved and
+        // admitted again at this launch: each admitted one rides the launch
+        // copy with the token signed for it, which the ledger layer records
+        // and the backend writes; each withheld one is on the Step's
+        // withheld list.
+        let occasion = Occasion::Launch {
+            names: &spec.identities,
+            step_env: &spec.env,
+            secrets: &spec.secrets,
+        };
+        let decisions = crate::exec::cloud_identity::decide_cloud_identities(
+            self.cloud_identities.as_ref(),
+            self.db.as_ref(),
+            step,
+            &occasion,
+            ctx.as_ref(),
+            admission.before_approval,
+            admission.environment.as_ref(),
+        )
+        .await?;
+        let admitted = crate::exec::cloud_identity::admit_credentials(
+            self.cloud_identities.as_ref(),
+            decisions,
+            self.clock.now().await.0 / 1000,
+            &occasion,
+            &mut withheld,
+        )
+        .await?;
+        if !admitted.is_empty() {
+            let s = base.get_or_insert_with(|| spec.clone());
+            // A credential server in the Pod when the Step reads an
+            // identity through it, with a token drawn for this launch.
+            s.credential_server_token = admitted
+                .iter()
+                .any(|a| a.served())
+                .then(crate::exec::cloud_identity::credential_server_token);
+            s.admitted_identities = admitted;
         }
         let spec = base.as_ref().unwrap_or(spec);
         // A Step of a Run locked out of its Environment (fork code) gets
@@ -1428,6 +1315,37 @@ impl Executor for SecretInjectingExecutor {
         // Forward: a no-op would leave every credential of the wrapped
         // executor stored.
         self.inner.delete_unit_secrets(handle).await
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<IdentityRefresh, ExecError> {
+        // The identities the unit holds a token for, from its value ledger:
+        // durable, so a refresh on another replica or after a restart
+        // renews the same ones. One a refresh withheld is recorded there as
+        // stopped, and is not renewed again; when every one is stopped
+        // nothing is held, and the refresher stops for the Attempt.
+        let Some(unit) = crate::logs::step_unit(step) else {
+            return Ok(IdentityRefresh::Stopped);
+        };
+        let held = self
+            .logs
+            .held_identity_tokens(&unit)
+            .await
+            .map_err(|e| ExecError::Other(format!("reading the unit's value ledger: {e}")))?;
+        if held.is_empty() {
+            return Ok(IdentityRefresh::Stopped);
+        }
+        let expires_at = held.iter().map(|h| h.expires_at).min();
+        match self.refresh_held(step, &unit, spec, &held).await {
+            Ok(refresh) => Ok(refresh),
+            Err(e) => Ok(IdentityRefresh::Failed {
+                error: e.to_string(),
+                expires_at,
+            }),
+        }
     }
 
     async fn log_source_state(

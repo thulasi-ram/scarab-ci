@@ -86,7 +86,7 @@ deploy, and an Environment's gate does not stand in for this one.
 ## What approving does not unlock
 
 An approved Run is still fork code. It still gets no Environment secrets, no registry credentials,
-the `env=none` OIDC subject, a read-only clone token and no image push. Approving the gate lets the
+no cloud identities, a read-only clone token and no image push. Approving the gate lets the
 code run; it does not give the code anything a Run of fork code would not get.
 
 ## Reruns and retries

@@ -5,7 +5,9 @@
 //! [`RedactionLedgerExecutor::launch`] records the values the spec mounts
 //! ([`StepSpec::mounted_secret_values`]) as a sealed ledger generation in
 //! Postgres, then calls the backend, which is the only call that writes
-//! them where the unit can read them (I7). A ledger write that fails fails
+//! them where the unit can read them (I7). A refresh of the unit's cloud
+//! identity tokens records them as the next generation the same way before
+//! the backend replaces them. A ledger write that fails fails
 //! the launch. Every replica redacts the unit's log with the ledger, so the
 //! process that launched the unit is not special.
 //!
@@ -256,6 +258,38 @@ impl Executor for RedactionLedgerExecutor {
 
     async fn delete_unit_secrets(&self, handle: &ExecHandle) -> Result<(), ExecError> {
         self.inner.delete_unit_secrets(handle).await
+    }
+
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
+        // The refreshed tokens are a generation of the unit's ledger before
+        // the backend writes them, as a launch's values are (I7): a peer
+        // tailing the unit's log redacts them from the moment they can be
+        // read.
+        let Some(unit) = step_unit(step) else {
+            return Err(ExecError::Other(
+                "the step has no attempt to refresh".to_string(),
+            ));
+        };
+        let handle = self.inner.unit_handle(step);
+        let now = self.clock.now().await;
+        self.logs
+            .record_launch_values(
+                &unit,
+                handle.as_ref().map(|h| h.0.as_str()),
+                spec.identity_credential_values(),
+                now,
+            )
+            .await
+            .map_err(|e| {
+                ExecError::Other(format!(
+                    "recording the unit's refreshed tokens before they are written failed: {e}"
+                ))
+            })?;
+        self.inner.refresh_identity_tokens(step, spec).await
     }
 
     async fn log_source_state(&self, src: &LogSourceRef) -> Result<LogSourceState, ExecError> {

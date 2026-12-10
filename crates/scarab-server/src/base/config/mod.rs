@@ -39,11 +39,12 @@
 //! | `SCARAB_GITHUB_WEBHOOK_SECRET` | env | HMAC secret for `/webhooks/github`; empty = unset |
 //! | `SCARAB_FORGEJO_WEBHOOK_SECRET` | env | HMAC secret for the shared `/webhooks/forgejo`, kept while older hooks move (each connection has its own); empty = unset |
 //! | `SCARAB_GATE_TOKEN_SECRET` | env | enables external-gate release tokens (ADR-0034); empty = unset |
-//! | `SCARAB_OIDC_ISSUER` | env | enables the OIDC issuer (keyless federation, ADR-0015) |
-//! | `SCARAB_OIDC_SIGNING_KEY_FILE` | env | PKCS#8 RSA PEM the issuer signs with — **required** when the issuer is enabled (persistent across restarts/replicas) |
-//! | `SCARAB_OIDC_AUDIENCE` | env | `aud` of minted per-run tokens (ADR-0015); default `scarab` |
-//! | `SCARAB_OIDC_TOKEN_MAX_TTL_SECS` | env | the longest a step OIDC token lives; a token lives for its step's timeout, at most this long, and this long for a step with no timeout. Default 3600, from 60 to 43200 (12h, the longest AWS session) |
-//! | `SCARAB_OIDC_PUBLIC_KEYS` | env | further RSA public keys (SPKI PEM blocks) the JWKS lists beside the signing key: the previous and the next key of a key change. Never signed with |
+//! | `SCARAB_OIDC_ISSUER`, `_SIGNING_KEY_FILE`, `_AUDIENCE`, `_TOKEN_MAX_TTL_SECS`, `_PUBLIC_KEYS` | env | **removed** in 0.18 with the per-step OIDC token (ADR-0090): not read; any of them set is a boot warning, as `SCARAB_CLONE_IMAGE` is reported, so an operator sees that Steps no longer get the token |
+//! | `SCARAB_CLOUD_IDENTITY_ISSUER` | env | the `iss` of every cloud identity token (ADR-0090): an `https://` URL naming the install. Nothing fetches it; a cloud is given the JWKS. Set all four `SCARAB_CLOUD_IDENTITY_*` settings or none; with none, cloud identities are off and a Run that asks for one is refused. A partial set refuses boot |
+//! | `SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE` | env | RSA private keys (PEM, at least 2048 bits) that sign cloud identity tokens: the first signs, every one is in the JWKS, so a key change lists the next key second, then first. `scarab-server identity keygen` writes one |
+//! | `SCARAB_CLOUD_IDENTITY_CA_FILE` | env | CA certificates (PEM) for cloud identity certificates: the first signs, every one is published. Each must be `CA:true`; boot refuses one that is not |
+//! | `SCARAB_CLOUD_IDENTITY_CA_KEY_FILE` | env | the first CA certificate's private key (PKCS#8 PEM); boot refuses a key that is not that certificate's |
+//! | `SCARAB_CREDENTIAL_SERVER_IMAGE` | env | the credential server image (ADR-0090): the sidecar a Step Pod runs when the Step reads a `certificate` identity's credential document through it, on `127.0.0.1:29090`; default `ghcr.io/thulasi-ram/scarab-credential-server:edge` |
 //! | `SCARAB_MASTER_KEYS` | env | comma-separated base64 32-byte KEKs for envelope encryption; **first = active writer**, the rest decrypt-only (rotation, git-bug f37463a). Authoritative when set |
 //! | `SCARAB_MASTER_KEY` | env | legacy single KEK ≡ a one-key list (ADR-0014) — one of the two is **required** unless `SCARAB_DEV_INSECURE=1`. When both are set the list wins; a legacy key that is not a list member refuses to boot |
 //! | `SCARAB_DEV_INSECURE` | env | `1`/`true`: downgrade the **security** hard-fails (KEK, auth) to loud boot warnings — dev only, never relaxes the Postgres requirement |
@@ -99,6 +100,7 @@
 
 mod cli;
 mod client_address;
+mod cloud_identity;
 mod connections;
 mod error;
 mod oauth;
@@ -107,8 +109,13 @@ mod report;
 mod sandbox_notice;
 mod stores;
 
-pub use cli::{AdminCommand, Cli, ExecutorKind, RepairCommand, Role, ServerCommand};
+pub use cli::{
+    AdminCommand, Cli, ExecutorKind, IdentityCommand, RepairCommand, Role, ServerCommand,
+};
 pub use client_address::ClientAddresses;
+pub use cloud_identity::{
+    generate_cloud_identity_keys, CloudIdentityConfig, CloudIdentityKeyFiles,
+};
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
@@ -164,38 +171,17 @@ pub const MIN_STALLED_AFTER_MARGIN_SECS: u64 = 30;
 /// The largest either limit may be: an hour.
 pub const MAX_DRIVER_LIMIT_SECS: u64 = 3_600;
 
-/// The default cap on a step OIDC token's lifetime (`SCARAB_OIDC_TOKEN_MAX_TTL_SECS`).
-/// A token lives as long as its Step may run, so a cloud SDK that reads the
-/// token file again later in the step still gets a valid one; there is no
-/// refresh.
-pub const DEFAULT_OIDC_TOKEN_MAX_TTL_SECS: u32 = 3_600;
-
-/// The highest `SCARAB_OIDC_TOKEN_MAX_TTL_SECS` accepted: 12 hours, the
-/// longest session AWS grants. A token that outlives every session it can
-/// buy is only a longer window for a stolen copy.
-pub const MAX_OIDC_TOKEN_MAX_TTL_SECS: u32 = 12 * 3_600;
-
-/// OIDC issuer settings (selected by `SCARAB_OIDC_ISSUER`). The signing key is
-/// mandatory: without a persistent key the JWKS changes every boot and cloud
-/// federation silently breaks on restart/replica (ADR-0048).
-#[derive(Debug, Clone)]
-pub struct OidcConfig {
-    /// The public base URL clouds are configured to trust.
-    pub issuer_url: String,
-    /// Path to the PKCS#8 RSA private-key PEM the issuer signs with.
-    pub signing_key_file: String,
-    /// The `aud` claim of minted per-run tokens (ADR-0015) — what the cloud's
-    /// trust policy is configured to expect. Default `scarab`.
-    pub audience: String,
-    /// Further RSA public keys (`SCARAB_OIDC_PUBLIC_KEYS`, SPKI PEM blocks one
-    /// after the other) the JWKS lists beside the signing key: the previous
-    /// and the next key of a key change. The issuer never signs with them.
-    pub public_keys_pem: Option<String>,
-    /// The longest a step token lives, in seconds
-    /// (`SCARAB_OIDC_TOKEN_MAX_TTL_SECS`, default 3600). A token lives for its
-    /// Step's timeout, at most this long, and this long when the Step has none.
-    pub token_max_ttl_secs: u32,
-}
+/// The settings of the per-step OIDC token and its public issuer, which 0.18
+/// removed (ADR-0090). None is read; any of them set is a boot warning
+/// ([`Config::removed_oidc_settings`]), since Steps that relied on the token
+/// now start without it.
+pub const REMOVED_OIDC_SETTINGS: [&str; 5] = [
+    "SCARAB_OIDC_ISSUER",
+    "SCARAB_OIDC_SIGNING_KEY_FILE",
+    "SCARAB_OIDC_AUDIENCE",
+    "SCARAB_OIDC_TOKEN_MAX_TTL_SECS",
+    "SCARAB_OIDC_PUBLIC_KEYS",
+];
 
 /// A string whose value must never reach a log line. `Debug` prints `***`, so
 /// putting one inside a `#[derive(Debug)]` struct (like [`Config`]) cannot leak
@@ -251,7 +237,13 @@ pub struct Config {
     pub github_webhook_secret: Option<Vec<u8>>,
     pub forgejo_webhook_secret: Option<Vec<u8>>,
     pub gate_token_secret: Option<Vec<u8>>,
-    pub oidc: Option<OidcConfig>,
+    /// The cloud identity signing keys (ADR-0090). `None`: cloud
+    /// identities are off.
+    pub cloud_identity: Option<CloudIdentityConfig>,
+    /// `SCARAB_CREDENTIAL_SERVER_IMAGE`: the image of the credential server
+    /// a Step Pod runs when the Step reads a cloud identity through it
+    /// (ADR-0090). Default [`scarab_executor_k8s::DEFAULT_CREDENTIAL_SERVER_IMAGE`].
+    pub credential_server_image: String,
     /// The envelope-encryption KEKs (`SCARAB_MASTER_KEYS`, first = active
     /// writer, rest decrypt-only; legacy `SCARAB_MASTER_KEY` ≡ a one-key
     /// list). `None` only under `SCARAB_DEV_INSECURE=1` — the composition
@@ -316,9 +308,11 @@ pub struct Config {
     /// a fresh DB needs no `reseed.sh` PUT. App mode only; inline wins over file.
     pub github_app_pem: Option<String>,
     /// Path to a mounted file holding the App PEM (`SCARAB_GITHUB_APP_PEM_FILE`).
-    /// Read at boot (a bad path is a boot failure, ADR-0048), mirroring the OIDC
-    /// signing key. Overridden by `github_app_pem` if both are set.
+    /// Read at boot (a bad path is a boot failure, ADR-0048). Overridden by `github_app_pem` if both are set.
     pub github_app_pem_file: Option<String>,
+    /// The [`REMOVED_OIDC_SETTINGS`] that are set: not read, named in a boot
+    /// warning.
+    pub removed_oidc_settings: Vec<&'static str>,
     /// `SCARAB_CLONE_IMAGE` was set. Nothing reads it since ADR-0076 §9:
     /// the clone library pins its image, and an org that mirrors it installs
     /// a version that pins the mirror. The startup report says so.
@@ -327,7 +321,7 @@ pub struct Config {
     /// baseline (tolerations/nodeSelector/default resources) + the named
     /// PlacementProfile registry, YAML/JSON, gitops-managed. `None` = no baseline
     /// and an empty registry (pre-0055 behavior). Read at boot; a bad path/parse
-    /// is a boot failure (ADR-0048), mirroring the OIDC signing key.
+    /// is a boot failure (ADR-0048).
     pub placement_config_file: Option<String>,
     /// OAuth/OIDC login providers (ADR-0049 C1, ADR-0069). Non-empty = real
     /// authn wired; empty is only bootable under `SCARAB_DEV_INSECURE=1`. The
@@ -575,30 +569,7 @@ impl Config {
             },
         };
 
-        let oidc = match env("SCARAB_OIDC_ISSUER").filter(|v| !v.is_empty()) {
-            Some(issuer_url) => Some(OidcConfig {
-                issuer_url,
-                signing_key_file: env("SCARAB_OIDC_SIGNING_KEY_FILE")
-                    .filter(|v| !v.is_empty())
-                    .ok_or(ConfigError::MissingOidcSigningKey)?,
-                audience: env("SCARAB_OIDC_AUDIENCE")
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| "scarab".into()),
-                public_keys_pem: env("SCARAB_OIDC_PUBLIC_KEYS").filter(|v| !v.trim().is_empty()),
-                token_max_ttl_secs: match env("SCARAB_OIDC_TOKEN_MAX_TTL_SECS")
-                    .filter(|v| !v.trim().is_empty())
-                {
-                    Some(v) => v
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|s| (60..=MAX_OIDC_TOKEN_MAX_TTL_SECS).contains(s))
-                        .ok_or(ConfigError::InvalidOidcTokenMaxTtl)?,
-                    None => DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
-                },
-            }),
-            None => None,
-        };
+        let cloud_identity = CloudIdentityConfig::resolve(&env)?;
 
         // OAuth/OIDC login (ADR-0049 C1). All five knobs or none: a partial
         // provider is a misconfiguration, never silently ignored. The optional
@@ -896,7 +867,12 @@ impl Config {
             github_webhook_secret: hmac_secret(env("SCARAB_GITHUB_WEBHOOK_SECRET")),
             forgejo_webhook_secret: hmac_secret(env("SCARAB_FORGEJO_WEBHOOK_SECRET")),
             gate_token_secret: hmac_secret(env("SCARAB_GATE_TOKEN_SECRET")),
-            oidc,
+            cloud_identity,
+            credential_server_image: env("SCARAB_CREDENTIAL_SERVER_IMAGE")
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| {
+                    scarab_executor_k8s::DEFAULT_CREDENTIAL_SERVER_IMAGE.to_string()
+                }),
             master_keys,
             master_key_warnings,
             dev_insecure,
@@ -913,6 +889,10 @@ impl Config {
             github_app_id: env("SCARAB_GITHUB_APP_ID").filter(|v| !v.is_empty()),
             github_app_pem: env("SCARAB_GITHUB_APP_PEM").filter(|v| !v.is_empty()),
             github_app_pem_file: env("SCARAB_GITHUB_APP_PEM_FILE").filter(|v| !v.is_empty()),
+            removed_oidc_settings: REMOVED_OIDC_SETTINGS
+                .into_iter()
+                .filter(|name| env(name).is_some_and(|v| !v.trim().is_empty()))
+                .collect(),
             clone_image_ignored: env("SCARAB_CLONE_IMAGE").is_some_and(|v| !v.is_empty()),
             placement_config_file: env("SCARAB_PLACEMENT_CONFIG_FILE").filter(|v| !v.is_empty()),
             oauth,

@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
@@ -79,6 +79,12 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
     let mut drain = None;
     let reads = Router::new()
         .route(&format!("{BROKER_PREFIX}/whoami"), get(whoami))
+        // A plugin that serves `certificate` cloud identities has its CSR
+        // signed for an exchange core started (ADR-0090).
+        .route(
+            &crate::api::plugin::step_credential::sign_route_path(),
+            axum::routing::post(crate::api::plugin::step_credential::sign),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authenticate_plugin,
@@ -97,6 +103,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
                 store,
                 state.clock.clone(),
                 state.secrets.clone(),
+                state.step_credential_exchanges.clone(),
                 state.broker_journal_queue,
                 state.broker_upstream_loopback_allowed,
             );
@@ -106,12 +113,25 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
     let proxy = shared_proxy
         .clone()
         .map(|proxy| {
+            // The passthrough route (ADR-0090): a step credential exchange's
+            // own signed requests, whose `Authorization` is the cloud's, so the
+            // plugin's token rides in its own header.
+            let exchange = Router::new()
+                .route(
+                    &broker_proxy::exchange_route_path(),
+                    any(broker_proxy::forward_exchange),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    authenticate_plugin_for_exchange,
+                ));
             Router::new()
                 .route(&broker_proxy::route_path(), any(broker_proxy::proxy))
                 .route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
                     authenticate_plugin_for_proxy,
                 ))
+                .merge(exchange)
                 .layer(Extension(proxy))
         })
         .unwrap_or_default();
@@ -259,19 +279,46 @@ async fn authenticate_plugin_for_proxy(
     authenticate(st, req, next, Gate::Proxy).await
 }
 
-/// Which per-installation permit a route takes before the first read.
+/// [`authenticate_plugin_for_proxy`] for the passthrough route (ADR-0090):
+/// the token is read from [`scarab_plugin::PLUGIN_BROKER_TOKEN_HEADER`],
+/// since the request's `Authorization` is the cloud's.
+async fn authenticate_plugin_for_exchange(
+    State(st): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    authenticate(st, req, next, Gate::Exchange).await
+}
+
+/// Which per-installation permit a route takes before the first read, and
+/// where its token is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gate {
     None,
     Proxy,
+    /// A proxy permit, and the token in the broker token header.
+    Exchange,
 }
 
 async fn authenticate(st: AppState, mut req: Request, next: Next, gate: Gate) -> Response {
-    let id = match verified_installation_id(&st, req.headers()).await {
+    let token = match gate {
+        Gate::Exchange => req
+            .headers()
+            .get(scarab_plugin::PLUGIN_BROKER_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        Gate::None | Gate::Proxy => req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string),
+    };
+    let id = match verified_installation_id(&st, token.as_deref()).await {
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    if gate == Gate::Proxy {
+    if gate != Gate::None {
         let Some(proxy) = req
             .extensions()
             .get::<Arc<broker_proxy::BrokerProxy>>()
@@ -298,15 +345,12 @@ async fn authenticate(st: AppState, mut req: Request, next: Next, gate: Gate) ->
     }
 }
 
-/// The installation id the bearer token proves — no database read.
+/// The installation id `token` proves — no database read.
 async fn verified_installation_id(
     st: &AppState,
-    headers: &HeaderMap,
+    token: Option<&str>,
 ) -> Result<String, BrokerError> {
-    let token = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
+    let token = token
         .filter(|t| !t.is_empty())
         .ok_or(ApiError::Unauthorized)?;
     let Some(verifier) = st.plugin_tokens.as_deref() else {

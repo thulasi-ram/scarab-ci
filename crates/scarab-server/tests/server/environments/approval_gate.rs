@@ -32,7 +32,6 @@ use scarab_project::{
     ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProtectionRules, MissingGateMode,
 };
-use scarab_server::oidc::{verify, Rs256Issuer};
 use scarab_server::{
     dispatch_run, router, AppState, DispatchError, DispatchKind, LogService,
     SecretInjectingExecutor,
@@ -103,7 +102,6 @@ struct Stack {
     clock: Arc<FakeClock>,
     governance: Arc<InMemoryEnvironmentGovernance>,
     exec: Arc<FakeExecutor>,
-    issuer: Arc<Rs256Issuer>,
     /// Where the launch records its `step.admit` decisions.
     policies: Arc<scarab_testkit::InMemoryPolicies>,
     app: axum::Router,
@@ -172,7 +170,6 @@ impl Stack {
             clock,
             governance,
             exec: Arc::new(FakeExecutor::new()),
-            issuer: Arc::new(Rs256Issuer::generate("https://scarab.example").unwrap()),
             policies: Arc::new(scarab_testkit::InMemoryPolicies::new()),
             app,
             snapshots: None,
@@ -222,8 +219,8 @@ impl Stack {
     }
 
     /// Tick the run `n` times through the launch re-check
-    /// (`SecretInjectingExecutor` with the governance, this clock and OIDC
-    /// minting on), every launched step succeeding.
+    /// (`SecretInjectingExecutor` with the governance and this clock), every
+    /// launched step succeeding.
     async fn tick(&self, run: &RunId, n: usize) {
         let exec = self.launcher();
         let sched = Scheduler::new(
@@ -244,7 +241,7 @@ impl Stack {
     }
 
     /// The launch path: `SecretInjectingExecutor` with the governance, the
-    /// decision store, this clock and OIDC minting on.
+    /// decision store and this clock.
     fn launcher(&self) -> SecretInjectingExecutor {
         let logs = Arc::new(LogService::new(
             Arc::new(InMemoryObjectStore::new()),
@@ -258,11 +255,6 @@ impl Stack {
         )
         .with_environment_governance(self.governance.clone())
         .with_policies(self.policies.clone())
-        .with_oidc(
-            self.issuer.clone(),
-            "https://scarab.example",
-            "sts.example.com",
-        )
         .with_clock(self.clock.clone());
         match &self.standing {
             Some(st) => exec.with_approver_standing(
@@ -336,28 +328,6 @@ impl Stack {
             .find(|s| s["id"] == step)
             .cloned()
             .unwrap_or_else(|| panic!("no step `{step}` in {body}"))
-    }
-
-    /// The `sub` claim of the OIDC token `step`'s latest attempt launched
-    /// with; `None` when it never launched.
-    async fn oidc_subject(&self, run: &RunId, step: &str) -> Option<String> {
-        let sr = self
-            .db
-            .steps_of_run(run)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|s| s.step.0 == step)?;
-        let spec = self.exec.launched_spec(&FakeExecutor::handle_for(&sr))?;
-        let jwks = self.issuer.jwks();
-        let claims = verify(
-            &spec.oidc_token?,
-            jwks["keys"][0]["n"].as_str().unwrap(),
-            jwks["keys"][0]["e"].as_str().unwrap(),
-            "sts.example.com",
-        )
-        .expect("verifies");
-        claims["sub"].as_str().map(str::to_string)
     }
 
     /// The Config refusal of `step`'s only attempt.
@@ -1123,6 +1093,7 @@ async fn the_run_names_its_environment_with_its_display_name() {
             "acme",
             "prod",
             &scarab_project::NewOrgEnvironmentName::parse("prod-eu").unwrap(),
+            &scarab_testkit::environment_id_for("acme", "prod-eu"),
             Some(
                 &scarab_project::OrgEnvironmentDisplayName::for_duplicate(
                     Some("Production (EU)"),
@@ -1452,9 +1423,9 @@ async fn a_run_from_before_the_mark_counts_its_manual_gate_as_an_approval_gate()
 /// The stack's requests are all `anonymous` (ME), so carol's approval is
 /// recorded through the engine and her side then sends ME's approval again
 /// to have the handler judge the gate. Whichever request comes second may
-/// arrive after the first released the gate: that duplicate gets the
-/// documented 409 ("not awaiting approval"), and the gate is not released
-/// twice.
+/// arrive after the first released the gate: that duplicate gets one of the
+/// documented 409s ("not awaiting approval", or "no longer waiting on" the
+/// wait it named, since 552091b97), and the gate is not released twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_racing_approvals_are_both_recorded_and_release_once() {
     let s = Arc::new(Stack::new(rules(&[ME, "carol"])).await);
@@ -1487,7 +1458,8 @@ async fn two_racing_approvals_are_both_recorded_and_release_once() {
         assert!(
             *status == StatusCode::ACCEPTED
                 || (*status == StatusCode::CONFLICT
-                    && body.to_string().contains("not awaiting approval")),
+                    && (body.to_string().contains("not awaiting approval")
+                        || body.to_string().contains("is no longer waiting on"))),
             "{status} {body}"
         );
     }
@@ -1508,49 +1480,64 @@ async fn two_racing_approvals_are_both_recorded_and_release_once() {
     assert_eq!(releases(&s, &run, "approve").await, 1);
 }
 
-/// A deploy behind an approval gate, and `cloud`, also behind it: a Step
-/// with no secret, no grant and no `deploy:` mark (a cloud CLI that assumes
-/// a role with the Run's OIDC token). It does not use the Environment's
-/// authority by itself, but its OIDC subject can.
-const GATED_WITH_CLOUD: &str = r#"
-on:
-  manual: {}
-environment: prod
-steps:
-  - { id: build, image: busybox, command: ["true"] }
-  - { id: approve, gate: manual, needs: [build] }
-  - { id: ship, image: busybox, command: ["true"], deploy: true, needs: [approve] }
-  - { id: cloud, image: busybox, command: ["true"], needs: [approve] }
-"#;
+/// Which scope `step`'s latest attempt launched its Cache in: `ENV` for
+/// the Environment's (`env:prod`), `REF` for the Run's ref. The launch
+/// picks the Environment's by the same test that gives a Step its cloud
+/// identities (ADR-0090): an approved Environment approval gate upstream
+/// admits it now.
+async fn cache_scope(s: &Stack, run: &RunId, step: &str) -> &'static str {
+    let project = s.db.run_project(run).await.unwrap().expect("a project");
+    let lock = [("package-lock.json".to_string(), "blob-lock".to_string())];
+    let (key, _) = launched_cache(s, run, step).await;
+    let key = key.expect("a cache key");
+    if key == scarab_engine::cache_key(&project, "env:prod", &lock) {
+        ENV
+    } else if key == scarab_engine::cache_key(&project, "refs/heads/main", &lock) {
+        REF
+    } else {
+        panic!("`{step}` launched with an unknown cache key {key}")
+    }
+}
 
-const ENV_PROD: &str = "scarab:org/acme/repo/web/env/prod/ref/refs/heads/main";
-const ENV_NONE: &str = "scarab:org/acme/repo/web/env/none/ref/refs/heads/main";
+const ENV: &str = "env:prod";
+const REF: &str = "refs/heads/main";
 
-/// Run [`GATED_WITH_CLOUD`] through its approval: `build`
-/// before the gate gets `env=none`, and `cloud` after it gets `env=prod`.
+/// A stack whose snapshot oracle resolves [`GATED_WITH_CACHE`]'s cache key
+/// file, with `protection` as `prod`'s baseline.
+async fn cache_stack(protection: EnvironmentProtectionRules) -> Stack {
+    let mut s = Stack::new(protection).await;
+    s.snapshots = Some(Arc::new(FilesOracle(
+        [(
+            ("root-src".to_string(), "package-lock.json".to_string()),
+            "blob-lock".to_string(),
+        )]
+        .into(),
+    )));
+    s.exec.set_output("src", "root-src");
+    s
+}
+
+/// Run [`GATED_WITH_CACHE`] through its approval: `build` before the gate
+/// uses the ref's scope, and `cloud` after it the Environment's. `cloud`
+/// has no secret, no grant and no `deploy:` mark, so it does not use the
+/// Environment's authority by itself; a cloud identity it asked for would.
 async fn cloud_approved(s: &Stack) -> RunId {
-    let run = s.dispatch(GATED_WITH_CLOUD).await.expect("admitted");
+    let run = s.dispatch(GATED_WITH_CACHE).await.expect("admitted");
     s.tick(&run, 6).await;
-    assert_eq!(
-        s.oidc_subject(&run, "build").await.as_deref(),
-        Some(ENV_NONE)
-    );
+    assert_eq!(cache_scope(s, &run, "build").await, REF);
     let (status, body) = s.approve(&run, "approve").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["released"], true, "{body}");
     s.tick(&run, 6).await;
     assert_eq!(s.status(&run, "cloud").await, StepStatus::Succeeded);
-    assert_eq!(
-        s.oidc_subject(&run, "cloud").await.as_deref(),
-        Some(ENV_PROD)
-    );
+    assert_eq!(cache_scope(s, &run, "cloud").await, ENV);
     run
 }
 
-/// Rerun `cloud`, tick, and return the OIDC subject the rerun launched
+/// Rerun `cloud`, tick, and return the cache scope the rerun launched
 /// with. The rerun is not refused: `cloud` does not use the Environment's
-/// authority, so only its subject depends on the approval.
-async fn rerun_cloud(s: &Stack, run: &RunId) -> Option<String> {
+/// authority, so only what it is given depends on the approval.
+async fn rerun_cloud(s: &Stack, run: &RunId) -> &'static str {
     scarab_engine::rerun_step(
         s.db.as_ref(),
         s.clock.as_ref(),
@@ -1562,29 +1549,30 @@ async fn rerun_cloud(s: &Stack, run: &RunId) -> Option<String> {
     .unwrap();
     s.tick(run, 4).await;
     assert_eq!(s.status(run, "cloud").await, StepStatus::Succeeded);
-    s.oidc_subject(run, "cloud").await
+    cache_scope(s, run, "cloud").await
 }
 
-/// Review round 2 (red team): the OIDC subject is checked as an authority
-/// Step's launch is. A rerun of `cloud` within the maximum approval age,
-/// with the approvers and refs unchanged, keeps `env=prod`.
+/// Review round 2 (red team): what the Environment gives a Step that does
+/// not use its authority is checked as an authority Step's launch is. A
+/// rerun of `cloud` within the maximum approval age, with the approvers and
+/// refs unchanged, keeps the Environment's.
 #[tokio::test]
-async fn a_fresh_approval_keeps_the_environments_oidc_subject() {
-    let s = Stack::new(rules(&[ME])).await;
+async fn a_fresh_approval_keeps_what_the_environment_gives() {
+    let s = cache_stack(rules(&[ME])).await;
     let run = cloud_approved(&s).await;
     s.clock.advance(60_000);
-    assert_eq!(rerun_cloud(&s, &run).await.as_deref(), Some(ENV_PROD));
+    assert_eq!(rerun_cloud(&s, &run).await, ENV);
 }
 
 /// git-bug 7c2514a: whether the approval admitted a Step is part of its
 /// Attempt's one `step.admit` decision. A launch of the same Attempt
-/// delivered again after the approval aged out keeps the `env=prod` subject
-/// the first launch had; a rerun (a new Attempt) gets `env=none`, below.
+/// delivered again after the approval aged out keeps what the first launch
+/// had; a rerun (a new Attempt) does not, below.
 #[tokio::test]
 async fn a_redelivered_launch_keeps_the_recorded_approval() {
     let mut protection = rules(&[ME]);
     protection.approval_gate.max_approval_age_s = 3_600;
-    let s = Stack::new(protection).await;
+    let s = cache_stack(protection).await;
     let run = cloud_approved(&s).await;
     s.clock.advance(2 * 3_600_000);
 
@@ -1595,60 +1583,67 @@ async fn a_redelivered_launch_keeps_the_recorded_approval() {
             .into_iter()
             .find(|x| x.step.0 == "cloud")
             .unwrap();
-    let spec = s
+    // The spec as the scheduler hands it to the launch: the ref's key, with
+    // the Environment's riding along for the launch to choose.
+    let project = s.db.run_project(&run).await.unwrap().expect("a project");
+    let lock = [("package-lock.json".to_string(), "blob-lock".to_string())];
+    let mut spec = s
         .exec
         .launched_spec(&FakeExecutor::handle_for(&sr))
         .expect("launched once");
+    let cache = spec.cache.as_mut().expect("a cache");
+    cache.approved = Some(scarab_engine::CacheResolution {
+        key: scarab_engine::cache_key(&project, "env:prod", &lock),
+        restore: Vec::new(),
+    });
+    cache.key = Some(scarab_engine::cache_key(&project, "refs/heads/main", &lock));
     scarab_engine::ports::Executor::launch(&s.launcher(), &sr, &spec)
         .await
         .expect("the redelivered launch is admitted");
-    assert_eq!(
-        s.oidc_subject(&run, "cloud").await.as_deref(),
-        Some(ENV_PROD)
-    );
+    assert_eq!(cache_scope(&s, &run, "cloud").await, ENV);
 }
 
 /// Review round 2 (red team): once the approval is older than the maximum
-/// approval age, a rerun of `cloud` gets `env=none`.
+/// approval age, a rerun of `cloud` does not get what the Environment gives.
 #[tokio::test]
-async fn a_stale_approval_gives_the_oidc_subject_env_none() {
+async fn a_stale_approval_withholds_what_the_environment_gives() {
     let mut protection = rules(&[ME]);
     protection.approval_gate.max_approval_age_s = 3_600;
-    let s = Stack::new(protection).await;
+    let s = cache_stack(protection).await;
     let run = cloud_approved(&s).await;
     s.clock.advance(3_601_000);
-    assert_eq!(rerun_cloud(&s, &run).await.as_deref(), Some(ENV_NONE));
+    assert_eq!(rerun_cloud(&s, &run).await, REF);
 }
 
 /// Review round 2 (red team): once the approvers changed since the gate
-/// released, a rerun of `cloud` gets `env=none`.
+/// released, a rerun of `cloud` does not get what the Environment gives.
 #[tokio::test]
-async fn changed_approvers_give_the_oidc_subject_env_none() {
-    let s = Stack::new(rules(&[ME])).await;
+async fn changed_approvers_withhold_what_the_environment_gives() {
+    let s = cache_stack(rules(&[ME])).await;
     let run = cloud_approved(&s).await;
     s.set_protection(rules(&[ME, "carol"])).await;
-    assert_eq!(rerun_cloud(&s, &run).await.as_deref(), Some(ENV_NONE));
+    assert_eq!(rerun_cloud(&s, &run).await, REF);
 }
 
 /// Review round 2 (red team): once the Run's ref is no longer allowed, a
-/// rerun of `cloud` gets `env=none`.
+/// rerun of `cloud` does not get what the Environment gives.
 #[tokio::test]
-async fn a_disallowed_ref_gives_the_oidc_subject_env_none() {
-    let s = Stack::new(rules(&[ME])).await;
+async fn a_disallowed_ref_withholds_what_the_environment_gives() {
+    let s = cache_stack(rules(&[ME])).await;
     let run = cloud_approved(&s).await;
     let mut protection = rules(&[ME]);
     protection.allowed_refs = vec!["refs/heads/release".into()];
     s.set_protection(protection).await;
-    assert_eq!(rerun_cloud(&s, &run).await.as_deref(), Some(ENV_NONE));
+    assert_eq!(rerun_cloud(&s, &run).await, REF);
 }
 
 /// Review round 2 (red team), the attack as found: 48 h after the approval
 /// (default maximum age 24 h), with the approvers changed and the ref
 /// disallowed, the rerun of `ship` is refused and the rerun of `cloud`
-/// launches with `env=none`.
+/// launches without what the Environment gives.
 #[tokio::test]
-async fn a_rerun_long_after_the_approval_gets_env_none_and_the_deploy_is_refused() {
-    let s = Stack::new(rules(&[ME])).await;
+async fn a_rerun_long_after_the_approval_is_not_the_environments_and_the_deploy_is_refused() {
+    let s = cache_stack(rules(&[ME])).await;
     let run = cloud_approved(&s).await;
     assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
     s.clock.advance(48 * 3_600_000);
@@ -1664,7 +1659,7 @@ async fn a_rerun_long_after_the_approval_gets_env_none_and_the_deploy_is_refused
     )
     .await
     .unwrap();
-    assert_eq!(rerun_cloud(&s, &run).await.as_deref(), Some(ENV_NONE));
+    assert_eq!(rerun_cloud(&s, &run).await, REF);
     assert_eq!(s.status(&run, "ship").await, StepStatus::Failed);
     let (_, refusal) = latest_refusal(&s, &run, "ship").await;
     assert!(refusal.contains("is no longer allowed"), "{refusal}");
@@ -1715,7 +1710,7 @@ async fn launched_cache(s: &Stack, run: &RunId, step: &str) -> (Option<String>, 
 /// gate reads and writes its ref's cache scope, never `env:prod`, so a push
 /// that names `prod` cannot fill what the approved deploy restores. A Step
 /// the approved gate admits uses `env:prod`, the same test that gives it
-/// the `env=prod` OIDC subject.
+/// its cloud identities.
 #[tokio::test]
 async fn only_a_step_the_approved_gate_admits_uses_the_environments_cache_scope() {
     let mut s = Stack::new(rules(&[ME])).await;

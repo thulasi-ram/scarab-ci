@@ -12,7 +12,7 @@ use sqlx::Row;
 
 use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
-    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
+    EnvironmentGovernanceStore, EnvironmentId, EnvironmentNameClaim, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
     EnvironmentProtectionRules, ImageGrant, NewEnvironmentProjectEligibility,
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
@@ -916,6 +916,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         org: &str,
         from: &str,
         to: &NewOrgEnvironmentName,
+        id: &EnvironmentId,
         display_name: Option<&OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
@@ -923,7 +924,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         let to: &str = to;
         let display_name: Option<&str> = display_name.map(|d| &**d);
         // Each row is copied whole through `jsonb_populate_record`, with only
-        // the key and the stamps replaced: a baseline, overlay or grant
+        // the key, the Environment's id and the stamps replaced: a baseline, overlay or grant
         // column a later migration adds is copied without this code knowing
         // of it. One transaction: a failure on any table leaves no copy.
         let mut tx = self
@@ -941,7 +942,8 @@ impl EnvironmentGovernanceStore for PostgresDb {
             "INSERT INTO org_environments
              SELECT (jsonb_populate_record(NULL::org_environments, to_jsonb(e) || jsonb_build_object(
                  'name', $3::text, 'display_name', $4::text,
-                 'created_at', $5::bigint, 'updated_at', $5::bigint, 'updated_by', $6::text))).*
+                 'created_at', $5::bigint, 'updated_at', $5::bigint, 'updated_by', $6::text,
+                 'id', $7::text))).*
              FROM org_environments e WHERE e.org = $1 AND e.name = $2",
         )
         .bind(org)
@@ -950,6 +952,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         .bind(display_name)
         .bind(updated_at)
         .bind(updated_by)
+        .bind(id.as_str())
         .execute(&mut *tx)
         .await
         .map_err(taken)?

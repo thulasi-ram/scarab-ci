@@ -1,10 +1,8 @@
 //! Fork-PR lockout acceptance (ADR-0015, 0005): an untrusted fork PR reads no
-//! secrets and its OIDC subject is downgraded to `env/none`, while a trusted
-//! (same-repo) run keeps its secrets and target environment. Hermetic.
+//! secrets, while a trusted (same-repo) run keeps them. Hermetic.
 
 use scarab_engine::stores::*;
 use scarab_forge::{Event, RepoRef};
-use scarab_identity::Claims;
 use scarab_secrets::SecretScope;
 use scarab_server::{fork_policy, resolve_step_secrets};
 use scarab_testkit::FakeSecrets;
@@ -34,30 +32,22 @@ fn pr(fork: bool) -> Event {
 }
 
 #[tokio::test]
-async fn fork_pr_is_locked_out_of_secrets_and_gets_env_none() {
+async fn fork_pr_is_locked_out_of_secrets() {
     let secrets = FakeSecrets::new().with_secret(&scope(), "TOKEN", b"top-secret");
     let keys = vec!["TOKEN".to_string()];
 
-    // Fork PR → locked out + downgraded subject env.
-    let policy = fork_policy(&pr(true), "prod");
+    // Fork PR → locked out.
+    let policy = fork_policy(&pr(true));
     assert!(policy.secrets_locked_out);
-    assert_eq!(policy.oidc_env, "none");
 
     let env = resolve_step_secrets(&secrets, &scope(), &keys, policy.secrets_locked_out)
         .await
         .unwrap();
     assert!(env.is_empty(), "a fork PR must read no secrets");
 
-    let subject = Claims::run_subject("acme", "app", &policy.oidc_env, "refs/pull/1/head");
-    assert_eq!(
-        subject,
-        "scarab:org/acme/repo/app/env/none/ref/refs/pull/1/head"
-    );
-
-    // A trusted (same-repo) PR keeps its secrets and target environment.
-    let trusted = fork_policy(&pr(false), "prod");
+    // A trusted (same-repo) PR keeps its secrets.
+    let trusted = fork_policy(&pr(false));
     assert!(!trusted.secrets_locked_out);
-    assert_eq!(trusted.oidc_env, "prod");
     let env = resolve_step_secrets(&secrets, &scope(), &keys, trusted.secrets_locked_out)
         .await
         .unwrap();

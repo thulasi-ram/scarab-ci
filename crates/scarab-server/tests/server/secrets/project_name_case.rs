@@ -48,6 +48,14 @@ impl Executor for CapturingExec {
     async fn delete_unit_secrets(&self, _: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
     }
+
+    async fn refresh_identity_tokens(
+        &self,
+        _step: &scarab_engine::StepRun,
+        _spec: &scarab_engine::StepSpec,
+    ) -> Result<scarab_engine::IdentityRefresh, scarab_engine::ExecError> {
+        Ok(scarab_engine::IdentityRefresh::Gone)
+    }
     async fn log_source_state(
         &self,
         _: &scarab_engine::LogSourceRef,
@@ -100,9 +108,11 @@ fn spec_with_secret() -> StepSpec {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -201,6 +211,7 @@ async fn delivered_to_web_api(secrets: Arc<PostgresSecrets>) -> Vec<(String, Vec
             environment: "prod".into(),
             git_ref: "refs/heads/main".into(),
             locked_out: false,
+            environment_id: None,
         },
     )
     .await

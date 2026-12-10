@@ -288,7 +288,8 @@ scarab:
   # cluster refuses a Pod that:
   #   - mounts or reads (Secret volume, projected Secret, env secretKeyRef,
   #     envFrom secretRef) a Secret other than its own per-Pod Secrets
-  #     (`<pod>-v-secrets`, `-v-token`, `-v-registry`, `-v-oidc`, `-workspace`,
+  #     (`<pod>-v-secrets`, `-v-token`, `-v-registry`, `-v-identity`,
+  #     `-workspace`, the `-v-oidc` a server up to 0.17 wrote,
   #     and the names a server before 0.7 wrote: `<pod>-secrets`, `-token`,
   #     `-registry`, `-oidc`) or one
   #     `placement` names;
@@ -375,25 +376,31 @@ scarab:
     endpoint: ""       # e.g. http://minio.scarab.svc:9000 ; empty => AWS S3
     region: "us-east-1"
 
-  # OIDC issuer public URL for keyless federation (ADR-0014). Empty => disabled.
-  # When set, SCARAB_OIDC_SIGNING_KEY_FILE must point at a persistent PKCS#8
-  # RSA PEM (mount it via extraEnv + a volume, or bake it into existingSecret) —
-  # the server refuses to boot without one (ADR-0048).
-  oidcIssuer: ""
-  # Further RSA public keys the issuer's JWKS lists beside the signing key, each
-  # a `-----BEGIN PUBLIC KEY-----` PEM block (SPKI). List the previous and the
-  # next key of a key change here; the server never signs with them. Rendered
-  # as SCARAB_OIDC_PUBLIC_KEYS. See the README, "Changing the signing key".
-  #   oidcPublicKeys:
-  #     - |
-  #       -----BEGIN PUBLIC KEY-----
-  #       ...
-  #       -----END PUBLIC KEY-----
-  oidcPublicKeys: []
-  # The longest a step OIDC token lives, in seconds (60 to 43200). A token
-  # lives for its step's timeout, at most this long, and this long for a step
-  # with no timeout. Empty => 3600. Rendered as SCARAB_OIDC_TOKEN_MAX_TTL_SECS.
-  oidcTokenMaxTtlSecs: ""
+  # --- cloud identities (ADR-0090) -----------------------------------------
+  # The keys the server signs a Step's cloud identity credentials with. Both
+  # values or neither; with neither, cloud identities are off and a Run whose
+  # Steps ask for one is refused. See the README, "Cloud identities".
+  #   issuer: an `https://` URL naming this install, every token's `iss`.
+  #     Nothing fetches it: the cloud is given the JWKS from
+  #     `scarab identity export`.
+  #   keysSecret: a Secret you manage holding the three files
+  #     `scarab-server identity keygen <dir>` writes: token-key.pem, ca.pem
+  #     and ca-key.pem. Mounted read-only into the server and pointed at by
+  #     SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE, _CA_FILE and _CA_KEY_FILE.
+  # (The per-step OIDC token's oidcIssuer, oidcPublicKeys and
+  # oidcTokenMaxTtlSecs were removed in 0.18: not rendered, and the install
+  # notes warn when one is still set.)
+  cloudIdentity:
+    issuer: ""
+    keysSecret: ""
+  # The credential server a Step Pod runs when the Step reads a certificate
+  # identity's credential document through it: a sidecar listening on
+  # 127.0.0.1:29090 in that Pod only (SCARAB_CREDENTIAL_SERVER_IMAGE). Empty
+  # is ghcr.io/thulasi-ram/scarab-credential-server:<the chart's appVersion>,
+  # the release the server image is from; set a whole reference (a tag or
+  # digest) to use another. It has fixed resources: a 5m CPU request, an 8Mi
+  # memory request and a 32Mi memory limit.
+  credentialServerImage: ""          # defaults to the chart's appVersion when empty
 
   # --- OAuth/OIDC login (ADR-0049) ----------------------------------------
   # Real authentication: a forge-agnostic OAuth/OIDC provider (GitHub, Forgejo,

@@ -1,0 +1,434 @@
+---
+title: Cloud identities
+description: Give a step a short-lived credential for a cloud role, by name, with keys only your install holds and no public URL. Setup, the rules for Runs with and without an Environment, and a GCP walkthrough.
+---
+
+A **cloud identity** is a named record an org admin defines, such as `deploy-gcp`. A step that
+lists it under `identities:` gets a token for it, signed by this install, and a cloud that trusts
+the install exchanges the token for its own short-lived credentials. The step holds no long-lived
+cloud key, and a step that asks for no identity gets nothing.
+
+The cloud is given the install's public keys once. It never fetches anything from Scarab, so the
+server needs no public URL.
+
+## 1. Signing keys
+
+Each install has its own signing keys, used for nothing else. Write them once:
+
+```sh
+scarab-server identity keygen ./cloud-identity-keys --name prod
+```
+
+This writes three files, each mode 0600: `token-key.pem` (the RSA key that signs tokens),
+`ca-key.pem` and `ca.pem` (a CA for certificate identities, which need a plugin; see
+[AWS](#aws) below). It needs no database, and it refuses to replace a file that exists: clouds
+trust these keys, and a new set means changing every cloud's trust.
+
+Put the files in a Kubernetes Secret and point the chart at it, with the issuer:
+
+```sh
+kubectl -n scarab create secret generic scarab-cloud-identity \
+  --from-file=./cloud-identity-keys/token-key.pem \
+  --from-file=./cloud-identity-keys/ca.pem \
+  --from-file=./cloud-identity-keys/ca-key.pem
+```
+
+```yaml
+scarab:
+  cloudIdentity:
+    issuer: https://scarab.example.com
+    keysSecret: scarab-cloud-identity
+```
+
+The issuer is every token's `iss`. It must start with `https://`, because GCP requires that
+form, and nothing fetches it: any URL that names your install works. The chart README, "Cloud
+identities", covers the settings the chart sets and how to change keys.
+
+## 2. Export the trust material
+
+```sh
+scarab identity export --jwks > jwks.json
+```
+
+`scarab identity export` (with `--server` and `--token`, or `SCARAB_SERVER` and `SCARAB_TOKEN`)
+prints the issuer, the JWKS and the CA bundle as JSON. `--jwks` prints only the JWKS and `--ca`
+only the CA bundle, each ready to save as a file. Upload the JWKS to each cloud that takes tokens,
+once per provider, not once per identity.
+
+## 3. Create an identity
+
+An identity is defined at a scope, like a secret: the org, a Project, an Environment, or an
+Environment and Project. A step's request resolves to the most specific one. Its scope, name and
+form are fixed once created: moving an identity creates a new one with a new id, so the cloud's
+trust rule has to be changed on purpose.
+
+Create it on the org's **Settings → Cloud identities** page, on a repository's **Secrets** tab for
+Project scope, or with the API:
+
+```sh
+curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "deploy-gcp", "environment": "production", "form": "token",
+       "audience": "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/scarab/providers/prod"}'
+```
+
+- `name` is what a step asks for: 1 to 63 characters of `a-z`, `0-9` and `-`.
+- `project` and `environment` set the scope; leave both out for the org.
+- `form` is `token`, and `audience` is the token's `aud`, which the cloud checks.
+
+Who may create, change or delete an identity depends on its scope:
+
+| Scope | Needs |
+|---|---|
+| Org | Administer on the org |
+| Project | Administer on the Project |
+| Environment | Administer on the org |
+| Environment and Project | Administer on the org |
+
+An identity at Environment and Project scope wins over the Environment's own in that
+Environment's Runs, so a Project admin who could define one could send an approved deploy to an
+account they own. Any scope that names an Environment is the org admin's, as the Environment is.
+A Project admin can still read the identities of their Project, Environment scopes included.
+
+Every write also needs a passkey confirmation. With an API token, the call is
+refused with `403 step_up_required` and a link to a confirmation request, and the identity is
+created once you confirm it with your passkey. Then `GET /v1/orgs/acme/cloud-identities` lists
+it with its `id`. The id is the token's subject (`sub`): it reveals no repository or ref and cannot
+be guessed. The cloud's trust rule pins it.
+
+## 4. Ask for it in a step
+
+```yaml
+environment: production
+steps:
+  - id: deploy
+    image: google/cloud-sdk:slim
+    identities: [deploy-gcp]
+    command:
+      - sh
+      - -c
+      - >-
+        gcloud auth login --cred-file=deploy/gcp-credentials.json &&
+        gcloud run deploy web --region europe-west1 --source .
+```
+
+A step may list up to 8 identities. Only a step in the Pipeline file names them: a library step
+never does. Run creation refuses a Run whose step asks for an identity that resolves to nothing
+for the Run's org, Project and Environment, and every Run that asks for one on a server with no
+signing keys.
+
+## What a step gets
+
+For each identity it was given, the step container has the token at
+`/scarab/identity/<name>/token`, and the variable `SCARAB_IDENTITY_<NAME>_TOKEN_FILE` holds that
+path (the name upper-cased, `-` as `_`: `SCARAB_IDENTITY_DEPLOY_GCP_TOKEN_FILE`). The token is
+never in an environment variable or in the Pod spec.
+
+The token is an RS256 JWT that lives 10 minutes. Scarab replaces the file at half its life, for
+as long as the Attempt runs, so a cloud SDK that reads the file again before each exchange always
+finds a valid token. Each replacement admits the identity again. One the step's launch checks no
+longer admit, or whose name now resolves to another identity (deleted and created again, or one of
+the name defined for a narrower scope), is not renewed for the rest of the Attempt: its file is
+emptied, and the Run page says why on the step. Its claims:
+
+| Claim | Value |
+|---|---|
+| `iss` | the issuer |
+| `sub` | the identity's id |
+| `aud` | the identity's audience |
+| `iat`, `nbf`, `exp` | when it was signed, and 10 minutes later |
+| `jti` | a random id |
+| `scarab.org`, `scarab.project` | the Run's org and Project |
+| `scarab.environment` | the id of the Environment that admitted the step, or `none` |
+| `scarab.environment_name` | the Environment's name; left out in a Run with no Environment |
+| `scarab.run_id`, `scarab.attempt`, `scarab.step_id` | the Run, the Attempt and the step |
+
+The token is written only into the step container of a Kubernetes step Pod, and into the
+credential server's container when the Pod runs one (see
+[Certificate identities](#certificate-identities)): not other init containers or sidecars, and
+not by the local executor. Every process in the step container can read it.
+
+Each token is recorded in the step's value ledger before it is written, so a step that prints it
+stores `***`. Five minutes after a token expires it is no longer redacted: it cannot be used, and
+its claims are not secret. A token that a replacement has replaced stays redacted until then but
+no longer counts toward the 256 KiB of values a log is checked against (see
+[Run logs](/scarab-ci/usage/run-logs/)), so a step that runs for hours stays under it.
+
+## Runs with an Environment
+
+In a Run an Environment governs, a cloud identity is the Environment's authority: its allowed
+refs, its approval gate and its fork rules apply to it, and every launch is admitted again (see
+[Environments](/scarab-ci/usage/environments/)). A step gets its identities only when the
+Environment admits it at that launch. It gets none, and the Run page says why on the step, when:
+
+- the Run is fork code;
+- no Environment approval gate upstream admits the step now: none has released, the approval is
+  older than the maximum approval age, the approvers changed, or the Run's ref is no longer
+  allowed;
+- the Environment the Run was created under was deleted and one of the same name created since.
+  The Run records the Environment's id when it is created, and the new Environment never admitted
+  it. (A Run created before Scarab recorded the id uses the Environment it finds by name.)
+
+The token's `scarab.environment` is the Environment's id. The id is fixed when the Environment is
+created and never reused, so an Environment deleted and created again under the same name does not
+inherit cloud trust, and neither does a Duplicate. Read it from the `id` field of
+`GET /v1/orgs/<org>/environments/<name>`.
+
+## Runs with no Environment
+
+A step can use an identity defined at the org or the Project, for read-only work such as a build
+cache bucket or a private image pull. It gets one only when the Run builds the repository's own
+code. It gets none when:
+
+- the Run is fork code: a pull request from another repository, or a manual or API Run at a commit
+  no branch or tag of the repository points at (see [Runs](/scarab-ci/usage/runs/));
+- the Run is a manual or API Run created before Scarab recorded whether a dispatch is fork code,
+  including a rerun of one;
+- the Run is a follow-up whose chain of upstream Runs started from one of the Runs above;
+- a comment started the Run;
+- the Run has no repository (a pipeline submitted inline);
+- the Run's ref is unknown, `HEAD`, or `refs/heads/HEAD`.
+
+The token names the Environment as `none`. No Environment can be named `none`, so a trust rule
+that pins an Environment id never matches it. A step with no identity still launches, and the Run
+page says why; a step that needs cloud access then fails at the call it makes.
+
+## GCP: Workload Identity Federation
+
+GCP takes an uploaded JWKS for an OIDC provider in a workload identity pool. These steps use the
+`gcloud` CLI; the GCP documentation for Workload Identity Federation is the reference for each.
+
+1. **The pool and the provider**, with the JWKS from step 2. The issuer URI is your
+   `scarab.cloudIdentity.issuer`; GCP never fetches it when the JWKS is uploaded.
+
+   ```sh
+   gcloud iam workload-identity-pools create scarab --location=global
+
+   gcloud iam workload-identity-pools providers create-oidc prod \
+     --location=global --workload-identity-pool=scarab \
+     --issuer-uri=https://scarab.example.com \
+     --jwk-json-path=jwks.json \
+     --attribute-mapping='google.subject=assertion.sub,attribute.environment=assertion.scarab.environment' \
+     --attribute-condition="assertion.scarab.environment == 'enabcdefghijklmnopqrstuvwx'"
+   ```
+
+   `google.subject` is the identity's id. The condition pins the Environment by its id (not its
+   name), so only steps the Environment admits can use the provider. With no `--allowed-audiences`,
+   GCP accepts the provider's own name as the audience:
+   `//iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/scarab/providers/prod`.
+   Use that as the identity's `audience`.
+
+2. **The role.** Let the identity, and only that identity, act as a service account:
+
+   ```sh
+   gcloud iam service-accounts add-iam-policy-binding deploy@my-project.iam.gserviceaccount.com \
+     --role=roles/iam.workloadIdentityUser \
+     --member='principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/scarab/subject/<identity id>'
+   ```
+
+   Without the identity id in the member, any identity whose steps the condition admits could use
+   the role.
+
+3. **The credential configuration** the step's Google SDK reads. It holds no secret, so you can
+   commit it to the repository:
+
+   ```sh
+   gcloud iam workload-identity-pools create-cred-config \
+     projects/123456789/locations/global/workloadIdentityPools/scarab/providers/prod \
+     --service-account=deploy@my-project.iam.gserviceaccount.com \
+     --credential-source-file=/scarab/identity/deploy-gcp/token \
+     --output-file=deploy/gcp-credentials.json
+   ```
+
+   The file is an `external_account` configuration whose `credential_source.file` is the token
+   file. The SDK reads the file at each exchange, so it picks up the replaced token. The step in
+   step 4 signs `gcloud` in with it (`gcloud auth login --cred-file`); a Google client library
+   reads it from `GOOGLE_APPLICATION_CREDENTIALS`.
+
+The access token GCP issues for an exchange lives about an hour. Scarab cannot revoke a token or a
+credential once issued: how long a leaked one works is set by the cloud.
+
+## Certificate identities
+
+Some clouds take a certificate, not a token: AWS IAM Roles Anywhere takes an X.509 certificate
+signed by a CA you uploaded. A `certificate` identity is served by a plugin. For each step that
+asks for it, Scarab signs a 5-minute certificate for a key the plugin holds, the plugin exchanges
+the certificate with the cloud, and the step gets the credential the cloud returned. The
+certificate and its key never reach the step container.
+
+Scarab has no code for any one cloud. What it knows of the cloud is what the plugin's manifest
+declares and an org admin approved when installing it: the settings an identity holds, each
+request the plugin may send the cloud, and the variables the step gets. Scarab checks names and
+values against those declarations; it does not know what they mean.
+
+To use one:
+
+1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
+   each setting, request and variable on its own line.
+2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. Give
+   the base URL with no path (`https://sessions.example.com`, not
+   `https://sessions.example.com/v1`): the plugin signs each request with the path its exchange
+   rule names, and a path prefix in the connection would make the cloud see a different path than
+   the one signed.
+3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
+   `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
+   required one, and a value that does not match the plugin's pattern for it.
+4. Upload the CA bundle from `scarab identity export --ca` to the cloud, and pin the identity id
+   (the certificate's CN) and the Environment id (its OU, `none` in a Run with no Environment) in
+   the cloud's trust rule. The plugin's docs give the exact rule.
+
+The step container has the credential document at `/scarab/identity/<name>/credentials.json`,
+and the variables the plugin's manifest binds. Scarab replaces the document at half its remaining
+life (at least a minute and at most 6.5 minutes apart) while the Attempt runs, counted from the
+step's start for the first replacement. Each document, and each string of 16 bytes or more in it
+(decoded, as the document spells it with its escapes, such as `\/`, and as a JSON encoder writes
+it), is recorded in the step's value ledger before it is written, so a step that prints one stores
+`***`. These stay redacted for 12 hours after the document was issued, whatever expiry the plugin
+reports. A document counts toward the 256 KiB of values a log is redacted with until the next
+replacement, or until the plugin's expiry if that comes first, so a step that runs for hours keeps
+its log.
+
+### The credential server
+
+When the plugin binds a variable to `credential_server_url`, the step's Pod also runs the
+credential server, a sidecar that serves the document over HTTP on `127.0.0.1:29090`, inside the
+Pod only:
+
+- `GET http://127.0.0.1:29090/<identity name>` with the contents of
+  `/scarab/identity/.server-token` as the `Authorization` header returns the document as
+  `application/json`. The server reads the file again on every request, so it always returns the
+  document Scarab wrote last.
+- A missing or wrong token gets `401`, a name the step does not read through the server `404`,
+  and any method but `GET` `405`.
+- The token is drawn for each Attempt, recorded in the step's value ledger (a step that prints it
+  stores `***`), and mounted beside the documents. Every process in the step container can read
+  it.
+- It takes one request per connection and at most 32 open connections; one more is closed as
+  soon as it connects. A connection that has not sent its request head within 2 seconds, or is still open after
+  10, is closed. A request head over 8 KiB is refused. Another container in the Pod shares its
+  loopback, so these limits keep one from holding every connection.
+
+This is what a cloud SDK's container credential provider expects, so the step's SDK needs no
+code from Scarab or the plugin: the plugin binds the SDK's variables for the address and the token
+file.
+
+The server starts before every other container of the Pod, service sidecars included, and the
+step starts only once it listens, so no other container can take its port first. If it restarts
+while the step runs, another process could hold the port in the meantime, so Scarab stops the Pod
+and the Attempt fails as an infrastructure failure, which is retried.
+
+A step that holds a cloud identity does not start on the host network or with a shared process
+namespace: when a placement baseline or profile sets `hostNetwork`, `shareProcessNamespace` or
+`hostPID` to `true`, the step fails with a configuration error that names the identities and the
+field. On the host network, `127.0.0.1` is the node's, shared with every Pod on it. With a shared
+process namespace, the Pod's other containers (service sidecars included) can read the step's
+identity files through `/proc`; with `hostPID`, so can processes on the node.
+
+Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERVER_IMAGE`).
+
+The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
+infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
+the plugin is not installed, is killed or held by the plugin runtime, or was not approved to
+provide step credentials; Run creation refuses a Run whose step asks for such an identity. A
+variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
+another of its identities also sets refuses the launch.
+
+The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
+header and body field the manifest pins. It can return to a step only strings it received in the
+same exchange: Scarab refuses a credential document holding a string of 16 bytes or more (an
+object key or a value) that none of the exchange's passthrough responses carried, so a plugin
+cannot hand one step a credential it got for another identity.
+
+## AWS
+
+AWS IAM Roles Anywhere takes certificates, so AWS roles are `certificate` identities served by the
+AWS plugin, which is coming. Until it is installed, this server gives no credential for a
+`certificate` identity, and the Run page says so on the step.
+
+## For plugin authors: serving certificate identities
+
+A plugin serves `certificate` identities with the `provide_step_credentials` capability and one
+`step_credential` extension registration. A manifest for a cloud that exchanges a certificate for
+a session might read:
+
+```yaml
+plugin: cloud-sessions
+image: ghcr.io/acme/plugin-cloud-sessions
+capabilities: [use_connection, provide_step_credentials]
+connections:
+  - name: sessions
+    auth_schemes: [none]          # passthrough: no credential, no read rules
+extensions:
+  - point: step_credential
+    settings:
+      role: { pattern: "role/[a-z0-9-]+" }
+      region: { pattern: "[a-z]{2}-[a-z]+-[0-9]" }
+    exchange:
+      connection: sessions
+      requests:
+        create_session:
+          method: POST
+          path: /sessions
+          headers:
+            content-type: { constant: application/json }
+            x-cert: issued_certificate
+            x-date: { pattern: "[0-9]{8}T[0-9]{6}Z" }
+            authorization: { pattern: "SIG [A-Za-z0-9/+=]+" }
+          body:
+            roleArn: { setting: role }
+            durationSeconds: { constant: 900 }
+    env:
+      CLOUD_CREDENTIALS_URI: credential_server_url
+      CLOUD_TOKEN_FILE: credential_server_token_file
+      CLOUD_REGION: { setting: region }
+```
+
+- **`settings`**: each identity setting, with a pattern its whole value must match. `optional:
+  true` lets an identity leave it out.
+- **`exchange`**: the passthrough connection and every request the plugin may send there, by
+  name. Each is an **exchange rule**: a method (`POST`, `PUT` or `GET`), a literal path, and every
+  header and top-level JSON body field, each bound to `setting: <name>`, `issued_certificate`
+  (base64 of the DER of the certificate Scarab issued for this exchange) or `constant: <value>`.
+  A header may also be bound to `pattern: <regex>`, for a value that cannot be known in advance,
+  such as a signature or a date; a body field may not. The plugin chooses a pattern-bound value,
+  so the install review flags each one, and Scarab refuses a pattern that matches the empty
+  string or a random string (`.*`, `.+` and the like). The broker refuses a request with any
+  other header or field, a field twice, a value its binding does not admit, or a query. One
+  exchange token takes five calls to the broker (the signing and four requests); later ones are
+  refused. `host`, `content-length` and the other hop headers are set by the
+  broker and may not be declared.
+- **`env`**: each variable of the step container, bound to `setting: <name>`,
+  `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
+  `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a
+  value, but the name decides what a value does, so Scarab refuses names that change what code a
+  tool runs (`LD_*`, `NODE_*`, `PYTHON*`, `GO*`, `CARGO_*`, `*_OPTS`, `GIT_*`, `HELM_*` and the
+  like), shell hooks and search paths (`BASH_ENV`, `PATH`, `HOME`, `XDG_*`), configuration files
+  (`KUBECONFIG`, `*_CONFIG`, `*_CONFIG_FILE`), which servers a tool trusts (`*_CA_BUNDLE`,
+  `*_CACERT`, `SSL_CERT_*`, `*_SKIP_VERIFY`, `*INSECURE*`, `*_TLS_*`) and where its traffic goes
+  (`*_PROXY`, `*_ENDPOINT*`, `HOSTALIASES`, `VAULT_ADDR`), and every name Scarab sets
+  (`SCARAB_*`).
+
+A plugin that binds `credential_server_url` gets [the credential server](#the-credential-server)
+in the step's Pod; one that binds neither server value leaves the step to read
+`credentials.json` itself.
+
+For each step and each refresh:
+
+1. Scarab sends `POST /step-credential` to the plugin's port 8080 with
+   `{"exchange_token", "identity": {"id", "name"}, "settings"}`. The token is single use and
+   lasts a minute.
+2. The plugin makes a key and sends `POST /_scarab/plugin/v1/step-credential/sign` to the broker,
+   with its broker token and `{"exchange_token", "csr"}` (the CSR's DER, base64). Scarab answers
+   `{"certificate", "chain", "expires_at"}`. The certificate's subject is Scarab's, never the
+   CSR's: CN is the identity id, OU the Environment id or `none`, O the org. A token signs once.
+3. The plugin sends its signed request to
+   `/_scarab/plugin/v1/step-credential/connections/<slot>/<path>` on the broker, with its broker
+   token in `x-scarab-broker-token` (its `Authorization` header is the cloud's) and the exchange
+   token in `x-scarab-exchange-token`. The broker forwards the request unchanged to the bound
+   address when an exchange rule admits it, returns the response, and journals the call.
+4. The plugin answers step 1 with `{"credential_document", "expires_at"}`: the document, base64,
+   at most 16 KiB, and when it expires (unix seconds, no more than 12 hours ahead).
+   The document is a JSON object, and every string in it of 16 bytes or more, keys included,
+   must appear as a string in a JSON response the broker returned in this exchange (at most 256
+   such strings per exchange are recorded). Copy the cloud's values as they came; reformatting one, such as a
+   timestamp, gets the document refused.

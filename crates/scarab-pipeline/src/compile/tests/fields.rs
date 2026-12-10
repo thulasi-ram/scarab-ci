@@ -115,6 +115,51 @@ fn bad_secret_entries_are_refused() {
     }
 }
 
+/// ADR-0090: a Step asks for cloud identities by name, with or without an
+/// Environment. Each name follows the identity name rule and is listed
+/// once, a Step asks for at most 8, a gate for none, and a library Step
+/// never names one (the invoke Step may not either).
+#[test]
+fn identities_are_names_on_a_pipeline_step() {
+    let ir = compile("steps:\n  - { id: s, image: busybox, identities: [deploy-aws, sccache] }\n");
+    assert_eq!(ir.steps[0].identities, vec!["deploy-aws", "sccache"]);
+    compile("environment: prod\nsteps:\n  - { id: s, image: busybox, identities: [deploy-aws] }\n");
+    for (list, expect) in [
+        ("[Deploy]", "must be 1-63 characters"),
+        ("[\"-a\"]", "must be 1-63 characters"),
+        ("[a, a]", "`a` is listed more than once"),
+        ("[a, b, c, d, e, f, g, h, i]", "at most 8"),
+    ] {
+        let e = errors(&format!(
+            "steps:\n  - {{ id: s, image: busybox, identities: {list} }}\n"
+        ));
+        assert!(e.iter().any(|d| d.contains(expect)), "{list}: {e:?}");
+    }
+    let e = errors("steps:\n  - { id: g, gate: manual, identities: [a] }\n");
+    assert!(e.iter().any(|d| d.contains("not a gate")), "{e:?}");
+
+    let mut libs = std::collections::BTreeMap::new();
+    libs.insert(
+        ".scarab/lib/deploy.yaml".to_string(),
+        "kind: library\nsteps:\n  - { id: up, image: busybox, identities: [deploy-aws] }\n"
+            .to_string(),
+    );
+    let e = super::errors_with(
+        "steps:\n  - { id: deploy, invoke: file:.scarab/lib/deploy.yaml }\n",
+        &libs,
+    );
+    assert!(
+        e.iter()
+            .any(|d| d.starts_with("step `deploy/up`: `identities` is written in library")),
+        "{e:?}"
+    );
+    let e = super::errors_with(
+        "steps:\n  - { id: deploy, invoke: file:.scarab/lib/deploy.yaml, identities: [a] }\n",
+        &libs,
+    );
+    assert!(e.iter().any(|d| d.contains("identities")), "{e:?}");
+}
+
 /// `scarab validate` / lint: a command that reads `$NAME` for a secret
 /// that is a file only gets a warning; `env: true` and a name the
 /// command does not read get none.

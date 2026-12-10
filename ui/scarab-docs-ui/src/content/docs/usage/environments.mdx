@@ -66,11 +66,10 @@ refused and the dialog lists them; its button then deletes them with the Environ
 
 ## Name and display name
 
-An Environment's **name** cannot be changed. It is the key every pipeline's `environment:` uses,
-and the OIDC subject a Run presents to a cloud provider contains it
-(`scarab:org/<org>/repo/<repo>/env/<name>/ref/<ref>`), so cloud trust policies match on it (see
-[Step OIDC tokens](/scarab-ci/usage/oidc-tokens/)). The name `none` is reserved: it is the `env`
-segment of the subject of a Step that no Environment admits.
+An Environment's **name** cannot be changed. It is the key every pipeline's `environment:` uses.
+Each Environment also has an id, fixed when it is created, which a cloud identity's token names
+and a cloud's trust rule pins (see [Cloud identities](/scarab-ci/usage/cloud-identities/)). The
+name `none` is reserved: it is how a token names the Environment in a Run with no Environment.
 
 The **display name** is what lists, headings and pickers show, with the name beside it, for
 example *Production (EU) · prod*. It is optional (blank shows the name) and an org admin can
@@ -223,11 +222,11 @@ and Scarab keeps no email to check it against later. While the install has such 
 approvals are not checked for Write at all; the left-the-org rule still applies. Name owners by id
 or handle to have every approval checked.
 
-The OIDC subject `env=<name>` is authority too: a cloud role that trusts it trusts the Step as the
-Environment. So any Step, whether it uses the authority otherwise or not, gets `env=<name>` only
-when an approval gate upstream passes the same checks; otherwise it gets `env=none`. Such a Step
-still launches. A rerun of it after the approval passed the maximum age, the approvers changed or
-the ref was taken out of the allowed refs gets `env=none`.
+A cloud identity is authority too: a cloud role that trusts the Environment's id trusts the Step as
+the Environment. So any Step, whether it uses the authority otherwise or not, gets its cloud
+identities only when an approval gate upstream passes the same checks; otherwise it gets none, and
+it still launches. A rerun of it after the approval passed the maximum age, the approvers changed
+or the ref was taken out of the allowed refs gets none.
 
 The policy engine applies these rules, next to the org's and the Project's Policies. Each rule
 shows in the decision log under its own name:

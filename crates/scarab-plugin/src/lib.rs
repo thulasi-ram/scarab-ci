@@ -32,6 +32,7 @@ mod delegation;
 mod extension;
 mod frame;
 mod link;
+mod step_credential;
 mod storage;
 mod store;
 mod ui;
@@ -56,9 +57,10 @@ pub use delegation::{
 
 pub use extension::{
     PluginEndpointJsonCheck, PluginEndpointJsonPresence, PluginEndpointOperation,
-    PluginEndpointRequestRule, PluginExtensionPoint, PluginExtensionRegistration, PluginTrustTier,
-    MAX_ENDPOINT_JSON_CHECKS, MAX_ENDPOINT_MAY_OPERATIONS, MAX_ENDPOINT_OPERATIONS,
-    MAX_ENDPOINT_OPERATION_WRITES, MAX_EXTENSION_REGISTRATIONS,
+    PluginEndpointRegistration, PluginEndpointRequestRule, PluginExtensionPoint,
+    PluginExtensionRegistration, PluginTrustTier, MAX_ENDPOINT_JSON_CHECKS,
+    MAX_ENDPOINT_MAY_OPERATIONS, MAX_ENDPOINT_OPERATIONS, MAX_ENDPOINT_OPERATION_WRITES,
+    MAX_EXTENSION_REGISTRATIONS,
 };
 
 pub use frame::{
@@ -68,6 +70,14 @@ pub use frame::{
 
 pub use link::{
     LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS,
+};
+
+pub use step_credential::{
+    match_exchange_request, step_env_name_refusal, EnvBinding, ExchangeBindings,
+    ExchangeDeclaration, ExchangeMatch, ExchangeRefusal, ExchangeRequestRule, SettingRule,
+    StepCredentialAnswer, StepCredentialIdentity, StepCredentialRegistration,
+    StepCredentialRequest, ValueBinding, EXCHANGE_TRANSPORT_HEADERS, MAX_EXCHANGE_BODY_BYTES,
+    PLUGIN_BROKER_TOKEN_HEADER, PLUGIN_EXCHANGE_TOKEN_HEADER, STEP_CREDENTIAL_PATH,
 };
 
 pub use storage::{
@@ -137,12 +147,14 @@ pub const PLUGIN_ENV_API_TOKEN_FILE: &str = "SCARAB_API_TOKEN_FILE";
 /// and a NetworkPolicy admits the Scarab server to it and nothing else.
 pub const PLUGIN_ENDPOINT_PORT: u16 = 8080;
 
-/// The variable a Plugin that registers an endpoint or declares UI pages
-/// reads its port from ([`PLUGIN_ENDPOINT_PORT`]). Core sends it a POST to
-/// `/<path>` for each request of a registered endpoint `path`, with the
-/// request's JSON body and the [`PLUGIN_DELEGATED_CALLER_HANDLE_HEADER`],
-/// never the caller's token; and a GET to `/ui/<page>` for each request of
-/// one of its frames, with the [`PLUGIN_FRAME_CONTEXT_HEADER`].
+/// The variable a Plugin that registers an endpoint or a step credential,
+/// or declares UI pages, reads its port from ([`PLUGIN_ENDPOINT_PORT`]).
+/// Core sends it a POST to `/<path>` for each request of a registered
+/// endpoint `path`, with the request's JSON body and the
+/// [`PLUGIN_DELEGATED_CALLER_HANDLE_HEADER`], never the caller's token; a
+/// GET to `/ui/<page>` for each request of one of its frames, with the
+/// [`PLUGIN_FRAME_CONTEXT_HEADER`]; and a POST to
+/// [`/step-credential`](STEP_CREDENTIAL_PATH) for each Step credential.
 pub const PLUGIN_ENV_ENDPOINT_PORT: &str = "SCARAB_ENDPOINT_PORT";
 
 /// The header core passes a Plugin's UI pages their context in: base64url
@@ -191,11 +203,18 @@ pub enum PluginCapability {
     /// them. The manifest's [`gates`](PluginManifest::gates) are what it
     /// resolves.
     ResolveGates,
+    /// Serve the `certificate` cloud identities that name this installation
+    /// (ADR-0090): core asks it for a Step's credential, it has core sign a
+    /// certificate for a key it holds, and exchanges the certificate with
+    /// the cloud through a passthrough connection. Its `step_credential`
+    /// extension registration says which settings, requests and
+    /// environment variables it uses.
+    ProvideStepCredentials,
 }
 
 impl PluginCapability {
     /// Every capability, in declaration order.
-    pub const ALL: [PluginCapability; 7] = [
+    pub const ALL: [PluginCapability; 8] = [
         PluginCapability::ReportDeployments,
         PluginCapability::SubscribeEvents,
         PluginCapability::OfferActions,
@@ -203,6 +222,7 @@ impl PluginCapability {
         PluginCapability::ContributeUi,
         PluginCapability::ApproveGates,
         PluginCapability::ResolveGates,
+        PluginCapability::ProvideStepCredentials,
     ];
 
     /// The wire name (`report_deployments`, …).
@@ -215,6 +235,7 @@ impl PluginCapability {
             PluginCapability::ContributeUi => "contribute_ui",
             PluginCapability::ApproveGates => "approve_gates",
             PluginCapability::ResolveGates => "resolve_gates",
+            PluginCapability::ProvideStepCredentials => "provide_step_credentials",
         }
     }
 }
@@ -226,14 +247,17 @@ impl fmt::Display for PluginCapability {
 }
 
 /// The capabilities this release can run (ADR-0072, MMP horizon; ADR-0076
-/// §8): connections with **read** rules only, resolving the plugin's own
-/// gates, and pages shown in a sandboxed frame ([`PluginManifest::ui`]).
+/// §8; ADR-0090): connections with **read** rules only (and passthrough
+/// connections that carry a step credential exchange), resolving the
+/// plugin's own gates, pages shown in a sandboxed frame
+/// ([`PluginManifest::ui`]), and serving `certificate` cloud identities.
 /// Everything else is refused at install, by name, rather than accepted and
 /// ignored.
-pub const MMP_ADMITTED_CAPABILITIES: [PluginCapability; 3] = [
+pub const MMP_ADMITTED_CAPABILITIES: [PluginCapability; 4] = [
     PluginCapability::UseConnection,
     PluginCapability::ResolveGates,
     PluginCapability::ContributeUi,
+    PluginCapability::ProvideStepCredentials,
 ];
 
 /// The most gate definitions a manifest may declare, and the most inputs
@@ -286,14 +310,28 @@ pub struct RequestRule {
 #[serde(deny_unknown_fields)]
 pub struct ConnectionSlot {
     pub name: String,
-    /// The schemes the broker may inject. Only `bearer` exists today.
+    /// The schemes the broker may inject: `bearer`, or `none` alone for a
+    /// passthrough slot, which carries only the requests of a step
+    /// credential exchange and has no read rules.
     pub auth_schemes: Vec<String>,
     #[serde(default)]
     pub read_rules: Vec<RequestRule>,
 }
 
-/// The auth schemes the broker can inject (ADR-0072 §5).
-pub const KNOWN_AUTH_SCHEMES: [&str; 1] = ["bearer"];
+/// The auth schemes a slot may name (ADR-0072 §5): `bearer`, which the
+/// broker injects, and `none`, a passthrough slot (ADR-0090) with no
+/// credential, which forwards the plugin's own signed requests of a step
+/// credential exchange.
+pub const KNOWN_AUTH_SCHEMES: [&str; 2] = ["bearer", "none"];
+
+impl ConnectionSlot {
+    /// Is it a passthrough slot (`auth_schemes: [none]`)?
+    pub fn is_passthrough(&self) -> bool {
+        self.auth_schemes
+            .iter()
+            .any(|s| s == PluginConnectionAuthScheme::None.as_str())
+    }
+}
 
 /// Everything a Plugin asks for (ADR-0072 §1-2). What an org admin approves
 /// is exactly *(image digest, this document)*.
@@ -355,10 +393,32 @@ impl PluginManifest {
     /// makes it `trusted_service`. `None`: no tier beyond the ordinary
     /// isolation every Plugin gets.
     pub fn trust_tier(&self) -> Option<PluginTrustTier> {
-        self.extensions
-            .iter()
-            .any(|r| r.point == PluginExtensionPoint::Endpoint)
-            .then_some(PluginTrustTier::TrustedService)
+        self.endpoints()
+            .next()
+            .map(|_| PluginTrustTier::TrustedService)
+    }
+
+    /// Its endpoint registrations.
+    pub fn endpoints(&self) -> impl Iterator<Item = &PluginEndpointRegistration> {
+        self.extensions.iter().filter_map(|r| match r {
+            PluginExtensionRegistration::Endpoint(e) => Some(e),
+            PluginExtensionRegistration::StepCredential(_) => None,
+        })
+    }
+
+    /// Its `step_credential` registration (ADR-0090), when it serves
+    /// `certificate` cloud identities.
+    pub fn step_credential(&self) -> Option<&StepCredentialRegistration> {
+        self.extensions.iter().find_map(|r| match r {
+            PluginExtensionRegistration::StepCredential(s) => Some(s),
+            PluginExtensionRegistration::Endpoint(_) => None,
+        })
+    }
+
+    /// Does it serve `certificate` cloud identities: it asks for
+    /// `provide_step_credentials` and registers a `step_credential`?
+    pub fn provides_step_credentials(&self) -> bool {
+        self.has(PluginCapability::ProvideStepCredentials) && self.step_credential().is_some()
     }
 
     /// Its UI contribution at `point`, if it declares one.
@@ -369,9 +429,7 @@ impl PluginManifest {
     /// Every endpoint operation it declares, as `<path>/<operation>` with
     /// the operation.
     pub fn endpoint_operations(&self) -> Vec<(String, &PluginEndpointOperation)> {
-        self.extensions
-            .iter()
-            .filter(|r| r.point == PluginExtensionPoint::Endpoint)
+        self.endpoints()
             .flat_map(|r| {
                 r.operations
                     .iter()
@@ -512,12 +570,46 @@ impl PluginManifest {
         }
         let mut paths = std::collections::BTreeSet::new();
         for registration in &self.extensions {
-            registration.validate()?;
-            if !paths.insert((registration.point, registration.path.as_str())) {
+            registration.validate(&self.connections)?;
+            let (point, path) = registration.key();
+            if !paths.insert((point, path)) {
+                return invalid(if path.is_empty() {
+                    format!("{} is registered twice", point.as_str())
+                } else {
+                    format!("{} `{path}` is registered twice", point.as_str())
+                });
+            }
+        }
+        // The registration without the capability is a grant nobody
+        // approved by name; the capability without one names nothing to
+        // serve.
+        match (
+            self.has(PluginCapability::ProvideStepCredentials),
+            self.step_credential().is_some(),
+        ) {
+            (true, false) => {
+                return invalid(
+                    "`provide_step_credentials` needs a `step_credential` extension registration"
+                        .into(),
+                )
+            }
+            (false, true) => {
+                return invalid(
+                    "a `step_credential` registration needs the `provide_step_credentials` \
+                     capability"
+                        .into(),
+                )
+            }
+            _ => {}
+        }
+        // A passthrough slot carries only exchange requests: without a
+        // `step_credential` registration nothing uses it.
+        if self.step_credential().is_none() {
+            if let Some(slot) = self.connections.iter().find(|s| s.is_passthrough()) {
                 return invalid(format!(
-                    "{} `{}` is registered twice",
-                    registration.point.as_str(),
-                    registration.path
+                    "connection slot `{}` is a passthrough slot, which only a \
+                     `step_credential` registration uses",
+                    slot.name
                 ));
             }
         }
@@ -643,6 +735,25 @@ impl ConnectionSlot {
                     "connection slot `{}`: unknown auth scheme `{scheme}` (known: {})",
                     self.name,
                     KNOWN_AUTH_SCHEMES.join(", ")
+                ));
+            }
+        }
+        // A passthrough slot holds no credential and carries only the
+        // requests of an exchange core started (ADR-0090): a read rule on it
+        // would let the plugin reach the destination at any time.
+        if self.is_passthrough() {
+            if self.auth_schemes.len() != 1 {
+                return invalid(format!(
+                    "connection slot `{}`: `none` is a passthrough slot and takes no other \
+                     auth scheme",
+                    self.name
+                ));
+            }
+            if !self.read_rules.is_empty() {
+                return invalid(format!(
+                    "connection slot `{}` is a passthrough slot (`none`): it carries only step \
+                     credential exchange requests and takes no read rules",
+                    self.name
                 ));
             }
         }

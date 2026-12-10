@@ -206,9 +206,9 @@ pub(crate) fn secret_not_set(name: &str, environment: &str) -> Withheld {
     )
 }
 
-/// The Step's OIDC token, or its subject's Environment, withheld.
-pub(crate) fn oidc(cause: Cause, reason: impl Into<String>) -> Withheld {
-    Withheld::new(Kind::OidcToken, cause, reason)
+/// A cloud identity the Step asks for withheld.
+pub(crate) fn cloud_identity(cause: Cause, reason: impl Into<String>) -> Withheld {
+    Withheld::new(Kind::CloudIdentity, cause, reason)
 }
 
 /// The Step's registry credential withheld.

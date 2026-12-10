@@ -2,6 +2,7 @@
 #   - scarab-server           (the converged API/worker binary, docker/server/Dockerfile)
 #   - scarab-results-sidecar  (the trusted results-egress sidecar, ADR-0042)
 #   - scarab-wsfetch          (the workspace fetcher init container, ADR-0061 s3-feed)
+#   - scarab-credential-server (the Step Pod's credential server, ADR-0090)
 #
 # The Argo CD and MCP plugins build and publish their own images from their
 # repositories, github.com/scarab-ci/plugin-argocd and plugin-mcp, and the
@@ -148,7 +149,7 @@ jobs:
             ok=false
           else
             echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin >/dev/null
-            for img in scarab-server scarab-results-sidecar scarab-wsfetch; do
+            for img in scarab-server scarab-results-sidecar scarab-wsfetch scarab-credential-server; do
               if ! docker buildx imagetools inspect "$IMAGE_BASE/$img:sha-$BEFORE" >/dev/null 2>&1; then
                 echo "$img:sha-$BEFORE was never published: building all"
                 ok=false
@@ -171,7 +172,7 @@ jobs:
       - name: Select the images to build
         id: select
         env:
-          ALL: '["scarab-server","scarab-results-sidecar","scarab-wsfetch"]'
+          ALL: '["scarab-server","scarab-results-sidecar","scarab-wsfetch","scarab-credential-server"]'
           IS_PR: ${{ github.event_name == 'pull_request' }}
           # ci:full on a PR: build every image, as an unfiltered run would.
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
@@ -180,6 +181,7 @@ jobs:
           SERVER: ${{ steps.filter.outputs.image_server }}
           SIDECAR: ${{ steps.filter.outputs.image_results_sidecar }}
           WSFETCH: ${{ steps.filter.outputs.image_wsfetch }}
+          CREDENTIAL_SERVER: ${{ steps.filter.outputs.image_credential_server }}
         run: |
           set -euo pipefail
           retag='[]'
@@ -189,8 +191,10 @@ jobs:
             images=$(jq -cn \
               --arg server "$SERVER" \
               --arg sidecar "$SIDECAR" --arg wsfetch "$WSFETCH" \
+              --arg credential_server "$CREDENTIAL_SERVER" \
               '[ {"scarab-server":$server,
-                  "scarab-results-sidecar":$sidecar, "scarab-wsfetch":$wsfetch}
+                  "scarab-results-sidecar":$sidecar, "scarab-wsfetch":$wsfetch,
+                  "scarab-credential-server":$credential_server}
                  | to_entries[] | select(.value == "true") | .key ]')
             if [ "$IS_PR" != "true" ]; then
               retag=$(jq -cn --argjson all "$ALL" --argjson built "$images" '$all - $built')
@@ -237,7 +241,7 @@ jobs:
 
       # The one mapping from image name to build context.
       # `scarab-results-sidecar` is self-contained (its context IS its
-      # directory); the other two build from the repo root because they are
+      # directory); the others build from the repo root because they are
       # cargo targets — the fetcher deliberately so, to share the one
       # `Cas::materialize` that carries the fidelity rules.
       - name: Resolve the build context
@@ -250,6 +254,7 @@ jobs:
             scarab-server)          ctx=.                ; df=docker/server/Dockerfile   ;;
             scarab-results-sidecar) ctx=docker/sidecar   ; df=docker/sidecar/Dockerfile  ;;
             scarab-wsfetch)         ctx=.                ; df=docker/wsfetch/Dockerfile  ;;
+            scarab-credential-server) ctx=.              ; df=docker/credential-server/Dockerfile ;;
             *)
               echo "::error::unmapped image '$IMAGE' — add it to this case AND to .github/path-filters.yml"
               exit 1

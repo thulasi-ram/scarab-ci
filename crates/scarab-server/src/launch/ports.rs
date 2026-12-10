@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use scarab_cloud_identity::signing::CloudIdentitySigner;
+use scarab_cloud_identity::CloudIdentityStore;
 use scarab_engine::{Clock, Db, ScheduleStore};
 use scarab_executor_k8s::{AuthorOverlayConfig, PlacementConfig};
 use scarab_forge::{ForgeConnectionStore, ForgePort};
@@ -38,6 +40,8 @@ pub struct LaunchPorts {
     pub(crate) author_overlay: AuthorOverlayConfig,
     pub(crate) placement: Option<Arc<PlacementConfig>>,
     pub(crate) fork_run_approval: Option<Arc<dyn ForkRunApprovalStore>>,
+    pub(crate) cloud_identities: Option<Arc<dyn CloudIdentityStore>>,
+    pub(crate) cloud_identity_signer: Option<Arc<CloudIdentitySigner>>,
     /// Where a repository created again on the forge is recorded as a
     /// Diagnosis when a cron check finds it; `None` records none.
     pub(crate) diagnoses: Option<Arc<dyn scarab_project::repair::DiagnosisStore>>,
@@ -60,6 +64,8 @@ impl LaunchPorts {
             author_overlay: Some(&self.author_overlay),
             placement: self.placement.as_deref(),
             fork_run_approval: self.fork_run_approval.as_deref(),
+            cloud_identities: self.cloud_identities.as_deref(),
+            cloud_identity_signer: self.cloud_identity_signer.as_deref(),
         }
     }
 }

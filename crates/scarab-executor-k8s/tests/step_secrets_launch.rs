@@ -214,6 +214,9 @@ fn spec() -> StepSpec {
         ],
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: ResolvedSecrets(vec![
             // Not UTF-8: the Secret must carry the bytes (git-bug c1f61c9).
             (
@@ -235,7 +238,6 @@ fn spec() -> StepSpec {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         services: Vec::new(),
         uses: Vec::new(),
         matrix_values: Default::default(),

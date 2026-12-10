@@ -101,6 +101,8 @@ import {
   plugins,
 } from "./plugins";
 import {
+  cloudIdentityRoute,
+  identitiesIn,
   forgetOrphanedSecret,
   mockSecretMatch,
   orgSecretMatrix,
@@ -111,6 +113,13 @@ import {
   secretNames,
 } from "./secrets";
 
+// A mock Environment id of the server's shape (`en` + 24 of `a-z2-7`),
+// spelled from the name so a page load shows the same one each time.
+function mockEnvironmentId(name: string): string {
+  const letters = name.toLowerCase().replace(/[^a-z2-7]/g, "a");
+  return `en${letters.padEnd(24, "a").slice(0, 24)}`;
+}
+
 // ── router ────────────────────────────────────────────────────────────────
 // `method` matters where one path serves several verbs — minting a token POSTs
 // to the path the list GETs; an org Environment is GET/PUT/DELETE on one path —
@@ -118,6 +127,8 @@ import {
 export function route(pathname: string, search: string, method: string, body = ""): Response | null {
   const p = pathname;
   if (p === "/v1/me") return json(me);
+  const identityAnswer = cloudIdentityRoute(p, search, method, body);
+  if (identityAnswer) return identityAnswer;
   // A try's or a shared service's whole log as a file.
   if (/^\/v1\/runs\/[^/]+\/(steps|services)\/[^/]+\/logs\/raw$/.test(p)) {
     const chunks = mockLogChunks(p + search);
@@ -372,6 +383,8 @@ export function route(pathname: string, search: string, method: string, body = "
     }
     const copy: OrgEnvironmentDto = {
       ...source,
+      // A copy is a new Environment, with its own id.
+      id: mockEnvironmentId(name),
       name,
       display_name: req.display_name?.trim() || `${source.display_name || source.name} (copy)`,
       created_at: now,
@@ -394,8 +407,8 @@ export function route(pathname: string, search: string, method: string, body = "
             { id: "pol-1", name: "no-friday-deploys", project: null, environments: [old] },
           ],
           projects_with_runs: ["scarab", "web-app"],
-          old_oidc_subject: `scarab:org/acme/repo/*/env/${old}/ref/*`,
-          new_oidc_subject: `scarab:org/acme/repo/*/env/${name}/ref/*`,
+          old_environment_id: source.id,
+          new_environment_id: copy.id,
           notes: [
             `Run history, approvals included, and the Cache stay with ${old}, which is not changed and stays until an admin deletes it.`,
           ],
@@ -412,7 +425,7 @@ export function route(pathname: string, search: string, method: string, body = "
       // production is held by scarab's overlay, grant and secrets: a plain
       // delete is refused with the list, `?cascade=true` deletes them too.
       // Nothing is deleted here either way.
-      const blockers = deleteBlockers(name);
+      const blockers = deleteBlockers(name, identitiesIn(name));
       if (blockers && !new URLSearchParams(search).has("cascade")) return json(blockers, { status: 409 });
       return new Response(null, { status: 204 });
     }
@@ -424,6 +437,7 @@ export function route(pathname: string, search: string, method: string, body = "
       const written = { display_name: req.display_name ?? null, description: req.description ?? "" };
       if (found) return json({ ...found, ...written });
       const created = {
+        id: mockEnvironmentId(name),
         org: decodeURIComponent(m[1]!),
         name,
         ...written,

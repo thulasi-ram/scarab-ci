@@ -96,13 +96,14 @@ pub struct DuplicateNotCopiedDto {
     /// their Pipeline YAML names it, and runs in the new one only once it is
     /// changed.
     pub projects_with_runs: Vec<String>,
-    /// The OIDC subject a Run in the old Environment presents
-    /// (`*` for the repository and the ref).
-    pub old_oidc_subject: String,
-    /// The same for the new Environment: a cloud trust policy matching
-    /// `old_oidc_subject` must also match this one before a Run here can
-    /// assume its role.
-    pub new_oidc_subject: String,
+    /// The id of the old Environment, which its Steps' cloud identity
+    /// credentials name.
+    pub old_environment_id: String,
+    /// The id of the new Environment: a cloud trust rule that pins
+    /// `old_environment_id` must also accept this one, and name the cloud
+    /// identities defined for the new Environment, before a Run here can
+    /// assume its role. Cloud identities are not copied.
+    pub new_environment_id: String,
     /// Other things the copy does not carry, one sentence each.
     pub notes: Vec<String>,
 }
@@ -114,12 +115,6 @@ pub struct DuplicateOrgEnvironmentResponse {
     pub environment: OrgEnvironmentDto,
     pub copied: DuplicateCopiedDto,
     pub not_copied: DuplicateNotCopiedDto,
-}
-
-/// The OIDC subject pattern of an Environment's Runs: every repository and
-/// every ref (`scarab:org/<org>/repo/<repo>/env/<env>/ref/<ref>`).
-fn oidc_subject_pattern(org: &str, env: &str) -> String {
-    format!("scarab:org/{org}/repo/*/env/{env}/ref/*")
 }
 
 /// Whether a Duplicate copies the secrets of a scope. The match lists every
@@ -273,8 +268,8 @@ async fn remove_copied_secrets(
 ///
 /// Not copied, and listed in the answer: Policies that select the old
 /// Environment and not the new one, the Projects whose Pipelines name the
-/// old one (from Run history), and the OIDC subject cloud trust policies
-/// match. Run history, approvals included, and the Cache stay with the old
+/// old one (from Run history), the cloud identities defined for it, and
+/// the Environment id cloud trust rules pin. Run history, approvals included, and the Cache stay with the old
 /// Environment, which is not changed.
 ///
 /// The secret store is a separate store from the Environment's, so the two
@@ -362,6 +357,8 @@ async fn duplicate_org_environment_holding(
         }
         None => Vec::new(),
     };
+    // Cloud identities are not copied: a copy would get a new id, which no
+    // cloud trusts until its trust rule is changed on purpose (ADR-0090).
     let policies = match st.policies.as_deref() {
         Some(policies) => policies
             .list_in_org(&org)
@@ -409,6 +406,7 @@ async fn duplicate_org_environment_holding(
             &org,
             &env,
             &new_name,
+            &super::new_environment_id(),
             Some(&display_name),
             &principal.subject,
             now,
@@ -464,8 +462,8 @@ async fn duplicate_org_environment_holding(
     let not_copied = DuplicateNotCopiedDto {
         policies,
         projects_with_runs,
-        old_oidc_subject: oidc_subject_pattern(&org, &env),
-        new_oidc_subject: oidc_subject_pattern(&org, &new_name),
+        old_environment_id: source.id.as_str().to_string(),
+        new_environment_id: created.id.as_str().to_string(),
         notes: vec![
             format!(
                 "Run history, approvals included, and the Cache stay with {env}, which is not \

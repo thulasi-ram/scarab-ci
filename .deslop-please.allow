@@ -16,12 +16,23 @@ shallow-module scarab_forge
 # DiagnosisStore and EnvironmentGovernanceStore methods, which the server
 # calls and scarab-db-postgres implements.
 shallow-module scarab_project
+# scarab_cloud_identity is one too: the CloudIdentityStore and
+# StepCredentialExchangeStore methods, which the server calls and
+# scarab-db-postgres implements, and the vocabulary they take (the id, name
+# and service newtypes, CarriedStrings). Its signing and the long-string
+# hashing stay inside.
+shallow-module scarab_cloud_identity
 
 # The forge registry's Postgres stores (connections, GitHub Apps,
 # Diagnoses). Their entry points are trait methods, which the check does not
 # count; what it counts as shown are the private row and lock helpers of
 # each file. Nothing outside the module calls them.
 shallow-module scarab_db_postgres::forge
+# The same shape for the scarab_identity ports' stores (sessions, role
+# bindings, Principals, API tokens, OAuth, step-up, leak check limits, Fork
+# Run approval), grouped in one directory as forge/ groups the scarab_forge
+# ones, which keeps crates/scarab-db-postgres/src/ within its width.
+shallow-module scarab_db_postgres::identity
 
 # The storage ports (ObjectStore, Cas) and the content-address vocabulary
 # shared by the three checkout writers: scarab-storage-s3, the workspace

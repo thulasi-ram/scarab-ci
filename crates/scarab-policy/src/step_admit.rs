@@ -4,12 +4,14 @@
 //! Environment's fields are absent and no built-in rule applies.
 //!
 //! The Environment's launch-time re-check (allowed refs, the approver set
-//! recorded at release, the maximum approval age) and the `env=none` OIDC
-//! subject before the gate are a built-in rule at this checkpoint
+//! recorded at release, the maximum approval age) and the cloud identities
+//! withheld before the gate are a built-in rule at this checkpoint
 //! ([`launch_recheck`](crate::environment_rules::launch_recheck)).
 
 use crate::policy_struct;
-use crate::run_create::{ForgeToken, Org, Origin, Project, MAX_GATES, MAX_ORIGIN, MAX_SECRETS};
+use crate::run_create::{
+    ForgeToken, Org, Origin, Project, MAX_GATES, MAX_IDENTITIES, MAX_ORIGIN, MAX_SECRETS,
+};
 use crate::schema::{Capped, Schema, Timestamp};
 
 pub const CHECKPOINT: &str = "step.admit";
@@ -29,6 +31,10 @@ policy_struct! {
         /// inputs recorded before it existed, so a rule reads it as
         /// `has(step.env_secrets) && 'NAME' in step.env_secrets`.
         pub env_secrets: Option<Capped<String, MAX_SECRETS>>,
+        /// The cloud identities the Step asks for by name (`identities:`).
+        /// Absent from inputs recorded before it existed, so a rule reads it
+        /// as `has(step.identities) && 'NAME' in step.identities`.
+        pub identities: Option<Capped<String, MAX_IDENTITIES>>,
         pub forge_token: Option<ForgeToken>,
         /// The sandbox the Step asks for (`security.sandbox`), e.g.
         /// `rootless-buildkit`. Absent when it asks for none, and from
@@ -40,8 +46,8 @@ policy_struct! {
         /// `has(step.registry_auth) && step.registry_auth`.
         pub registry_auth: Option<bool>,
         /// The Step uses the Environment's authority: it declares secrets,
-        /// requests a governed grant or a raw overlay, is a deploy Step, or
-        /// asks for `forge_token: write`.
+        /// asks for a cloud identity, requests a governed grant or a raw
+        /// overlay, is a deploy Step, or asks for `forge_token: write`.
         pub uses_environment_authority: bool,
         pub origin: Capped<Origin, MAX_ORIGIN>,
         /// The Step's `allow_failure`: the exit codes with which its failure

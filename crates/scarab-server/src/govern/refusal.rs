@@ -36,6 +36,8 @@ pub(crate) enum Refusal<'a> {
     Sandbox(&'a [String]),
     /// A Step asks for the registry credential, which it may not have.
     RegistryCredential(&'a [String]),
+    /// A Step asks for a cloud identity the Run cannot have (ADR-0090).
+    CloudIdentity(&'a [String]),
 }
 
 impl fmt::Display for Refusal<'_> {
@@ -90,6 +92,11 @@ impl fmt::Display for Refusal<'_> {
             Refusal::RegistryCredential(messages) => write!(
                 f,
                 "this Run asks for a registry credential it may not have: {}",
+                messages.join("; ")
+            ),
+            Refusal::CloudIdentity(messages) => write!(
+                f,
+                "this Run asks for a cloud identity it cannot have: {}",
                 messages.join("; ")
             ),
         }

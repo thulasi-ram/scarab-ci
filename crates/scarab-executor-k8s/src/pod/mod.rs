@@ -1,5 +1,6 @@
 //! Building the bare Pod for a step (see [`build_pod`]).
 
+pub(crate) mod credential_server;
 pub(crate) mod process_sandbox;
 pub(crate) mod secrets;
 pub(crate) mod services;
@@ -8,14 +9,13 @@ mod tests;
 pub(crate) mod workspace;
 
 use crate::names::{
-    forge_token_secret_name, oidc_secret_name, registry_secret_name, sanitize_label,
-    ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS,
-    ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL,
-    WORKSPACE_EGRESS_CONTAINER,
+    forge_token_secret_name, registry_secret_name, sanitize_label, ANNOTATION_ARTIFACT_GLOBS,
+    ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS,
+    RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::secrets::{
-    step_registry_dockerconfig, step_secret_env, step_secrets_volume, FORGE_SECRETS_MOUNT_PATH,
-    FORGE_SECRETS_VOLUME, OIDC_TOKEN_KEY, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME,
+    identity_volume, step_registry_dockerconfig, step_secret_env, step_secrets_volume,
+    FORGE_SECRETS_MOUNT_PATH, FORGE_SECRETS_VOLUME, IDENTITY_MOUNT_PATH, IDENTITY_VOLUME,
     REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
 };
 use crate::pod::services::{
@@ -341,29 +341,37 @@ pub fn build_pod(
         });
     }
 
-    // Per-attempt OIDC token (ADR-0015): tmpfs Secret mount + a pointer env
-    // var. The token itself NEVER rides in env or argv.
-    let mut oidc_volume: Option<Volume> = None;
-    if spec.oidc_token.is_some() {
-        env.push(EnvVar {
-            name: "SCARAB_OIDC_TOKEN_FILE".to_string(),
-            value: Some(format!("{OIDC_TOKEN_MOUNT_PATH}/{OIDC_TOKEN_KEY}")),
-            value_from: None,
-        });
+    // Cloud identity credentials (ADR-0090): the per-Pod identity Secret as
+    // a whole volume on the Step container only, so the kubelet writes each
+    // refreshed credential into the running container. A `token` identity
+    // gets one pointer env var; a `certificate` identity the variables its
+    // plugin's manifest binds, resolved by the server (an address, a file,
+    // a setting). A credential never rides in env or argv.
+    let mut identity_vol: Option<Volume> = None;
+    if !spec.admitted_identities.is_empty() {
+        for a in &spec.admitted_identities {
+            if a.token().is_some() {
+                env.push(EnvVar {
+                    name: scarab_pipeline::cloud_identity_token_env(&a.name),
+                    value: Some(scarab_pipeline::cloud_identity_token_file(&a.name)),
+                    value_from: None,
+                });
+            }
+            for (name, value) in a.env() {
+                env.push(EnvVar {
+                    name: name.clone(),
+                    value: Some(value.clone()),
+                    value_from: None,
+                });
+            }
+        }
         step_mounts.push(VolumeMount {
-            name: OIDC_TOKEN_VOLUME.to_string(),
-            mount_path: OIDC_TOKEN_MOUNT_PATH.to_string(),
+            name: IDENTITY_VOLUME.to_string(),
+            mount_path: IDENTITY_MOUNT_PATH.to_string(),
             read_only: Some(true),
             ..Default::default()
         });
-        oidc_volume = Some(Volume {
-            name: OIDC_TOKEN_VOLUME.to_string(),
-            secret: Some(k8s_openapi::api::core::v1::SecretVolumeSource {
-                secret_name: Some(oidc_secret_name(name)),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        identity_vol = Some(identity_volume(name, spec));
     }
 
     let container = Container {
@@ -433,7 +441,7 @@ pub fn build_pod(
     if let Some(v) = registry_volume {
         volumes.push(v);
     }
-    if let Some(v) = oidc_volume {
+    if let Some(v) = identity_vol {
         volumes.push(v);
     }
     let mut annotations = std::collections::BTreeMap::new();

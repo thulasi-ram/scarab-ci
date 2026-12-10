@@ -377,6 +377,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::ForgeToken { messages } => ("forge_token", messages),
         AdmissionRefusal::Sandbox { messages } => ("sandbox", messages),
         AdmissionRefusal::RegistryCredential { messages } => ("registry_credential", messages),
+        AdmissionRefusal::CloudIdentity { messages } => ("cloud_identity", messages),
         AdmissionRefusal::MissingApprovalGate { messages } => ("approval_gate", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
@@ -497,6 +498,7 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::ForgeToken { .. }
         | AdmissionRefusal::Sandbox { .. }
         | AdmissionRefusal::RegistryCredential { .. }
+        | AdmissionRefusal::CloudIdentity { .. }
         | AdmissionRefusal::MissingApprovalGate { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
@@ -721,8 +723,9 @@ pub(crate) struct LibraryAdmission {
 /// The fixed checks Run creation makes on a Run's Steps before any Policy
 /// is consulted, in this order: a yanked library version (ADR-0076 §6),
 /// which Steps may receive a forge credential (ADR-0076 §9), which may run
-/// in the sandbox, and which may receive a registry credential (ADR-0018,
-/// amendment of 2026-11-12). Run creation and the policy test (`scarab
+/// in the sandbox, which may receive a registry credential (ADR-0018,
+/// amendment of 2026-11-12), and whether each cloud identity a Step asks
+/// for can be given (ADR-0090). Run creation and the policy test (`scarab
 /// validate --server`) both call it, so the test refuses what Run creation
 /// refuses. `forge` `None` is a forge that cannot say whether it mints
 /// tokens, which only refuses more. A store failure is an `Err`.
@@ -788,6 +791,21 @@ pub(crate) async fn library_admission(
     if !registry.refusals.is_empty() {
         return Ok(Err(AdmissionRefusal::RegistryCredential {
             messages: registry.refusals,
+        }));
+    }
+    let identities = crate::exec::cloud_identity::cloud_identity_refusals(
+        ports.cloud_identities,
+        ports.cloud_identity_signer,
+        ports.plugins,
+        (&repo.owner, &repo.name),
+        gov.environment(),
+        ir,
+    )
+    .await
+    .map_err(|e| store(format!("cloud identity store: {e}")))?;
+    if !identities.is_empty() {
+        return Ok(Err(AdmissionRefusal::CloudIdentity {
+            messages: identities,
         }));
     }
     Ok(Ok(LibraryAdmission {
@@ -886,7 +904,7 @@ fn started_by_an_agent(trail: Option<&scarab_forge::DelegationTrail>) -> bool {
 /// ([`add_fork_run_approval_gate`](scarab_policy::fork_run_approval_gate::add_fork_run_approval_gate)).
 /// It is a setting, not a Policy: no Policy adds a gate (ADR-0075). The gate
 /// unlocks nothing: a released Run is still fork code, so Environment
-/// secrets, registry credentials and the OIDC subject stay locked out. A
+/// secrets, registry credentials and cloud identities stay locked out. A
 /// store that cannot answer refuses the Run: the gate is never skipped by
 /// default. `store` `None` (a hand-built state): the default applies.
 async fn fork_run_approval_ir(

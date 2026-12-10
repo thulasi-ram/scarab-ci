@@ -94,6 +94,64 @@ impl SecretScope {
         }
     }
 
+    /// The flat key a store keys this scope by: `org:{org}`,
+    /// `repo:{org}/{project}`, `orgenv:{org}/{environment}` or
+    /// `env:{org}/{project}/{environment}`. [`SecretScope::of_scope_key`]
+    /// reads it back.
+    pub fn scope_key(&self) -> String {
+        match self {
+            SecretScope::Org { org } => format!("org:{org}"),
+            SecretScope::Repo { org, repo } => format!("repo:{org}/{repo}"),
+            SecretScope::EnvironmentProject {
+                org,
+                project,
+                environment,
+            } => format!("env:{org}/{project}/{environment}"),
+            SecretScope::OrgEnvironment { org, environment } => {
+                format!("orgenv:{org}/{environment}")
+            }
+        }
+    }
+
+    /// The scope of `org` that `scope_key` names ([`SecretScope::scope_key`]),
+    /// or `None` for a key of another org or of no scope.
+    pub fn of_scope_key(scope_key: &str, org: &str) -> Option<SecretScope> {
+        scope_of_key(scope_key, org)
+    }
+
+    /// The `(org, Environment)` of the two scopes that live only while their
+    /// Environment does; `None` for an Org or Project scope.
+    pub fn environment(&self) -> Option<(&str, &str)> {
+        match self {
+            SecretScope::EnvironmentProject {
+                org, environment, ..
+            }
+            | SecretScope::OrgEnvironment { org, environment } => {
+                Some((org.as_str(), environment.as_str()))
+            }
+            SecretScope::Org { .. } | SecretScope::Repo { .. } => None,
+        }
+    }
+
+    /// The Project of a Project or Environment+Project scope.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            SecretScope::Repo { repo, .. } => Some(repo),
+            SecretScope::EnvironmentProject { project, .. } => Some(project),
+            SecretScope::Org { .. } | SecretScope::OrgEnvironment { .. } => None,
+        }
+    }
+
+    /// The org every scope belongs to.
+    pub fn org(&self) -> &str {
+        match self {
+            SecretScope::Org { org }
+            | SecretScope::Repo { org, .. }
+            | SecretScope::EnvironmentProject { org, .. }
+            | SecretScope::OrgEnvironment { org, .. } => org,
+        }
+    }
+
     /// The lookup chain from most to least specific (ADR-0014, 0037): an
     /// `EnvironmentProject` scope falls back to its Environment's
     /// `OrgEnvironment` scope, then its Project's `Repo` scope, then `Org`;

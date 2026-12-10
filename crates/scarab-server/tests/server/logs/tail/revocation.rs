@@ -302,6 +302,7 @@ impl ForgePort for LateLaunchDuringRevoke {
                     name: "web".into(),
                 }),
                 minted: Some(true),
+                identity: None,
             };
             logs.record_launch_values(
                 &stream(),

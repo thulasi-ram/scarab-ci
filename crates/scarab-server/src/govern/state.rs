@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use scarab_cloud_identity::CloudIdentityStore;
 use scarab_engine::{Clock, Db};
 use scarab_forge::{ForgeAdapters, ForgeConnectionStore, ForgePort};
 use scarab_identity::IdentityStore;
@@ -31,6 +32,7 @@ pub(crate) struct GovernState {
     pub(crate) environment_governance: Option<Arc<dyn EnvironmentGovernanceStore>>,
     pub(crate) org_environments: Option<Arc<dyn OrgEnvironmentStore>>,
     pub(crate) secrets: Option<Arc<dyn SecretProvider>>,
+    pub(crate) cloud_identities: Option<Arc<dyn CloudIdentityStore>>,
     pub(crate) policies: Option<Arc<dyn PolicyStore>>,
 }
 

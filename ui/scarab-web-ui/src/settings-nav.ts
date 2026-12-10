@@ -52,6 +52,7 @@ export const ORG_SECTIONS: readonly SettingsSection[] = [
   { id: "plugins", label: "Plugins", sub: "installed plugins" },
   { id: "libraries", label: "Libraries", sub: "installed libraries" },
   { id: "secrets", label: "Secrets", sub: "org-wide secrets" },
+  { id: "cloud-identities", label: "Cloud identities", sub: "roles in outside clouds a Step can ask for" },
   { id: "policies", label: "Policies", sub: "CEL policies" },
   { id: "tokens", label: "API tokens", sub: "every token issued in the org" },
   { id: "repairs", label: "Repairs", sub: "repositories created again on the forge" },

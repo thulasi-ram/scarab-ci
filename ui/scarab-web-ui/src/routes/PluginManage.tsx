@@ -84,6 +84,7 @@ import {
   isInsecureHttp,
   pluginChips,
   toConnectionBody,
+  isPassthroughSlot,
   type ConnectionForm,
   runtimeBadge,
   shortDigest,
@@ -821,7 +822,8 @@ function ConnectionRow(props: {
   const blank = (): ConnectionForm => ({ base_url: c().base_url ?? "", credential: "", ca_pem: c().ca_pem ?? "" });
   const [form, setForm] = createSignal<ConnectionForm>(blank());
   const set = (k: keyof ConnectionForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
-  const built = () => toConnectionBody(form());
+  const passthrough = () => isPassthroughSlot(c());
+  const built = () => toConnectionBody(form(), passthrough());
   const urlProblem = () => connectionBaseUrlError(form().base_url);
 
   const saving = useAction(async () => {
@@ -880,8 +882,12 @@ function ConnectionRow(props: {
       </span>
       <span class="subtle">
         <small>
-          reads only:{" "}
-          <span class="mono">{c().read_rules.map(ruleLabel).join(", ")}</span>
+          <Show
+            when={!passthrough()}
+            fallback={<>step credential exchange requests only, as the manifest declares</>}
+          >
+            reads only: <span class="mono">{c().read_rules.map(ruleLabel).join(", ")}</span>
+          </Show>
         </small>
       </span>
 
@@ -900,25 +906,27 @@ function ConnectionRow(props: {
               <Icon icon="alert-triangle" size={12} /> {INSECURE_HTTP_WARNING}
             </p>
           </Show>
-          <Field
-            label="Credential"
-            help={
-              <>
-                Sent upstream as <span class="mono">Authorization: Bearer …</span>. Write-only: it is
-                never shown again, and every save needs it — a new destination never keeps a
-                credential entered for another.
-              </>
-            }
-          >
-            <Input
-              mono
-              type="password"
-              autocomplete="new-password"
-              placeholder={c().credential_set ? "set — enter it again to save" : "bearer token"}
-              value={form().credential}
-              onValue={(v) => set("credential", v)}
-            />
-          </Field>
+          <Show when={!passthrough()}>
+            <Field
+              label="Credential"
+              help={
+                <>
+                  Sent upstream as <span class="mono">Authorization: Bearer …</span>. Write-only: it
+                  is never shown again, and every save needs it — a new destination never keeps a
+                  credential entered for another.
+                </>
+              }
+            >
+              <Input
+                mono
+                type="password"
+                autocomplete="new-password"
+                placeholder={c().credential_set ? "set — enter it again to save" : "bearer token"}
+                value={form().credential}
+                onValue={(v) => set("credential", v)}
+              />
+            </Field>
+          </Show>
           <Field
             label="CA (optional)"
             help="For an internal CA: these certificates replace the platform's roots for this destination. https only; there is no way to skip verification."

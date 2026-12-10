@@ -288,16 +288,17 @@ test("a failed matrix run names where it failed and opens on the first failure",
   await expect(page.locator(".sp-name")).toHaveText("plan · treebo-production · aws-cluster");
 });
 
-// Each plan cell of the MATRIX run has a `timeout:` longer than the server's
-// OIDC token limit. The Run page says so once for the run, and the step's
-// pane gives the reason.
+// Each plan cell of the MATRIX run asks for a cloud identity no scope
+// defines. The Run page says so once for the run, and the step's pane gives
+// the reason.
 test("a run whose steps got less than the pipeline declares says what and where", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
   const notice = page.getByRole("status").filter({ hasText: "got less than the pipeline declares" });
   await expect(notice).toContainText(
-    "the OIDC token: lifetime capped (plan · superhero-tools-common · aws-cluster, plan · superhero-tools-common · aws-post-cluster, plan · treebo-production · aws-cluster and 3 more)",
+    "a cloud identity: no identity of that name is defined at a scope the step reads (plan · superhero-tools-common · aws-cluster, plan · superhero-tools-common · aws-post-cluster, plan · treebo-production · aws-cluster and 3 more)",
   );
-  await expect(page.getByText("its OIDC token lives at most 3600 s")).toBeVisible();
+  const reason = page.getByRole("paragraph").filter({ hasText: "is not defined for this repository or its org" });
+  await expect(reason.locator("code")).toHaveText("tofu-state");
 });
 
 // The MATRIX run's treebo-staging × aws-cluster cell printed a large plan

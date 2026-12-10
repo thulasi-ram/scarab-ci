@@ -11,6 +11,14 @@ impl Config {
     /// (ADR-0048): insecure is opt-in and screaming, never silent.
     pub fn boot_warnings(&self) -> Vec<String> {
         let mut warnings = self.master_key_warnings.clone();
+        if !self.removed_oidc_settings.is_empty() {
+            warnings.push(format!(
+                "⚠ PER-STEP OIDC TOKEN REMOVED — {} is set and not read: since 0.18 no Step \
+                 gets SCARAB_OIDC_TOKEN_FILE (ADR-0090). Move the Steps that used it to cloud \
+                 identities (the CHANGELOG lists the steps), then unset it",
+                self.removed_oidc_settings.join(", ")
+            ));
+        }
         if !self.plugins.dev_tokens.is_empty() {
             warnings.push(format!(
                 "⚠ DEV PLUGIN TOKENS — {} static broker token(s) stand in for TokenReview; \
@@ -255,17 +263,12 @@ impl Config {
                 "gate release tokens: {}",
                 on_off(self.gate_token_secret.is_some())
             ),
-            match &self.oidc {
-                Some(o) => format!(
-                    "oidc issuer: {} (signing key: {}; token max ttl: {}s; further public keys: {})",
-                    o.issuer_url,
-                    o.signing_key_file,
-                    o.token_max_ttl_secs,
-                    o.public_keys_pem
-                        .as_deref()
-                        .map_or(0, |pem| pem.matches("-----BEGIN ").count()),
+            match &self.cloud_identity {
+                Some(c) => format!(
+                    "cloud identities: ON (issuer {}; token keys {}; CA {}; CA key {})",
+                    c.issuer, c.token_key_file, c.ca_file, c.ca_key_file
                 ),
-                None => "oidc issuer: disabled".to_string(),
+                None => "cloud identities: off".to_string(),
             },
             if self.plugins.enabled {
                 format!(

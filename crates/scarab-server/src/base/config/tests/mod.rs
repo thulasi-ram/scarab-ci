@@ -499,19 +499,72 @@ fn s3_bucket_without_keys_uses_ambient_aws_credentials() {
     assert!(report.contains("creds=ambient"), "{report}");
 }
 
+/// A setting of the removed per-step OIDC issuer is not read and is named
+/// in a boot warning, as `SCARAB_CLONE_IMAGE` is reported. Kills: a server
+/// that ignores the old settings with nothing said, so Steps lose their
+/// token unnoticed.
 #[test]
-fn oidc_issuer_without_signing_key_refuses() {
-    let env = dev_env(&[("SCARAB_OIDC_ISSUER", "https://scarab.example")]);
-    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap_err();
-    assert_eq!(err, ConfigError::MissingOidcSigningKey);
-
+fn a_removed_oidc_setting_is_a_boot_warning() {
     let env = dev_env(&[
         ("SCARAB_OIDC_ISSUER", "https://scarab.example"),
         ("SCARAB_OIDC_SIGNING_KEY_FILE", "/etc/scarab/oidc.pem"),
+        ("SCARAB_OIDC_AUDIENCE", " "),
     ]);
     let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap();
-    let oidc = cfg.oidc.expect("oidc enabled");
-    assert_eq!(oidc.signing_key_file, "/etc/scarab/oidc.pem");
+    assert_eq!(
+        cfg.removed_oidc_settings,
+        ["SCARAB_OIDC_ISSUER", "SCARAB_OIDC_SIGNING_KEY_FILE"]
+    );
+    let warnings = cfg.boot_warnings().join("\n");
+    assert!(
+        warnings.contains("SCARAB_OIDC_ISSUER, SCARAB_OIDC_SIGNING_KEY_FILE is set and not read"),
+        "{warnings}"
+    );
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(&[])).unwrap();
+    assert!(cfg.removed_oidc_settings.is_empty());
+}
+
+/// Cloud identities take all four settings or none: three of four names
+/// the missing one, and the issuer must be `https://`. Kills: a server that
+/// boots with tokens but no CA (a certificate identity would fail at
+/// launch, not at boot).
+#[test]
+fn cloud_identities_take_all_four_settings_or_none() {
+    const ALL: &[(&str, &str)] = &[
+        ("SCARAB_CLOUD_IDENTITY_ISSUER", "https://scarab.example"),
+        (
+            "SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE",
+            "/keys/token-key.pem",
+        ),
+        ("SCARAB_CLOUD_IDENTITY_CA_FILE", "/keys/ca.pem"),
+        ("SCARAB_CLOUD_IDENTITY_CA_KEY_FILE", "/keys/ca-key.pem"),
+    ];
+    const HTTP: &[(&str, &str)] = &[
+        ("SCARAB_CLOUD_IDENTITY_ISSUER", "http://scarab.example"),
+        (
+            "SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE",
+            "/keys/token-key.pem",
+        ),
+        ("SCARAB_CLOUD_IDENTITY_CA_FILE", "/keys/ca.pem"),
+        ("SCARAB_CLOUD_IDENTITY_CA_KEY_FILE", "/keys/ca-key.pem"),
+    ];
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(ALL)).unwrap();
+    let ci = cfg.cloud_identity.expect("on");
+    assert_eq!(ci.issuer, "https://scarab.example");
+    assert_eq!(ci.ca_key_file, "/keys/ca-key.pem");
+
+    let err =
+        Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(&ALL[..3])).unwrap_err();
+    assert_eq!(
+        err,
+        ConfigError::PartialCloudIdentity("SCARAB_CLOUD_IDENTITY_CA_KEY_FILE".into())
+    );
+
+    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(HTTP)).unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidCloudIdentityIssuer(_)));
+
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(&[])).unwrap();
+    assert!(cfg.cloud_identity.is_none());
 }
 
 #[test]
@@ -524,7 +577,6 @@ fn an_explicit_object_dir_resolves_to_a_local_store_and_no_optional_features() {
     assert!(cfg.results_egress.is_none());
     assert!(cfg.github_webhook_secret.is_none());
     assert!(cfg.gate_token_secret.is_none());
-    assert!(cfg.oidc.is_none());
 }
 
 /// A set-but-empty HMAC secret (`SCARAB_FORGEJO_WEBHOOK_SECRET=` in an env

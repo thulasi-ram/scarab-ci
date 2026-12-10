@@ -180,6 +180,43 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{/* Cloud identities (ADR-0090): on when both scarab.cloudIdentity values
+     are set. */}}
+{{- define "scarab.cloudIdentityConfigured" -}}
+{{- $c := .Values.scarab.cloudIdentity | default dict -}}
+{{- if and $c.issuer $c.keysSecret -}}true{{- end -}}
+{{- end -}}
+
+{{/* Directory the cloud identity key files are mounted into. */}}
+{{- define "scarab.cloudIdentityDir" -}}
+/etc/scarab/cloud-identity
+{{- end -}}
+
+{{/* Refuse half a cloud identity config: the server refuses to boot on a
+     partial set. */}}
+{{- define "scarab.validateCloudIdentity" -}}
+{{- $c := .Values.scarab.cloudIdentity | default dict -}}
+{{- if and (or $c.issuer $c.keysSecret) (not (and $c.issuer $c.keysSecret)) -}}
+{{- fail "scarab.cloudIdentity needs both issuer (an https:// URL naming this install) and keysSecret (a Secret holding the token-key.pem, ca.pem and ca-key.pem that `scarab-server identity keygen` writes), or neither." -}}
+{{- end -}}
+{{- if and $c.issuer (not (hasPrefix "https://" $c.issuer)) -}}
+{{- fail (printf "scarab.cloudIdentity.issuer %q is not an https:// URL. It is every cloud identity token's iss; nothing fetches it." $c.issuer) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The per-step OIDC issuer values 0.18 removed that are still set: not
+     rendered, and named in NOTES.txt, so an operator sees that Steps no
+     longer get the token. A warning, not a failure, as the server does. */}}
+{{- define "scarab.removedOidcValues" -}}
+{{- $set := list -}}
+{{- range $old := list "oidcIssuer" "oidcPublicKeys" "oidcTokenMaxTtlSecs" -}}
+{{- if index $.Values.scarab $old -}}
+{{- $set = append $set (printf "scarab.%s" $old) -}}
+{{- end -}}
+{{- end -}}
+{{- join ", " $set -}}
+{{- end -}}
+
 {{/* Directory the file-mounted GitHub App PEM is projected into (enh 245a99c). */}}
 {{- define "scarab.githubAppPemDir" -}}
 /etc/scarab/forge

@@ -13,6 +13,7 @@ pub(crate) mod sandbox_check;
 pub(crate) mod workspace;
 
 use crate::placement::{PlacementConfig, UpstreamNodes};
+use crate::pod::credential_server::DEFAULT_CREDENTIAL_SERVER_IMAGE;
 use crate::pod::workspace::DEFAULT_STEP_TIMEOUT_SECS;
 use crate::pod::{ResultsEgress, WorkspaceFetch};
 use crate::status::DEFAULT_UNSCHEDULABLE_GRACE_SECS;
@@ -43,6 +44,9 @@ pub struct K8sExecutor {
     log_client: Option<kube::Client>,
     namespace: String,
     results_egress: Option<ResultsEgress>,
+    /// The image of the credential server a Step Pod runs when the Step
+    /// reads a cloud identity through it (ADR-0090).
+    credential_server_image: String,
     /// Global default step deadline in seconds (ADR-0047), applied when a step
     /// declares no `timeout:`. Default 1h.
     default_step_timeout_secs: u32,
@@ -123,6 +127,7 @@ impl K8sExecutor {
             log_client: None,
             namespace: namespace.into(),
             results_egress: None,
+            credential_server_image: DEFAULT_CREDENTIAL_SERVER_IMAGE.to_string(),
             default_step_timeout_secs: DEFAULT_STEP_TIMEOUT_SECS,
             unschedulable_grace_secs: DEFAULT_UNSCHEDULABLE_GRACE_SECS,
             buildkit_process_sandbox: true,
@@ -143,6 +148,7 @@ impl K8sExecutor {
             client: Some(client),
             namespace: namespace.into(),
             results_egress: None,
+            credential_server_image: DEFAULT_CREDENTIAL_SERVER_IMAGE.to_string(),
             default_step_timeout_secs: DEFAULT_STEP_TIMEOUT_SECS,
             unschedulable_grace_secs: DEFAULT_UNSCHEDULABLE_GRACE_SECS,
             buildkit_process_sandbox: true,
@@ -209,6 +215,13 @@ impl K8sExecutor {
     /// Enable result capture via the per-Pod egress sidecar (ADR-0042).
     pub fn with_results_egress(mut self, egress: ResultsEgress) -> Self {
         self.results_egress = Some(egress);
+        self
+    }
+
+    /// The credential server image (ADR-0090), instead of
+    /// [`DEFAULT_CREDENTIAL_SERVER_IMAGE`].
+    pub fn with_credential_server_image(mut self, image: impl Into<String>) -> Self {
+        self.credential_server_image = image.into();
         self
     }
 

@@ -316,6 +316,40 @@ async fn inline_secrets_are_refused_and_create_no_run() {
     );
 }
 
+/// ADR-0090: an inline run cannot show it builds the repository's own
+/// code, so a step that asks for a cloud identity is refused with a 400
+/// naming it, and no Run is created.
+#[tokio::test]
+async fn inline_identities_are_refused_and_create_no_run() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let clock: Arc<FakeClock> = Arc::new(FakeClock::new(1_000));
+    let app = app(db.clone(), clock.clone());
+
+    let resp = post_run(
+        &app,
+        json!({ "pipeline": { "ir_version": 1, "steps": [
+            { "id": "work", "image": "busybox", "command": ["true"], "identities": ["sccache"] }
+        ] } }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        body.contains("step `work`") && body.contains("cloud identities"),
+        "{body}"
+    );
+    assert!(
+        db.list_runs(100).await.unwrap().is_empty(),
+        "no run is created"
+    );
+}
+
 /// GH 286: an inline run's resource limit is checked as the YAML compiler
 /// checks it: a limit without its request, or below it, is a 400 naming the
 /// step, and no Run is created.

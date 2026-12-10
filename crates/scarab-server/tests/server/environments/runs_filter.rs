@@ -37,6 +37,7 @@ async fn run(db: &PostgresDb, id: &str, org: &str, project: &str, at: i64, env: 
                 environment: env.into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await

@@ -171,6 +171,7 @@ async fn fixture(
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.put_org_environment(&OrgEnvironment {
+        id: scarab_testkit::environment_id_for("acme", "prod"),
         org: "acme".into(),
         name: "prod".into(),
         display_name: Some("Production".into()),
@@ -345,6 +346,7 @@ async fn fixture(
                 environment: environment.into(),
                 git_ref: "refs/heads/main".into(),
                 locked_out: false,
+                environment_id: None,
             },
         )
         .await
@@ -533,14 +535,11 @@ async fn a_duplicate_copies_rules_eligibility_projects_and_secret_values() {
         ])
     );
     assert_eq!(not["projects_with_runs"], json!(["checkout", "web"]));
-    assert_eq!(
-        not["old_oidc_subject"],
-        "scarab:org/acme/repo/*/env/prod/ref/*"
-    );
-    assert_eq!(
-        not["new_oidc_subject"],
-        "scarab:org/acme/repo/*/env/prod-eu/ref/*"
-    );
+    // The Environment ids cloud trust rules pin: the copy has its own.
+    assert_eq!(not["new_environment_id"], b["environment"]["id"]);
+    let old_id = not["old_environment_id"].as_str().unwrap();
+    assert!(old_id.starts_with("en"), "{old_id}");
+    assert_ne!(not["old_environment_id"], not["new_environment_id"]);
 
     // The old Environment is not changed.
     assert_eq!(snapshot(&f, "prod").await, before);
@@ -749,6 +748,7 @@ async fn a_name_taken_after_the_secrets_are_copied_removes_them() {
         async {
             paused.notified().await;
             f.pg.put_org_environment(&OrgEnvironment {
+                id: scarab_testkit::environment_id_for("acme", "prod-eu"),
                 org: "acme".into(),
                 name: "prod-eu".into(),
                 display_name: None,

@@ -44,9 +44,11 @@ async fn busybox_runs_to_completion_and_relaunch_reattaches() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -123,9 +125,11 @@ async fn sleeping_step_is_killed_at_its_deadline() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -219,9 +223,11 @@ async fn log_stream_tails_pod_stdout() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -302,9 +308,11 @@ async fn cancel_tears_down_a_running_pod() {
         placement_profiles: vec![],
         resources: Default::default(),
         k8s_overlay: None,
-        oidc_token: None,
         service_take: None,
         registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -722,8 +730,8 @@ async fn an_overlay_kubernetes_refuses_fails_the_step() {
 /// ServiceAccount (`SCARAB_TEST_SERVER_USER`, in `SCARAB_TEST_STEP_NAMESPACE`):
 ///
 /// - a Pod the executor builds with per-Pod Secrets (`-v-secrets`,
-///   `-v-oidc`) is admitted, and so is one that mounts all nine names a
-///   Pod's own Secrets may have: the four `-v-` names and `-workspace` this
+///   `-v-oidc`) is admitted, and so is one that mounts all ten names a
+///   Pod's own Secrets may have: the five `-v-` names and `-workspace` this
 ///   version writes, and the four a server before 0.7 wrote (a dry run:
 ///   admission runs, nothing is stored);
 /// - a Pod that mounts the server's Secret (the chart names it, like the
@@ -781,7 +789,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
         serde_json::from_value(value).expect("a Pod")
     };
 
-    // Admitted: all nine names of its own per-Pod Secrets, by every kind of
+    // Admitted: all ten names of its own per-Pod Secrets, by every kind of
     // reference.
     let own: Vec<String> = [
         "v-secrets",
@@ -793,6 +801,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
         "token",
         "registry",
         "oidc",
+        "v-identity",
     ]
     .iter()
     .map(|s| format!("{name}-{s}"))
@@ -804,6 +813,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
             {"name": "w", "secret": {"secretName": own[4]}},
             {"name": "legacy-s", "secret": {"secretName": own[5]}},
             {"name": "legacy-p", "projected": {"sources": [{"secret": {"name": own[6]}}, {"secret": {"name": own[7]}}]}},
+            {"name": "i", "secret": {"secretName": own[9]}},
         ],
         "containers": [{
             "name": "step", "image": "busybox:latest", "command": ["true"],
@@ -917,7 +927,14 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
     credentialed.secrets = vec!["DB_PASSWORD".into()];
     credentialed.resolved_secrets =
         scarab_engine::ResolvedSecrets(vec![("DB_PASSWORD".into(), "sekret-vap".into())]);
-    credentialed.oidc_token = Some("eyJ.vap.sig".into());
+    credentialed.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        name: "deploy".into(),
+        id: "ci0123456789abcdefghijklmnop".into(),
+        environment: None,
+        credential: scarab_engine::AdmittedCredential::Token("eyJ.vap.sig".into()),
+        issued_at: 1_700_000_000,
+        expires_at: 4_102_444_800,
+    }];
     exec.launch(&admitted_step, &credentialed)
         .await
         .expect("a step Pod the executor builds is admitted");
@@ -942,7 +959,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
                 .collect::<Vec<_>>()
         })
         .collect();
-    for suffix in ["-v-secrets", "-v-oidc"] {
+    for suffix in ["-v-secrets", "-v-identity"] {
         assert!(
             mounted.iter().any(|n| n.ends_with(suffix)),
             "the launched Pod mounts no {suffix} Secret: {mounted:?}"

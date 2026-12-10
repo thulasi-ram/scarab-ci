@@ -2,6 +2,8 @@
 //! them; nothing below this layer calls them.
 
 pub mod auth;
+/// Cloud identities (ADR-0090): the named cloud roles a Step may ask for.
+pub mod cloud_identities;
 pub mod forge;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;
@@ -21,7 +23,8 @@ pub mod repairs;
 pub mod runs;
 /// A Project's cron schedules and their fires.
 pub mod schedules;
-pub mod secret_match;
+/// Secrets: writing, listing and deleting them, their coverage matrix, and
+/// the leak check that compares pasted text with them.
 pub mod secrets;
 /// Step-up (ADR-0073): the passkey ceremonies, confirmation requests, the
 /// security event log, passkey resets and the guard middleware.

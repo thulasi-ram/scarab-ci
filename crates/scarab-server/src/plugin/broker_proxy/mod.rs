@@ -53,11 +53,13 @@
 //!   not when it happens to end — and a cut stream always ends in an error,
 //!   never a clean end the Plugin could take for the whole response.
 
+mod exchange;
 mod journal;
 mod limits;
 mod stream;
 mod upstream;
 
+pub(crate) use exchange::{exchange_route_path, forward_exchange, split_exchange_path};
 pub use journal::BrokerJournalDrain;
 pub(crate) use upstream::upstream_client;
 
@@ -235,6 +237,9 @@ pub struct BrokerProxy {
     /// Where bound connections' credentials are read. `None`: every
     /// proxied request is refused (500, "no secret store").
     secrets: Option<Arc<dyn SecretProvider>>,
+    /// Open step credential exchanges, which the passthrough route checks
+    /// (ADR-0090). `None`: every exchange request is refused.
+    exchanges: Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
 }
 
 impl BrokerProxy {
@@ -248,6 +253,7 @@ impl BrokerProxy {
         store: Arc<dyn PluginStore>,
         clock: Arc<dyn Clock>,
         secrets: Option<Arc<dyn SecretProvider>>,
+        exchanges: Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
         journal_queue: usize,
         loopback_allowed: bool,
     ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
@@ -275,6 +281,7 @@ impl BrokerProxy {
             loopback_allowed,
             clock,
             secrets,
+            exchanges,
         });
         (proxy, drain)
     }
@@ -464,7 +471,9 @@ pub(crate) async fn take_permit(
         Err(limit) => limit,
     };
     let started = Instant::now();
-    let (slot, path) = split_connection_path(uri_path).unwrap_or(("", String::new()));
+    let (slot, path) = split_connection_path(uri_path)
+        .or_else(|| split_exchange_path(uri_path))
+        .unwrap_or(("", String::new()));
     let draft = Draft::new(
         installation_id,
         slot,

@@ -1,0 +1,130 @@
+// Cloud identities as the settings pages show them: which scopes a page
+// lists, how a row reads, the settings a certificate plugin declares, and the
+// checks the forms make before sending. The server checks everything again
+// and its answer wins. Pure functions, so the no-DOM vitest tier covers them.
+import type { CloudIdentity, CloudIdentityScope, PluginInstallation } from "./api/client";
+import { REPO_DEFAULT_COLUMN } from "./api/client";
+import { scopeLabel } from "./secret-keys";
+
+export const CLOUD_IDENTITIES_DOCS = "https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/";
+
+/** The name a Step asks for an identity by: the server's rule. */
+const NAME_RULE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** Why `name` cannot be an identity's name, or `null`. Empty is not a
+ *  problem to show: the Create button stays off until it is filled. */
+export function nameError(name: string): string | null {
+  if (name === "" || NAME_RULE.test(name)) return null;
+  return "Lowercase letters, digits and dashes, starting with a letter or digit, at most 63 characters.";
+}
+
+/** The scopes a page lists: the Org (no `project`) or a Project, then each
+ *  Environment at that level. The Org page asks for every identity of the
+ *  org in one request and keeps the Org-level ones (`orgLevel`). */
+export function pageScopes(project: string | undefined, environments: readonly string[]): CloudIdentityScope[] {
+  if (project === undefined) return [{}];
+  return [{ project }, ...environments.map((environment) => ({ project, environment }))];
+}
+
+/** Is `identity` one the Org page lists: at Org or Environment scope. */
+export const orgLevel = (identity: CloudIdentity) => !identity.project;
+
+/** The page's scope column of `identity`: `""` for the Org or Project itself,
+ *  else its Environment, as the secret list names its columns. */
+export const identityColumn = (identity: CloudIdentity) => identity.environment ?? REPO_DEFAULT_COLUMN;
+
+/** The scope as a row names it: "Org default", "Repository default", or the
+ *  Environment's name. */
+export const identityScopeLabel = (identity: CloudIdentity) =>
+  scopeLabel(identityColumn(identity), !identity.project);
+
+/** May a caller change or delete `identity`: one that names an Environment
+ *  needs an org admin (`orgAdmin`), because an Environment+Project identity
+ *  wins over the Environment's own in that Environment's Runs. A Project's
+ *  own identity needs only the repository's admin, who can see this page. */
+export const mayChange = (identity: Pick<CloudIdentity, "environment">, orgAdmin: boolean) =>
+  orgAdmin || !identity.environment;
+
+/** The scope a new identity is created at: the page's level, and the
+ *  Environment picked (`""` for none). */
+export function createScope(project: string | undefined, environment: string): CloudIdentityScope {
+  return {
+    ...(project !== undefined ? { project } : {}),
+    ...(environment ? { environment } : {}),
+  };
+}
+
+/** Rows in the order the page lists them: the default scope first, then
+ *  each Environment by name, each by identity name. */
+export function sortIdentities(list: readonly CloudIdentity[]): CloudIdentity[] {
+  return [...list].sort(
+    (a, b) =>
+      identityColumn(a).localeCompare(identityColumn(b)) || a.name.localeCompare(b.name),
+  );
+}
+
+/** One setting a certificate plugin declares. */
+export type SettingRule = { name: string; optional: boolean; pattern: string };
+
+/** The settings in a plugin manifest's `step_credential` lines: each
+ *  `setting <name>[ (optional)] matches "<pattern>"` line, in order. The
+ *  pattern is JSON-quoted. Other lines (exchange requests, environment
+ *  variables) are not settings. */
+export function settingRules(lines: readonly string[]): SettingRule[] {
+  const out: SettingRule[] = [];
+  for (const line of lines) {
+    const m = /^setting (\S+?)( \(optional\))? matches (".*")$/.exec(line);
+    if (!m) continue;
+    try {
+      const pattern = JSON.parse(m[3]!) as unknown;
+      if (typeof pattern === "string") out.push({ name: m[1]!, optional: !!m[2], pattern });
+    } catch {
+      /* a line this UI cannot read: the server still checks the value */
+    }
+  }
+  return out;
+}
+
+/** The installations that can serve a certificate identity: they hold
+ *  `provide_step_credentials` and are not killed. */
+export function certificatePlugins(installs: readonly PluginInstallation[]): PluginInstallation[] {
+  return installs.filter(
+    (p) => p.state !== "killed" && p.manifest.capabilities.includes("provide_step_credentials"),
+  );
+}
+
+/** Why `value` breaks `rule`, or `null`. The pattern is matched whole, as
+ *  the server anchors it; a pattern JavaScript cannot compile is left to the
+ *  server. */
+export function settingError(rule: SettingRule, value: string): string | null {
+  if (value === "") return rule.optional ? null : "Required.";
+  let re: RegExp;
+  try {
+    re = new RegExp(`^(?:${rule.pattern})$`);
+  } catch {
+    return null;
+  }
+  return re.test(value) ? null : `Does not match the plugin's pattern ${rule.pattern}`;
+}
+
+/** The settings to send: every filled value, an empty optional one left out. */
+export function filledSettings(rules: readonly SettingRule[], values: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of rules) {
+    const v = (values[r.name] ?? "").trim();
+    if (v !== "") out[r.name] = v;
+  }
+  return out;
+}
+
+/** The settings an identity holds, as strings, for an edit form. */
+export function heldSettings(identity: CloudIdentity): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(identity.settings as Record<string, unknown>)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+/** The JWKS as text to paste into a cloud. */
+export const jwksText = (jwks: unknown) => JSON.stringify(jwks, null, 2);

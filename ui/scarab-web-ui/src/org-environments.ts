@@ -6,8 +6,7 @@
 // protection, eligibility and privilege grants each have their own write. The
 // PUT is a FULL replace, so `toPutBody` always sends every field.
 //
-// The name is fixed once created: pipeline YAML and the OIDC subject
-// (`…/env/<name>/…`) use it. The display name is what headings, lists and
+// The name is fixed once created: pipeline YAML uses it. The display name is what headings, lists and
 // pickers show; where the name matters it is shown beside it in mono.
 //
 // The server enforces every rule here; mirroring them only lets the form say
@@ -474,6 +473,9 @@ export type DeleteBlockersLike = {
   secrets: readonly { project: string; keys: readonly string[] }[];
   /** The org's own values for the Environment, by key (absent from an older server). */
   org_secrets?: readonly string[];
+  /** The cloud identities defined at its scopes (absent from an older server). */
+  cloud_identity_count?: number;
+  cloud_identities?: readonly { name: string; project?: string | null }[];
 };
 
 /** Is `x` the 409 body that lists what blocks a delete? */
@@ -501,6 +503,9 @@ export function cascadeDeleteLabel(b: DeleteBlockersLike): string {
     b.overlay_count > 0 ? counted(b.overlay_count, "overlay", "overlays") : null,
     b.privilege_grant_count > 0 ? counted(b.privilege_grant_count, "grant", "grants") : null,
     b.secret_count > 0 ? counted(b.secret_count, "secret", "secrets") : null,
+    (b.cloud_identity_count ?? 0) > 0
+      ? counted(b.cloud_identity_count!, "cloud identity", "cloud identities")
+      : null,
   ].filter((p): p is string => p !== null);
   return parts.length === 0
     ? "Delete environment"
@@ -508,7 +513,7 @@ export function cascadeDeleteLabel(b: DeleteBlockersLike): string {
 }
 
 /** One line per kind that blocks the delete, naming the projects (and each
- *  project's secret names). */
+ *  project's secret and cloud identity names). */
 export function blockerLines(b: DeleteBlockersLike): string[] {
   const lines: string[] = [];
   if (b.overlays.length > 0) {
@@ -522,6 +527,17 @@ export function blockerLines(b: DeleteBlockersLike): string[] {
   }
   for (const s of b.secrets) {
     lines.push(`Secrets of ${s.project}: ${s.keys.join(", ")}`);
+  }
+  // The org's own first, then each Project's, as for secrets.
+  const identities = b.cloud_identities ?? [];
+  const orgOwn = identities.filter((i) => !i.project).map((i) => i.name);
+  if (orgOwn.length > 0) lines.push(`The org's cloud identities: ${orgOwn.join(", ")}`);
+  const byProject = new Map<string, string[]>();
+  for (const i of identities) {
+    if (i.project) byProject.set(i.project, [...(byProject.get(i.project) ?? []), i.name]);
+  }
+  for (const [project, names] of byProject) {
+    lines.push(`Cloud identities of ${project}: ${names.join(", ")}`);
   }
   return lines;
 }
@@ -566,8 +582,8 @@ export type DuplicateResultLike = {
   not_copied: {
     policies: { id: string; name: string; project?: string | null; environments: string[] }[];
     projects_with_runs: string[];
-    old_oidc_subject: string;
-    new_oidc_subject: string;
+    old_environment_id: string;
+    new_environment_id: string;
     notes: string[];
   };
 };
@@ -598,7 +614,7 @@ export type ChecklistItem = { title: string; detail: string; items: string[] };
 
 /** The checklist of what the duplicate did not copy, in the order to work
  *  through it. Policies and projects appear only when there are some; the
- *  OIDC subject always does, since Scarab cannot see cloud trust policies. */
+ *  cloud trust item always does, since Scarab cannot see cloud trust rules. */
 export function duplicateChecklist(old: string, r: DuplicateResultLike): ChecklistItem[] {
   const fresh = r.environment.name;
   const out: ChecklistItem[] = [];
@@ -618,7 +634,7 @@ export function duplicateChecklist(old: string, r: DuplicateResultLike): Checkli
   }
   out.push({
     title: "Update cloud trust policies",
-    detail: `A cloud role that trusts ${r.not_copied.old_oidc_subject} must also trust ${r.not_copied.new_oidc_subject} before a run in ${fresh} can assume it.`,
+    detail: `Cloud identities are not copied. A cloud role that trusts environment id ${r.not_copied.old_environment_id} must also trust ${r.not_copied.new_environment_id}, and the cloud identities you define for ${fresh}, before a run in ${fresh} can assume it.`,
     items: [],
   });
   for (const note of r.not_copied.notes) out.push({ title: "Note", detail: note, items: [] });

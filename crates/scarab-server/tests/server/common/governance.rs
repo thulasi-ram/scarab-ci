@@ -26,6 +26,7 @@ pub async fn seed_project_overlay(
         Some(env) => env,
         None => pg
             .put_org_environment(&OrgEnvironment {
+                id: scarab_testkit::environment_id_for(org, name),
                 org: org.into(),
                 name: name.into(),
                 display_name: None,

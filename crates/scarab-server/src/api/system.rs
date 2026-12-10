@@ -1,5 +1,5 @@
 //! What the server says about itself: health and readiness probes,
-//! metrics, the OIDC discovery documents, and the About page.
+//! metrics, and the About page.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -73,22 +73,6 @@ pub(crate) async fn about(
         github_app,
         plugins: st.plugins.is_some(),
     }))
-}
-
-/// The JWKS a cloud fetches to verify Scarab-issued OIDC tokens (ADR-0015).
-#[utoipa::path(get, path = "/.well-known/jwks.json", summary = "OIDC issuer JWKS", responses((status = 200, description = "the signing keys"), (status = 404, description = "issuer disabled")))]
-pub(crate) async fn jwks(State(st): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let issuer = st.oidc.as_ref().ok_or(ApiError::NotFound)?;
-    Ok(Json(issuer.jwks()))
-}
-
-/// The OIDC discovery document.
-#[utoipa::path(get, path = "/.well-known/openid-configuration", summary = "OIDC discovery", responses((status = 200, description = "the discovery document"), (status = 404, description = "issuer disabled")))]
-pub(crate) async fn openid_configuration(
-    State(st): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let issuer = st.oidc.as_ref().ok_or(ApiError::NotFound)?;
-    Ok(Json(issuer.discovery()))
 }
 
 /// `GET /metrics` (ADR-0053): Prometheus text exposition of the key gauges —

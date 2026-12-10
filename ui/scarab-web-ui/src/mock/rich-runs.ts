@@ -152,11 +152,11 @@ const MX_CELLS: [string, string, "ok" | "fail" | "fail2"][] = [
 const mxId = (cluster: string, phase: string) => `plan[cluster=${cluster},phase=${phase}]`;
 const MX_T0 = 12 * min; // the run started 12 minutes ago
 const MX_PLAN_AT = MX_T0 - 61_000; // the plan cells start when checkout/git finishes
-const MX_TTL_CAPPED = {
-  kind: "oidc_token",
-  cause: "capped",
+const MX_IDENTITY_NOT_SET = {
+  kind: "cloud_identity",
+  cause: "not_set",
   reason:
-    "the step's `timeout:` is 7200 s, and its OIDC token lives at most 3600 s, this server's limit; a call made with it after that is refused",
+    "cloud identity `tofu-state` is not defined for this repository or its org, so this step gets no credential for it",
 };
 export const matrixRunStatus: RunStatusDto = {
   id: MATRIX_RUN_ID,
@@ -230,13 +230,13 @@ export const matrixRunStatus: RunStatusDto = {
         attempts: attempt_list.length,
         needs: ["checkout/git"],
         attempt_list,
-        withheld: [MX_TTL_CAPPED],
+        withheld: [MX_IDENTITY_NOT_SET],
       };
     }),
   ],
-  // Each plan cell's `timeout:` outlives the server's OIDC token limit: the
-  // Run page's notice for what steps got less than the pipeline declares.
-  withheld: [{ kind: "oidc_token", cause: "capped", steps: MX_CELLS.map(([c, p]) => mxId(c, p)) }],
+  // Each plan cell asks for a cloud identity no scope defines: the Run
+  // page's notice for what steps got less than the pipeline declares.
+  withheld: [{ kind: "cloud_identity", cause: "not_set", steps: MX_CELLS.map(([c, p]) => mxId(c, p)) }],
 };
 const mxv = sse(MATRIX_RUN_ID);
 export const matrixEventsBody = (() => {

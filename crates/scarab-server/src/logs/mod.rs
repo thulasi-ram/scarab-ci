@@ -212,6 +212,9 @@ pub struct LogService {
     /// The process's budget and build slots for redaction automata: one
     /// `LogService` per server process.
     limits: Arc<AutomataLimits>,
+    /// What a cloud identity credential's expiry is compared with: the
+    /// clock that signed it.
+    clock: Arc<dyn scarab_engine::Clock>,
 }
 
 impl LogService {
@@ -226,7 +229,15 @@ impl LogService {
             cache: Mutex::new(HashMap::new()),
             owner: format!("logsvc-{}", uuid::Uuid::new_v4()),
             limits: Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+            clock: Arc::new(crate::base::clock::SystemClock),
         }
+    }
+
+    /// Judge credential expiries by `clock` (default the wall clock): the
+    /// server's clock, which signs the cloud identity tokens.
+    pub fn with_clock(mut self, clock: Arc<dyn scarab_engine::Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Keep at most `bytes` of built redaction automata in this process
@@ -305,7 +316,8 @@ impl LogService {
                 entries,
             });
         }
-        let mut set = ValueSet::from_generations(gen, generations, self.limits.clone());
+        let now = self.clock.now().await.0.div_euclid(1000);
+        let mut set = ValueSet::from_generations(gen, generations, self.limits.clone(), now);
         let mut cache = self.cache.lock().unwrap();
         if let Some(c) = cache.get(&unit_key(unit)) {
             set.keep_automata_of(&c.set);
@@ -322,8 +334,53 @@ impl LogService {
         Ok(set)
     }
 
-    /// Record the values a launch of `unit` mounts, before any of them is
-    /// written where the unit can read them (I7): upsert the unit's row
+    /// The cloud identities `unit` holds a token for (ADR-0090), as its
+    /// ledger records them at its current generation, never from the cache:
+    /// a peer may have refreshed them since this replica loaded the unit.
+    /// A unit with no ledger holds none.
+    pub async fn held_identity_tokens(
+        &self,
+        unit: &LogStreamId,
+    ) -> Result<Vec<scarab_engine::MountedIdentity>, LedgerError> {
+        match self.reload_values(unit).await {
+            Ok(set) => Ok(set.newest_identity_tokens()),
+            Err(LedgerError::NotLedgerComplete(NotStoredReason::NoLedger)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Record in `unit`'s ledger that a refresh stopped renewing each of
+    /// `stopped` for the rest of the Attempt, as one generation of
+    /// [`MountedValueKind::CloudIdentityStopped`](scarab_engine::MountedValueKind::CloudIdentityStopped)
+    /// entries with no value: [`held_identity_tokens`](Self::held_identity_tokens)
+    /// leaves them out from then on, on every replica. Nothing to record
+    /// writes nothing.
+    pub async fn record_identity_stops(
+        &self,
+        unit: &LogStreamId,
+        stopped: &[scarab_engine::MountedIdentity],
+        now: Timestamp,
+    ) -> Result<(), LedgerError> {
+        if stopped.is_empty() {
+            return Ok(());
+        }
+        let entries = stopped
+            .iter()
+            .map(|identity| MountedValue {
+                kind: scarab_engine::MountedValueKind::CloudIdentityStopped,
+                value: Vec::new(),
+                repo: None,
+                minted: None,
+                identity: Some(identity.clone()),
+            })
+            .collect();
+        self.record_launch_values(unit, None, entries, now).await?;
+        Ok(())
+    }
+
+    /// Record the values a launch of `unit` mounts, or a refresh of its
+    /// cloud identity tokens writes, before any of them is written where
+    /// the unit can read them (I7): upsert the unit's row
     /// (with `handle`), and when `values` adds anything to the ledger's
     /// union, seal `values` as the next generation. Returns the set the
     /// unit has after it. A purged unit or a ledger this replica cannot
@@ -820,6 +877,7 @@ pub(super) mod tests {
                     value: value.to_vec(),
                     repo: None,
                     minted: None,
+                    identity: None,
                 }],
                 Timestamp(0),
             )

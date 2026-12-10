@@ -11,10 +11,14 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_project::EnvironmentGovernanceChange;
-use scarab_project::{OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition};
+use scarab_project::{
+    EnvironmentId, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition,
+};
+use scarab_testkit::environment_id_for;
 
 fn org_environment(org: &str, name: &str, at: i64) -> OrgEnvironment {
     OrgEnvironment {
+        id: environment_id_for(org, name),
         org: org.into(),
         name: name.into(),
         display_name: None,
@@ -88,6 +92,40 @@ async fn a_replace_swaps_the_description_and_keeps_created_at() {
     assert_eq!(
         db.get_org_environment("acme", "prod").await.unwrap(),
         Some(stored)
+    );
+
+    tdb.cleanup().await;
+}
+
+/// A replace keeps the id the create stored, whatever id it carries; an
+/// Environment deleted and created again under its name stores the new
+/// id. Kills: an `ON CONFLICT` that sets the id (an edit would change the
+/// Environment a cloud trust rule pins), or a delete that leaves the old
+/// id for the next Environment of the name (ADR-0090).
+#[tokio::test]
+async fn a_replace_keeps_the_id_and_a_new_environment_of_the_name_gets_its_own() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let first = EnvironmentId::from_random_bytes([1; 24]);
+    let second = EnvironmentId::from_random_bytes([2; 24]);
+    let mut prod = org_environment("acme", "prod", 1_000);
+    prod.id = first.clone();
+    assert_eq!(db.put_org_environment(&prod).await.unwrap().id, first);
+
+    let mut replacement = org_environment("acme", "prod", 2_000);
+    replacement.id = second.clone();
+    replacement.description = "the real prod".into();
+    let stored = db.put_org_environment(&replacement).await.unwrap();
+    assert_eq!(stored.id, first, "a replace keeps the id");
+    assert_eq!(stored.description, "the real prod");
+
+    assert!(db.delete_org_environment("acme", "prod").await.unwrap());
+    let created_again = db.put_org_environment(&replacement).await.unwrap();
+    assert_eq!(created_again.id, second, "a new Environment, a new id");
+    assert_eq!(
+        db.get_org_environment("acme", "prod").await.unwrap(),
+        Some(created_again)
     );
 
     tdb.cleanup().await;

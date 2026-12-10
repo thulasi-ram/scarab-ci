@@ -449,7 +449,7 @@ struct LogRepo {
 async fn seed_log_repo() -> LogRepo {
     use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
     use scarab_project::{
-        EnvironmentGovernanceStore, EnvironmentProjectEligibility, OrgEnvironment,
+        EnvironmentGovernanceStore, EnvironmentId, EnvironmentProjectEligibility, OrgEnvironment,
         OrgEnvironmentStore,
     };
     wait_api_answers().await;
@@ -496,6 +496,9 @@ async fn seed_log_repo() -> LogRepo {
     .expect("bind the repo");
     let at = i64::try_from(now).expect("ms");
     db.put_org_environment(&OrgEnvironment {
+        // Used only on create (the first run against this database); a
+        // replace keeps the stored id. No other Environment uses these bytes.
+        id: EnvironmentId::from_random_bytes(*b"crashresumelogenvironmen"),
         org: org.clone(),
         name: LOG_ENVIRONMENT.into(),
         display_name: None,

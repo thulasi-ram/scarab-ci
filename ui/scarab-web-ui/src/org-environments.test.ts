@@ -96,8 +96,8 @@ describe("duplicate", () => {
         { id: "p2", name: "two-approvals", project: "web", environments: ["prod"] },
       ],
       projects_with_runs: ["checkout", "web"],
-      old_oidc_subject: "scarab:org/acme/repo/*/env/prod/ref/*",
-      new_oidc_subject: "scarab:org/acme/repo/*/env/prod-eu/ref/*",
+      old_environment_id: "enaaaaaaaaaaaaaaaaaaaaaaaa",
+      new_environment_id: "enbbbbbbbbbbbbbbbbbbbbbbbb",
       notes: ["Run history, approvals included, and the Cache stay with prod, which is not changed and stays until an admin deletes it."],
     },
   };
@@ -121,7 +121,7 @@ describe("duplicate", () => {
     ]);
     expect(list[0]!.items).toEqual(["checkout", "web"]);
     expect(list[1]!.items).toEqual(["no-fridays", "web / two-approvals"]);
-    expect(list[2]!.detail).toContain("scarab:org/acme/repo/*/env/prod-eu/ref/*");
+    expect(list[2]!.detail).toContain("enbbbbbbbbbbbbbbbbbbbbbbbb");
   });
 
   it("leaves out empty items but always asks about cloud trust policies", () => {
@@ -576,6 +576,29 @@ describe("delete blockers", () => {
       "Privilege grants of api and web",
       "Secrets of api: DB_PASSWORD",
       "Secrets of web: API_KEY, DB_PASSWORD",
+    ]);
+  });
+
+  it("counts and names the cloud identities, the org's first", () => {
+    const withIdentities = {
+      ...blockers,
+      overlay_count: 0,
+      privilege_grant_count: 0,
+      secret_count: 0,
+      overlays: [],
+      privilege_grants: [],
+      secrets: [],
+      cloud_identity_count: 3,
+      cloud_identities: [
+        { name: "deploy-api", project: "api" },
+        { name: "deploy-aws", project: null },
+        { name: "vault-read", project: "api" },
+      ],
+    };
+    expect(cascadeDeleteLabel(withIdentities)).toBe("Delete the environment and its 3 cloud identities");
+    expect(blockerLines(withIdentities)).toEqual([
+      "The org's cloud identities: deploy-aws",
+      "Cloud identities of api: deploy-api, vault-read",
     ]);
   });
 });

@@ -50,6 +50,7 @@ pub use executor::sandbox_check::ProcessSandboxCheck;
 pub use executor::{K8sExecutor, KUBE_READ_TIMEOUT, LOG_FOLLOW_READ_TIMEOUT};
 pub use names::{pod_name, VALUE_LEDGER_LABEL};
 pub use placement::PlacementConfig;
+pub use pod::credential_server::DEFAULT_CREDENTIAL_SERVER_IMAGE;
 pub use pod::secrets::{
     FORGE_SECRETS_MOUNT_PATH, FORGE_TOKEN_KEY, FORGE_USERNAME_KEY, SECRETS_DIR_ENV,
 };

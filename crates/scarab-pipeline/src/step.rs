@@ -126,6 +126,15 @@ pub struct StepSpec {
     /// any (flow audit S2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretRef>,
+    /// The cloud identities this Step asks for by name (ADR-0090), each
+    /// resolved like a secret against the Run's org, Project and
+    /// Environment. Run creation refuses a name that resolves to nothing. In
+    /// an Environment-governed Run an identity is the Environment's
+    /// authority; in a Run with no Environment the Step gets one only when
+    /// the Run builds the repository's own code. Only a Step written in the
+    /// Pipeline file may name any: a library Step never does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<String>,
     /// Privilege escalation this step *requests* above the hardened baseline
     /// (ADR-0039). Absent = the restricted default. A request carries no
     /// authority: `run-as-root` is self-service, but `add_capabilities` and
@@ -954,6 +963,76 @@ impl ForgeToken {
             ForgeToken::Write => "write",
         }
     }
+}
+
+/// The longest cloud identity name, in characters (ADR-0090).
+pub const MAX_CLOUD_IDENTITY_NAME_CHARS: usize = 63;
+
+/// The most cloud identities one Step may ask for.
+pub const MAX_STEP_IDENTITIES: usize = 8;
+
+/// Whether `name` is a cloud identity name (ADR-0090):
+/// `[a-z0-9][a-z0-9-]{0,62}`. The rule lives where a Step names an identity,
+/// and the cloud identity record checks its own name with it, so the two
+/// never disagree.
+pub fn is_cloud_identity_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && name.len() <= MAX_CLOUD_IDENTITY_NAME_CHARS
+}
+
+/// The directory a Step's cloud identity tokens are mounted in (ADR-0090):
+/// one directory per identity, holding its token as the file `token`.
+pub const CLOUD_IDENTITY_DIR: &str = "/scarab/identity";
+
+/// The prefix of the env names that point a Step at its cloud identity
+/// tokens, one per identity ([`cloud_identity_token_env`]).
+pub const CLOUD_IDENTITY_ENV_PREFIX: &str = "SCARAB_IDENTITY_";
+
+/// The file a Step reads the token of its cloud identity `name` from:
+/// `/scarab/identity/<name>/token`. Scarab replaces it at half its life.
+pub fn cloud_identity_token_file(name: &str) -> String {
+    format!("{CLOUD_IDENTITY_DIR}/{name}/token")
+}
+
+/// The file a Step's SDK reads the credential document of its `certificate`
+/// cloud identity `name` from, through the credential server:
+/// `/scarab/identity/<name>/credentials.json`. The plugin that serves the
+/// identity made the document; Scarab replaces it before it expires.
+pub fn cloud_identity_credentials_file(name: &str) -> String {
+    format!("{CLOUD_IDENTITY_DIR}/{name}/credentials.json")
+}
+
+/// The port the credential server listens on inside a Step's Pod, on
+/// `127.0.0.1` only. It starts before any service container, so none can
+/// take the port first. Chosen below the Linux ephemeral range
+/// (32768-60999) and away from the ports common services use.
+pub const CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT: u16 = 29090;
+
+/// The file the credential server's token is in, mounted in the Step
+/// container only: a process asking the credential server for a
+/// credential document presents it. The name starts with `.`, so no
+/// identity directory (`[a-z0-9]…`) is ever this path.
+pub const CLOUD_IDENTITY_SERVER_TOKEN_FILE: &str = "/scarab/identity/.server-token";
+
+/// The address the credential server serves the credential document of the
+/// `certificate` cloud identity `name` at:
+/// `http://127.0.0.1:<port>/<name>`.
+pub fn cloud_identity_credential_server_url(name: &str) -> String {
+    format!("http://127.0.0.1:{CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT}/{name}")
+}
+
+/// The env name that holds [`cloud_identity_token_file`] for the cloud
+/// identity `name`: `SCARAB_IDENTITY_<NAME>_TOKEN_FILE`, the name upper-cased
+/// with `-` as `_`. A name has no `_`, so two names never share one.
+pub fn cloud_identity_token_env(name: &str) -> String {
+    format!(
+        "{CLOUD_IDENTITY_ENV_PREFIX}{}_TOKEN_FILE",
+        name.to_ascii_uppercase().replace('-', "_")
+    )
 }
 
 /// The directory a Step's secrets are mounted in, one file per secret

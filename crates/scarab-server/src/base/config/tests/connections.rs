@@ -568,7 +568,7 @@ connections:
 
 #[test]
 fn an_unreadable_connections_file_refuses_to_boot() {
-    // Mirrors SCARAB_GITHUB_APP_PEM_FILE / the OIDC signing key: a path that
+    // Mirrors SCARAB_GITHUB_APP_PEM_FILE: a path that
     // does not exist is a misconfiguration, not "no connections".
     let env = dev_env(&[("SCARAB_CONNECTIONS_FILE", "/nope/connections.yaml")]);
     let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap_err();

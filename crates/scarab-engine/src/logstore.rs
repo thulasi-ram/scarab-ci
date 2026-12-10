@@ -1,6 +1,7 @@
 //! The log store's record types: one stored log (a **stream**), the rows of
 //! its index, the writer port's refusals, and the sealed per-launch value
-//! ledger of the **unit** a stream belongs to.
+//! ledger of the **unit** a stream belongs to: each value a launch mounts,
+//! recorded before the unit can read it.
 //!
 //! A unit is what a launch creates: a step attempt `(run, step, attempt)` or
 //! a shared service instance `(run, service:<name>, t<take>)`. A stream is a
@@ -451,11 +452,63 @@ pub const PENDING_RECENT_WINDOW_MS: i64 =
 #[serde(rename_all = "snake_case")]
 pub enum MountedValueKind {
     ForgeToken,
-    OidcToken,
     Secret,
     RegistryAuth,
     RegistryCredential,
+    /// A cloud identity's token (ADR-0090), at a launch or a refresh.
+    CloudIdentityToken,
+    /// A `certificate` cloud identity's credential document (ADR-0090), or
+    /// a string in it, at a launch or a refresh.
+    CloudIdentityCredential,
+    /// The token a Step presents to the credential server in its Pod
+    /// (ADR-0090), at a launch.
+    CredentialServerToken,
+    /// A cloud identity a refresh stopped renewing for the rest of the
+    /// Attempt (withheld, or the Step no longer admitted): no value, and
+    /// its `identity` names it. Durable, so a peer or a restarted server
+    /// does not decide it again.
+    CloudIdentityStopped,
+    /// A kind this server does not mount, read from a stored ledger: the
+    /// per-step OIDC token 0.17 and earlier minted (`oidc_token`), or a kind
+    /// a newer server records. Its value is redacted like any other. Never
+    /// written.
+    #[serde(other)]
+    Other,
 }
+
+impl MountedValueKind {
+    /// A cloud identity's credential: a token or a credential document.
+    pub fn is_cloud_identity(self) -> bool {
+        matches!(
+            self,
+            MountedValueKind::CloudIdentityToken | MountedValueKind::CloudIdentityCredential
+        )
+    }
+}
+
+/// The cloud identity a [`MountedValueKind::CloudIdentityToken`] or
+/// [`MountedValueKind::CloudIdentityCredential`] value is the credential
+/// of: which identities a unit holds credentials for, and until when, is
+/// read back from its ledger to refresh them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MountedIdentity {
+    /// The name the Step asked for it by.
+    pub name: String,
+    /// The identity's id when the credential was made: a refresh renews
+    /// the credential only while the name still resolves to this id.
+    pub id: String,
+    /// When the credential was made, unix seconds.
+    pub issued_at: i64,
+    /// When the credential expires, unix seconds: for a credential
+    /// document, what the plugin that served it reported.
+    pub expires_at: i64,
+}
+
+/// The longest a `certificate` identity's credential document may live
+/// (ADR-0090), counted from when it was issued: core refuses a plugin's
+/// answer that expires later. A document's value stays in its unit's
+/// redaction set this long ([`MountedValue::redacted_until`]).
+pub const MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS: i64 = 12 * 3600;
 
 /// A repository a forge token is for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -476,6 +529,43 @@ pub struct MountedValue {
     /// A forge token the forge minted for this launch (revocable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minted: Option<bool>,
+    /// The identity a cloud identity token is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<MountedIdentity>,
+}
+
+impl MountedValue {
+    /// When the value stops being usable, unix seconds, for a kind that
+    /// records one: a cloud identity token's expiry, beside it in
+    /// [`MountedIdentity`]. `None` for a value that never expires as far as
+    /// the ledger knows (a secret, a forge token, a registry credential).
+    /// A later credential kind with an expiry returns it here.
+    pub fn expires_at(&self) -> Option<i64> {
+        match self.kind {
+            k if k.is_cloud_identity() => self.identity.as_ref().map(|i| i.expires_at),
+            _ => None,
+        }
+    }
+
+    /// Until when, unix seconds, a log is redacted with the value; `None`
+    /// for always. A token core signed: its expiry, which core set. A
+    /// credential document, and each string recorded from it: when it was
+    /// issued plus [`MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS`], the latest
+    /// expiry core accepts. Its declared expiry is the plugin's word, and a
+    /// plugin that reports one too early would otherwise leave cloud
+    /// credentials that still work unredacted; that expiry only ends the
+    /// value's count toward the size cap ([`Self::expires_at`]).
+    pub fn redacted_until(&self) -> Option<i64> {
+        let identity = self.identity.as_ref();
+        match self.kind {
+            MountedValueKind::CloudIdentityToken => identity.map(|i| i.expires_at),
+            MountedValueKind::CloudIdentityCredential => identity.map(|i| {
+                i.issued_at
+                    .saturating_add(MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS)
+            }),
+            _ => None,
+        }
+    }
 }
 
 mod b64 {
@@ -491,73 +581,6 @@ mod b64 {
         base64::engine::general_purpose::STANDARD
             .decode(s)
             .map_err(serde::de::Error::custom)
-    }
-}
-
-impl crate::StepSpec {
-    /// Every value this launch spec mounts where the unit's containers can
-    /// read it: the forge token, the OIDC token, each resolved secret, the
-    /// registry dockerconfigjson with each credential in it, and the
-    /// forge-derived registry credential. Empty values are left out. The
-    /// workspace and results tokens are not here: the fetcher and the egress
-    /// sidecar hold them, and their output is not stored.
-    pub fn mounted_secret_values(&self) -> Vec<MountedValue> {
-        let mut out = Vec::new();
-        let mut push = |kind, value: Vec<u8>, repo: Option<MountedRepo>, minted| {
-            if !value.is_empty() {
-                out.push(MountedValue {
-                    kind,
-                    value,
-                    repo,
-                    minted,
-                });
-            }
-        };
-        if let Some(config) = &self.forge_token {
-            if let Some(c) = &config.credential {
-                push(
-                    MountedValueKind::ForgeToken,
-                    c.token.clone().into_bytes(),
-                    Some(MountedRepo {
-                        owner: config.owner.clone(),
-                        name: config.name.clone(),
-                    }),
-                    Some(c.minted),
-                );
-            }
-        }
-        if let Some(token) = &self.oidc_token {
-            push(
-                MountedValueKind::OidcToken,
-                token.clone().into_bytes(),
-                None,
-                None,
-            );
-        }
-        for (_, value) in self.resolved_secrets.iter() {
-            push(MountedValueKind::Secret, value.clone(), None, None);
-        }
-        if let Some(r) = &self.registry_auth {
-            for v in r.secret_values() {
-                push(MountedValueKind::RegistryAuth, v.into_bytes(), None, None);
-            }
-            if let Some(cred) = &r.derived_auth {
-                // The dockerconfigjson the executor builds from it.
-                use base64::Engine;
-                let auth = base64::engine::general_purpose::STANDARD
-                    .encode(format!("{}:{}", cred.username, cred.token));
-                let json =
-                    serde_json::json!({ "auths": { cred.registry.clone(): { "auth": auth } } })
-                        .to_string();
-                push(
-                    MountedValueKind::RegistryCredential,
-                    json.into_bytes(),
-                    None,
-                    None,
-                );
-            }
-        }
-        out
     }
 }
 
@@ -613,10 +636,22 @@ mod tests {
             value: vec![0, 255, b'a'],
             repo: None,
             minted: None,
+            identity: None,
         };
         let json = serde_json::to_string(&vec![v.clone()]).unwrap();
         let back: Vec<MountedValue> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![v]);
+    }
+
+    /// A generation 0.17 wrote with the per-step OIDC token still reads, and
+    /// its value is still one to redact.
+    #[test]
+    fn a_ledger_generation_with_an_oidc_token_still_reads() {
+        let back: Vec<MountedValue> =
+            serde_json::from_str(r#"[{"kind":"oidc_token","value":"ZXlKLnguc2ln"}]"#).unwrap();
+        assert_eq!(back[0].kind, MountedValueKind::Other);
+        assert_eq!(back[0].value, b"eyJ.x.sig");
+        assert_eq!(back[0].expires_at(), None);
     }
 }
 

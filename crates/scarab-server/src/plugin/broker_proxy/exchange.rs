@@ -1,0 +1,494 @@
+//! The broker's passthrough route (ADR-0090):
+//! `ANY /_scarab/plugin/v1/step-credential/connections/{slot}/{*path}`.
+//!
+//! A plugin that serves `certificate` cloud identities sends the cloud the
+//! request that exchanges its certificate for the cloud's credential here.
+//! The broker forwards it to the passthrough connection's fixed destination
+//! only when
+//!
+//! 1. the installation was approved with `provide_step_credentials`, and
+//!    `slot` is its registration's exchange connection;
+//! 2. the request names an exchange core started for this installation
+//!    ([`PLUGIN_EXCHANGE_TOKEN_HEADER`]) that has not expired and has made
+//!    fewer than [`MAX_EXCHANGE_CALLS`] calls (each counts, refused or
+//!    forwarded); and
+//! 3. one of the manifest's exchange rules admits it, with the bindings
+//!    resolved for that exchange: the identity's settings and the
+//!    certificate core issued ([`match_exchange_request`]).
+//!
+//! It forwards the request as the plugin signed it: the method, the rule's
+//! path, the declared headers (`authorization` included) and the body bytes
+//! unchanged. The plugin authenticates to the broker with
+//! [`PLUGIN_BROKER_TOKEN_HEADER`] here, since `Authorization` is the
+//! cloud's. No credential is added and none is stored, so the response is
+//! read whole (bounded) and returned as it came. Every call, forwarded or
+//! refused, is journaled: destination path, rule and status, never a body.
+//!
+//! When the response is JSON, the hashes of its long strings are recorded on
+//! the exchange ([`CarriedStrings::of_response`]): the credential document the
+//! plugin returns may hold no other long string.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Extension;
+use base64::Engine;
+use tokio::time::Instant;
+
+use scarab_cloud_identity::{exchange_token_sha256, CarriedStrings, MAX_EXCHANGE_CALLS};
+use scarab_plugin::{
+    match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, MAX_EXCHANGE_BODY_BYTES,
+    PLUGIN_EXCHANGE_TOKEN_HEADER,
+};
+
+use crate::plugin::broker_proxy::journal::Draft;
+use crate::plugin::broker_proxy::upstream::{
+    denied_destination, denied_destination_refusal, forwardable_response_headers,
+    upstream_address_allowed, upstream_url,
+};
+use crate::plugin::broker_proxy::{
+    BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, RETRY_AFTER_BUSY_SECS,
+    UPSTREAM_HEADERS_TIMEOUT,
+};
+use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+
+/// The largest response the broker hands back to the plugin: a cloud's
+/// credential answer is a few KiB.
+const MAX_EXCHANGE_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// The route's path, as `broker::router` registers it.
+pub fn exchange_route_path() -> String {
+    format!("{BROKER_PREFIX}/step-credential/connections/{{slot}}/{{*path}}")
+}
+
+/// `…/step-credential/connections/{slot}/{rest}` → (`slot`, `/{rest}`),
+/// both exactly as sent: an exchange rule's path is compared byte for byte.
+pub(crate) fn split_exchange_path(path: &str) -> Option<(&str, String)> {
+    let rest = path.strip_prefix(&format!("{BROKER_PREFIX}/step-credential/connections/"))?;
+    let (slot, tail) = rest.split_once('/')?;
+    Some((slot, format!("/{tail}")))
+}
+
+/// The passthrough route: authenticated with the broker token header,
+/// kill-switch-checked and holding one of the installation's permits
+/// (`broker::authenticate`) before it runs.
+pub(crate) async fn forward_exchange(
+    Extension(proxy): Extension<Arc<BrokerProxy>>,
+    Extension(PluginCaller(installation)): Extension<PluginCaller>,
+    Extension(permit): Extension<ProxyPermit>,
+    req: Request,
+) -> Response {
+    let _permit = permit;
+    let started = Instant::now();
+    let started_at = proxy.now_ms().await;
+    let Some((slot_raw, raw_path)) = split_exchange_path(req.uri().path()) else {
+        return (StatusCode::NOT_FOUND, "no such broker route").into_response();
+    };
+    let slot_raw = slot_raw.to_string();
+    let mut draft = Draft::new(
+        &installation.id,
+        &slot_raw,
+        req.method().as_str(),
+        &raw_path,
+        started_at,
+        started,
+    );
+    let refuse = |draft: &Draft, refusal: Refusal| {
+        proxy.journal_refusal(draft.refused(refusal.status, refusal.reason));
+        refusal.respond()
+    };
+
+    let Some(registration) = installation
+        .manifest
+        .step_credential()
+        .filter(|_| installation.manifest.provides_step_credentials())
+    else {
+        return refuse(
+            &draft,
+            Refusal::new(
+                StatusCode::FORBIDDEN,
+                "capability",
+                format!(
+                    "plugin installation `{}` was not approved to provide step credentials",
+                    installation.name
+                ),
+            ),
+        );
+    };
+    if slot_raw != registration.exchange.connection {
+        return refuse(
+            &draft,
+            Refusal::new(
+                StatusCode::NOT_FOUND,
+                "unknown slot",
+                format!(
+                    "connection `{}` is not the exchange connection of plugin installation `{}`",
+                    draft.slot, installation.name
+                ),
+            ),
+        );
+    }
+    let Some(token) = req
+        .headers()
+        .get(PLUGIN_EXCHANGE_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .filter(|t| !t.is_empty())
+    else {
+        return refuse(
+            &draft,
+            Refusal::new(
+                StatusCode::UNAUTHORIZED,
+                "no exchange token",
+                format!("an exchange request carries the `{PLUGIN_EXCHANGE_TOKEN_HEADER}` header"),
+            ),
+        );
+    };
+    let token_sha256 = exchange_token_sha256(token);
+    let exchange = match proxy
+        .open_exchange(&token_sha256, &installation.id, started_at)
+        .await
+    {
+        Ok(exchange) => exchange,
+        Err(refusal) => return refuse(&draft, refusal),
+    };
+
+    let (parts, body) = req.into_parts();
+    let body = match axum::body::to_bytes(body, MAX_EXCHANGE_BODY_BYTES).await {
+        Ok(body) => body,
+        Err(_) => {
+            return refuse(
+                &draft,
+                Refusal::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request body",
+                    format!("an exchange request body is at most {MAX_EXCHANGE_BODY_BYTES} bytes"),
+                ),
+            )
+        }
+    };
+    let mut headers = Vec::with_capacity(parts.headers.len());
+    for (name, value) in &parts.headers {
+        let Ok(value) = value.to_str() else {
+            return refuse(
+                &draft,
+                Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "header",
+                    format!("header `{name}` is not visible ASCII"),
+                ),
+            );
+        };
+        headers.push((name.as_str().to_string(), value.to_string()));
+    }
+    let issued = exchange
+        .certificate_der
+        .as_deref()
+        .map(|der| base64::engine::general_purpose::STANDARD.encode(der));
+    let bindings = ExchangeBindings {
+        settings: &exchange.settings,
+        issued_certificate: issued.as_deref(),
+    };
+    let matched = match match_exchange_request(
+        registration,
+        &bindings,
+        parts.method.as_str(),
+        &raw_path,
+        parts.uri.query(),
+        &headers,
+        &body,
+    ) {
+        Ok(m) => m,
+        Err(refusal) => {
+            return refuse(
+                &draft,
+                Refusal::new(
+                    StatusCode::FORBIDDEN,
+                    "no exchange rule",
+                    refusal.to_string(),
+                ),
+            )
+        }
+    };
+    draft.note_rule(
+        &format!("{}: {}", matched.name, matched.rule.label()),
+        &matched.rule.path,
+    );
+
+    // Never forward what cannot be journaled.
+    let Some(journal_slot) = proxy.reserve_journal() else {
+        tracing::error!(installation = %installation.id, slot = %slot_raw,
+            "broker: journal queue full; refusing an exchange request it could not journal");
+        return Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "journal full",
+            "the broker is busy; retry",
+        )
+        .retry_after(RETRY_AFTER_BUSY_SECS)
+        .respond();
+    };
+    let mut forward = HeaderMap::new();
+    for (name, value) in &matched.headers {
+        // Both came from a parsed header map, so they convert back.
+        let (Ok(name), Ok(mut value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) else {
+            continue;
+        };
+        if name == header::AUTHORIZATION {
+            value.set_sensitive(true);
+        }
+        forward.append(name, value);
+    }
+    let (status, response_headers, response_body) = match proxy
+        .send_exchange(
+            &installation.id,
+            &slot_raw,
+            &matched.rule.path,
+            parts.method,
+            forward,
+            body.to_vec(),
+        )
+        .await
+    {
+        Ok(sent) => sent,
+        Err(refusal) => {
+            journal_slot.send(draft.refused(refusal.status, refusal.reason));
+            return refusal.respond();
+        }
+    };
+    journal_slot.send(draft.head(status));
+    proxy.journal_end(draft.end(status, response_body.len() as u64, None));
+    proxy
+        .record_response_strings(&token_sha256, &installation.id, &response_body)
+        .await;
+    tracing::info!(
+        installation = %installation.id,
+        identity = %exchange.identity_id,
+        rule = %matched.name,
+        status = status.as_u16(),
+        "broker: forwarded a step credential exchange request"
+    );
+    let mut resp = Response::new(Body::from(response_body));
+    *resp.status_mut() = status;
+    *resp.headers_mut() = response_headers;
+    resp.extensions_mut().insert(UpstreamResponse);
+    resp
+}
+
+impl BrokerProxy {
+    /// The open exchange whose token hashes to `token_sha256`, started with
+    /// `installation_id` and not expired at `now` (unix ms), with this call
+    /// counted, or the refusal.
+    async fn open_exchange(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        now: i64,
+    ) -> Result<scarab_cloud_identity::StepCredentialExchange, Refusal> {
+        let Some(exchanges) = self.exchanges.as_deref() else {
+            return Err(Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no exchange store",
+                "broker: no step credential exchange store wired",
+            ));
+        };
+        match exchanges
+            .open_exchange(token_sha256, installation_id, now)
+            .await
+        {
+            Ok(Some(exchange)) => Ok(exchange),
+            Ok(None) => Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                "no open exchange",
+                format!(
+                    "no open exchange for this token and installation: core starts one per \
+                     request, it lasts a minute and takes {MAX_EXCHANGE_CALLS} calls"
+                ),
+            )),
+            Err(e) => {
+                tracing::warn!(error = %e, "broker: exchange read failed");
+                Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store busy",
+                    "the broker is busy; retry",
+                )
+                .retry_after(RETRY_AFTER_BUSY_SECS))
+            }
+        }
+    }
+
+    /// Record on the exchange the long strings of `body` when it is JSON. A
+    /// failure is logged: the plugin's document is then refused, as a
+    /// string in it was not recorded.
+    async fn record_response_strings(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        body: &[u8],
+    ) {
+        let Some(exchanges) = self.exchanges.as_deref() else {
+            return;
+        };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return;
+        };
+        let sha256s = CarriedStrings::of_response(&json);
+        if sha256s.is_empty() {
+            return;
+        }
+        let now = self.now_ms().await;
+        if let Err(e) = exchanges
+            .record_exchange_response_strings(token_sha256, installation_id, &sha256s, now)
+            .await
+        {
+            tracing::warn!(error = %e, installation = %installation_id,
+                "broker: the exchange response's strings were not recorded; the plugin's \
+                 credential document will be refused");
+        }
+    }
+
+    /// Send the request to the passthrough connection bound to `slot` and read
+    /// the response whole — or why not.
+    async fn send_exchange(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        path: &str,
+        method: axum::http::Method,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
+        let connection = match self.store.connection(installation_id, slot).await {
+            Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => c,
+            Ok(Some(_)) => {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "not passthrough",
+                    format!(
+                        "connection `{slot}` is bound with a credential; bind it as passthrough"
+                    ),
+                ))
+            }
+            Ok(None) => {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "not bound",
+                    format!(
+                    "connection `{slot}` is not bound: an org admin has not set its destination"
+                ),
+                ))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "broker: connection read failed");
+                return Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store busy",
+                    "the broker is busy; retry",
+                )
+                .retry_after(RETRY_AFTER_BUSY_SECS));
+            }
+        };
+        let url = upstream_url(&connection, path, None).map_err(|e| {
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "destination",
+                format!("broker: {e}"),
+            )
+        })?;
+        if let Some(ip) = url.host_str().and_then(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .ok()
+        }) {
+            if !upstream_address_allowed(ip, self.loopback_allowed) {
+                return Err(denied_destination_refusal(slot));
+            }
+        }
+        let client = self.client(connection.ca_pem.as_deref()).map_err(|e| {
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "client",
+                format!("broker: upstream client for connection `{slot}`: {e}"),
+            )
+        })?;
+        let unreachable = |e: &reqwest::Error| {
+            if denied_destination(e) {
+                return denied_destination_refusal(slot);
+            }
+            tracing::warn!(installation = %installation_id, slot, error = %e,
+            "broker: exchange request failed");
+            Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream unreachable",
+                format!("connection `{slot}`: the upstream could not be reached"),
+            )
+        };
+        let timeout = || {
+            Refusal::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream timeout",
+                format!(
+                    "connection `{slot}`: the upstream did not answer within {}s",
+                    UPSTREAM_HEADERS_TIMEOUT.as_secs()
+                ),
+            )
+        };
+        let read = async {
+            let mut resp = client
+                .request(method, url)
+                .headers(headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| unreachable(&e))?;
+            let status =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut response_headers = forwardable_response_headers(resp.headers(), &[]);
+            response_headers.remove(header::CONTENT_LENGTH);
+            let mut out = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| unreachable(&e))? {
+                if out.len() + chunk.len() > MAX_EXCHANGE_RESPONSE_BYTES {
+                    return Err(Refusal::new(
+                        StatusCode::BAD_GATEWAY,
+                        "response too large",
+                        format!(
+                            "connection `{slot}`: the upstream answered with more than \
+                         {MAX_EXCHANGE_RESPONSE_BYTES} bytes"
+                        ),
+                    ));
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok((status, response_headers, out))
+        };
+        tokio::time::timeout(UPSTREAM_HEADERS_TIMEOUT, read)
+            .await
+            .map_err(|_| timeout())?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slot_and_path_are_split_raw() {
+        assert_eq!(
+            split_exchange_path(&format!(
+                "{BROKER_PREFIX}/step-credential/connections/sessions/a%2Fb/c"
+            )),
+            Some(("sessions", "/a%2Fb/c".to_string()))
+        );
+        assert_eq!(
+            split_exchange_path(&format!("{BROKER_PREFIX}/connections/sessions/x")),
+            None
+        );
+    }
+}

@@ -106,8 +106,8 @@ pub enum Event {
         #[serde(default)]
         head_branch: String,
         /// True when the PR's head repo differs from its base repo — an
-        /// untrusted fork PR (ADR-0015): such runs get no secrets and a
-        /// downgraded OIDC subject.
+        /// untrusted fork PR (ADR-0015): such runs get no secrets and no
+        /// cloud identity credentials.
         fork: bool,
     },
     Tag {
@@ -344,8 +344,8 @@ impl Event {
 
     /// Does this Run build **fork code** (ADR-0086 §9)? A fork pull request
     /// (head repo ≠ base repo), or a dispatch whose resolved commit no branch or
-    /// tag of the repository names. Fork code is locked out of secrets and gets
-    /// a restricted OIDC subject (ADR-0015), whatever started the Run.
+    /// tag of the repository names. Fork code is locked out of secrets and
+    /// cloud identities (ADR-0090), whatever started the Run.
     pub fn is_fork_code(&self) -> bool {
         matches!(
             self,
@@ -646,7 +646,7 @@ impl Event {
                 // recorded with the Run like a pull request's, so the paths
                 // that read the recorded trigger back see it: a fork dispatch
                 // starts no follow-up, its launches count as fork code, and it
-                // gets no step OIDC token outside an Environment.
+                // gets no cloud identity outside an Environment.
                 e.insert("fork".into(), json!(fork));
                 // Exposed like push's (ADR-0043): `ref` is the symbolic dispatch
                 // ref, `branch` its short form, and `sha` the resolved commit the

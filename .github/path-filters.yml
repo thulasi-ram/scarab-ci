@@ -128,6 +128,16 @@ image_wsfetch:
   - ".github/workflows/image.yml"
   - ".github/path-filters.yml"
 
+# Context is the repo ROOT: the credential server is the bin target of
+# `crates/scarab-credential-server` (ADR-0090). It depends on no other Scarab
+# crate, but its lockfile and toolchain are the workspace's.
+image_credential_server:
+  - *cargo
+  - "docker/credential-server/**"
+  - ".dockerignore"
+  - ".github/workflows/image.yml"
+  - ".github/path-filters.yml"
+
 # The Helm chart (`image.yml`'s `chart` job): lint + render on a PR that touches
 # it, so a template that only fails at render time cannot first fail in a
 # release tag. Its rendered defaults read nothing outside `deploy/helm/`.

@@ -30,13 +30,6 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ("GET", "/readyz", "server.read", "READ"),
     ("GET", "/metrics", "server.read", "READ"),
     ("GET", "/openapi.json", "server.read", "READ"),
-    ("GET", "/.well-known/jwks.json", "server.read", "READ"),
-    (
-        "GET",
-        "/.well-known/openid-configuration",
-        "server.read",
-        "READ",
-    ),
     ("POST", "/v1/auth/login", "auth.login", "NG"),
     ("GET", "/v1/auth/login", "server.read", "READ"),
     ("GET", "/v1/auth/callback", "server.read", "READ"),
@@ -317,6 +310,42 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ("POST", "/v1/secrets", "secret.put", "CJ-W"),
     ("GET", "/v1/secrets", "secret.names.read", "READ"),
     ("DELETE", "/v1/secrets", "secret.delete", "CJ-W"),
+    (
+        "GET",
+        "/v1/orgs/{org}/cloud-identities",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/cloud-identities",
+        "cloud_identity.create",
+        "CJ-W",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/cloud-identities/{id}",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/cloud-identities/{id}",
+        "cloud_identity.update",
+        "CJ-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/cloud-identities/{id}",
+        "cloud_identity.delete",
+        "CJ-W",
+    ),
+    (
+        "GET",
+        "/v1/cloud-identities/trust",
+        "settings.read",
+        "READ",
+    ),
     (
         "GET",
         "/v1/repos/{org}/{repo}/environments",
@@ -1451,6 +1480,10 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("POST", "/v1/repos/{org}/{repo}/bindings/import") => Some(json!({"subjects": []})),
         ("POST", "/v1/secrets") => Some(json!({"org": "acme", "name": "X", "value": "v"})),
         ("DELETE", "/v1/secrets") => return ("/v1/secrets?org=acme&name=X".into(), None),
+        ("POST", "/v1/orgs/{org}/cloud-identities") => {
+            Some(json!({"name": "deploy", "form": "token", "audience": "sts.example"}))
+        }
+        ("PUT", "/v1/orgs/{org}/cloud-identities/{id}") => Some(json!({"audience": "sts.example"})),
         ("POST", "/v1/orgs/{org}/plugins") => Some(json!({
             "name": "argo",
             "image": "img@sha256:00",

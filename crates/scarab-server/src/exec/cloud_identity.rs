@@ -1,0 +1,647 @@
+//! A Step's cloud identities (ADR-0090), decided twice: at Run creation,
+//! which refuses a Run whose Steps ask for identities it can never have
+//! ([`cloud_identity_refusals`]), and at each launch and each refresh,
+//! which resolves each identity again and admits or withholds it
+//! ([`decide_cloud_identities`]). Each admitted identity gets a credential
+//! for that one Step ([`admit_credentials`]), which rides the launch spec as
+//! an [`AdmittedCloudIdentity`]; the ledger layer records it and the backend
+//! writes it. A `token` identity's credential is a token core signs. A
+//! `certificate` identity's is the credential document the plugin that
+//! serves it returns from an exchange
+//! ([`crate::exec::step_credential`]), with the environment variables its
+//! manifest binds; it is withheld (`form_not_served`) while that plugin is
+//! not installed, is killed or held, or was not approved to provide step
+//! credentials.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scarab_cloud_identity::signing::{CloudIdentitySigner, CredentialEnvironment, CredentialStep};
+use scarab_cloud_identity::{
+    CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
+};
+use scarab_engine::{
+    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, MountedIdentity,
+    StepRun, Withheld, WithheldCause as Cause,
+};
+use scarab_plugin::PluginInstallation;
+use scarab_project::EnvironmentId;
+
+use crate::base::run_facts::{own_code_run, NotOwnCode};
+use crate::exec::step_credential::{installation_serves, StepCredentialExchanger};
+use crate::exec::withheld;
+
+/// Why every identity of a Run cannot be given, when the server cannot give
+/// any.
+const NOT_SET_UP: &str = "cloud identities are not set up on this server";
+
+/// What Run creation refuses in `ir`'s cloud identities, each message naming
+/// its Step: a Step that asks for one on a server with no cloud identity
+/// signer or store, a name that resolves to nothing for the Run's org,
+/// Project and Environment (`tenant` and `environment`), and a `certificate`
+/// identity whose plugin does not serve it now: not installed in the org
+/// (`plugins` `None`: no plugin is), killed, held by the plugin runtime, or
+/// not approved to provide step credentials. An identity defined at an
+/// Environment scope resolves to nothing in a Run with no Environment. A
+/// store failure is an `Err`.
+pub(crate) async fn cloud_identity_refusals(
+    store: Option<&dyn CloudIdentityStore>,
+    signer: Option<&CloudIdentitySigner>,
+    plugins: Option<&dyn scarab_plugin::PluginStore>,
+    (org, project): (&str, &str),
+    environment: Option<&str>,
+    ir: &scarab_pipeline::PipelineIr,
+) -> Result<Vec<String>, String> {
+    let asking = ir.steps.iter().filter(|s| !s.identities.is_empty());
+    let (Some(store), Some(_)) = (store, signer) else {
+        return Ok(asking
+            .map(|s| {
+                format!(
+                    "step `{}`: asks for cloud identities, and {NOT_SET_UP}",
+                    s.id
+                )
+            })
+            .collect());
+    };
+    let mut resolved: BTreeMap<&str, Result<Option<CloudIdentity>, String>> = BTreeMap::new();
+    let mut refusals = Vec::new();
+    for step in asking {
+        for name in &step.identities {
+            if !resolved.contains_key(name.as_str()) {
+                let found = match CloudIdentityName::parse(name) {
+                    Ok(parsed) => Ok(store
+                        .resolve_cloud_identity(org, project, environment, &parsed)
+                        .await
+                        .map_err(|e| e.to_string())?),
+                    Err(e) => Err(e.to_string()),
+                };
+                resolved.insert(name, found);
+            }
+            let identity = match &resolved[name.as_str()] {
+                Ok(Some(identity)) => identity,
+                Ok(None) => {
+                    refusals.push(not_defined(&step.id, name, org, project, environment));
+                    continue;
+                }
+                Err(e) => {
+                    refusals.push(format!("step `{}`: {e}", step.id));
+                    continue;
+                }
+            };
+            if identity.form() == CloudIdentityForm::Certificate {
+                let plugin = identity.service.plugin().unwrap_or_default();
+                let installation = match plugins {
+                    Some(p) => p
+                        .installation(org, plugin)
+                        .await
+                        .map_err(|e| format!("plugin store: {e}"))?,
+                    None => None,
+                };
+                if let Err(why) = installation_serves(plugin, installation.as_ref()) {
+                    refusals.push(format!(
+                        "step `{}`: cloud identity `{name}` is served by plugin `{plugin}`, \
+                         and it cannot serve it in org `{org}`: {why}",
+                        step.id
+                    ));
+                }
+            }
+        }
+    }
+    Ok(refusals)
+}
+
+/// The refusal for a name that resolves to nothing.
+fn not_defined(
+    step: &str,
+    name: &str,
+    org: &str,
+    project: &str,
+    environment: Option<&str>,
+) -> String {
+    match environment {
+        Some(environment) => format!(
+            "step `{step}`: cloud identity `{name}` is not defined for Environment \
+             `{environment}`, Project `{project}` or org `{org}`"
+        ),
+        None => format!(
+            "step `{step}`: cloud identity `{name}` is not defined for Project `{project}` or \
+             org `{org}`; an identity defined at an Environment scope needs the Pipeline to \
+             name that Environment (`environment:`)"
+        ),
+    }
+}
+
+/// What the launch path holds to decide a Step's cloud identities: the
+/// store each identity is resolved in again, the signer, without which no
+/// identity is given, and the exchanger that asks plugins for the
+/// credentials of `certificate` identities, without which none of those is
+/// given.
+pub struct CloudIdentityLaunch {
+    store: Arc<dyn CloudIdentityStore>,
+    signer: Option<Arc<CloudIdentitySigner>>,
+    step_credentials: Option<Arc<StepCredentialExchanger>>,
+}
+
+impl CloudIdentityLaunch {
+    pub fn new(
+        store: Arc<dyn CloudIdentityStore>,
+        signer: Option<Arc<CloudIdentitySigner>>,
+    ) -> Self {
+        Self {
+            store,
+            signer,
+            step_credentials: None,
+        }
+    }
+
+    /// Serve `certificate` identities through `exchanger`.
+    pub fn with_step_credentials(mut self, exchanger: Arc<StepCredentialExchanger>) -> Self {
+        self.step_credentials = Some(exchanger);
+        self
+    }
+}
+
+/// What the identities are decided for.
+pub(crate) enum Occasion<'a> {
+    /// A launch of a Step that asks for `names`, whose own `env:` is
+    /// `step_env` and whose secrets are `secrets` (each with `env: true`
+    /// sets the variable of its name).
+    Launch {
+        names: &'a [String],
+        step_env: &'a [(String, String)],
+        secrets: &'a [scarab_pipeline::SecretRef],
+    },
+    /// A refresh of `held`, the identities the unit holds a credential
+    /// for, each with the id it was made for. It writes no environment:
+    /// the Pod's was set at its launch.
+    Refresh { held: &'a [MountedIdentity] },
+}
+
+impl Occasion<'_> {
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Occasion::Launch { names, .. } => names.iter().map(String::as_str).collect(),
+            Occasion::Refresh { held } => held.iter().map(|h| h.name.as_str()).collect(),
+        }
+    }
+
+    /// The environment variables the Step sets itself at a launch: its
+    /// `env:` and each secret it reads as a variable. `None` at a refresh,
+    /// which sets no variable.
+    fn step_env_names(&self) -> Option<Vec<&str>> {
+        match self {
+            Occasion::Launch {
+                step_env, secrets, ..
+            } => Some(
+                step_env
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .chain(secrets.iter().filter(|s| s.env).map(|s| s.name.as_str()))
+                    .collect(),
+            ),
+            Occasion::Refresh { .. } => None,
+        }
+    }
+
+    /// The id `name` was launched with, at a refresh.
+    fn launched_id(&self, name: &str) -> Option<&str> {
+        match self {
+            Occasion::Launch { .. } => None,
+            Occasion::Refresh { held } => {
+                held.iter().find(|h| h.name == name).map(|h| h.id.as_str())
+            }
+        }
+    }
+}
+
+/// One launch's decision for one identity a Step asks for.
+#[derive(Clone)]
+pub(crate) enum CloudIdentityDecision {
+    /// The Step gets a credential for `identity`, made for `step` (which
+    /// names no Environment in a Run with none): a token, or for a
+    /// `certificate` identity what `installation`, the plugin that serves
+    /// it, returns.
+    Admitted {
+        identity: CloudIdentity,
+        step: CredentialStep,
+        installation: Option<PluginInstallation>,
+    },
+    /// The Step gets none, and its withheld list says why.
+    Withheld(Withheld),
+}
+
+/// The decision for each cloud identity `occasion` names (the ones `step`
+/// asks for at a launch, the ones its unit holds at a refresh), in order.
+/// With `launch` `None` or no signer, each is withheld.
+///
+/// - In an Environment-governed Run (deploy context `ctx`) an identity is the
+///   Environment's authority. The launch passed the Environment's launch
+///   admission before this is asked (a Step that uses the authority and
+///   whose approval no longer holds was refused there), so each is admitted,
+///   naming `admitted_in`, the id of the Environment that admitted the Step,
+///   unless the Run is fork code (locked out), no approval admits the Step
+///   now (`before_approval`), or `admitted_in` is not the Environment the
+///   Run was created under (`environment_replaced`: deleted and created
+///   again under the name since).
+/// - In a Run with no Environment, each is admitted only when the Run builds
+///   the repository's own code ([`own_code_run`]), naming no Environment.
+///
+/// Each name is resolved again, for the Run's org, Project and Environment:
+/// one deleted since Run creation is withheld, and so is a `certificate`
+/// identity whose plugin does not serve it now ([`installation_serves`]).
+/// At a refresh, a name that resolves to another id than the one the unit
+/// holds a credential for (deleted and created again, perhaps in another
+/// form, or a more specific identity of the name defined since) is
+/// withheld as `changed`: renewing it would sign for another subject, or
+/// write a key the Pod does not mount. A failed read is an error, which
+/// fails the launch.
+pub(crate) async fn decide_cloud_identities(
+    launch: Option<&CloudIdentityLaunch>,
+    db: &dyn Db,
+    step: &StepRun,
+    occasion: &Occasion<'_>,
+    ctx: Option<&DeployContext>,
+    before_approval: bool,
+    admitted_in: Option<&EnvironmentId>,
+) -> Result<Vec<CloudIdentityDecision>, ExecError> {
+    let names = occasion.names();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let withhold_all = |cause: Cause, why: &dyn Fn(&str) -> String| {
+        Ok(names
+            .iter()
+            .map(|n| CloudIdentityDecision::Withheld(withheld::cloud_identity(cause, why(n))))
+            .collect())
+    };
+    let Some(launch) = launch.filter(|l| l.signer.is_some()) else {
+        return withhold_all(Cause::NotSetUp, &|n| {
+            format!("{NOT_SET_UP}, so this step gets no credential for cloud identity `{n}`")
+        });
+    };
+    let (org, project, environment) = match ctx {
+        Some(ctx) => {
+            if ctx.locked_out {
+                return withhold_all(Cause::ForkCode, &|n| {
+                    format!(
+                        "the run is treated as code from a fork, so this step gets no \
+                         credential for cloud identity `{n}`"
+                    )
+                });
+            }
+            if before_approval {
+                return withhold_all(Cause::BeforeApproval, &|n| {
+                    format!(
+                        "Environment `{}` does not admit this step now (no approval admits it, \
+                         or the Run's ref is no longer allowed), so it gets no credential for \
+                         cloud identity `{n}`",
+                        ctx.environment
+                    )
+                });
+            }
+            let Some(id) = admitted_in.cloned() else {
+                return withhold_all(Cause::NotSetUp, &|n| {
+                    format!(
+                        "this server does not check Environment `{}` at launch, so this step \
+                         gets no credential for cloud identity `{n}`",
+                        ctx.environment
+                    )
+                });
+            };
+            // A Run created before its Environment's id was recorded
+            // keeps the Environment it finds by name.
+            if ctx
+                .environment_id
+                .as_deref()
+                .is_some_and(|created| created != id.as_str())
+            {
+                return withhold_all(Cause::EnvironmentReplaced, &|n| {
+                    format!(
+                        "Environment `{}` was deleted and created again since this Run was \
+                         created, so this step gets no credential for cloud identity `{n}` \
+                         (the new Environment never admitted the Run)",
+                        ctx.environment
+                    )
+                });
+            }
+            (
+                ctx.org.clone(),
+                ctx.project.clone(),
+                Some(CredentialEnvironment {
+                    id,
+                    name: ctx.environment.clone(),
+                }),
+            )
+        }
+        None => {
+            let trigger = crate::base::run_facts::run_trigger(db, &step.run)
+                .await
+                .map_err(|e| ExecError::Other(format!("reading the Run's trigger: {e}")))?
+                .map(|(event, _actor)| event);
+            match own_code_run(db, &step.run, trigger.as_ref())
+                .await
+                .map_err(ExecError::Other)?
+            {
+                Ok(run) => (run.org, run.project, None),
+                Err(NotOwnCode::NoRef) => {
+                    return withhold_all(Cause::NoRef, &|n| {
+                        format!(
+                            "the run names no branch or tag, so this step gets no credential \
+                             for cloud identity `{n}`"
+                        )
+                    })
+                }
+                Err(NotOwnCode::ForkCode) => {
+                    return withhold_all(Cause::ForkCode, &|n| {
+                        format!(
+                            "the run is treated as code from a fork and names no Environment, \
+                             so this step gets no credential for cloud identity `{n}`"
+                        )
+                    })
+                }
+                Err(NotOwnCode::NoTenant | NotOwnCode::NoTrigger | NotOwnCode::Comment) => {
+                    return withhold_all(Cause::NotRepositoryCode, &|n| {
+                        format!(
+                            "the run names no Environment and may not build the repository's \
+                             own code (a comment started it, or it recorded no trigger), so \
+                             this step gets no credential for cloud identity `{n}`"
+                        )
+                    })
+                }
+            }
+        }
+    };
+    let credential_step = CredentialStep {
+        org: org.clone(),
+        project: project.clone(),
+        environment: environment.clone(),
+        run_id: step.run.0.clone(),
+        attempt: step
+            .current_attempt()
+            .map(|a| a.id.0.clone())
+            .unwrap_or_default(),
+        step_id: step.step.0.clone(),
+    };
+    let mut decisions = Vec::with_capacity(names.len());
+    for name in names {
+        let found = match CloudIdentityName::parse(name) {
+            Ok(parsed) => launch
+                .store
+                .resolve_cloud_identity(
+                    &org,
+                    &project,
+                    environment.as_ref().map(|e| e.name.as_str()),
+                    &parsed,
+                )
+                .await
+                .map_err(|e| ExecError::Other(e.to_string()))?,
+            Err(_) => None,
+        };
+        let changed = occasion
+            .launched_id(name)
+            .zip(found.as_ref())
+            .is_some_and(|(launched, now)| now.id.to_string() != launched);
+        decisions.push(match found {
+            Some(_) if changed => CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                Cause::Changed,
+                format!(
+                    "cloud identity `{name}` now names another identity than the one this step \
+                     launched with (it was deleted and created again, or one of the name was \
+                     defined for a narrower scope), so its credential is not renewed"
+                ),
+            )),
+            Some(identity) if identity.form() == CloudIdentityForm::Certificate => {
+                let plugin = identity.service.plugin().unwrap_or_default().to_string();
+                let serving = match &launch.step_credentials {
+                    Some(exchanger) => exchanger
+                        .serving(&org, &plugin)
+                        .await
+                        .map_err(ExecError::Other)?,
+                    None => Err("this server runs no plugins".to_string()),
+                };
+                match serving {
+                    Ok(installation) => CloudIdentityDecision::Admitted {
+                        identity,
+                        step: credential_step.clone(),
+                        installation: Some(installation),
+                    },
+                    Err(why) => CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                        Cause::FormNotServed,
+                        format!(
+                            "cloud identity `{name}` is a `certificate` identity served by \
+                             plugin `{plugin}`, which cannot serve it now ({why}), so this step \
+                             gets no credential for it"
+                        ),
+                    )),
+                }
+            }
+            Some(identity) => CloudIdentityDecision::Admitted {
+                identity,
+                step: credential_step.clone(),
+                installation: None,
+            },
+            None => CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                Cause::NotSet,
+                match &environment {
+                    Some(CredentialEnvironment { name: env, .. }) => format!(
+                        "cloud identity `{name}` is not defined for Environment `{env}`, this \
+                         repository or its org, so this step gets no credential for it"
+                    ),
+                    None => format!(
+                        "cloud identity `{name}` is not defined for this repository or its org, \
+                         so this step gets no credential for it"
+                    ),
+                },
+            )),
+        });
+    }
+    Ok(decisions)
+}
+
+/// The identities of `decisions` the launch admitted, each with its
+/// credential, as the launch spec carries them; each withheld one is pushed
+/// onto `withheld`. `now` is unix seconds.
+///
+/// - A `token` identity gets a token signed for its Step at `now` by
+///   `launch`'s signer.
+/// - A `certificate` identity gets the credential document its plugin
+///   returns from an exchange, and the environment variables the plugin's
+///   manifest binds, resolved. Its settings are checked against the
+///   manifest again (a plugin upgrade may have changed what it declares):
+///   ones it no longer admits withhold the identity.
+///
+/// A credential that cannot be made (a token not signed, an exchange that
+/// fails) fails the launch, or the refresh, as an infrastructure failure,
+/// before anything is written: the launch can be retried. At a launch, a
+/// variable that two identities, or an identity and the Step's own `env:`
+/// or a secret it reads as a variable, both set refuses the launch: the
+/// author must choose (the backend writes identity variables last, so the
+/// identity's would win without a word). A refresh does not
+/// check it: it sets no variable, and a refusal there would be retried
+/// until the Attempt ends.
+pub(crate) async fn admit_credentials(
+    launch: Option<&CloudIdentityLaunch>,
+    decisions: Vec<CloudIdentityDecision>,
+    now: i64,
+    occasion: &Occasion<'_>,
+    withheld: &mut Vec<Withheld>,
+) -> Result<Vec<AdmittedCloudIdentity>, ExecError> {
+    let mut admitted: Vec<AdmittedCloudIdentity> = Vec::new();
+    for decision in decisions {
+        let (identity, step, installation) = match decision {
+            CloudIdentityDecision::Admitted {
+                identity,
+                step,
+                installation,
+            } => (identity, step, installation),
+            CloudIdentityDecision::Withheld(w) => {
+                withheld.push(w);
+                continue;
+            }
+        };
+        let (credential, expires_at) = match installation {
+            None => {
+                // `decide_cloud_identities` admits nothing without a signer.
+                let signer = launch
+                    .and_then(|l| l.signer.as_deref())
+                    .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
+                let jti: [u8; 16] = rand::random();
+                let signed = signer.sign_token(&identity, &step, now, jti).map_err(|e| {
+                    ExecError::Launch(format!(
+                        "signing the token of cloud identity `{}`: {e}",
+                        identity.name
+                    ))
+                })?;
+                (AdmittedCredential::Token(signed.jwt), signed.expires_at)
+            }
+            Some(installation) => {
+                let Some((env, served)) = certificate_env(&identity, &installation, withheld)
+                else {
+                    continue;
+                };
+                if let Some(name) = occasion.step_env_names().and_then(|step_env| {
+                    env.iter().map(|(n, _)| n).find(|n| {
+                        step_env.contains(&n.as_str())
+                            || admitted
+                                .iter()
+                                .any(|a| a.env().iter().any(|(e, _)| e == *n))
+                    })
+                }) {
+                    return Err(ExecError::Refused(format!(
+                        "cloud identity `{}` sets the environment variable `{name}`, which the \
+                         step's `env:`, one of its secrets or another of its cloud identities \
+                         sets too",
+                        identity.name
+                    )));
+                }
+                // `decide_cloud_identities` admits a certificate identity
+                // only with an exchanger.
+                let exchanger = launch
+                    .and_then(|l| l.step_credentials.as_deref())
+                    .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
+                let exchanged = exchanger
+                    .exchange(&installation, &identity, &step)
+                    .await
+                    .map_err(|e| {
+                        tracing::warn!(identity = %identity.id, plugin = %installation.name,
+                            error = %e, "cloud identity: the step credential exchange failed");
+                        ExecError::Launch(format!(
+                            "cloud identity `{}`: the exchange with plugin `{}` failed: {e}",
+                            identity.name, installation.name
+                        ))
+                    })?;
+                (
+                    AdmittedCredential::Document {
+                        document: exchanged.document,
+                        env,
+                        served,
+                    },
+                    exchanged.expires_at,
+                )
+            }
+        };
+        admitted.push(AdmittedCloudIdentity {
+            name: identity.name.to_string(),
+            id: identity.id.to_string(),
+            environment: step.environment.map(|e| e.id.to_string()),
+            credential,
+            issued_at: now,
+            expires_at,
+        });
+    }
+    Ok(admitted)
+}
+
+/// A new token for the credential server of one launch's Pod: 32 bytes
+/// from the OS RNG, base64url without padding. The Step presents it as an
+/// HTTP header, so it is printable.
+pub(crate) fn credential_server_token() -> String {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// The environment `installation`'s manifest binds for the `certificate`
+/// identity `identity`, and whether the Step reads the document through
+/// the credential server, when its settings still satisfy the manifest;
+/// `None` after pushing why onto `withheld` when they do not.
+fn certificate_env(
+    identity: &CloudIdentity,
+    installation: &PluginInstallation,
+    withheld: &mut Vec<Withheld>,
+) -> Option<(Vec<(String, String)>, bool)> {
+    let settings = match identity.service.settings() {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    let checked = installation
+        .manifest
+        .step_credential()
+        .ok_or_else(|| "it registers no step credential".to_string())
+        .and_then(|registration| {
+            registration.check_identity_settings(&settings)?;
+            let env = registration.resolve_env(identity.name.as_str(), &settings)?;
+            Ok((env, registration.reads_through_credential_server()))
+        });
+    match checked {
+        Ok(found) => Some(found),
+        Err(why) => {
+            withheld.push(withheld::cloud_identity(
+                Cause::FormNotServed,
+                format!(
+                    "cloud identity `{}` has settings plugin `{}` does not accept now ({why}), so \
+                     this step gets no credential for it",
+                    identity.name, installation.name
+                ),
+            ));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Occasion;
+    use scarab_pipeline::SecretRef;
+
+    /// Kills: a secret read as a variable left out of the names a
+    /// plugin-bound variable is checked against, which let the identity's
+    /// value replace the secret's in the Pod.
+    #[test]
+    fn a_launch_checks_identity_variables_against_env_and_env_secrets() {
+        let names = Vec::new();
+        let step_env = vec![("REGION".to_string(), "eu".to_string())];
+        let secrets = vec![
+            SecretRef::file_and_env("AWS_PROFILE"),
+            SecretRef::file("ONLY_A_FILE"),
+        ];
+        let launch = Occasion::Launch {
+            names: &names,
+            step_env: &step_env,
+            secrets: &secrets,
+        };
+        assert_eq!(launch.step_env_names(), Some(vec!["REGION", "AWS_PROFILE"]));
+        assert_eq!(Occasion::Refresh { held: &[] }.step_env_names(), None);
+    }
+}

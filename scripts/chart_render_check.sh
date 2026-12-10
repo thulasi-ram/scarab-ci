@@ -42,6 +42,14 @@
 #   8. plugins.tolerations / plugins.nodeSelector reach the ConfigMap as one
 #      SCARAB_PLUGIN_PLACEMENT JSON value (git-bug 1b8202c), a number kept a
 #      number, and nothing renders when both are empty.
+#   9. scarab.cloudIdentity (ADR-0090): the issuer and the three key file
+#      paths reach the ConfigMap, and the server mounts the three files from
+#      keysSecret read-only; nothing renders with neither value. Half a
+#      config and an issuer that is not https:// fail the render. A value of
+#      the removed per-step OIDC issuer renders nothing and the install notes
+#      name it. scarab.credentialServerImage reaches the ConfigMap as
+#      SCARAB_CREDENTIAL_SERVER_IMAGE, with or without scarab.cloudIdentity;
+#      empty, it is the image at the chart's appVersion.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -187,7 +195,7 @@ got=$(vap_field ValidatingAdmissionPolicy '.spec.failurePolicy' "$out")
 got=$(vap_field ValidatingAdmissionPolicy '.spec.variables[] | select(.name == "serviceAccounts") | .expression' "$out")
 [ "$got" = '"[\"default\"]"' ] || fail "with no placement the allowed ServiceAccounts are $got, want [\"default\"]"
 got=$(vap_field ValidatingAdmissionPolicy '.spec.variables[] | select(.name == "ownSecrets") | .expression' "$out")
-[ "$got" = "\"['v-secrets', 'v-token', 'v-registry', 'v-oidc', 'workspace', 'secrets', 'token', 'registry', 'oidc'].map(s, object.metadata.name + '-' + s)\"" ] \
+[ "$got" = "\"['v-secrets', 'v-token', 'v-registry', 'v-oidc', 'v-identity', 'workspace', 'secrets', 'token', 'registry', 'oidc'].map(s, object.metadata.name + '-' + s)\"" ] \
   || fail "the per-Pod Secrets are $got"
 
 out=$(helm template t "$chart" "${base[@]}" "${vap_api[@]}" \
@@ -272,4 +280,58 @@ $got
 want
 $want"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention and the plugin placement render as expected"
+# 9. Cloud identities: the issuer and the key files, or nothing.
+cloud=(--set scarab.cloudIdentity.issuer=https://ci.example.com --set scarab.cloudIdentity.keysSecret=scarab-cloud-identity)
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x "${cloud[@]}")
+cm=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data' <<<"$out")
+for kv in \
+  "SCARAB_CLOUD_IDENTITY_ISSUER=https://ci.example.com" \
+  "SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE=/etc/scarab/cloud-identity/token-key.pem" \
+  "SCARAB_CLOUD_IDENTITY_CA_FILE=/etc/scarab/cloud-identity/ca.pem" \
+  "SCARAB_CLOUD_IDENTITY_CA_KEY_FILE=/etc/scarab/cloud-identity/ca-key.pem"; do
+  got=$(k=${kv%%=*} yq '.[env(k)]' <<<"$cm")
+  [ "$got" = "${kv#*=}" ] || fail "${kv%%=*} is '$got', want '${kv#*=}'"
+done
+server=$(yq 'select(.kind == "Deployment") | .spec.template.spec' <<<"$out")
+got=$(yq '.volumes[] | select(.name == "cloud-identity-keys") | .secret.secretName + ":" + ([.secret.items[].key] | join(","))' <<<"$server")
+[ "$got" = "scarab-cloud-identity:token-key.pem,ca.pem,ca-key.pem" ] \
+  || fail "the cloud identity key volume is '$got'"
+got=$(yq '.containers[0].volumeMounts[] | select(.name == "cloud-identity-keys") | .mountPath + ":" + (.readOnly | tostring)' <<<"$server")
+[ "$got" = "/etc/scarab/cloud-identity:true" ] || fail "the cloud identity key mount is '$got'"
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data | keys | map(select(test("CLOUD_IDENTITY|OIDC"))) | length' <<<"$plain")
+[ "$got" = 0 ] || fail "a cloud identity or OIDC setting renders with no scarab.cloudIdentity"
+refuses_cloud() { # <case> <want in the error> <helm args...>
+  local case=$1 want=$2; shift 2
+  local err
+  if err=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x "$@" 2>&1); then
+    fail "$case: rendered; want a failure naming '$want'"
+  fi
+  grep -qF -- "$want" <<<"$err" || fail "$case: failed with: $err"
+}
+refuses_cloud "an issuer with no keys" "needs both issuer" --set scarab.cloudIdentity.issuer=https://ci.example.com
+refuses_cloud "an http issuer" "is not an https:// URL" \
+  --set scarab.cloudIdentity.issuer=http://ci.example.com --set scarab.cloudIdentity.keysSecret=k
+# The install notes render only through `helm install`, and helm 3's
+# `--dry-run=client` still reaches for a cluster (CI pins helm 3); helm 4's
+# does not. So this one case runs where helm renders notes with no cluster.
+if out=$(helm install t "$chart" --dry-run=client --set secrets.workspaceTokenSecret=x \
+  --set scarab.oidcIssuer=https://ci.example.com --set-json 'scarab.oidcPublicKeys=["k"]' 2>&1); then
+  grep -qF "scarab.oidcIssuer, scarab.oidcPublicKeys is set and not read" <<<"$out" \
+    || fail "the install notes do not name the removed OIDC issuer values"
+elif grep -qF "cluster unreachable" <<<"$out"; then
+  echo "chart_render_check: skipped the install-notes case: this helm needs a cluster to render notes"
+else
+  fail "helm install --dry-run=client failed: $out"
+fi
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data | keys | map(select(test("OIDC"))) | length' \
+  <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.oidcIssuer=https://ci.example.com)")
+[ "$got" = 0 ] || fail "a removed OIDC issuer value renders a setting"
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CREDENTIAL_SERVER_IMAGE' <<<"$plain")
+app_version=$(yq '.appVersion' "$chart/Chart.yaml")
+[ "$got" = "ghcr.io/thulasi-ram/scarab-credential-server:$app_version" ] \
+  || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got' by default, want the chart's appVersion $app_version"
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CREDENTIAL_SERVER_IMAGE' \
+  <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.credentialServerImage=ghcr.io/x/cs:pinned)")
+[ "$got" = "ghcr.io/x/cs:pinned" ] || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got', want the pinned value"
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys and the credential server image render as expected"

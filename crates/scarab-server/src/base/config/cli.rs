@@ -127,13 +127,37 @@ pub struct Cli {
 }
 
 /// `scarab-server <command>`: operator tooling that needs the server's own
-/// database credentials.
+/// database credentials or writes the server's own key files.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ServerCommand {
     /// Operator break-glass commands (ADR-0073 §10).
     Admin {
         #[command(subcommand)]
         command: AdminCommand,
+    },
+    /// Cloud identity signing keys (ADR-0090).
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
+}
+
+/// `scarab-server identity <command>`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum IdentityCommand {
+    /// Write a new set of cloud identity signing keys into <DIR>: an RSA
+    /// token key (`token-key.pem`), a P-256 CA key (`ca-key.pem`) and the
+    /// CA's certificate (`ca.pem`, 10 years), each mode 0600. Needs no
+    /// database. Refuses to replace a file that exists: clouds trust these
+    /// keys, and a new set means changing every cloud's trust.
+    Keygen {
+        /// The directory to write into; created if missing.
+        dir: String,
+        /// The install's name, in the CA certificate's subject
+        /// (`Scarab cloud identity CA <NAME>`), so a cloud's trust anchor
+        /// says which Scarab it is.
+        #[arg(long)]
+        name: String,
     },
 }
 

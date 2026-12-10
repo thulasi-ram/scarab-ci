@@ -46,11 +46,10 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 | `SCARAB_OAUTH_SCOPES` | Space-separated scopes for the authorize redirect (optional). |
 | `SCARAB_OAUTH_ISSUER` | Optional. The provider's OIDC issuer (`iss`), e.g. `https://dex.example`. Set it for a real OIDC issuer: the `id_token` is then verified (JWKS via discovery, plus `iss`/`aud`/`exp`/`nonce`) and its claims are the identity; an invalid one fails the login. Unset = plain OAuth2 (GitHub/Forgejo), where userinfo is the identity. Setting it without the five above refuses boot. |
 | `SCARAB_OAUTH_OWNERS` | Comma-separated entries granted `Owner` at login (bootstrap until scoped RBAC); others log in as `Viewer`. An entry matches the Principal subject **or** a provider-verified `email` claim (`email_verified`); unverified email never grants `Owner`. |
-| `SCARAB_OIDC_ISSUER` | Enables the OIDC issuer for keyless federation. |
-| `SCARAB_OIDC_SIGNING_KEY_FILE` | PKCS#8 RSA PEM the issuer signs with, required when the issuer is enabled. |
-| `SCARAB_OIDC_AUDIENCE` | `aud` of minted per-run tokens (default `scarab`). |
-| `SCARAB_OIDC_TOKEN_MAX_TTL_SECS` | The longest a step OIDC token lives, in seconds (default `3600`, from 60 to 43200, the 12 hours AWS allows a session). A token lives for its step's timeout, at most this long, and this long for a step with no timeout. |
-| `SCARAB_OIDC_PUBLIC_KEYS` | Further RSA public keys, as `-----BEGIN PUBLIC KEY-----` PEM blocks one after the other, that the JWKS lists beside the signing key. Used during a key change: see the chart README, "Changing the signing key". |
+| `SCARAB_CLOUD_IDENTITY_ISSUER` | The `iss` of every cloud identity token: an `https://` URL naming the install, never fetched. Set all four `SCARAB_CLOUD_IDENTITY_*` settings or none; with none, cloud identities are off. See [Cloud identities](/scarab-ci/usage/cloud-identities/). |
+| `SCARAB_CLOUD_IDENTITY_TOKEN_KEY_FILE` | RSA private keys (PEM, at least 2048 bits) that sign tokens: the first signs, every one is in the JWKS. `scarab-server identity keygen` writes one. |
+| `SCARAB_CLOUD_IDENTITY_CA_FILE`, `SCARAB_CLOUD_IDENTITY_CA_KEY_FILE` | The CA certificates (the first signs) and the first one's private key, for certificate identities. |
+| `SCARAB_OIDC_*` | Removed in 0.18 with the per-step OIDC token. Not read; a server with one set logs a boot warning naming it. |
 
 **Forge & webhooks**
 
@@ -65,6 +64,7 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 | Variable | Purpose |
 |---|---|
 | `SCARAB_SIDECAR_IMAGE` | Results-egress sidecar image. |
+| `SCARAB_CREDENTIAL_SERVER_IMAGE` | Credential server image: the sidecar a Step's Pod runs when the Step reads a certificate identity's credential document through it. Default `ghcr.io/thulasi-ram/scarab-credential-server:edge`. |
 | `SCARAB_RESULTS_TOKEN_SECRET` | Enables the results-egress sidecar + ingest. |
 | `SCARAB_RESULTS_API_URL` | Base URL the sidecar posts results to. |
 | `SCARAB_STEP_TIMEOUT_SECS` | Global default step deadline (default 3600); per-step overridable via `timeout:`. Counts from when the step process starts running. |
@@ -92,5 +92,6 @@ Scoped, per-environment configuration sits on top of these process-wide variable
 
 - [ADR-0003: Durability layer: build our own, DBOS-style on Postgres](/scarab-ci/tech/adr/0003-durability-substrate-postgres/)
 - [ADR-0015: Supply-chain: Scarab as OIDC issuer + provenance-by-construction](/scarab-ci/tech/adr/0015-supply-chain-oidc/)
+- [ADR-0090: Cloud identities](/scarab-ci/tech/adr/0090-cloud-identities/)
 - [ADR-0042: Trusted per-Pod egress sidecar → fence-scoped results API → Postgres](/scarab-ci/tech/adr/0042-trusted-egress-sidecar/)
 - [ADR-0055: Placement profiles: named profiles + baseline + governed `k8s_overlay`](/scarab-ci/tech/adr/0055-placement-profiles/)

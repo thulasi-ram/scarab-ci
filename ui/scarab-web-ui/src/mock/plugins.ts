@@ -59,6 +59,8 @@ const argocdManifest: PluginManifestDto = {
     },
   ],
   endpoint_operations: [],
+  step_credential: [],
+  step_credential_plugin_chosen: [],
   ui: [{ point: "step_panel", tier: "framed", entry: "step.html", height: 300 }],
   links: [
     {
@@ -115,6 +117,7 @@ export const fetchedPluginUpgrade = (
       endpoint_operations: group([], [], []),
       ui: group([], [], ["step_panel"]),
       links: group([], [], ["dashboard"]),
+      step_credential: group([], [], []),
       links_changed: [],
       new_endpoint_operations: [],
       endpoint_operations_changed: [],
@@ -187,6 +190,35 @@ export const pluginInstallation = (
   storage: null,
   ...o,
 });
+// `aws` serves certificate cloud identities: its manifest declares the
+// settings an identity holds, the one request it may send Roles Anywhere,
+// and the variables it sets in the Step.
+const AWS_REPO = "ghcr.io/scarab-ci/plugin-aws";
+const awsManifest: PluginManifestDto = {
+  plugin: "aws",
+  image: AWS_REPO,
+  capabilities: ["use_connection", "provide_step_credentials"],
+  connections: [{ name: "rolesanywhere", auth_schemes: ["none"], read_rules: [] }],
+  config_keys: [],
+  gates: [],
+  endpoint_operations: [],
+  step_credential: [
+    'setting profile_arn matches "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:profile/[0-9a-f-]{36}"',
+    'setting region matches "[a-z]{2}(-[a-z]+)+-[0-9]"',
+    'setting role_arn matches "arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}"',
+    'setting trust_anchor_arn matches "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:trust-anchor/[0-9a-f-]{36}"',
+    'exchange create_session: POST /sessions on connection rolesanywhere; header authorization = pattern "AWS4-X509-ECDSA-SHA256 Credential=[0-9]+/[0-9]{8}/[a-z0-9-]+/rolesanywhere/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]+"; header content-type = "application/json"; header x-amz-date = pattern "[0-9]{8}T[0-9]{6}Z"; header x-amz-x509 = the issued certificate; body "profileArn" = setting profile_arn; body "roleArn" = setting role_arn; body "trustAnchorArn" = setting trust_anchor_arn',
+    "env AWS_CONTAINER_CREDENTIALS_FULL_URI = the credential server's address",
+    "env AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE = the credential server's token file",
+    "env AWS_REGION = setting region",
+  ],
+  step_credential_plugin_chosen: [
+    "exchange create_session: header authorization",
+    "exchange create_session: header x-amz-date",
+  ],
+  ui: [],
+  links: [],
+};
 export const plugins: PluginInstallationDto[] = [
   pluginInstallation("argocd", "4f2a1c9e7b3d", {
     runtime_message: "watching 6 applications",
@@ -214,6 +246,16 @@ export const plugins: PluginInstallationDto[] = [
     approved_by: "j.lee",
     approved_at: ago(2 * 60 * min),
     config: {},
+  }),
+  pluginInstallation("aws", "5c3e8a1f9d20", {
+    id: "6d1f0a8e3b",
+    plugin: "aws",
+    image: `${AWS_REPO}@sha256:${"5c3e8a1f9d20".padEnd(64, "0")}`,
+    manifest_sha256: "a51c".padEnd(64, "4"),
+    source: `github.com/scarab-ci/plugin-aws//manifest.json@${"3b9d".padEnd(40, "1")}`,
+    runtime_message: "",
+    approved_at: ago(10 * 24 * 60 * min),
+    manifest: awsManifest,
   }),
 ];
 // Connections: `argocd` is bound over https; `argocd-us` was

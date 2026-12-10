@@ -1,6 +1,9 @@
 //! Secrets and per-repo Environments: writing, listing and deleting a
 //! secret, the coverage matrix of a repo and of an org, and silencing a
-//! cell of it.
+//! cell of it. [`secret_match`] is the leak check: pasted text compared
+//! with every value the org holds.
+
+pub mod secret_match;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -9,7 +12,7 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::org_environments::release_claim;
+use crate::api::org_environments::while_environment_exists;
 use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
@@ -171,7 +174,9 @@ pub struct SilenceCellRequest {
     pub environment: Option<String>,
 }
 
-fn secret_scope(
+/// The secret scope `org`, `repo` and `environment` name: the Org's
+/// without either, an Environment's with `environment` alone.
+pub(crate) fn secret_scope(
     org: String,
     repo: Option<String>,
     environment: Option<String>,
@@ -194,20 +199,6 @@ fn secret_scope(
         (None, Some(environment)) => {
             Ok(scarab_secrets::SecretScope::OrgEnvironment { org, environment })
         }
-    }
-}
-
-/// The `(org, Environment)` a secret scope belongs to, for the two scopes
-/// that live only while their Environment does.
-fn scope_environment(scope: &scarab_secrets::SecretScope) -> Option<(&str, &str)> {
-    match scope {
-        scarab_secrets::SecretScope::EnvironmentProject {
-            org, environment, ..
-        }
-        | scarab_secrets::SecretScope::OrgEnvironment { org, environment } => {
-            Some((org.as_str(), environment.as_str()))
-        }
-        scarab_secrets::SecretScope::Org { .. } | scarab_secrets::SecretScope::Repo { .. } => None,
     }
 }
 
@@ -289,52 +280,21 @@ pub(crate) async fn put_secret(
     // 52964b4): no secret under a name with no Environment, which also
     // keeps a write out of a Duplicate's target until the Duplicate has
     // created it. Deleting the Environment is refused while it holds any.
-    // The check and the write hold the Environment name's claim, which a
-    // delete takes too, so the two cannot interleave (git-bug 1a81c63). It
-    // is released before the answer.
-    let claim = match (
-        scope_environment(&scope),
+    let write = secrets.put(
+        &scope,
+        scarab_secrets::Secret {
+            key: req.name,
+            value: req.value.into_bytes(),
+        },
+    );
+    while_environment_exists(
         st.environment_governance.as_deref(),
-    ) {
-        (Some((org, environment)), Some(governance)) => Some(
-            governance
-                .claim_environment_name(org, environment)
-                .await?
-                .ok_or_else(|| {
-                    ApiError::Conflict(format!(
-                        "environment `{environment}` is being changed (created, duplicated or \
-                         deleted); try again"
-                    ))
-                })?,
-        ),
-        _ => None,
-    };
-    let written = async {
-        if let (Some((org, environment)), Some(envs)) =
-            (scope_environment(&scope), st.org_environments.as_ref())
-        {
-            let exists = envs.get_org_environment(org, environment).await?.is_some();
-            if !exists {
-                return Err(ApiError::Conflict(format!(
-                    "environment `{environment}` does not exist in `{org}`: create it before \
-                     setting its secrets"
-                )));
-            }
-        }
-        secrets
-            .put(
-                &scope,
-                scarab_secrets::Secret {
-                    key: req.name,
-                    value: req.value.into_bytes(),
-                },
-            )
-            .await
-            .map_err(secret_err)
-    }
-    .await;
-    release_claim(claim).await;
-    written?;
+        st.org_environments.as_deref(),
+        &scope,
+        "setting its secrets",
+        async { write.await.map_err(secret_err) },
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

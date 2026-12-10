@@ -523,6 +523,7 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
     seed_project_overlay(&pg, ORG, REPO, "prod", Default::default()).await;
     // `qa` admits only `api`; web holds an overlay there and nothing else.
     pg.put_org_environment(&OrgEnvironment {
+        id: scarab_testkit::environment_id_for(ORG, "qa"),
         org: ORG.into(),
         name: "qa".into(),
         display_name: None,

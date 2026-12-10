@@ -48,6 +48,12 @@ pub struct AdmissionPorts<'a> {
     /// Each org's Fork Run approval setting (ADR-0086 §9). `None`: every
     /// org has the default, `agent_started`.
     pub fork_run_approval: Option<&'a dyn scarab_identity::ForkRunApprovalStore>,
+    /// Cloud identities (ADR-0090), resolved for each Step that asks for
+    /// one. `None`: a Run whose Steps ask for any is refused.
+    pub cloud_identities: Option<&'a dyn scarab_cloud_identity::CloudIdentityStore>,
+    /// The cloud identity signer. `None` (no signing keys on this server):
+    /// a Run whose Steps ask for an identity is refused.
+    pub cloud_identity_signer: Option<&'a scarab_cloud_identity::signing::CloudIdentitySigner>,
 }
 
 /// The stores that resolve a webhook actor to a Principal (ADR-0069): the
@@ -155,6 +161,8 @@ impl<'a> AdmissionPorts<'a> {
             author_overlay: None,
             placement: None,
             fork_run_approval: None,
+            cloud_identities: None,
+            cloud_identity_signer: None,
         }
     }
 
@@ -213,6 +221,11 @@ pub(crate) enum AdmissionRefusal {
     /// asks for the registry credential, which it never receives (flow
     /// audit R2), a PolicyInvariant like the sandbox.
     RegistryCredential { messages: Vec<String> },
+    /// A Step asks for a cloud identity the Run can never have (ADR-0090):
+    /// one that resolves to nothing for its org, Project and Environment,
+    /// one whose plugin is not installed, or any on a server that has no
+    /// cloud identity signer. Each message names the Step.
+    CloudIdentity { messages: Vec<String> },
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment, which has approvers, refuses such a Run instead
     /// of adding a gate (missing-gate mode `refuse`, ADR-0078 §3).
@@ -355,6 +368,8 @@ pub(crate) enum GovernedRules {
     /// (ADR-0071 §3), and the Project's own privilege grant there (§8 —
     /// never merged with anything).
     Resolved {
+        /// The Environment's id, which never changes (ADR-0090).
+        environment_id: scarab_project::EnvironmentId,
         protection: scarab_project::EffectiveProtection,
         privilege_grant: Option<scarab_project::EnvironmentProjectPrivilegeGrant>,
     },
@@ -392,6 +407,26 @@ impl RunGovernance {
                 ..
             } => Some(privilege_grant.as_ref()),
             _ => None,
+        }
+    }
+
+    /// The id of the Environment that governs the run, when a governance
+    /// store resolved it.
+    pub(crate) fn environment_id(&self) -> Option<&scarab_project::EnvironmentId> {
+        match self {
+            RunGovernance::Governed {
+                rules: GovernedRules::Resolved { environment_id, .. },
+                ..
+            } => Some(environment_id),
+            _ => None,
+        }
+    }
+
+    /// The name of the Environment that governs the run, if one does.
+    pub(crate) fn environment(&self) -> Option<&str> {
+        match self {
+            RunGovernance::Governed { environment, .. } => Some(environment),
+            RunGovernance::Ungoverned => None,
         }
     }
 
@@ -453,6 +488,7 @@ pub(crate) async fn resolve_governance(
                 }));
             }
             GovernedRules::Resolved {
+                environment_id: governance.environment.id.clone(),
                 protection: governance.effective_protection(),
                 privilege_grant: governance.privilege_grant,
             }
@@ -460,7 +496,7 @@ pub(crate) async fn resolve_governance(
     };
     Ok(Ok(RunGovernance::Governed {
         environment: env_name.clone(),
-        locked_out: fork_policy(event, env_name).secrets_locked_out,
+        locked_out: fork_policy(event).secrets_locked_out,
         rules,
     }))
 }
@@ -505,6 +541,9 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::Sandbox { messages } => Refusal::Sandbox(messages).to_string(),
         AdmissionRefusal::RegistryCredential { messages } => {
             Refusal::RegistryCredential(messages).to_string()
+        }
+        AdmissionRefusal::CloudIdentity { messages } => {
+            Refusal::CloudIdentity(messages).to_string()
         }
         AdmissionRefusal::MissingApprovalGate { messages } => messages.join("; "),
     }
@@ -708,27 +747,17 @@ pub(crate) fn step_privilege_refusals(
         .collect()
 }
 
-/// The security posture for a run triggered by `event` (ADR-0015, 0005). An
-/// untrusted fork PR is locked out of secrets and its OIDC subject environment
-/// is downgraded to `none`, so its token can never assume a real environment's
-/// cloud role; trusted events keep their `target_env`.
+/// What a run triggered by `event` may use of its Environment (ADR-0015,
+/// 0005). Fork code is locked out of its secrets and its cloud identities
+/// (ADR-0090), so it can never assume a real Environment's cloud role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkPolicy {
     pub secrets_locked_out: bool,
-    pub oidc_env: String,
 }
 
-pub fn fork_policy(event: &scarab_forge::Event, target_env: &str) -> ForkPolicy {
-    if event.is_fork_code() {
-        ForkPolicy {
-            secrets_locked_out: true,
-            oidc_env: "none".to_string(),
-        }
-    } else {
-        ForkPolicy {
-            secrets_locked_out: false,
-            oidc_env: target_env.to_string(),
-        }
+pub fn fork_policy(event: &scarab_forge::Event) -> ForkPolicy {
+    ForkPolicy {
+        secrets_locked_out: event.is_fork_code(),
     }
 }
 
