@@ -40,8 +40,8 @@ use scarab_cloud_identity::{
 use scarab_engine::Clock;
 use scarab_engine::MIN_DOCUMENT_STRING_BYTES;
 use scarab_plugin::{
-    InstallationState, PluginInstallation, PluginStore, StepCredentialAnswer,
-    StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
+    InstallationState, PluginConnectionAuthScheme, PluginInstallation, PluginStore,
+    StepCredentialAnswer, StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
 };
 
 use crate::plugin::upstream::PluginUpstream;
@@ -55,33 +55,110 @@ pub const MAX_CREDENTIAL_DOCUMENT_BYTES: usize = 16 * 1024;
 /// the plugin reports ([`scarab_engine::MountedValue::redacted_until`]).
 pub const MAX_CREDENTIAL_LIFETIME_SECS: i64 = scarab_engine::MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS;
 
+/// How long a refresh waits for a plugin's answer to `/step-credential`.
+/// A launch waits as long as the plugin client allows (a minute); a
+/// refresh runs beside other Attempts' refreshes
+/// ([`crate::identity_refresh`]) and is retried a minute later, so a plugin
+/// that does not answer is given up on sooner. A plugin's exchange is a CSR
+/// signed on the broker and one or two calls to its cloud.
+pub const REFRESH_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// The largest answer core reads from a plugin's `/step-credential`: the
 /// document base64-encoded, and room for the JSON around it.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
-/// Whether `installation` serves `certificate` identities now: installed,
-/// enabled (not killed), not held by the plugin runtime, and approved with
-/// `provide_step_credentials` and a `step_credential` registration. `Err`
-/// says why not, naming the plugin installation `plugin`.
-pub(crate) fn installation_serves(
+/// The installation of `org` named `plugin` when it serves `certificate`
+/// identities now (`Ok(Ok)`), or why not (`Ok(Err)`, naming the plugin):
+/// installed, and nothing [`withheld`] names. A store failure is the outer
+/// `Err`. Run creation and every launch and refresh ask it.
+pub(crate) async fn serving(
+    plugins: &dyn PluginStore,
+    org: &str,
     plugin: &str,
-    installation: Option<&PluginInstallation>,
-) -> Result<(), String> {
-    let Some(installation) = installation else {
-        return Err(format!("plugin `{plugin}` is not installed in the org"));
+) -> Result<Result<PluginInstallation, String>, String> {
+    let store_err = |e: scarab_plugin::PluginStoreError| format!("plugin store: {e}");
+    let Some(installation) = plugins.installation(org, plugin).await.map_err(store_err)? else {
+        return Ok(Err(format!(
+            "plugin `{plugin}` is not installed in the org"
+        )));
     };
+    Ok(
+        match withheld(plugins, &installation).await.map_err(store_err)? {
+            None => Ok(installation),
+            Some(why) => Err(why.message(plugin)),
+        },
+    )
+}
+
+/// Why an installed plugin serves no `certificate` identity now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Withheld {
+    /// An org admin killed it.
+    Killed,
+    /// The plugin runtime holds it.
+    Held,
+    /// It was not approved with `provide_step_credentials`, or its manifest
+    /// has no `step_credential` registration.
+    NotApproved,
+    /// The connection slot its exchange uses is bound with a credential, so
+    /// the broker would sign the plugin's requests to the cloud.
+    ConnectionHasCredential { slot: String },
+    /// The connection slot its exchange uses is not bound, so the broker has
+    /// nowhere to forward the plugin's requests to the cloud.
+    ConnectionUnbound { slot: String },
+}
+
+impl Withheld {
+    /// What a person is told, naming the installation `plugin`.
+    pub(crate) fn message(&self, plugin: &str) -> String {
+        match self {
+            Self::Killed => format!("plugin `{plugin}` is killed"),
+            Self::Held => format!("plugin `{plugin}` is held by the plugin runtime"),
+            Self::NotApproved => {
+                format!("plugin `{plugin}` was not approved to provide step credentials")
+            }
+            Self::ConnectionHasCredential { slot } => format!(
+                "plugin `{plugin}`'s connection `{slot}` is bound with a credential; an org \
+                 admin must bind it as passthrough"
+            ),
+            Self::ConnectionUnbound { slot } => format!(
+                "plugin `{plugin}`'s connection `{slot}` is not bound: an org admin has not set \
+                 where its exchange requests go"
+            ),
+        }
+    }
+}
+
+/// Why `installation` serves no `certificate` identity now, `None` when it
+/// serves them: enabled (not killed), not held by the plugin runtime,
+/// approved with `provide_step_credentials` and a `step_credential`
+/// registration, and with the connection its exchange uses bound as
+/// passthrough, so the broker forwards the plugin's requests to the cloud.
+/// The one rule Run creation, launches, refreshes and the plugins an
+/// identity can name all read.
+pub(crate) async fn withheld(
+    plugins: &dyn PluginStore,
+    installation: &PluginInstallation,
+) -> Result<Option<Withheld>, scarab_plugin::PluginStoreError> {
     if installation.state == InstallationState::Killed {
-        return Err(format!("plugin `{plugin}` is killed"));
+        return Ok(Some(Withheld::Killed));
     }
     if installation.held_by_the_runtime() {
-        return Err(format!("plugin `{plugin}` is held by the plugin runtime"));
+        return Ok(Some(Withheld::Held));
     }
-    if !installation.manifest.provides_step_credentials() {
-        return Err(format!(
-            "plugin `{plugin}` was not approved to provide step credentials"
-        ));
-    }
-    Ok(())
+    let Some(registration) = installation
+        .manifest
+        .step_credential()
+        .filter(|_| installation.manifest.provides_step_credentials())
+    else {
+        return Ok(Some(Withheld::NotApproved));
+    };
+    let slot = &registration.exchange.connection;
+    Ok(match plugins.connection(&installation.id, slot).await? {
+        Some(c) if c.auth_scheme == PluginConnectionAuthScheme::None => None,
+        Some(_) => Some(Withheld::ConnectionHasCredential { slot: slot.clone() }),
+        None => Some(Withheld::ConnectionUnbound { slot: slot.clone() }),
+    })
 }
 
 /// A credential document a plugin returned for one Step.
@@ -124,35 +201,27 @@ impl StepCredentialExchanger {
     }
 
     /// The installation of `org` named `plugin` when it serves `certificate`
-    /// identities now (`Ok(Ok)`), or why not (`Ok(Err)`). A store failure is
-    /// the outer `Err`.
+    /// identities now ([`serving`]).
     pub(crate) async fn serving(
         &self,
         org: &str,
         plugin: &str,
     ) -> Result<Result<PluginInstallation, String>, String> {
-        let installation = self
-            .plugins
-            .installation(org, plugin)
-            .await
-            .map_err(|e| format!("plugin store: {e}"))?;
-        Ok(
-            installation_serves(plugin, installation.as_ref()).and_then(|()| {
-                installation.ok_or_else(|| format!("plugin `{plugin}` is not installed"))
-            }),
-        )
+        serving(self.plugins.as_ref(), org, plugin).await
     }
 
     /// One exchange for `identity` and `step` with `installation`: start
-    /// it, ask the plugin, end it, and check the answer. `Err` says why
-    /// there is no credential; it may name the plugin's address inside the
-    /// cluster, so it belongs in a log and a launch failure, not in an
-    /// answer to the plugin.
+    /// it, ask the plugin (waiting at most `answer_within` when it is
+    /// given), end it, and check the answer. `Err` says why there is no
+    /// credential; it may name the plugin's address inside the cluster, so
+    /// it belongs in a log and a launch failure, not in an answer to the
+    /// plugin.
     pub(crate) async fn exchange(
         &self,
         installation: &PluginInstallation,
         identity: &CloudIdentity,
         step: &CredentialStep,
+        answer_within: Option<std::time::Duration>,
     ) -> Result<ExchangedCredential, String> {
         let token_bytes: [u8; 32] = rand::random();
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(token_bytes);
@@ -185,7 +254,18 @@ impl StepCredentialExchanger {
             },
             settings,
         };
-        let answer = self.ask(installation, &request).await;
+        let answer = match answer_within {
+            Some(limit) => tokio::time::timeout(limit, self.ask(installation, &request))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!(
+                        "plugin `{}` did not answer the step credential request within {} s",
+                        installation.name,
+                        limit.as_secs()
+                    ))
+                }),
+            None => self.ask(installation, &request).await,
+        };
         // Ended whatever the answer: the token must not outlive this call.
         let carried = match self.exchanges.end_exchange(&token_sha256).await {
             Ok(Some(carried)) => carried,

@@ -499,13 +499,16 @@ impl HookMove {
                 tracing::warn!("forgejo hook move: the lease was lost; another replica goes on");
                 return false;
             }
-            match register_hook(&ports, conn, &repo, Vec::new()).await {
-                Ok(()) => tracing::info!(
+            match register_hook(&ports, conn, &repo, Vec::new())
+                .await
+                .failure()
+            {
+                None => tracing::info!(
                     connection = %conn.id,
                     repo = %format!("{}/{}", repo.owner, repo.name),
                     "forgejo hook move: the hook posts to the connection's endpoint now"
                 ),
-                Err(e) => tracing::warn!(
+                Some(e) => tracing::warn!(
                     connection = %conn.id,
                     repo = %format!("{}/{}", repo.owner, repo.name),
                     error = %e,

@@ -232,10 +232,14 @@ pub struct StepCredentialAnswer {
 ///   option variables, `*_OPTS`, `*_OPTIONS`, Go's (`GO` and no `_`, such as
 ///   `GOFLAGS` and `GOPROXY`, and `CGO_*`), `RUST*`, `CARGO_*`, `GIT_*`,
 ///   `DOCKER_*`, `HELM_*`, `CLOUDSDK_*`, `TF_CLI_*`, `TF_PLUGIN_*` and
-///   `*_ASKPASS`;
+///   `*_ASKPASS`; runtime start-up hooks: `DOTNET_*` (such as
+///   `DOTNET_STARTUP_HOOKS`), `CORECLR_*`, `PHPRC`, `PHP_INI_SCAN_DIR`,
+///   `LUA_*` and `ERL_*`; and the programs a tool starts to page, edit or
+///   open a link: `PAGER`, `MANPAGER`, `*_PAGER` (such as `AWS_PAGER`), `EDITOR`,
+///   `*_EDITOR`, `VISUAL`, `BROWSER` and `LESS*` (such as `LESSOPEN`);
 /// - **shell** start-up hooks and search paths: `BASH_ENV`, `ENV`, `PS4`,
 ///   `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `SHELL`, `CDPATH`,
-///   `PATH`, `HOME`, `TMPDIR` and `XDG_*`;
+///   `PATH`, `HOME`, `TMPDIR`, `ZDOTDIR`, `INPUTRC` and `XDG_*`;
 /// - **configuration files** a tool reads: `KUBECONFIG`, `*_CONFIG`,
 ///   `*_CONFIG_FILE`, `*_CONFIG_DIR`, `CURL_*` and `WGETRC`;
 /// - **TLS trust**: `*_CA_BUNDLE`, `*_CACERT`, `*_CA_CERT`, `*_CAPATH`,
@@ -243,7 +247,12 @@ pub struct StepCredentialAnswer {
 ///   names with `INSECURE` and names with a `TLS` part;
 /// - **where traffic goes**: `*_PROXY`, names with an `ENDPOINT` part (such
 ///   as `AWS_ENDPOINT_URL` and `AWS_EC2_METADATA_SERVICE_ENDPOINT`),
-///   `HOSTALIASES`, `LOCALDOMAIN`, `RES_OPTIONS` and `VAULT_ADDR`.
+///   `HOSTALIASES`, `LOCALDOMAIN`, `RES_OPTIONS`, the servers and sockets
+///   a client connects to: `*_ADDR` (such as `VAULT_ADDR`), `*_HOST`,
+///   `KUBERNETES_*` (such as `KUBERNETES_SERVICE_HOST`), libpq's (`PG` and
+///   no `_`, such as `PGHOST` and `PGSERVICEFILE`), `MYSQL_*` and `SSH_*`
+///   (such as `SSH_AUTH_SOCK`). `*_HOST` refuses `AZURE_AUTHORITY_HOST`
+///   too: it chooses where a token is fetched from.
 ///
 /// `SCARAB_*` and every other name Scarab sets itself
 /// ([`scarab_pipeline::scarab_sets_env`]) are Scarab's. Names are compared
@@ -267,6 +276,13 @@ pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
         "JAVA_TOOL_OPTIONS",
         "_JAVA_OPTIONS",
         "JDK_JAVA_OPTIONS",
+        "PHPRC",
+        "PHP_INI_SCAN_DIR",
+        "PAGER",
+        "MANPAGER",
+        "EDITOR",
+        "VISUAL",
+        "BROWSER",
     ]
     .contains(&n)
         || [
@@ -291,10 +307,15 @@ pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
             "TF_CLI_",
             "TF_PLUGIN_",
             "SCARAB_",
+            "DOTNET_",
+            "CORECLR_",
+            "LUA_",
+            "ERL_",
+            "LESS",
         ]
         .iter()
         .any(|p| n.starts_with(p))
-        || ["_OPTS", "_OPTIONS", "_ASKPASS"]
+        || ["_OPTS", "_OPTIONS", "_ASKPASS", "_PAGER", "_EDITOR"]
             .iter()
             .any(|s| n.ends_with(s))
         || (n.starts_with("GO") && !n.contains('_'));
@@ -314,6 +335,8 @@ pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
         "PATH",
         "HOME",
         "TMPDIR",
+        "ZDOTDIR",
+        "INPUTRC",
     ]
     .contains(&n)
         || n.starts_with("XDG_");
@@ -345,8 +368,12 @@ pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
     if trust {
         return Some("it changes which servers a tool trusts");
     }
-    let network = ["HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS", "VAULT_ADDR"].contains(&n)
-        || n.ends_with("_PROXY")
+    let network = ["HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS"].contains(&n)
+        || ["_PROXY", "_ADDR", "_HOST"].iter().any(|s| n.ends_with(s))
+        || ["KUBERNETES_", "MYSQL_", "SSH_"]
+            .iter()
+            .any(|p| n.starts_with(p))
+        || (n.starts_with("PG") && !n.contains('_'))
         || parts().any(|p| p.starts_with("ENDPOINT"));
     if network {
         return Some("it changes where a tool sends its traffic");

@@ -24,7 +24,14 @@ import {
   type Connection,
 } from "../api/client";
 import { Select } from "../components/Field";
-import { connectionChips, connectionHost, enabledReposLabel, forgeName, resyncNote } from "../connections";
+import {
+  connectionChips,
+  connectionHost,
+  enabledReposLabel,
+  forgeName,
+  lastDeliveryNote,
+  resyncNote,
+} from "../connections";
 import { absTime, relTime } from "../fmt";
 import { orgPageHref } from "../org-page";
 import { decodeParam, orgHref } from "../settings-nav";
@@ -203,10 +210,7 @@ function Details(props: {
             {c().last_delivery_at != null ? relTime(c().last_delivery_at!) : "None recorded yet."}
           </dd>
         </dl>
-        <p class="kv-note">
-          Deliveries are recorded per kind of forge, so with two {forgeName(c().kind)} connections this is the
-          latest delivery to either.
-        </p>
+        <p class="kv-note">{lastDeliveryNote(c())}</p>
       </Section>
 
       <Show when={c().supports_preflight}>

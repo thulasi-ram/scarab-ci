@@ -136,7 +136,8 @@ export function sharedEndpoint(
  * server-wide secret can sign a push for the repository. The endpoint closes
  * seven days after the upgrade; closed, or with the secret unset, it refuses
  * everything, so the repository's pushes start nothing. A repository with no
- * webhook recorded starts nothing either. A connection managed by
+ * webhook recorded starts nothing either, unless a hook exists on Forgejo
+ * that Scarab failed to record. A connection managed by
  * configuration has no Register webhook: the server registers or moves its
  * webhooks at each start.
  */
@@ -174,12 +175,14 @@ export function webhookNote(row: WebhookRowLike, shared: SharedEndpoint): Webhoo
           (row.managed_by_config ? retry : `${retry} moves it.`),
       };
     case "missing":
+      // A hook the forge took when recording it failed still delivers, so
+      // the note does not say pushes start nothing.
       return {
-        tag: "no webhook",
+        tag: "no webhook recorded",
         exposure: false,
         note:
-          "No webhook is recorded for this repository, so its pushes start no runs. " +
-          (row.managed_by_config ? retry : `${retry} registers one.`),
+          "No webhook is recorded for this repository. Unless one exists on Forgejo anyway, its pushes start no runs. " +
+          (row.managed_by_config ? retry : `${retry} registers and records one.`),
       };
     default:
       return null;
@@ -193,3 +196,53 @@ export function webhookNote(row: WebhookRowLike, shared: SharedEndpoint): Webhoo
  */
 export const UNREACHABLE_NOTE =
   "The GitHub App no longer covers this repository, so its events are ignored and no run can start. Add it back to the App's installation on GitHub, or disable it to remove it from Scarab.";
+
+/** What enabling a repository answered, as the enable note reads it. */
+export interface EnableResultLike {
+  org: string;
+  project: string;
+  /** What is known of the webhook; absent from an older server. */
+  webhook?: string | null;
+  webhook_error?: string | null;
+  schedules_error?: string | null;
+}
+
+/**
+ * The note shown in a repository's row after Enable: what is known of its
+ * webhook, and whether its cron schedules were read. Nothing more than
+ * "Enabled" when the webhook is registered (or a GitHub App's has delivered)
+ * and the schedules were read.
+ */
+export function enableNote(res: EnableResultLike): string {
+  const parts = [`Enabled ${res.org}/${res.project}.`];
+  const err = res.webhook_error ?? "";
+  const webhook = res.webhook ?? (res.webhook_error ? "failed" : null);
+  switch (webhook) {
+    case "failed":
+      parts.push(
+        `Its webhook could not be registered: ${err}. Pushes start no runs until it is: use Register webhook on the repository's Settings tab.`,
+      );
+      break;
+    case "not_recorded":
+      parts.push(
+        `No webhook is recorded for it: ${err}. Register webhook on the repository's Settings tab records one.`,
+      );
+      break;
+    case "github_app_unconfirmed":
+      parts.push(
+        "No delivery from the GitHub App's webhook has been seen yet. If pushes start no runs, check the App's webhook URL and secret on GitHub.",
+      );
+      break;
+    case "github_token":
+      parts.push(
+        "Scarab registers no webhook for a token connection: add one on GitHub that posts to this server's /webhooks/github, signed with its GitHub webhook secret.",
+      );
+      break;
+  }
+  if (res.schedules_error) {
+    parts.push(
+      `Its cron schedules could not be read (${res.schedules_error}); they are read at the next push to the default branch.`,
+    );
+  }
+  return parts.join(" ");
+}

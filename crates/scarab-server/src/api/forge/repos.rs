@@ -11,13 +11,14 @@ use utoipa::ToSchema;
 use crate::api::forge::connections::{
     authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
-use crate::api::forge::hooks::try_register_webhook;
+use crate::api::forge::hooks::{try_register_webhook, HookOutcome};
 use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::authenticate;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config::connection_adapter;
 use crate::base::orgs::refuse_reserved_org;
 use crate::launch::repo_identity::pin_repo_identity;
+use crate::launch::schedules::index_enabled_repo;
 use crate::state::AppState;
 
 /// One registered project (governed repo) in the repos list.
@@ -165,18 +166,91 @@ pub(crate) fn default_true() -> bool {
 }
 
 /// The outcome of binding a repo: the Project it created, and what happened to
-/// the webhook.
+/// the webhook and its schedules.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BindRepoResultDto {
     /// The governed Project's natural key — `(owner, name)` in v1 (1 Project : 1
     /// RepoRef), the same mapping every bind uses.
     pub org: String,
     pub project: String,
-    /// Did a forge-side webhook get registered (or already exist)?
+    /// Is a webhook known to deliver this repository's events: a Forgejo
+    /// hook Scarab registered and recorded, or a GitHub App whose webhook
+    /// has delivered. `false` for a GitHub App with no delivery seen yet and
+    /// for a GitHub token connection, where Scarab registers nothing;
+    /// `webhook` says which (flow audit 0.18.0 L8).
     pub webhook_registered: bool,
-    /// Why it did not, when it did not. The binding still stands — see the
-    /// handler's note on why a hook failure is reported rather than rolled back.
+    /// What is known of the webhook.
+    pub webhook: BindWebhookDto,
+    /// Why it is not there, or not recorded, when it is not. The binding
+    /// still stands — see the handler's note on why a hook failure is
+    /// reported rather than rolled back.
     pub webhook_error: Option<String>,
+    /// Why the repository's `on: cron` schedules could not be read from its
+    /// default branch when it was enabled; `null` when they were indexed,
+    /// or when this call does not read them (Register webhook). The
+    /// binding stands either way, and the next push to the default branch
+    /// indexes them.
+    pub schedules_error: Option<String>,
+}
+
+/// What is known of a repository's webhook after enabling it, or after its
+/// Register webhook action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BindWebhookDto {
+    /// Forgejo: the hook posts to the connection's own endpoint, and that is
+    /// recorded.
+    Registered,
+    /// Forgejo: the forge took the hook, but recording it failed. Its pushes
+    /// start runs while the hook is there; Register webhook records it.
+    NotRecorded,
+    /// No hook was made (`webhook_error` says why).
+    Failed,
+    /// Not asked for (`register_webhook: false`).
+    NotRequested,
+    /// GitHub App: its one webhook carries every installation's events, and
+    /// a delivery to it has been seen.
+    GithubApp,
+    /// GitHub App: no delivery to its webhook has been seen yet, so whether
+    /// GitHub can reach Scarab is not known.
+    GithubAppUnconfirmed,
+    /// GitHub token connection: Scarab registers no webhook; add one on
+    /// GitHub that posts to `/webhooks/github`.
+    GithubToken,
+}
+
+impl BindRepoResultDto {
+    /// The answer for `org/project`, from what registering its webhook came
+    /// to (`None`: not asked for).
+    fn new(
+        org: String,
+        project: String,
+        hook: Option<HookOutcome>,
+        schedules_error: Option<String>,
+    ) -> Self {
+        let webhook = match &hook {
+            None => BindWebhookDto::NotRequested,
+            Some(HookOutcome::Registered) => BindWebhookDto::Registered,
+            Some(HookOutcome::NotRecorded(_)) => BindWebhookDto::NotRecorded,
+            Some(HookOutcome::Failed(_)) => BindWebhookDto::Failed,
+            Some(HookOutcome::GithubApp { confirmed: true }) => BindWebhookDto::GithubApp,
+            Some(HookOutcome::GithubApp { confirmed: false }) => {
+                BindWebhookDto::GithubAppUnconfirmed
+            }
+            Some(HookOutcome::GithubToken) => BindWebhookDto::GithubToken,
+        };
+        BindRepoResultDto {
+            org,
+            project,
+            webhook_registered: matches!(
+                webhook,
+                BindWebhookDto::Registered | BindWebhookDto::GithubApp
+            ),
+            webhook,
+            webhook_error: hook.as_ref().and_then(|h| h.failure()).map(str::to_string),
+            schedules_error,
+        }
+    }
 }
 
 /// The repos a connection's credential can reach (ADR-0060) — the **pick-list**
@@ -316,7 +390,9 @@ pub enum RepoWebhookDto {
     Shared,
     /// No webhook recorded (flow audit L22): enabled by an older server
     /// during a rolling upgrade, or its registration failed when it was
-    /// enabled. Its events start no Run until its webhook is registered.
+    /// enabled. Its events start no Run unless a hook exists on the forge
+    /// anyway: one the forge took when recording it failed (flow audit
+    /// 0.18.0 L9). Register webhook registers and records one.
     Missing,
 }
 
@@ -707,20 +783,44 @@ pub(crate) async fn bind_repo(
             .await;
         }
     }
-    let (webhook_registered, webhook_error) = if req.register_webhook {
-        match try_register_webhook(&st, &conn, &repo, former_hooks).await {
-            Ok(()) => (true, None),
-            Err(e) => (false, Some(e)),
-        }
+    let hook = if req.register_webhook {
+        Some(try_register_webhook(&st, &conn, &repo, former_hooks).await)
     } else {
-        (false, None)
+        None
     };
-    Ok(Json(BindRepoResultDto {
-        org: repo.owner,
-        project: repo.name,
-        webhook_registered,
-        webhook_error,
-    }))
+    let schedules_error = index_schedules(&st, connections.as_ref(), &conn, &repo).await;
+    Ok(Json(BindRepoResultDto::new(
+        repo.owner,
+        repo.name,
+        hook,
+        schedules_error,
+    )))
+}
+
+/// Index the `on: cron` schedules of `repo`, just enabled through `conn`
+/// (flow audit 0.18.0 M3), as a push to its default branch would. Why they
+/// could not be read, when they could not. A server with no schedule store
+/// indexes nothing and reports nothing.
+async fn index_schedules(
+    st: &AppState,
+    connections: &dyn scarab_forge::ForgeConnectionStore,
+    conn: &scarab_forge::ForgeConnection,
+    repo: &scarab_forge::RepoRef,
+) -> Option<String> {
+    let store = st.schedules.as_deref()?;
+    let Ok(forge) = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    else {
+        let why = "no forge adapter is wired for this connection";
+        tracing::warn!(
+            org = %repo.owner,
+            project = %repo.name,
+            "cron: the schedules of an enabled repository could not be read: {why}"
+        );
+        return Some(why.into());
+    };
+    index_enabled_repo(identity_ports(st, connections), forge.as_ref(), store, repo)
+        .await
+        .err()
 }
 
 /// Register (or re-register) a bound repo's webhook — the retry for the one step
@@ -766,15 +866,16 @@ pub(crate) async fn register_repo_webhook(
         .filter(|r| r.connection.id == id)
         .ok_or(ApiError::NotFound)?;
 
-    try_register_webhook(&st, &conn, &repo, Vec::new())
-        .await
-        .map_err(ApiError::BadRequest)?;
-    Ok(Json(BindRepoResultDto {
-        org: resolved.org,
-        project: resolved.project,
-        webhook_registered: true,
-        webhook_error: None,
-    }))
+    let hook = try_register_webhook(&st, &conn, &repo, Vec::new()).await;
+    if let Some(e) = hook.failure() {
+        return Err(ApiError::BadRequest(e.to_string()));
+    }
+    Ok(Json(BindRepoResultDto::new(
+        resolved.org,
+        resolved.project,
+        Some(hook),
+        None,
+    )))
 }
 
 /// Unbind a repo — **which removes its Project** (ADR-0060 part C).

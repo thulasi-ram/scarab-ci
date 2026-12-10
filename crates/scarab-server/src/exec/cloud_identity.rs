@@ -10,8 +10,8 @@
 //! serves it returns from an exchange
 //! ([`crate::exec::step_credential`]), with the environment variables its
 //! manifest binds; it is withheld (`form_not_served`) while that plugin is
-//! not installed, is killed or held, or was not approved to provide step
-//! credentials.
+//! not installed, is killed or held, was not approved to provide step
+//! credentials, or has no passthrough binding for its exchange connection.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,27 +21,29 @@ use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
 };
 use scarab_engine::{
-    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, MountedIdentity,
-    StepRun, Withheld, WithheldCause as Cause,
+    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, StepRun, Withheld,
+    WithheldCause as Cause,
 };
 use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
-use crate::exec::step_credential::{installation_serves, StepCredentialExchanger};
+use crate::exec::step_credential::{serving, StepCredentialExchanger};
 use crate::exec::withheld;
+use crate::logs::HeldIdentity;
 
 /// Why every identity of a Run cannot be given, when the server cannot give
 /// any.
 const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 
 /// What Run creation refuses in `ir`'s cloud identities, each message naming
-/// its Step: a Step that asks for one on a server with no cloud identity
+/// its Step, for the Steps that will run: those `excluded` (the Steps a
+/// `when:` leaves out of this Run) are not checked. A Step that asks for one
+/// on a server with no cloud identity
 /// signer or store, a name that resolves to nothing for the Run's org,
 /// Project and Environment (`tenant` and `environment`), and a `certificate`
-/// identity whose plugin does not serve it now: not installed in the org
-/// (`plugins` `None`: no plugin is), killed, held by the plugin runtime, or
-/// not approved to provide step credentials. An identity defined at an
+/// identity whose plugin does not serve it now ([`serving`]; `plugins`
+/// `None`: no plugin is installed). An identity defined at an
 /// Environment scope resolves to nothing in a Run with no Environment. A
 /// store failure is an `Err`.
 pub(crate) async fn cloud_identity_refusals(
@@ -51,8 +53,12 @@ pub(crate) async fn cloud_identity_refusals(
     (org, project): (&str, &str),
     environment: Option<&str>,
     ir: &scarab_pipeline::PipelineIr,
+    excluded: &[String],
 ) -> Result<Vec<String>, String> {
-    let asking = ir.steps.iter().filter(|s| !s.identities.is_empty());
+    let asking = ir
+        .steps
+        .iter()
+        .filter(|s| !s.identities.is_empty() && !excluded.contains(&s.id));
     let (Some(store), Some(_)) = (store, signer) else {
         return Ok(asking
             .map(|s| {
@@ -90,14 +96,11 @@ pub(crate) async fn cloud_identity_refusals(
             };
             if identity.form() == CloudIdentityForm::Certificate {
                 let plugin = identity.service.plugin().unwrap_or_default();
-                let installation = match plugins {
-                    Some(p) => p
-                        .installation(org, plugin)
-                        .await
-                        .map_err(|e| format!("plugin store: {e}"))?,
-                    None => None,
+                let served = match plugins {
+                    Some(p) => serving(p, org, plugin).await?.map(|_| ()),
+                    None => Err(format!("plugin `{plugin}` is not installed in the org")),
                 };
-                if let Err(why) = installation_serves(plugin, installation.as_ref()) {
+                if let Err(why) = served {
                     refusals.push(format!(
                         "step `{}`: cloud identity `{name}` is served by plugin `{plugin}`, \
                          and it cannot serve it in org `{org}`: {why}",
@@ -174,14 +177,14 @@ pub(crate) enum Occasion<'a> {
     /// A refresh of `held`, the identities the unit holds a credential
     /// for, each with the id it was made for. It writes no environment:
     /// the Pod's was set at its launch.
-    Refresh { held: &'a [MountedIdentity] },
+    Refresh { held: &'a [HeldIdentity] },
 }
 
 impl Occasion<'_> {
     fn names(&self) -> Vec<&str> {
         match self {
             Occasion::Launch { names, .. } => names.iter().map(String::as_str).collect(),
-            Occasion::Refresh { held } => held.iter().map(|h| h.name.as_str()).collect(),
+            Occasion::Refresh { held } => held.iter().map(|h| h.identity.name.as_str()).collect(),
         }
     }
 
@@ -203,13 +206,27 @@ impl Occasion<'_> {
         }
     }
 
+    /// How long to wait for a plugin's credential: as long as the plugin
+    /// client allows at a launch, [`REFRESH_EXCHANGE_TIMEOUT`] at a refresh.
+    ///
+    /// [`REFRESH_EXCHANGE_TIMEOUT`]: crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT
+    fn exchange_timeout(&self) -> Option<std::time::Duration> {
+        match self {
+            Occasion::Launch { .. } => None,
+            Occasion::Refresh { .. } => {
+                Some(crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT)
+            }
+        }
+    }
+
     /// The id `name` was launched with, at a refresh.
     fn launched_id(&self, name: &str) -> Option<&str> {
         match self {
             Occasion::Launch { .. } => None,
-            Occasion::Refresh { held } => {
-                held.iter().find(|h| h.name == name).map(|h| h.id.as_str())
-            }
+            Occasion::Refresh { held } => held
+                .iter()
+                .find(|h| h.identity.name == name)
+                .map(|h| h.identity.id.as_str()),
         }
     }
 }
@@ -239,16 +256,17 @@ pub(crate) enum CloudIdentityDecision {
 ///   admission before this is asked (a Step that uses the authority and
 ///   whose approval no longer holds was refused there), so each is admitted,
 ///   naming `admitted_in`, the id of the Environment that admitted the Step,
-///   unless the Run is fork code (locked out), no approval admits the Step
-///   now (`before_approval`), or `admitted_in` is not the Environment the
-///   Run was created under (`environment_replaced`: deleted and created
-///   again under the name since).
+///   unless the Run is fork code (locked out) or `admitted_in` is not the
+///   Environment the Run was created under (`environment_replaced`:
+///   deleted and created again under the name since). A Step no approval
+///   admits now (`before_approval`) is withheld too, though that is not
+///   reached today: see the comment where it is checked.
 /// - In a Run with no Environment, each is admitted only when the Run builds
 ///   the repository's own code ([`own_code_run`]), naming no Environment.
 ///
 /// Each name is resolved again, for the Run's org, Project and Environment:
 /// one deleted since Run creation is withheld, and so is a `certificate`
-/// identity whose plugin does not serve it now ([`installation_serves`]).
+/// identity whose plugin does not serve it now ([`serving`]).
 /// At a refresh, a name that resolves to another id than the one the unit
 /// holds a credential for (deleted and created again, perhaps in another
 /// form, or a more specific identity of the name defined since) is
@@ -289,6 +307,12 @@ pub(crate) async fn decide_cloud_identities(
                     )
                 });
             }
+            // Not reached today: a Step that asks for an identity uses the
+            // Environment's authority (`uses_environment_authority`), so the
+            // launch-time re-check refuses its launch, and fails its
+            // refresh as `no_longer_admitted`, before this is asked. Kept
+            // so that a change there withholds the identities instead of
+            // signing for a Step the Environment does not admit.
             if before_approval {
                 return withhold_all(Cause::BeforeApproval, &|n| {
                     format!(
@@ -540,7 +564,7 @@ pub(crate) async fn admit_credentials(
                     .and_then(|l| l.step_credentials.as_deref())
                     .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
                 let exchanged = exchanger
-                    .exchange(&installation, &identity, &step)
+                    .exchange(&installation, &identity, &step, occasion.exchange_timeout())
                     .await
                     .map_err(|e| {
                         tracing::warn!(identity = %identity.id, plugin = %installation.name,
@@ -570,6 +594,34 @@ pub(crate) async fn admit_credentials(
         });
     }
     Ok(admitted)
+}
+
+/// Why a refresh stops renewing `held`: the Step's launch checks refuse it
+/// now, for `why` (the words a refused launch fails the Step with). Names
+/// the credential by its form and says when it expires.
+pub(crate) fn no_longer_admitted(held: &HeldIdentity, why: &str) -> Withheld {
+    let credential = match held.form {
+        CloudIdentityForm::Token => "token",
+        CloudIdentityForm::Certificate => "credential document",
+    };
+    let expires = expiry_words(held.identity.expires_at)
+        .map(|when| format!("; it expires {when}"))
+        .unwrap_or_default();
+    withheld::cloud_identity(
+        Cause::NoLongerAdmitted,
+        format!(
+            "the step's launch checks no longer admit it ({why}), so the {credential} of cloud \
+             identity `{}` is not renewed{expires}",
+            held.identity.name
+        ),
+    )
+}
+
+/// When a credential that expires at `unix_secs` does, as a Run's viewers
+/// read it: `at 2026-12-11 09:30:00 UTC`. `None` for a time out of range.
+pub(crate) fn expiry_words(unix_secs: i64) -> Option<String> {
+    scarab_policy::schema::Timestamp::from_unix_millis(unix_secs.checked_mul(1000)?)
+        .map(|t| format!("at {} UTC", t.0.format("%Y-%m-%d %H:%M:%S")))
 }
 
 /// A new token for the credential server of one launch's Pod: 32 bytes
@@ -622,8 +674,45 @@ fn certificate_env(
 
 #[cfg(test)]
 mod tests {
-    use super::Occasion;
+    use super::{no_longer_admitted, Occasion};
+    use crate::logs::HeldIdentity;
+    use scarab_cloud_identity::CloudIdentityForm;
     use scarab_pipeline::SecretRef;
+
+    /// Kills: a reason that calls every credential a token living 10
+    /// minutes, and gives fixed causes instead of the refusal's own.
+    #[test]
+    fn a_step_no_longer_admitted_is_told_which_credential_expires_when() {
+        let held = |form| HeldIdentity {
+            identity: scarab_engine::MountedIdentity {
+                name: "deploy".into(),
+                id: "cideploy".into(),
+                issued_at: 1_765_440_000,
+                // 15 minutes later.
+                expires_at: 1_765_440_900,
+            },
+            form,
+        };
+        let why = "step `build` uses `lib:acme/build` version 0123456789ab, which an org admin \
+                   yanked: broken";
+        let document = no_longer_admitted(&held(CloudIdentityForm::Certificate), why);
+        assert_eq!(
+            document.reason,
+            format!(
+                "the step's launch checks no longer admit it ({why}), so the credential \
+                 document of cloud identity `deploy` is not renewed; it expires at \
+                 2025-12-11 08:15:00 UTC"
+            )
+        );
+        let token = no_longer_admitted(&held(CloudIdentityForm::Token), why);
+        assert!(
+            token
+                .reason
+                .contains("so the token of cloud identity `deploy`"),
+            "{}",
+            token.reason
+        );
+    }
 
     /// Kills: a secret read as a variable left out of the names a
     /// plugin-bound variable is checked against, which let the identity's

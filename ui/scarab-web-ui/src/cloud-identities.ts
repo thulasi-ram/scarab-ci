@@ -2,7 +2,7 @@
 // lists, how a row reads, the settings a certificate plugin declares, and the
 // checks the forms make before sending. The server checks everything again
 // and its answer wins. Pure functions, so the no-DOM vitest tier covers them.
-import type { CloudIdentity, CloudIdentityScope, PluginInstallation } from "./api/client";
+import type { CloudIdentity, CloudIdentityPlugin, CloudIdentityScope } from "./api/client";
 import { REPO_DEFAULT_COLUMN } from "./api/client";
 import { scopeLabel } from "./secret-keys";
 
@@ -18,25 +18,31 @@ export function nameError(name: string): string | null {
   return "Lowercase letters, digits and dashes, starting with a letter or digit, at most 63 characters.";
 }
 
-/** The scopes a page lists: the Org (no `project`) or a Project, then each
- *  Environment at that level. The Org page asks for every identity of the
- *  org in one request and keeps the Org-level ones (`orgLevel`). */
-export function pageScopes(project: string | undefined, environments: readonly string[]): CloudIdentityScope[] {
-  if (project === undefined) return [{}];
-  return [{ project }, ...environments.map((environment) => ({ project, environment }))];
-}
+/** Is `identity` one the Org page lists: at Org or Environment scope, or
+ *  a Project's in an Environment the Project may no longer deploy into,
+ *  which only an org admin changes. A repository's page lists all of its
+ *  Project's. */
+export const onOrgPage = (identity: CloudIdentity) => !identity.project || identity.project_eligible === false;
 
-/** Is `identity` one the Org page lists: at Org or Environment scope. */
-export const orgLevel = (identity: CloudIdentity) => !identity.project;
+/** Why no Step gets `identity` now, or `null`: its Project may no longer
+ *  deploy into its Environment. It is kept, and used again once the
+ *  Project is eligible. */
+export function notUsedReason(identity: CloudIdentity): string | null {
+  if (identity.project_eligible !== false) return null;
+  return `Not used: ${identity.project} may not deploy into ${identity.environment}, so no Step gets it. It is used again once ${identity.project} is eligible.`;
+}
 
 /** The page's scope column of `identity`: `""` for the Org or Project itself,
  *  else its Environment, as the secret list names its columns. */
 export const identityColumn = (identity: CloudIdentity) => identity.environment ?? REPO_DEFAULT_COLUMN;
 
 /** The scope as a row names it: "Org default", "Repository default", or the
- *  Environment's name. */
-export const identityScopeLabel = (identity: CloudIdentity) =>
-  scopeLabel(identityColumn(identity), !identity.project);
+ *  Environment's name. The Org page (`orgPage`) also names the Project of
+ *  a Project's identity. */
+export const identityScopeLabel = (identity: CloudIdentity, orgPage = false) =>
+  orgPage && identity.project
+    ? `${identity.project} in ${identity.environment ?? "every Environment"}`
+    : scopeLabel(identityColumn(identity), !identity.project);
 
 /** May a caller change or delete `identity`: one that names an Environment
  *  needs an org admin (`orgAdmin`), because an Environment+Project identity
@@ -64,33 +70,60 @@ export function sortIdentities(list: readonly CloudIdentity[]): CloudIdentity[] 
 }
 
 /** One setting a certificate plugin declares. */
-export type SettingRule = { name: string; optional: boolean; pattern: string };
+export type SettingRule = CloudIdentityPlugin["settings"][number];
 
-/** The settings in a plugin manifest's `step_credential` lines: each
- *  `setting <name>[ (optional)] matches "<pattern>"` line, in order. The
- *  pattern is JSON-quoted. Other lines (exchange requests, environment
- *  variables) are not settings. */
-export function settingRules(lines: readonly string[]): SettingRule[] {
-  const out: SettingRule[] = [];
-  for (const line of lines) {
-    const m = /^setting (\S+?)( \(optional\))? matches (".*")$/.exec(line);
-    if (!m) continue;
-    try {
-      const pattern = JSON.parse(m[3]!) as unknown;
-      if (typeof pattern === "string") out.push({ name: m[1]!, optional: !!m[2], pattern });
-    } catch {
-      /* a line this UI cannot read: the server still checks the value */
-    }
-  }
-  return out;
+/** The plugins the form offers: those that can serve now, those that will
+ *  once an org admin binds their exchange connection (a plugin just
+ *  installed is set up in either order), and the one the identity names
+ *  (`current`) whatever its state, so an edit shows it. */
+export function pickablePlugins(installs: readonly CloudIdentityPlugin[], current: string): CloudIdentityPlugin[] {
+  return installs.filter(
+    (p) => p.state === "serving" || p.state === "connection_not_passthrough" || p.name === current,
+  );
 }
 
-/** The installations that can serve a certificate identity: they hold
- *  `provide_step_credentials` and are not killed. */
-export function certificatePlugins(installs: readonly PluginInstallation[]): PluginInstallation[] {
-  return installs.filter(
-    (p) => p.state !== "killed" && p.manifest.capabilities.includes("provide_step_credentials"),
-  );
+/** The plugin picked, once its settings are known: the form may send them
+ *  only then, so an edit never sends empty settings by accident. Not known
+ *  while the plugins load or failed to (`installs` undefined), with none
+ *  picked, or for a plugin the org no longer has (`why` says so). A plugin
+ *  that cannot serve now is known, with a `warning`: the server takes an
+ *  identity that names it. */
+export function pickedPlugin(
+  installs: readonly CloudIdentityPlugin[] | undefined,
+  name: string,
+): { known: true; plugin: CloudIdentityPlugin; warning: string | null } | { known: false; why: string | null } {
+  if (installs === undefined || name === "") return { known: false, why: null };
+  const plugin = installs.find((p) => p.name === name);
+  if (!plugin) {
+    return {
+      known: false,
+      why: `Plugin ${name} is not installed in the org, or was not approved to provide step credentials, so its settings are unknown. Pick another plugin.`,
+    };
+  }
+  const warning =
+    plugin.state === "killed"
+      ? `Plugin ${name} is killed: Steps get no credential from it until an org admin enables it.`
+      : plugin.state === "held"
+        ? `The plugin runtime holds plugin ${name}: Steps get no credential from it until it runs again.`
+        : plugin.state === "connection_not_passthrough"
+          ? `Plugin ${name}'s exchange connection is not bound as passthrough: Steps get no credential from it until an org admin binds it on the plugin's page.`
+          : null;
+  return { known: true, plugin, warning };
+}
+
+/** What the plugin list shows beside a plugin that cannot serve now;
+ *  empty for one that serves. */
+export function pluginStateLabel(state: CloudIdentityPlugin["state"]): string {
+  switch (state) {
+    case "serving":
+      return "";
+    case "killed":
+      return "killed";
+    case "held":
+      return "held";
+    case "connection_not_passthrough":
+      return "connection not bound as passthrough";
+  }
 }
 
 /** Why `value` breaks `rule`, or `null`. The pattern is matched whole, as

@@ -5,6 +5,7 @@ mod environment_delete;
 mod environment_duplicate;
 mod environment_expecting;
 mod github_apps;
+mod last_delivery;
 mod libraries;
 mod oauth;
 mod policies;

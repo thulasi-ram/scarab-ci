@@ -51,9 +51,10 @@ pub use refs::{
     ForgeRef, RefKind, RepoRef,
 };
 pub use registry::{
-    derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryPins, DeliveryRecord,
-    DeliveryTry, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeIdRead, OrgAssignView,
-    RegistryError, RepoHook, ResolvedRepo, SharedHookCutoff, UnprovenReach, SHARED_HOOK_GRACE_MS,
+    derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryIds, DeliveryPins,
+    DeliveryRecord, DeliveryTry, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeIdRead,
+    OrgAssignView, RegistryError, RepoHook, ResolvedRepo, SharedHookCutoff, UnprovenReach,
+    SHARED_HOOK_GRACE_MS,
 };
 pub use registry::{
     github_app_credential_ref, github_app_of, github_app_of_credential_ref, GithubAppDelete,

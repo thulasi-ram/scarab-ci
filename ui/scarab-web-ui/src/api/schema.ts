@@ -935,6 +935,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/cloud-identities/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The plugins a certificate cloud identity can name, with their settings */
+        get: operations["list_cloud_identity_plugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/cloud-identities/{id}": {
         parameters: {
             query?: never;
@@ -3718,7 +3735,7 @@ export interface components {
         };
         /**
          * @description The outcome of binding a repo: the Project it created, and what happened to
-         *     the webhook.
+         *     the webhook and its schedules.
          */
         BindRepoResultDto: {
             /**
@@ -3728,13 +3745,36 @@ export interface components {
             org: string;
             project: string;
             /**
-             * @description Why it did not, when it did not. The binding still stands — see the
-             *     handler's note on why a hook failure is reported rather than rolled back.
+             * @description Why the repository's `on: cron` schedules could not be read from its
+             *     default branch when it was enabled; `null` when they were indexed,
+             *     or when this call does not read them (Register webhook). The
+             *     binding stands either way, and the next push to the default branch
+             *     indexes them.
+             */
+            schedules_error?: string | null;
+            /** @description What is known of the webhook. */
+            webhook: components["schemas"]["BindWebhookDto"];
+            /**
+             * @description Why it is not there, or not recorded, when it is not. The binding
+             *     still stands — see the handler's note on why a hook failure is
+             *     reported rather than rolled back.
              */
             webhook_error?: string | null;
-            /** @description Did a forge-side webhook get registered (or already exist)? */
+            /**
+             * @description Is a webhook known to deliver this repository's events: a Forgejo
+             *     hook Scarab registered and recorded, or a GitHub App whose webhook
+             *     has delivered. `false` for a GitHub App with no delivery seen yet and
+             *     for a GitHub token connection, where Scarab registers nothing;
+             *     `webhook` says which (flow audit 0.18.0 L8).
+             */
             webhook_registered: boolean;
         };
+        /**
+         * @description What is known of a repository's webhook after enabling it, or after its
+         *     Register webhook action.
+         * @enum {string}
+         */
+        BindWebhookDto: "registered" | "not_recorded" | "failed" | "not_requested" | "github_app" | "github_app_unconfirmed" | "github_token";
         BindingDto: {
             /**
              * @description `false` = created by a forge import and not signed into yet — the
@@ -3908,6 +3948,14 @@ export interface components {
             plugin?: string | null;
             /** @description The Project of a Project or Environment+Project identity. */
             project?: string | null;
+            /**
+             * @description For an Environment+Project identity: whether the Project may deploy
+             *     into the Environment now. While it may not, no Run of the Project
+             *     runs in the Environment, so no Step gets the identity; it is kept,
+             *     and used again once the Project is eligible. `null` for every other
+             *     scope, and when this server does not govern Environments.
+             */
+            project_eligible?: boolean | null;
             settings: Record<string, never>;
             /**
              * Format: int64
@@ -3920,6 +3968,31 @@ export interface components {
          * @enum {string}
          */
         CloudIdentityFormDto: "token" | "certificate";
+        /** @description A plugin installation a `certificate` identity can name. */
+        CloudIdentityPluginDto: {
+            /** @description The installation's name: what an identity's `plugin` names. */
+            name: string;
+            /** @description The plugin's own name, from its manifest. */
+            plugin: string;
+            /** @description The settings an identity that names it holds, by name. */
+            settings: components["schemas"]["CloudIdentityPluginSettingDto"][];
+            state: components["schemas"]["CloudIdentityPluginStateDto"];
+        };
+        /**
+         * @description One setting a plugin's manifest declares for the identities that name
+         *     it.
+         */
+        CloudIdentityPluginSettingDto: {
+            name: string;
+            optional: boolean;
+            /** @description The pattern a value must match whole. */
+            pattern: string;
+        };
+        /**
+         * @description Whether a plugin installation can serve a credential now.
+         * @enum {string}
+         */
+        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough";
         /**
          * @description What a cloud is configured with once to trust this install's cloud
          *     identity credentials. Public material only: no key.
@@ -4051,10 +4124,11 @@ export interface components {
             kind: string;
             /**
              * Format: int64
-             * @description Unix-ms of the most recent accepted webhook delivery from this **forge
-             *     kind**, if any. Deliveries are recorded per kind (the replay
-             *     guard is keyed that way), so with two connections of one kind this is a
-             *     per-kind liveness signal, not a per-connection one.
+             * @description Unix-ms of the most recent webhook delivery recorded for this
+             *     connection, if any. A GitHub connection of an App the Org registered
+             *     shares it with that App's other installations; the server App's
+             *     connections and token connections share one. A delivery to the shared
+             *     `/webhooks/forgejo` endpoint counts for no connection.
              */
             last_delivery_at?: number | null;
             /**
@@ -7277,7 +7351,8 @@ export interface components {
             /**
              * @description `https://host[:port][/prefix]` (or `http://`, warned about). Every
              *     request the plugin sends on this slot goes here; it cannot pick
-             *     another host.
+             *     another host. A passthrough (`none`) slot takes `https://host[:port]`
+             *     alone: no `http://` and no path.
              */
             base_url: string;
             /**
@@ -10724,6 +10799,12 @@ export interface operations {
                 project?: string;
                 /** @description The Environment. */
                 environment?: string;
+                /**
+                 * @description With `project` and no `environment`: also the Project's identities
+                 *     in every Environment, the ones it may no longer deploy into
+                 *     included. Refused without `project`, or with `environment`.
+                 */
+                every_environment?: boolean;
             };
             header?: never;
             path: {
@@ -10815,6 +10896,40 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_cloud_identity_plugins: {
+        parameters: {
+            query?: {
+                /** @description The Project (matched ignoring ASCII case). */
+                project?: string;
+                /** @description The Environment. */
+                environment?: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityPluginDto"][];
+                };
+            };
+            /** @description no Administer where an identity at that scope is written */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

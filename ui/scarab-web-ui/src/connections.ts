@@ -78,6 +78,25 @@ export interface ConnectionSummaryLike {
 }
 
 /**
+ * What a connection's "last delivery" counts, under the time on its page.
+ * A connection of an App the organization registered shares it with that
+ * App's other installations; the server's App and token connections are
+ * not told apart; a Forgejo connection counts its own endpoint only.
+ */
+export function lastDeliveryNote(c: Pick<ConnectionSummaryLike, "kind" | "github_app_id">): string {
+  if (c.kind === "forgejo") {
+    return "The latest delivery to this connection's own webhook endpoint. Deliveries to the old shared endpoint, /webhooks/forgejo, are not counted.";
+  }
+  if (c.kind === "github") {
+    const app = c.github_app_id ?? null;
+    return app != null
+      ? `The latest delivery to GitHub App ${app}, for any of its installations.`
+      : "The latest delivery signed with the server's GitHub webhook secret: the server's App and token connections share it, so it may be for another connection.";
+  }
+  return "The latest delivery recorded for this connection.";
+}
+
+/**
  * The host people know a connection by: the forge's web host (`github.com`,
  * `git.acme.dev`), not the API host (`api.github.com`). A URL that does not
  * parse is shown as written.

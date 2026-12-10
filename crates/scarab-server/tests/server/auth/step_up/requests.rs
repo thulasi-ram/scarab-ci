@@ -1772,3 +1772,97 @@ async fn a_replay_that_does_not_finish_is_stopped_and_settled_by_its_handler() {
     assert!(h.events("request.executed").await.is_empty());
     assert_eq!(secrets.puts(), 0, "the held write never landed");
 }
+
+/// Kills: a change or delete of a Project's cloud identity that a token
+/// scoped to that Project cannot raise a step-up request for, while it can
+/// for the create (flow audit 0.18.0 L16); and a request raised for an
+/// identity the Project does not write (the Org's, another Project's, the
+/// Project's own in an Environment, or an id the Org has none for).
+#[tokio::test]
+async fn a_project_token_may_ask_to_change_its_project_s_cloud_identity() {
+    use scarab_cloud_identity::{
+        CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
+        CloudIdentityStore,
+    };
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let wired = pg.clone();
+    let h = harness_on(Backend::Memory, move |st| st.with_cloud_identities(wired));
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let identity = |seed: u8, scope: SecretScope| CloudIdentity {
+        id: CloudIdentityId::from_random_bytes([seed; 24]),
+        scope,
+        name: CloudIdentityName::parse("deploy").unwrap(),
+        service: CloudIdentityService::new(
+            CloudIdentityForm::Token,
+            Some("sts.example".into()),
+            None,
+            None,
+        )
+        .unwrap(),
+        created_at: 1,
+        updated_at: 1,
+        created_by: "amy".into(),
+    };
+    let web = identity(
+        1,
+        SecretScope::Repo {
+            org: "acme".into(),
+            repo: "web".into(),
+        },
+    );
+    let org = identity(2, SecretScope::Org { org: "acme".into() });
+    let api = identity(
+        4,
+        SecretScope::Repo {
+            org: "acme".into(),
+            repo: "api".into(),
+        },
+    );
+    // The Project's own in an Environment: the org admin's to write.
+    let web_prod = identity(
+        5,
+        SecretScope::EnvironmentProject {
+            org: "acme".into(),
+            project: "web".into(),
+            environment: "prod".into(),
+        },
+    );
+    for i in [&web, &org, &api, &web_prod] {
+        assert!(pg.insert_cloud_identity(i).await.unwrap());
+    }
+    let none = CloudIdentityId::from_random_bytes([3; 24]);
+    let token = pat(
+        &h,
+        "t-project",
+        Scope::Project {
+            org: "acme".into(),
+            name: "web".into(),
+        },
+        Role::Admin,
+    )
+    .await;
+    let mut raised = 0;
+    for (id, requestable) in [
+        (web.id.to_string(), true),
+        (org.id.to_string(), false),
+        (api.id.to_string(), false),
+        (web_prod.id.to_string(), false),
+        (none.to_string(), false),
+    ] {
+        for (method, body) in [("PUT", Some(json!({"audience": "b"}))), ("DELETE", None)] {
+            let uri = format!("/v1/orgs/acme/cloud-identities/{id}");
+            let (st, b) = h.bearer(method, &uri, body, &token).await;
+            if requestable {
+                assert_step_up(st, &b, "window");
+                raised += 1;
+            } else {
+                assert_eq!(st, StatusCode::FORBIDDEN, "{method} {uri}: {b}");
+                assert_eq!(b["code"], "outside_token_scope", "{method} {uri}: {b}");
+            }
+            assert_eq!(h.mem_step_up().requests().len(), raised, "{method} {uri}");
+        }
+    }
+    tdb.cleanup().await;
+}

@@ -578,3 +578,275 @@ async fn manual_dispatch_of_an_unreachable_repo_is_refused() {
     assert!(msg.contains("unreachable"), "{msg}");
     assert!(db.active_runs().await.unwrap().is_empty(), "no run");
 }
+
+// ---------------------------------------------------------------------------
+// Enabling a repository indexes its `on: cron` schedules.
+// ---------------------------------------------------------------------------
+
+/// Enabling a repository indexes the schedules its default branch declares,
+/// and enabling it again after a disable indexes them again (flow audit
+/// 0.18.0 M3). A forge that cannot be read leaves the repository enabled
+/// and says why in `schedules_error`.
+/// Kills: an enable that indexes nothing, so a nightly Pipeline starts no
+/// Run until someone pushes to the default branch.
+#[tokio::test]
+async fn enabling_a_repo_indexes_its_cron_schedules() {
+    use scarab_engine::ScheduleStore;
+    use scarab_forge::ForgeConnectionStore;
+    use scarab_server::{router, AppState, LogService};
+    use scarab_testkit::{FakeClock, InMemoryObjectStore, InMemorySchedules};
+
+    const SHA: &str = "1111111111111111111111111111111111111111";
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let forge = Arc::new(
+        FakeForge::new()
+            .with_file(
+                ".scarab/nightly.yaml",
+                "on: { cron: { schedule: \"0 3 * * *\" } }\n\
+                 steps: [{ id: a, image: busybox, command: [\"true\"] }]\n",
+            )
+            .with_commit("main", SHA),
+    );
+    let schedules = Arc::new(InMemorySchedules::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let app = router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_github_webhook_secret(SECRET.to_vec())
+            .with_forge_connections(db.clone())
+            .with_forge(forge.clone())
+            .with_schedules(schedules.clone()),
+    );
+    let resp = app
+        .clone()
+        .oneshot(installation_request("cron-i1", 42, "acme", &["acme/app"]))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let enable = || {
+        app.clone().oneshot(api(
+            "POST",
+            "/v1/connections/github-install-42/repos",
+            Some(serde_json::json!({ "owner": "acme", "name": "app", "register_webhook": false })),
+        ))
+    };
+    let indexed = || async {
+        schedules
+            .project_schedules("acme", "app")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.pipeline, r.schedule, r.source_sha))
+            .collect::<Vec<_>>()
+    };
+    let nightly = vec![(
+        ".scarab/nightly.yaml".to_string(),
+        "0 3 * * *".to_string(),
+        SHA.to_string(),
+    )];
+
+    let resp = enable().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_of(resp).await;
+    assert!(body["schedules_error"].is_null(), "{body}");
+    assert_eq!(indexed().await, nightly);
+
+    // Disabled, its rows dropped (as the cron check drops an unbound
+    // repository's), and enabled again: indexed again.
+    let resp = app
+        .clone()
+        .oneshot(api(
+            "DELETE",
+            "/v1/connections/github-install-42/repos/acme/app",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    schedules
+        .replace_project_schedules("acme", "app", "", &[])
+        .await
+        .unwrap();
+    let resp = enable().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(indexed().await, nightly);
+
+    // The forge cannot be read: enabled all the same, and the answer says
+    // the schedules were not read.
+    let resp = app
+        .clone()
+        .oneshot(api(
+            "DELETE",
+            "/v1/connections/github-install-42/repos/acme/app",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    forge.set_rate_limited(true);
+    let resp = enable().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_of(resp).await;
+    assert!(body["schedules_error"].is_string(), "{body}");
+    let app_repo = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    assert!(db.resolve(&app_repo).await.unwrap().is_some());
+}
+
+/// A push to the default branch indexed while an enable reads the Pipeline
+/// files at the older head is not overwritten by the enable (review, flow
+/// audit 0.18.0): the enable writes only while the branch still points where
+/// it read, and otherwise reads again at the new head.
+/// Kills: an enable that writes the older head's index over the newer push's,
+/// so a schedule the push added never fires.
+#[tokio::test]
+async fn an_enable_does_not_overwrite_a_newer_pushs_schedule_index() {
+    use scarab_engine::ScheduleStore;
+    use scarab_server::{router, AppState, LogService};
+    use scarab_testkit::{FakeClock, InMemoryObjectStore, InMemorySchedules};
+
+    const OLD: &str = "1111111111111111111111111111111111111111";
+    const NEW: &str = "3333333333333333333333333333333333333333";
+    const NIGHTLY: &str = "on: { cron: { schedule: \"0 3 * * *\" } }\n\
+                           steps: [{ id: a, image: busybox, command: [\"true\"] }]\n";
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let forge = Arc::new(FakeForge::new().with_commit("main", OLD));
+    forge.put_tree_at(OLD, &[(".scarab/ci.yaml", CI_YAML)]);
+    forge.put_tree_at(
+        NEW,
+        &[
+            (".scarab/ci.yaml", CI_YAML),
+            (".scarab/nightly.yaml", NIGHTLY),
+        ],
+    );
+    let schedules = Arc::new(InMemorySchedules::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let app = router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_github_webhook_secret(SECRET.to_vec())
+            .with_forge_connections(db.clone())
+            .with_forge(forge.clone())
+            .with_schedules(schedules.clone()),
+    );
+    let resp = app
+        .clone()
+        .oneshot(installation_request(
+            "cron-race-i1",
+            42,
+            "acme",
+            &["acme/app"],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // The enable stops while it lists the Pipeline files at OLD.
+    let gate = forge.hold_next_dir_listing();
+    let enable = tokio::spawn(app.clone().oneshot(api(
+        "POST",
+        "/v1/connections/github-install-42/repos",
+        Some(serde_json::json!({ "owner": "acme", "name": "app", "register_webhook": false })),
+    )));
+    gate.entered().await;
+    // Meanwhile NEW is pushed and its push indexes the nightly schedule.
+    forge.set_commit("main", NEW);
+    let repo = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    let pushed = scarab_server::schedules::entries_from_files(
+        &repo,
+        NEW,
+        &[(".scarab/nightly.yaml".to_string(), NIGHTLY.to_string())],
+        scarab_engine::Timestamp(1_000),
+    );
+    schedules
+        .replace_project_schedules("acme", "app", NEW, &pushed)
+        .await
+        .unwrap();
+    gate.release();
+    let resp = enable.await.unwrap().unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_of(resp).await;
+    assert!(body["schedules_error"].is_null(), "{body}");
+
+    let rows: Vec<_> = schedules
+        .project_schedules("acme", "app")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.pipeline, r.source_sha))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(".scarab/nightly.yaml".to_string(), NEW.to_string())]
+    );
+}
+
+/// On GitHub the enable answer says what is known of the webhook (flow
+/// audit 0.18.0 L8): the server App's webhook, which delivered the
+/// installation event, is confirmed; a token connection has no webhook
+/// Scarab manages, so `webhook_registered` is false.
+/// Kills: `webhook_registered: true` for a repository whose webhook nobody
+/// registered or saw.
+#[tokio::test]
+async fn enabling_a_github_repo_says_what_is_known_of_its_webhook() {
+    use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
+
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let app = multi_forge_app(db.clone());
+    let resp = app
+        .clone()
+        .oneshot(installation_request("hook-i1", 42, "acme", &["acme/app"]))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            "/v1/connections/github-install-42/repos",
+            Some(serde_json::json!({ "owner": "acme", "name": "app" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_of(resp).await;
+    assert_eq!(body["webhook"], "github_app", "{body}");
+    assert_eq!(body["webhook_registered"], true, "{body}");
+    assert!(body["webhook_error"].is_null(), "{body}");
+
+    db.put_connection(&ForgeConnection {
+        id: "globex-token".into(),
+        kind: ForgeKind::GitHub,
+        base_url: "https://api.github.com".into(),
+        credential_ref: "globex-token-credential".into(),
+        org: Some("globex".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            "/v1/connections/globex-token/repos",
+            Some(serde_json::json!({ "owner": "globex", "name": "site" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_of(resp).await;
+    assert_eq!(body["webhook"], "github_token", "{body}");
+    assert_eq!(body["webhook_registered"], false, "{body}");
+    assert!(body["webhook_error"].is_null(), "{body}");
+}

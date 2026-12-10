@@ -11,6 +11,16 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::base::config::AUTOMATA_BUDGET_BYTES;
 use crate::base::redact::{Sam, Trie};
 
+/// A cloud identity a unit holds a credential for, as its value ledger
+/// records it ([`ValueSet::newest_identity_tokens`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldIdentity {
+    pub identity: scarab_engine::MountedIdentity,
+    /// A token core signed, or a `certificate` identity's credential
+    /// document.
+    pub form: scarab_cloud_identity::CloudIdentityForm,
+}
+
 /// The secret values of one unit, as its ledger holds them at generation
 /// `gen`: the union of every generation `1..=gen`, less the values that had
 /// expired when it was loaded ([`EXPIRED_VALUE_GRACE_SECS`]). Built only
@@ -274,13 +284,14 @@ impl ValueSet {
 
     /// The cloud identities the newest generation holding any cloud
     /// identity credential (a token or a credential document) names, each
-    /// once, with the earliest expiry it records for it: the credentials
-    /// the unit's last launch or refresh recorded. An identity a refresh
-    /// stopped ([`MountedValueKind::CloudIdentityStopped`] in any
-    /// generation) is not in it.
+    /// once, with the earliest expiry it records for it and the form of
+    /// its credential: the credentials the unit's last launch or refresh
+    /// recorded. An identity a refresh stopped
+    /// ([`MountedValueKind::CloudIdentityStopped`] in any generation) is
+    /// not in it.
     ///
     /// [`MountedValueKind::CloudIdentityStopped`]: scarab_engine::MountedValueKind::CloudIdentityStopped
-    pub fn newest_identity_tokens(&self) -> Vec<scarab_engine::MountedIdentity> {
+    pub fn newest_identity_tokens(&self) -> Vec<HeldIdentity> {
         let stopped: Vec<&str> = self
             .entries
             .iter()
@@ -292,17 +303,25 @@ impl ValueSet {
             .iter()
             .rev()
             .find(|g| g.entries.iter().any(|e| e.kind.is_cloud_identity()));
-        let mut out: Vec<scarab_engine::MountedIdentity> = Vec::new();
-        for identity in newest
+        let mut out: Vec<HeldIdentity> = Vec::new();
+        for (kind, identity) in newest
             .into_iter()
             .flat_map(|g| g.entries.iter())
             .filter(|e| e.kind.is_cloud_identity())
-            .filter_map(|e| e.identity.as_ref())
-            .filter(|i| !stopped.contains(&i.name.as_str()))
+            .filter_map(|e| e.identity.as_ref().map(|i| (e.kind, i)))
+            .filter(|(_, i)| !stopped.contains(&i.name.as_str()))
         {
-            match out.iter_mut().find(|o| o.name == identity.name) {
-                Some(o) => o.expires_at = o.expires_at.min(identity.expires_at),
-                None => out.push(identity.clone()),
+            match out.iter_mut().find(|o| o.identity.name == identity.name) {
+                Some(o) => o.identity.expires_at = o.identity.expires_at.min(identity.expires_at),
+                None => out.push(HeldIdentity {
+                    identity: identity.clone(),
+                    form: match kind {
+                        scarab_engine::MountedValueKind::CloudIdentityCredential => {
+                            scarab_cloud_identity::CloudIdentityForm::Certificate
+                        }
+                        _ => scarab_cloud_identity::CloudIdentityForm::Token,
+                    },
+                }),
             }
         }
         out

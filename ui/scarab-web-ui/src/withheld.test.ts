@@ -115,6 +115,14 @@ describe("wording", () => {
     expect(withheldEntryText({ kind: "cloud_identity", cause: "not_set" })).toBe(
       "a cloud identity: no identity of that name is defined at a scope the step reads",
     );
+    // The plugin of a certificate identity cannot serve it: the words name
+    // the plugin, not a form this server lacks.
+    expect(withheldEntryText({ kind: "cloud_identity", cause: "form_not_served" })).toMatch(
+      /^a cloud identity: its plugin cannot serve it now/,
+    );
+    expect(withheldEntryText({ kind: "cloud_identity", cause: "form_not_served" })).toContain(
+      "its exchange connection is not bound as passthrough",
+    );
     expect(withheldNoun("cloud_identity", "fork_code")).toBe("a cloud identity");
     expect(withheldLabel("cloud_identity")).toBe("Cloud identity");
   });

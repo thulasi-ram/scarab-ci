@@ -10,6 +10,9 @@ use scarab_engine::{DbError, Timestamp};
 use crate::api::forge::connections::delivery_assign_refusal;
 use crate::api::forge::repo_identity;
 use crate::base::error::ApiError;
+use crate::base::forge::delivery_ids::{
+    app_try_id, connection_try_id, hook_move_id, HOOK_MOVE_ID_PREFIX,
+};
 use crate::base::forge::webhook_secrets;
 use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL_REF};
 use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
@@ -51,27 +54,6 @@ fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError>
     }
     Ok(())
 }
-
-/// The id a delivery on connection `connection`'s endpoint is recorded
-/// under (flow audit 0.14.0 L28): the registry keys deliveries by forge and
-/// id, so a sender holding one connection's secret could otherwise record,
-/// ahead of it, the id of a delivery another connection's Forgejo will
-/// send. The connection id is percent-encoded, so it holds no `:`, and no
-/// sender's id does ([`require_delivery_id`]): the key names one
-/// connection and one delivery, and is not a move id
-/// ([`HOOK_MOVE_ID_PREFIX`]), whatever a config-declared connection is
-/// called.
-fn connection_try_id(connection: &str, delivery_id: &str) -> String {
-    format!(
-        "{}:{delivery_id}",
-        scarab_forge::encode_url_component(connection)
-    )
-}
-
-/// What every id the server records a delivery under during a hook move
-/// starts with ([`moving_hook_try_id`]); no sender's delivery id may
-/// ([`require_delivery_id`]).
-const HOOK_MOVE_ID_PREFIX: &str = "hook-move:";
 
 /// The answer to a delivery whose id was already recorded.
 fn duplicate_delivery() -> (StatusCode, Json<serde_json::Value>) {
@@ -941,6 +923,15 @@ async fn register_installation(
             })),
         ));
     }
+    // An uninstall or suspension of an installation with no connection
+    // changes nothing, as on a registered App's path (flow audit 0.18.0 L7):
+    // it must not create a connection for an installation that is gone.
+    if existing.is_none() && sync.covers_nothing {
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({ "ignored": "no connection of this installation" })),
+        ));
+    }
     let mut org = match &existing {
         Some(conn) => {
             connections
@@ -1255,13 +1246,6 @@ async fn delivery_app(
         crate::state::Verdict::BadSignature => Err(bad_signature("/webhooks/github")),
         crate::state::Verdict::Unregistered => unknown(),
     }
-}
-
-/// The id a registered App's delivery is recorded under: `github-app-<id>:`
-/// and the delivery's id, which holds no `:` ([`require_delivery_id`]), so
-/// it names one App and one delivery and is never another endpoint's id.
-fn app_try_id(app_id: u64, delivery_id: &str) -> String {
-    format!("github-app-{app_id}:{delivery_id}")
 }
 
 /// Do a verified delivery's work in its own task and wait for it (ADR-0081
@@ -1613,7 +1597,7 @@ async fn moving_hook_try_id(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let id = format!("{HOOK_MOVE_ID_PREFIX}{}:{hex}", bound.connection.id);
+    let id = hook_move_id(&bound.connection.id, &hex);
     let record = connections
         .delivery_record(scarab_forge::ForgeKind::Forgejo, &id)
         .await

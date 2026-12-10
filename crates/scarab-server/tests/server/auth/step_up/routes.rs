@@ -324,6 +324,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "GET",
+        "/v1/orgs/{org}/cloud-identities/plugins",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "GET",
         "/v1/orgs/{org}/cloud-identities/{id}",
         "settings.read",
         "READ",

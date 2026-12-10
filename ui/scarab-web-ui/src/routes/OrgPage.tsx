@@ -20,6 +20,7 @@ import { bindRepo, listOrgRepos, listRuns, type OrgRepo } from "../api/client";
 import {
   UNREACHABLE_NOTE,
   clampPage,
+  enableNote,
   orgRunStats,
   pageCount,
   pageSpan,
@@ -104,12 +105,7 @@ export default function OrgPage() {
     void enabling.run(key, async () => {
       setRowNote(key, null);
       const res = await bindRepo(r.connection_id, { owner: r.owner, name: r.name });
-      setRowNote(
-        key,
-        res.webhook_error
-          ? `Enabled ${res.org}/${res.project}, but its webhook could not be registered: ${res.webhook_error}. Pushes will not start runs until it is: use Register webhook on the repository's Settings tab.`
-          : `Enabled ${res.org}/${res.project}.`,
-      );
+      setRowNote(key, enableNote(res));
       await refetchRepos();
     });
   };

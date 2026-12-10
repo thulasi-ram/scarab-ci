@@ -201,7 +201,8 @@ impl Stack {
         let forge = FakeForge::new()
             .with_minted_tokens()
             .with_file(".scarab/ci.yaml", yaml)
-            .with_commit("refs/heads/main", SHA);
+            .with_commit("refs/heads/main", SHA)
+            .with_commit("refs/heads/feature", SHA);
         let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()));
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = self.signer.as_deref();
@@ -394,6 +395,50 @@ async fn run_creation_refuses_an_identity_the_run_cannot_have() {
             .await
             .len(),
         1
+    );
+}
+
+/// Kills: Run creation refusing a Run for the identities of a Step its
+/// `when:` leaves out of the Run (flow audit 0.18.0 L5): a main-only deploy
+/// Step that names an identity defined nowhere refuses a main push, not a
+/// feature-branch push.
+#[tokio::test]
+async fn run_creation_checks_identities_only_for_steps_that_will_run() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let yaml =
+        "on:\n  push: {}\nsteps:\n  - { id: build, image: busybox, command: [\"true\"] }\n  \
+                - { id: deploy, image: busybox, command: [\"true\"], identities: [nope], \
+                when: \"event.branch == 'main'\" }\n";
+    let feature = match push() {
+        Event::Push {
+            actor,
+            actor_id,
+            repo,
+            after,
+            message,
+            before,
+            changed_paths,
+            ..
+        } => Event::Push {
+            actor,
+            actor_id,
+            repo,
+            r#ref: "refs/heads/feature".into(),
+            after,
+            message,
+            before,
+            changed_paths,
+        },
+        _ => unreachable!("push() is a push"),
+    };
+    assert_eq!(s.trigger(yaml, &feature).await.len(), 1);
+    assert!(s.trigger(yaml, &push()).await.is_empty());
+    let why = s.refusal().await;
+    assert!(
+        why.contains("step `deploy`") && why.contains("`nope` is not defined"),
+        "{why}"
     );
 }
 
@@ -660,6 +705,44 @@ async fn a_refresh_renews_each_token_until_it_is_withheld() {
     assert_eq!(s.refresh(&run).await, IdentityRefresh::Gone);
 }
 
+/// Kills: a refresh of a Step its launch checks no longer admit that
+/// tells the Step fixed causes and a 10-minute token, instead of why it was
+/// refused and when its credential expires.
+#[tokio::test]
+async fn a_refresh_of_a_step_no_longer_admitted_says_why_and_when() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+    let launched = s
+        .backend
+        .launched_spec(&handle)
+        .unwrap()
+        .admitted_identities;
+    assert_eq!(launched.len(), 1);
+
+    s.governance.remove_environment("acme", "prod");
+    s.clock.advance(300_000);
+    assert_eq!(s.refresh(&run).await, IdentityRefresh::Stopped);
+    let withheld = s.withheld(&run).await;
+    let (_, _, reason) = withheld
+        .iter()
+        .find(|(k, c, _)| k == "cloud_identity" && c == "no_longer_admitted")
+        .unwrap_or_else(|| panic!("{withheld:?}"));
+    let expires = scarab_policy::schema::Timestamp::from_unix_millis(launched[0].expires_at * 1000)
+        .unwrap()
+        .0
+        .format("%Y-%m-%d %H:%M:%S");
+    assert!(
+        reason.contains("environment `prod` no longer exists in org `acme`")
+            && reason.contains("the token of cloud identity `deploy-aws` is not renewed")
+            && reason.ends_with(&format!("it expires at {expires} UTC")),
+        "{reason}"
+    );
+}
+
 /// Kills: a stop that lives in one replica's memory: a peer, or a
 /// restarted server, decides the identity again and renews what the Step
 /// was told stops, and records the withheld entry again.
@@ -749,20 +832,20 @@ async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replic
     let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
     s.tick(&run, ExecState::Running).await;
     let (_, handle) = s.build(&run).await;
-    let one = IdentityRefresher::new(
+    let one = Arc::new(IdentityRefresher::new(
         s.executor(),
         s.db.clone(),
         s.logs.clone(),
         s.clock.clone(),
         "one".into(),
-    );
-    let two = IdentityRefresher::new(
+    ));
+    let two = Arc::new(IdentityRefresher::new(
         s.executor(),
         s.db.clone(),
         s.logs.clone(),
         s.clock.clone(),
         "two".into(),
-    );
+    ));
 
     one.pass().await.unwrap();
     assert!(s.backend.identity_refreshes(&handle).is_empty());
@@ -775,4 +858,215 @@ async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replic
     two.pass().await.unwrap();
     one.pass().await.unwrap();
     assert_eq!(s.backend.identity_refreshes(&handle).len(), 2);
+}
+
+/// The launch stack, with `refresh_identity_tokens` going through `during`
+/// first: what a slow or hung plugin exchange looks like to the refresher.
+struct DuringRefresh {
+    inner: Arc<dyn Executor>,
+    during:
+        Box<dyn Fn() -> futures::future::BoxFuture<'static, Option<IdentityRefresh>> + Send + Sync>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Executor for DuringRefresh {
+    async fn launch(
+        &self,
+        step: &StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<ExecHandle, scarab_engine::ExecError> {
+        self.inner.launch(step, spec).await
+    }
+    async fn poll(&self, h: &ExecHandle) -> Result<ExecState, scarab_engine::ExecError> {
+        self.inner.poll(h).await
+    }
+    async fn cancel(&self, h: &ExecHandle) -> Result<(), scarab_engine::ExecError> {
+        self.inner.cancel(h).await
+    }
+    fn unit_handle(&self, s: &StepRun) -> Option<ExecHandle> {
+        self.inner.unit_handle(s)
+    }
+    async fn torn_down(&self, h: &ExecHandle) -> Result<bool, scarab_engine::ExecError> {
+        self.inner.torn_down(h).await
+    }
+    async fn results_delivery_failure(
+        &self,
+        h: &ExecHandle,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        self.inner.results_delivery_failure(h).await
+    }
+    async fn workspace_provisioning(
+        &self,
+        h: &ExecHandle,
+    ) -> Result<Option<scarab_engine::ProvisioningReport>, scarab_engine::ExecError> {
+        self.inner.workspace_provisioning(h).await
+    }
+    async fn gate_refusal(&self, g: &StepRun) -> Result<Option<String>, scarab_engine::ExecError> {
+        self.inner.gate_refusal(g).await
+    }
+    async fn infra_condition(
+        &self,
+        h: &ExecHandle,
+    ) -> Result<Option<scarab_engine::InfraCondition>, scarab_engine::ExecError> {
+        self.inner.infra_condition(h).await
+    }
+    async fn delete_unit_secrets(&self, h: &ExecHandle) -> Result<(), scarab_engine::ExecError> {
+        self.inner.delete_unit_secrets(h).await
+    }
+    async fn refresh_identity_tokens(
+        &self,
+        step: &StepRun,
+        spec: &scarab_engine::StepSpec,
+    ) -> Result<IdentityRefresh, scarab_engine::ExecError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match (self.during)().await {
+            Some(answer) => Ok(answer),
+            None => self.inner.refresh_identity_tokens(step, spec).await,
+        }
+    }
+    async fn log_source_state(
+        &self,
+        s: &scarab_engine::LogSourceRef,
+    ) -> Result<scarab_engine::LogSourceState, scarab_engine::ExecError> {
+        self.inner.log_source_state(s).await
+    }
+}
+
+/// Kills: a refresher that refreshes one Attempt after another, so one
+/// whose plugin does not answer holds back every other Attempt's renewal.
+/// Each refresh here waits until two are in flight at once: one at a time,
+/// the pass never ends.
+#[tokio::test]
+async fn the_refresher_renews_attempts_side_by_side() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS};
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+        s.tick(&run, ExecState::Running).await;
+        handles.push(s.build(&run).await.1);
+    }
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let exec = Arc::new(DuringRefresh {
+        inner: s.executor(),
+        during: Box::new(move || {
+            let both = both.clone();
+            Box::pin(async move {
+                both.wait().await;
+                None
+            })
+        }),
+        calls: Default::default(),
+    });
+    let refresher = Arc::new(IdentityRefresher::new(
+        exec,
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    s.clock.advance(REFRESH_EVERY_MS);
+    tokio::time::timeout(std::time::Duration::from_secs(10), refresher.pass())
+        .await
+        .expect("both refreshes were in flight at once")
+        .unwrap();
+    for handle in &handles {
+        assert_eq!(s.backend.identity_refreshes(handle).len(), 1);
+    }
+}
+
+/// Kills: a retry counted from before a refresh that took long, so an
+/// Attempt whose plugin hangs is due again the moment its refresh fails,
+/// and takes a slot every pass.
+#[tokio::test]
+async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS, RETRY_AFTER_MS};
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let clock = s.clock.clone();
+    let exec = Arc::new(DuringRefresh {
+        inner: s.executor(),
+        // Two minutes pass in the call, which then fails.
+        during: Box::new(move || {
+            clock.advance(2 * RETRY_AFTER_MS);
+            Box::pin(async {
+                Some(IdentityRefresh::Failed {
+                    error: "the plugin did not answer".into(),
+                    expires_at: None,
+                })
+            })
+        }),
+        calls: Default::default(),
+    });
+    let refresher = Arc::new(IdentityRefresher::new(
+        exec.clone(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    let calls = || exec.calls.load(std::sync::atomic::Ordering::SeqCst);
+    s.clock.advance(REFRESH_EVERY_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 1);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 1, "not due again until a minute after it ended");
+    s.clock.advance(RETRY_AFTER_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 2);
+}
+
+/// Kills: the next refresh after a slow success counted from when the call
+/// ended, so it falls due after the lease taken before the call has passed
+/// its TTL and a peer may take the Attempt over (review, flow audit 0.18.0).
+#[tokio::test]
+async fn a_slow_refresh_schedules_the_next_one_within_its_lease() {
+    use scarab_server::identity_refresh::{
+        IdentityRefresher, MAX_REFRESH_EVERY_MS, REFRESH_EVERY_MS,
+    };
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    const SLOW_MS: i64 = 4 * 60_000;
+    let clock = s.clock.clone();
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let exec = Arc::new(DuringRefresh {
+        inner: s.executor(),
+        // The first call takes four minutes; each succeeds, with
+        // credentials that outlive any refresh interval.
+        during: Box::new(move || {
+            if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                clock.advance(SLOW_MS);
+            }
+            Box::pin(async {
+                Some(IdentityRefresh::Replaced {
+                    expires_at: i64::MAX / 1000,
+                })
+            })
+        }),
+        calls: Default::default(),
+    });
+    let refresher = Arc::new(IdentityRefresher::new(
+        exec.clone(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    let calls = || exec.calls.load(std::sync::atomic::Ordering::SeqCst);
+    s.clock.advance(REFRESH_EVERY_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 1);
+    // The bound counted from the refresh's start, not its end.
+    s.clock.advance(MAX_REFRESH_EVERY_MS - SLOW_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 2, "due within the bound of the lease's start");
 }

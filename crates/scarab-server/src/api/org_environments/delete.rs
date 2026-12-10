@@ -297,6 +297,13 @@ async fn delete_org_environment_holding(
     }
 
     let governance = governance.ok_or(ApiError::NotFound)?;
+    // A name with no Environment is 404 before anything goes (flow audit
+    // 0.18.0 L13): secrets and cloud identities left under it are orphans,
+    // listed and deleted one by one, never by a cascade that then finds no
+    // Environment. The name claim keeps one from being created meanwhile.
+    if store.get_org_environment(&org, &env).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
     // Secrets first: the secret store cannot join the transaction below.
     if let Some(secrets) = st.secrets.as_deref() {
         for held in &holdings.secrets {

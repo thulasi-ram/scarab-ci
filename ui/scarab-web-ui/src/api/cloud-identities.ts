@@ -8,6 +8,9 @@ import { api, errorText } from "./http";
 export type CloudIdentity = components["schemas"]["CloudIdentityDto"];
 export type CloudIdentityForm = components["schemas"]["CloudIdentityFormDto"];
 export type CloudIdentityTrust = components["schemas"]["CloudIdentityTrustDto"];
+/** A plugin installation a certificate identity can name, with the
+ *  settings its manifest declares. */
+export type CloudIdentityPlugin = components["schemas"]["CloudIdentityPluginDto"];
 
 /** A scope below the org: none is the Org scope. */
 export type CloudIdentityScope = { project?: string; environment?: string };
@@ -28,28 +31,37 @@ function serviceBody(s: CloudIdentityService) {
 }
 
 /**
- * The identities at each of `scopes`, in one list. `[{}]` alone asks for
- * every identity of the org (the server's answer without a query), which
- * needs Administer on the org. `null`: this server has no cloud identity store.
+ * The identities a page lists. With no `project`, every identity of the
+ * org, which needs Administer on the org. With one, the Project's own and
+ * its identities in every Environment, those of an Environment it may no
+ * longer deploy into included. `null`: this server has no cloud identity
+ * store.
  */
-export async function listCloudIdentities(
+export async function listCloudIdentities(org: string, project?: string): Promise<CloudIdentity[] | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities", {
+    params: { path: { org }, query: project === undefined ? {} : { project, every_environment: true } },
+  });
+  if (response.status === 404) return null;
+  if (error !== undefined || !data) {
+    throw new Error(errorText(error) || `could not list cloud identities (${response.status})`);
+  }
+  return data;
+}
+
+/** The plugins a certificate identity at `scope` can name
+ *  (`GET …/cloud-identities/plugins`). Whoever may write an identity at
+ *  `scope` may read them: a repository's admin for its Project. */
+export async function listCloudIdentityPlugins(
   org: string,
-  scopes: readonly CloudIdentityScope[],
-): Promise<CloudIdentity[] | null> {
-  const lists = await Promise.all(
-    scopes.map(async (scope) => {
-      const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities", {
-        params: { path: { org }, query: scope },
-      });
-      if (response.status === 404) return null;
-      if (error !== undefined || !data) {
-        throw new Error(errorText(error) || `could not list cloud identities (${response.status})`);
-      }
-      return data;
-    }),
-  );
-  if (lists.some((l) => l === null)) return null;
-  return lists.flatMap((l) => l ?? []);
+  scope: CloudIdentityScope,
+): Promise<CloudIdentityPlugin[]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities/plugins", {
+    params: { path: { org }, query: scope },
+  });
+  if (error !== undefined || !data) {
+    throw new Error(errorText(error) || `could not load the plugins (${response.status})`);
+  }
+  return data;
 }
 
 /** Define an identity at `scope` (`POST …/cloud-identities`). */

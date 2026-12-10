@@ -30,7 +30,8 @@ pub(crate) use redact::redact_text_with;
 pub use redact::{StreamRedactor, MIN_SUFFIX};
 pub(crate) use values::AutomataLimits;
 pub use values::{
-    LedgerGeneration, PrepareError, ValueSet, ValuesTooLarge, CONCURRENT_BUILDS, MAX_VALUE_BYTES,
+    HeldIdentity, LedgerGeneration, PrepareError, ValueSet, ValuesTooLarge, CONCURRENT_BUILDS,
+    MAX_VALUE_BYTES,
 };
 
 use std::collections::HashMap;
@@ -341,7 +342,7 @@ impl LogService {
     pub async fn held_identity_tokens(
         &self,
         unit: &LogStreamId,
-    ) -> Result<Vec<scarab_engine::MountedIdentity>, LedgerError> {
+    ) -> Result<Vec<HeldIdentity>, LedgerError> {
         match self.reload_values(unit).await {
             Ok(set) => Ok(set.newest_identity_tokens()),
             Err(LedgerError::NotLedgerComplete(NotStoredReason::NoLedger)) => Ok(Vec::new()),

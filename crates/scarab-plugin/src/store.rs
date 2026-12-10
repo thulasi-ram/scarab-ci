@@ -223,8 +223,10 @@ pub trait PluginStore: Send + Sync {
     /// transaction: the version it
     /// replaces is recorded ([`Self::installation_versions`]); config keys,
     /// connection slots and link bindings the new manifest does not declare
-    /// are dropped (a dropped link slot keeps its last base URL, as a clear
-    /// does: [`LinkSlotState::Cleared`]);
+    /// are dropped, and so is a connection binding whose auth scheme its slot
+    /// no longer allows (a bearer binding of a slot that is now passthrough),
+    /// with its stored credential (a dropped link slot keeps its last base
+    /// URL, as a clear does: [`LinkSlotState::Cleared`]);
     /// the state version is bumped and the runtime record reset to `pending`
     /// with no probe, so the runtime proves isolation again before the new
     /// image starts and a status decided for the old one never lands.

@@ -3,25 +3,28 @@
 // Project) and the Environment picked here. An edit changes only what the
 // identity serves: the token's audience, or the plugin and its settings.
 // Scope, name and form are fixed, because the cloud's trust rule pins the id.
+// A certificate identity's settings are sent only once the picked plugin's
+// settings have loaded, so an edit never replaces them with none.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { A } from "@solidjs/router";
 import {
   createCloudIdentity,
-  listPlugins,
+  listCloudIdentityPlugins,
   updateCloudIdentity,
   type CloudIdentity,
   type CloudIdentityForm,
   type CloudIdentityService,
 } from "../api/client";
 import {
-  certificatePlugins,
   createScope,
   filledSettings,
   heldSettings,
   identityScopeLabel,
   nameError,
+  pickablePlugins,
+  pickedPlugin,
+  pluginStateLabel,
   settingError,
-  settingRules,
 } from "../cloud-identities";
 import { scopeLabel } from "../secret-keys";
 import { orgHref } from "../settings-nav";
@@ -55,12 +58,29 @@ export default function CloudIdentityDialog(props: {
     props.identity ? heldSettings(props.identity) : {},
   );
 
+  // Read at the identity's scope, or for a new one at the page's level: a
+  // repository's admin may read them for its Project.
   const [installs] = createResource(
     () => (form() === "certificate" ? props.org : null),
-    async (org) => certificatePlugins((await listPlugins(org)) ?? []),
+    (org) =>
+      listCloudIdentityPlugins(
+        org,
+        props.identity
+          ? createScope(props.identity.project ?? undefined, props.identity.environment ?? "")
+          : createScope(props.project, ""),
+      ),
   );
-  const rules = () =>
-    settingRules(installs()?.find((p) => p.name === plugin())?.manifest.step_credential ?? []);
+  const loaded = () => (installs.state === "ready" ? installs() : undefined);
+  const picked = () => pickedPlugin(loaded(), plugin());
+  const rules = () => {
+    const p = picked();
+    return p.known ? p.plugin.settings : [];
+  };
+  /** Why the picked plugin cannot be used, or cannot serve now. */
+  const pickedNote = () => {
+    const p = picked();
+    return p.known ? p.warning : p.why;
+  };
   const errorOf = (key: string) => {
     const rule = rules().find((r) => r.name === key);
     return rule ? settingError(rule, (settings()[key] ?? "").trim()) : null;
@@ -70,7 +90,7 @@ export default function CloudIdentityDialog(props: {
     if (form() === "token") {
       return audience().trim() ? { form: "token", audience: audience().trim() } : null;
     }
-    if (!plugin() || rules().some((r) => errorOf(r.name) !== null)) return null;
+    if (!picked().known || rules().some((r) => errorOf(r.name) !== null)) return null;
     return { form: "certificate", plugin: plugin(), settings: filledSettings(rules(), settings()) };
   };
   const ready = () =>
@@ -223,14 +243,17 @@ export default function CloudIdentityDialog(props: {
         <ModalSection n={3} title="Plugin">
           <Show when={!installs.loading} fallback={<p class="f-help">loading plugins…</p>}>
             <Show when={installs.error}>
-              <p class="error">Could not load the org's plugins.</p>
+              <p class="error">
+                Could not load the plugins ({String(installs.error?.message ?? installs.error)}), so their
+                settings are unknown. {editing() ? "Save" : "Create"} stays off until they load.
+              </p>
             </Show>
             <Show
-              when={(installs()?.length ?? 0) > 0 || plugin()}
+              when={(loaded()?.length ?? 0) > 0 || plugin()}
               fallback={
                 <Show when={!installs.error}>
                   <p class="f-help" role="status">
-                    No installed plugin serves certificate identities. Install one under{" "}
+                    No installed plugin serves certificate identities. An org admin installs one under{" "}
                     <A href={orgHref(props.org, "plugins")}>Plugins</A>.
                   </p>
                 </Show>
@@ -246,15 +269,28 @@ export default function CloudIdentityDialog(props: {
                   }}
                 >
                   <option value="">pick a plugin</option>
-                  <For each={installs() ?? []}>
+                  <Show when={plugin() && !(loaded() ?? []).some((p) => p.name === plugin())}>
+                    <option value={plugin()}>
+                      {plugin()}
+                      {loaded() ? " (not available)" : ""}
+                    </option>
+                  </Show>
+                  <For each={pickablePlugins(loaded() ?? [], props.identity?.plugin ?? "")}>
                     {(p) => (
                       <option value={p.name}>
-                        {p.name} ({p.plugin})
+                        {p.name} ({p.plugin}){p.state === "serving" ? "" : ` · ${pluginStateLabel(p.state)}`}
                       </option>
                     )}
                   </For>
                 </Select>
               </Field>
+              <Show when={pickedNote()}>
+                {(note) => (
+                  <p class="plg-warn" role="status">
+                    <Icon icon="alert-triangle" size={12} /> {note()}
+                  </p>
+                )}
+              </Show>
               <For each={rules()}>
                 {(r) => (
                   <Field
@@ -276,7 +312,7 @@ export default function CloudIdentityDialog(props: {
                   </Field>
                 )}
               </For>
-              <Show when={plugin() && rules().length === 0 && !installs.loading}>
+              <Show when={picked().known && rules().length === 0}>
                 <p class="f-help">This plugin declares no settings.</p>
               </Show>
             </Show>

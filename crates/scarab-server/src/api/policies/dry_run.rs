@@ -447,7 +447,9 @@ async fn pipeline_input(
             ))
         },
     )?;
-    // The library and credential refusals, as Run creation decides them.
+    // The library and credential refusals, as Run creation decides them,
+    // for every Step: as for the gate above, the policy test leaves no Step
+    // out by its `when:`.
     let refusal = match crate::launch::admission::library_admission(
         st.forge.as_deref(),
         st.admission_ports(),
@@ -455,6 +457,7 @@ async fn pipeline_input(
         &repo,
         &ir,
         &gov,
+        &[],
     )
     .await
     {

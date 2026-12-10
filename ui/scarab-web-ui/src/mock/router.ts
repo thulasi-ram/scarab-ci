@@ -806,11 +806,25 @@ export function route(pathname: string, search: string, method: string, body = "
     const req = JSON.parse(body || "{}") as { owner?: string; name?: string };
     const r = setRepoEnabled(req.owner ?? "", req.name ?? "", true);
     if (!r) return new Response("not reachable through this connection", { status: 400 });
-    return json({ org: r.owner, project: r.name, webhook_registered: true, webhook_error: null });
+    return json({
+      org: r.owner,
+      project: r.name,
+      webhook_registered: true,
+      webhook: "registered",
+      webhook_error: null,
+      schedules_error: null,
+    });
   }
   if (method === "POST" && (m = p.match(/^\/v1\/connections\/[^/]+\/repos\/([^/]+)\/([^/]+)\/webhook$/))) {
     const [owner, name] = [decodeURIComponent(m[1]!), decodeURIComponent(m[2]!)];
-    return json({ org: owner, project: name, webhook_registered: true, webhook_error: null });
+    return json({
+      org: owner,
+      project: name,
+      webhook_registered: true,
+      webhook: "registered",
+      webhook_error: null,
+      schedules_error: null,
+    });
   }
   if (method === "DELETE" && (m = p.match(/^\/v1\/connections\/[^/]+\/repos\/([^/]+)\/([^/]+)$/))) {
     setRepoEnabled(decodeURIComponent(m[1]!), decodeURIComponent(m[2]!), false);

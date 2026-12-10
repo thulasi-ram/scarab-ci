@@ -9,7 +9,10 @@
 //! Environments, and an Environment+Project identity wins over the
 //! Environment's own in that Environment's Runs. The one exception is
 //! `GET /v1/cloud-identities/trust`, the install's public signing material,
-//! which any signed-in caller reads.
+//! which any signed-in caller reads. [`plugins`] is the read the form of a
+//! `certificate` identity needs.
+
+pub(crate) mod plugins;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -142,8 +145,9 @@ pub struct UpdateCloudIdentityRequest {
 impl BodyRules for UpdateCloudIdentityRequest {}
 
 /// `GET /v1/orgs/{org}/cloud-identities` query: without either key, every
-/// identity of the org; with them, those at exactly that scope. Another
-/// key is 400, naming it.
+/// identity of the org; with them, those at exactly that scope; with
+/// `project` and `every_environment`, the Project's own identities and its
+/// identities in every Environment. Another key is 400, naming it.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
@@ -154,6 +158,11 @@ pub struct CloudIdentityScopeQuery {
     /// The Environment.
     #[serde(default)]
     pub environment: Option<String>,
+    /// With `project` and no `environment`: also the Project's identities
+    /// in every Environment, the ones it may no longer deploy into
+    /// included. Refused without `project`, or with `environment`.
+    #[serde(default)]
+    pub every_environment: bool,
 }
 
 /// A cloud identity.
@@ -178,10 +187,18 @@ pub struct CloudIdentityDto {
     /// Unix ms.
     pub updated_at: i64,
     pub created_by: String,
+    /// For an Environment+Project identity: whether the Project may deploy
+    /// into the Environment now. While it may not, no Run of the Project
+    /// runs in the Environment, so no Step gets the identity; it is kept,
+    /// and used again once the Project is eligible. `null` for every other
+    /// scope, and when this server does not govern Environments.
+    pub project_eligible: Option<bool>,
 }
 
-impl From<&CloudIdentity> for CloudIdentityDto {
-    fn from(identity: &CloudIdentity) -> Self {
+impl CloudIdentityDto {
+    /// `identity` as an answer shows it, with whether its Project may
+    /// deploy into its Environment (`project_eligible`).
+    fn new(identity: &CloudIdentity, project_eligible: Option<bool>) -> Self {
         let service = &identity.service;
         CloudIdentityDto {
             id: identity.id.to_string(),
@@ -196,7 +213,25 @@ impl From<&CloudIdentity> for CloudIdentityDto {
             created_at: identity.created_at,
             updated_at: identity.updated_at,
             created_by: identity.created_by.clone(),
+            project_eligible,
         }
+    }
+
+    /// `identity` as an answer shows it, its Project's eligibility for its
+    /// Environment read now.
+    async fn read(st: &AppState, identity: &CloudIdentity) -> Result<Self, ApiError> {
+        let eligible = match (
+            identity.scope.project(),
+            identity.scope.environment(),
+            st.environment_governance.as_deref(),
+        ) {
+            (Some(project), Some((org, environment)), Some(governance)) => governance
+                .deploy_governance(org, project, environment)
+                .await?
+                .map(|g| g.eligible),
+            _ => None,
+        };
+        Ok(Self::new(identity, eligible))
     }
 }
 
@@ -351,19 +386,38 @@ pub(crate) async fn list_cloud_identities(
         ),
         None => None,
     };
+    if q.every_environment && (project.is_none() || q.environment.is_some()) {
+        return Err(ApiError::BadRequest(
+            "every_environment needs project, and no environment".into(),
+        ));
+    }
     let scope = rbac_scope(&org, project.as_deref());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
-    let identities = if project.is_none() && q.environment.is_none() {
-        store.cloud_identities_of(&org).await
-    } else {
-        let scope = secret_scope(org, project, q.environment)?;
-        store.cloud_identities_at(&scope).await
+    let identities = match (project, q.environment) {
+        (None, None) => store.cloud_identities_of(&org).await,
+        (Some(project), None) if q.every_environment => {
+            store.cloud_identities_of(&org).await.map(|all| {
+                all.into_iter()
+                    .filter(|i| {
+                        i.scope
+                            .project()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(&project))
+                    })
+                    .collect()
+            })
+        }
+        (project, environment) => {
+            let scope = secret_scope(org, project, environment)?;
+            store.cloud_identities_at(&scope).await
+        }
     }
     .map_err(identity_err)?;
-    Ok(Json(
-        identities.iter().map(CloudIdentityDto::from).collect(),
-    ))
+    let mut out = Vec::with_capacity(identities.len());
+    for identity in &identities {
+        out.push(CloudIdentityDto::read(&st, identity).await?);
+    }
+    Ok(Json(out))
 }
 
 /// Define a cloud identity at a scope: the Org (neither `project` nor
@@ -462,7 +516,10 @@ pub(crate) async fn create_cloud_identity(
         insert,
     )
     .await?;
-    Ok((StatusCode::CREATED, Json(CloudIdentityDto::from(&identity))))
+    Ok((
+        StatusCode::CREATED,
+        Json(CloudIdentityDto::read(&st, &identity).await?),
+    ))
 }
 
 /// Read one cloud identity. Needs Administer on its scope.
@@ -486,7 +543,7 @@ pub(crate) async fn get_cloud_identity(
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<CloudIdentityDto>, ApiError> {
     let (identity, _) = authorized_identity(&st, &headers, IdentityAccess::Read, &org, &id).await?;
-    Ok(Json(CloudIdentityDto::from(&identity)))
+    Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }
 
 /// Change a cloud identity's audience, plugin and settings, under the rules
@@ -535,7 +592,7 @@ pub(crate) async fn update_cloud_identity(
         // Deleted since it was read.
         return Err(ApiError::NotFound);
     }
-    Ok(Json(CloudIdentityDto::from(&identity)))
+    Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }
 
 /// Delete a cloud identity. Needs a step-up, and Administer on its Project

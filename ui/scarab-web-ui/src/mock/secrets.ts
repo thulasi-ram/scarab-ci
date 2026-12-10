@@ -9,6 +9,7 @@ import type { components } from "../api/schema";
 import { ago, json, min } from "./base";
 import { leakCheckLimits } from "./identity";
 import { orgEnvironments } from "./environments";
+import { cloudIdentityPlugins } from "./plugins";
 
 export const secretNames = { names: ["DATABASE_URL", "SENTRY_DSN"] };
 // Org scope (no `repo=`) holds the org-wide base of the inheritance chain — the
@@ -262,10 +263,12 @@ const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const newId = () =>
   `ci${Array.from({ length: 24 }, () => ID_ALPHABET[Math.floor(Math.random() * 32)]).join("")}`;
 
-/** `/v1/cloud-identities/trust` and `/v1/orgs/{org}/cloud-identities[/{id}]`;
+/** `/v1/cloud-identities/trust`, `/v1/orgs/{org}/cloud-identities/plugins`
+ *  and `/v1/orgs/{org}/cloud-identities[/{id}]`;
  *  `null` for any other path. */
 export function cloudIdentityRoute(p: string, search: string, method: string, body: string): Response | null {
   if (p === "/v1/cloud-identities/trust") return json(trust);
+  if (/^\/v1\/orgs\/[^/]+\/cloud-identities\/plugins$/.test(p)) return json(cloudIdentityPlugins());
   let m = p.match(/^\/v1\/orgs\/([^/]+)\/cloud-identities$/);
   if (m) {
     const org = decodeURIComponent(m[1]!);
@@ -299,14 +302,19 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
       return json(made, { status: 201 });
     }
     // Without a query, every identity of the org; with one, those at exactly
-    // that scope.
+    // that scope; with a project and every_environment, the Project's in
+    // every scope.
     const q = new URLSearchParams(search);
     const project = q.get("project");
     const environment = q.get("environment");
     const all = project === null && environment === null;
+    const every = project !== null && q.get("every_environment") === "true";
     return json(
       cloudIdentities.filter(
-        (i) => all || ((i.project ?? null) === project && (i.environment ?? null) === environment),
+        (i) =>
+          all ||
+          (every && i.project === project) ||
+          ((i.project ?? null) === project && (i.environment ?? null) === environment),
       ),
     );
   }

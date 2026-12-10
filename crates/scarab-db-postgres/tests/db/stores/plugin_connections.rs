@@ -410,3 +410,65 @@ async fn the_journal_reads_newest_first_by_page_phase_and_denial() {
     assert_eq!(denied_ends.iter().map(|r| r.1).collect::<Vec<_>>(), vec![6]);
     tdb.cleanup().await;
 }
+
+/// An upgrade that keeps a slot but turns it from bearer to passthrough
+/// drops the bearer binding and hands back its key (flow audit 0.18.0
+/// L12), as it does for a slot the manifest no longer declares. Kills: a
+/// binding shown as bound while the broker refuses every request on it,
+/// its credential still stored.
+#[tokio::test]
+async fn an_upgrade_that_turns_a_slot_passthrough_drops_its_bearer_binding() {
+    use scarab_plugin::{PluginUpgrade, UpgradeBase};
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let current = installation("acme", "argocd", "0000000001");
+    db.install(&current).await.unwrap();
+    db.put_connection(&binding("0000000001", "https://argo.acme.test", "pc-one"))
+        .await
+        .unwrap();
+
+    let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+        "plugin": "argocd",
+        "capabilities": ["use_connection", "provide_step_credentials"],
+        "connections": [{"name": "argocd", "auth_schemes": ["none"]}],
+        "extensions": [{
+            "point": "step_credential",
+            "settings": {"role": {"pattern": "role/[a-z0-9-]+"}},
+            "exchange": {
+                "connection": "argocd",
+                "requests": {
+                    "create_session": {
+                        "method": "POST",
+                        "path": "/sessions",
+                        "body": {"roleArn": {"setting": "role"}}
+                    }
+                }
+            },
+            "env": {"CLOUD_ROLE": {"setting": "role"}}
+        }]
+    }))
+    .unwrap();
+    let upgraded = db
+        .upgrade_installation(
+            "acme",
+            "argocd",
+            &UpgradeBase::of(&current),
+            &PluginUpgrade {
+                image: format!("ghcr.io/acme/argocd@sha256:{}", "b".repeat(64)),
+                manifest,
+                manifest_sha256: "1".repeat(64),
+                source: format!("github.com/acme/argocd//manifest.json@{}", "2".repeat(40)),
+                source_connection: None,
+                approved_by: "bob".into(),
+                approved_at: 9_000,
+                step_up_ref: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(upgraded.connection_credential_refs, vec!["pc-one"]);
+    assert_eq!(db.connections("0000000001").await.unwrap(), vec![]);
+    tdb.cleanup().await;
+}

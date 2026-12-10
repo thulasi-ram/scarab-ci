@@ -582,7 +582,7 @@ async fn admit_unrecorded(
         tokens,
         sandbox,
         registry,
-    } = match library_admission(Some(forge), ports, event, repo, ir, &gov).await? {
+    } = match library_admission(Some(forge), ports, event, repo, ir, &gov, excluded).await? {
         Ok(admitted) => admitted,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
@@ -724,10 +724,11 @@ pub(crate) struct LibraryAdmission {
 /// is consulted, in this order: a yanked library version (ADR-0076 §6),
 /// which Steps may receive a forge credential (ADR-0076 §9), which may run
 /// in the sandbox, which may receive a registry credential (ADR-0018,
-/// amendment of 2026-11-12), and whether each cloud identity a Step asks
-/// for can be given (ADR-0090). Run creation and the policy test (`scarab
-/// validate --server`) both call it, so the test refuses what Run creation
-/// refuses. `forge` `None` is a forge that cannot say whether it mints
+/// amendment of 2026-11-12), and whether each cloud identity a Step that
+/// will run asks for can be given (ADR-0090): a Step in `excluded`, which a
+/// `when:` leaves out of the Run, is not checked for its identities. Run
+/// creation and the policy test (`scarab validate --server`) both call it,
+/// so the test refuses what Run creation refuses. `forge` `None` is a forge that cannot say whether it mints
 /// tokens, which only refuses more. A store failure is an `Err`.
 pub(crate) async fn library_admission(
     forge: Option<&dyn scarab_forge::ForgePort>,
@@ -736,6 +737,7 @@ pub(crate) async fn library_admission(
     repo: &scarab_forge::RepoRef,
     ir: &scarab_pipeline::PipelineIr,
     gov: &RunGovernance,
+    excluded: &[String],
 ) -> Result<Result<LibraryAdmission, AdmissionRefusal>, TriggerError> {
     let store = |e: String| TriggerError::Db(DbError::Other(e));
     if let Some(libraries) = ports.libraries {
@@ -800,6 +802,7 @@ pub(crate) async fn library_admission(
         (&repo.owner, &repo.name),
         gov.environment(),
         ir,
+        excluded,
     )
     .await
     .map_err(|e| store(format!("cloud identity store: {e}")))?;

@@ -142,6 +142,12 @@ pub enum ProjectOf {
     Body(&'static str),
     /// A query parameter; present means the Project, absent the Org.
     Query(&'static str),
+    /// The Project of the cloud identity of the Org named by the `id` path
+    /// parameter, read from the store, when its handler authorizes there:
+    /// an identity at Project scope
+    /// ([`CloudIdentity::written_in_project`](scarab_cloud_identity::CloudIdentity::written_in_project)).
+    /// Any other identity, and an id the Org has none for, is the Org's.
+    CloudIdentity,
 }
 
 /// What a describe function sees: the request, its body already redacted.

@@ -138,6 +138,182 @@ pub async fn read_pipeline_files(
     Ok(files)
 }
 
+/// Rewrite the project's index from every Pipeline file at `sha`, the head
+/// of its default branch. A failed read writes nothing
+/// ([`read_pipeline_files`]).
+async fn index_head(
+    forge: &dyn ForgePort,
+    store: &dyn ScheduleStore,
+    repo: &RepoRef,
+    sha: &str,
+    now: Timestamp,
+) -> Result<usize, ForgeError> {
+    let files = read_pipeline_files(forge, repo, sha).await?;
+    let entries = entries_from_files(repo, sha, &files, now);
+    store
+        .replace_project_schedules(&repo.owner, &repo.name, sha, &entries)
+        .await
+        .map_err(|e| ForgeError::Api(format!("database: {e}")))?;
+    Ok(entries.len())
+}
+
+/// How many times enabling a repository reads its Pipeline files when its
+/// default branch moves while they are read.
+const ENABLE_HEAD_READS: usize = 3;
+
+/// Index the schedules of a repository just enabled (flow audit 0.18.0
+/// M3), or bound at a start from `scarab.connections`, from its default
+/// branch's head read now, as a push there would. Without it a Pipeline's
+/// `on: cron` starts nothing until the next push to the default branch,
+/// and a repository disabled and enabled again loses its schedules the
+/// same way. A repository the forge answers another id for than the one
+/// its binding records is not read. A repository with no commit indexes
+/// none. The count of schedules indexed, or why they could not be read,
+/// for a person; logged either way, and the binding stands either way.
+pub(crate) async fn index_enabled_repo(
+    ports: IdentityPorts<'_>,
+    forge: &dyn ForgePort,
+    store: &dyn ScheduleStore,
+    repo: &RepoRef,
+) -> Result<usize, String> {
+    let result = index_bound_head(ports, forge, store, repo).await;
+    match &result {
+        Ok(count) => tracing::info!(
+            org = %repo.owner,
+            project = %repo.name,
+            schedules = count,
+            "cron: indexed the schedules of an enabled repository"
+        ),
+        Err(e) => tracing::warn!(
+            org = %repo.owner,
+            project = %repo.name,
+            "cron: the schedules of an enabled repository could not be read; the next push \
+             to its default branch indexes them: {e}"
+        ),
+    }
+    result
+}
+
+async fn index_bound_head(
+    ports: IdentityPorts<'_>,
+    forge: &dyn ForgePort,
+    store: &dyn ScheduleStore,
+    repo: &RepoRef,
+) -> Result<usize, String> {
+    let bound = ports
+        .connections
+        .resolve(repo)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "the repository is no longer enabled".to_string())?;
+    match compare_repo_identity(ports, forge, &bound, repo).await {
+        RepoIdentity::Same | RepoIdentity::NotCompared => {}
+        RepoIdentity::Recreated {
+            recorded,
+            now,
+            diagnosis,
+        } => {
+            return Err(recreated_refusal(
+                repo,
+                recorded,
+                now,
+                diagnosis.as_deref(),
+                "its schedules were not read",
+            ))
+        }
+        RepoIdentity::Gone => {
+            return Err("the forge has no repository of that name for the connection".into())
+        }
+        RepoIdentity::Unread(e) => return Err(e.to_string()),
+    }
+    let now = ports.clock.now().await;
+    let branch = forge
+        .default_branch(repo)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut head = default_head(forge, repo, &branch).await?;
+    for _ in 0..ENABLE_HEAD_READS {
+        let files = match &head {
+            Some(sha) => read_pipeline_files(forge, repo, sha)
+                .await
+                .map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
+        // A push to the branch while the files were read is newer, and
+        // may be indexed already: the index is written only while the
+        // branch still points where the files were read, as a push's is
+        // ([`index_push`]). Otherwise the files are read at the new head.
+        let now_head = default_head(forge, repo, &branch).await?;
+        if now_head != head {
+            head = now_head;
+            continue;
+        }
+        let sha = head.as_deref().unwrap_or("");
+        let entries = entries_from_files(repo, sha, &files, now);
+        store
+            .replace_project_schedules(&repo.owner, &repo.name, sha, &entries)
+            .await
+            .map_err(|e| format!("database: {e}"))?;
+        return Ok(entries.len());
+    }
+    Err("the default branch moved each time its Pipeline files were read".into())
+}
+
+/// The commit `branch` points at, `None` when it has none.
+async fn default_head(
+    forge: &dyn ForgePort,
+    repo: &RepoRef,
+    branch: &str,
+) -> Result<Option<String>, String> {
+    let head = match forge.latest_commit(repo, branch).await {
+        Ok(head) => head,
+        Err(ForgeError::NotFound(_)) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !scarab_forge::is_commit_sha(&head.sha) {
+        return Err(
+            "the forge resolved the default branch to a value that is not a commit SHA".into(),
+        );
+    }
+    Ok(Some(head.sha))
+}
+
+/// Index, one at a time, the schedules of `repos`: the repositories a
+/// start bound from `scarab.connections` (review, flow audit 0.18.0).
+/// They are bound at every start and never through the enable API, so
+/// without this their `on: cron` starts nothing until a push to their
+/// default branch. Each failure is logged and the next repository is
+/// read; nothing here stops the start. How many were indexed.
+pub async fn index_declared_repos(st: &LaunchPorts, repos: &[RepoRef]) -> usize {
+    let (Some(forge), Some(store), Some(connections)) = (
+        st.forge.as_deref(),
+        st.schedules.as_deref(),
+        st.connections.as_deref(),
+    ) else {
+        return 0;
+    };
+    let ports = IdentityPorts {
+        connections,
+        diagnoses: st.diagnoses.as_deref(),
+        clock: st.clock.as_ref(),
+    };
+    let mut indexed = 0;
+    for repo in repos {
+        if index_enabled_repo(ports, forge, store, repo).await.is_ok() {
+            indexed += 1;
+        }
+    }
+    indexed
+}
+
+/// [`index_declared_repos`] in a task of its own, so the start does not
+/// wait on the forge.
+pub fn spawn_declared_repo_index(st: LaunchPorts, repos: Vec<RepoRef>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        index_declared_repos(&st, &repos).await;
+    })
+}
+
 /// Rewrite the project's index from a push, when the push is the head of the
 /// live default branch. `files` are the push's Pipeline files, already read
 /// at its commit. A push to another branch, or one a newer push has already
@@ -669,12 +845,14 @@ impl CronScheduler {
         }
         let moved = rows.is_empty() || rows.iter().any(|r| r.source_sha != head.sha);
         if moved {
-            let files = read_pipeline_files(forge.as_ref(), repo, &head.sha).await?;
-            let entries = entries_from_files(repo, &head.sha, &files, Timestamp(now));
-            store
-                .replace_project_schedules(&repo.owner, &repo.name, &head.sha, &entries)
-                .await
-                .map_err(db_err)?;
+            index_head(
+                forge.as_ref(),
+                store.as_ref(),
+                repo,
+                &head.sha,
+                Timestamp(now),
+            )
+            .await?;
         }
         let rows = store
             .project_schedules(&repo.owner, &repo.name)

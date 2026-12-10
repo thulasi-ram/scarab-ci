@@ -645,12 +645,25 @@ impl ForgeConnectionStore for PostgresDb {
         }))
     }
 
-    async fn last_delivery_at(&self, forge: ForgeKind) -> Result<Option<i64>, RegistryError> {
-        let row = sqlx::query("SELECT max(at) AS at FROM webhook_deliveries WHERE forge = $1")
-            .bind(forge.as_str())
-            .fetch_one(self.pool())
-            .await
-            .map_err(reg_err)?;
+    async fn last_delivery_at(
+        &self,
+        forge: ForgeKind,
+        ids: &scarab_forge::DeliveryIds,
+    ) -> Result<Option<i64>, RegistryError> {
+        // An id is one of the prefixes followed by text with no `:`
+        // ([`scarab_forge::DeliveryIds::contains`]).
+        let row = sqlx::query(
+            "SELECT max(at) AS at FROM webhook_deliveries
+             WHERE forge = $1
+               AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS p(prefix)
+                           WHERE starts_with(id, p.prefix)
+                             AND strpos(substr(id, length(p.prefix) + 1), ':') = 0)",
+        )
+        .bind(forge.as_str())
+        .bind(ids.prefixes())
+        .fetch_one(self.pool())
+        .await
+        .map_err(reg_err)?;
         Ok(row.get::<Option<i64>, _>("at"))
     }
 

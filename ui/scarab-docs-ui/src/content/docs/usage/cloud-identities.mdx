@@ -113,9 +113,9 @@ steps:
 ```
 
 A step may list up to 8 identities. Only a step in the Pipeline file names them: a library step
-never does. Run creation refuses a Run whose step asks for an identity that resolves to nothing
-for the Run's org, Project and Environment, and every Run that asks for one on a server with no
-signing keys.
+never does. Run creation refuses a Run in which a step that will run (one its `when:` does not
+leave out) asks for an identity that resolves to nothing for the Run's org, Project and
+Environment, and every such Run on a server with no signing keys.
 
 ## What a step gets
 
@@ -159,12 +159,18 @@ no longer counts toward the 256 KiB of values a log is checked against (see
 In a Run an Environment governs, a cloud identity is the Environment's authority: its allowed
 refs, its approval gate and its fork rules apply to it, and every launch is admitted again (see
 [Environments](/scarab-ci/usage/environments/)). A step gets its identities only when the
-Environment admits it at that launch. It gets none, and the Run page says why on the step, when:
+Environment admits it at that launch.
+
+A step that asks for an identity uses the Environment's authority, so Scarab refuses its launch
+when no Environment approval gate upstream admits it now: none has released, the approval is older
+than the maximum approval age, the approvers changed, or the Run's ref is no longer allowed. The
+step fails, and the Run page gives the reason on it; it does not launch without its identities.
+Each replacement of a running step's credential makes the same check, and once it no longer
+passes, the credential is not renewed (see [What a step gets](#what-a-step-gets)).
+
+The step launches without its identities, and the Run page says why on the step, when:
 
 - the Run is fork code;
-- no Environment approval gate upstream admits the step now: none has released, the approval is
-  older than the maximum approval age, the approvers changed, or the Run's ref is no longer
-  allowed;
 - the Environment the Run was created under was deleted and one of the same name created since.
   The Run records the Environment's id when it is created, and the new Environment never admitted
   it. (A Run created before Scarab recorded the id uses the Environment it finds by name.)
@@ -266,10 +272,10 @@ To use one:
 1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
    each setting, request and variable on its own line.
 2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. Give
-   the base URL with no path (`https://sessions.example.com`, not
+   an `https://` base URL with no path (`https://sessions.example.com`, not
    `https://sessions.example.com/v1`): the plugin signs each request with the path its exchange
    rule names, and a path prefix in the connection would make the cloud see a different path than
-   the one signed.
+   the one signed. Scarab refuses an `http://` URL or one with a path.
 3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
    `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
    required one, and a value that does not match the plugin's pattern for it.
@@ -328,8 +334,9 @@ Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERV
 
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
 infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
-the plugin is not installed, is killed or held by the plugin runtime, or was not approved to
-provide step credentials; Run creation refuses a Run whose step asks for such an identity. A
+the plugin is not installed, is killed or held by the plugin runtime, was not approved to
+provide step credentials, or the connection its exchange uses is not bound as passthrough; Run
+creation refuses a Run whose step asks for such an identity, with the reason. A
 variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
 another of its identities also sets refuses the launch.
 
@@ -401,12 +408,14 @@ extensions:
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
   `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a
   value, but the name decides what a value does, so Scarab refuses names that change what code a
-  tool runs (`LD_*`, `NODE_*`, `PYTHON*`, `GO*`, `CARGO_*`, `*_OPTS`, `GIT_*`, `HELM_*` and the
-  like), shell hooks and search paths (`BASH_ENV`, `PATH`, `HOME`, `XDG_*`), configuration files
-  (`KUBECONFIG`, `*_CONFIG`, `*_CONFIG_FILE`), which servers a tool trusts (`*_CA_BUNDLE`,
-  `*_CACERT`, `SSL_CERT_*`, `*_SKIP_VERIFY`, `*INSECURE*`, `*_TLS_*`) and where its traffic goes
-  (`*_PROXY`, `*_ENDPOINT*`, `HOSTALIASES`, `VAULT_ADDR`), and every name Scarab sets
-  (`SCARAB_*`).
+  tool runs (`LD_*`, `NODE_*`, `PYTHON*`, `GO*`, `CARGO_*`, `*_OPTS`, `GIT_*`, `HELM_*`,
+  `DOTNET_*`, `PAGER`, `*_PAGER`, `EDITOR`, `LESSOPEN` and the like), shell hooks and search paths
+  (`BASH_ENV`, `PATH`, `HOME`, `ZDOTDIR`, `XDG_*`), configuration files (`KUBECONFIG`, `*_CONFIG`,
+  `*_CONFIG_FILE`), which servers a tool trusts (`*_CA_BUNDLE`, `*_CACERT`, `SSL_CERT_*`,
+  `*_SKIP_VERIFY`, `*INSECURE*`, `*_TLS_*`) and where its traffic goes (`*_PROXY`, `*_ENDPOINT*`,
+  `HOSTALIASES`, `*_ADDR`, `*_HOST`, `KUBERNETES_*`, `PGHOST` and libpq's other variables,
+  `SSH_AUTH_SOCK`), and every name Scarab sets (`SCARAB_*`). A `*_HOST` name such as
+  `AZURE_AUTHORITY_HOST` is refused too, because it chooses where a token is fetched from.
 
 A plugin that binds `credential_server_url` gets [the credential server](#the-credential-server)
 in the step's Pod; one that binds neither server value leaves the step to read

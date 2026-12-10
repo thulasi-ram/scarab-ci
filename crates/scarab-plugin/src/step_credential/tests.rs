@@ -311,6 +311,33 @@ fn names_that_change_a_tools_code_trust_or_traffic_are_refused() {
         "LOCALDOMAIN",
         "RES_OPTIONS",
         "VAULT_ADDR",
+        // Programs a tool starts, and runtime start-up hooks (flow audit
+        // 0.18.0 L17c).
+        "PAGER",
+        "AWS_PAGER",
+        "MANPAGER",
+        "EDITOR",
+        "KUBE_EDITOR",
+        "VISUAL",
+        "BROWSER",
+        "LESSOPEN",
+        "LESSCLOSE",
+        "DOTNET_STARTUP_HOOKS",
+        "CORECLR_PROFILER_PATH",
+        "PHPRC",
+        "LUA_INIT",
+        "ERL_AFLAGS",
+        "ZDOTDIR",
+        // Servers and sockets a client connects to.
+        "KUBERNETES_SERVICE_HOST",
+        "KUBERNETES_SERVICE_PORT",
+        "PGHOST",
+        "PGSERVICEFILE",
+        "PGPASSFILE",
+        "MYSQL_UNIX_PORT",
+        "SSH_AUTH_SOCK",
+        "CONSUL_HTTP_ADDR",
+        "REDIS_HOST",
     ] {
         assert!(step_env_name_refusal(name).is_some(), "{name}");
     }
@@ -321,6 +348,8 @@ fn names_that_change_a_tools_code_trust_or_traffic_are_refused() {
         "AWS_ROLE_ARN",
         "GOOGLE_CLOUD_PROJECT",
         "CLOUD_REGION",
+        "CLOUD_CREDENTIALS_URI",
+        "PGP_KEY_ID",
     ] {
         assert_eq!(step_env_name_refusal(name), None, "{name}");
     }

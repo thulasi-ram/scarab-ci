@@ -170,7 +170,7 @@ export default function RunPipeline() {
                     </For>
                     <li class="rp-combo-hint">
                       …or type a full SHA. A run started at a commit is treated as code from a fork:
-                      its steps get no secrets.
+                      its steps get no secrets or cloud identities.
                     </li>
                   </ul>
                 </Show>

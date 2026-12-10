@@ -571,3 +571,89 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
     assert_eq!(cloud_seen.lock().unwrap().len(), 4);
     tdb.cleanup().await;
 }
+
+/// Kills: a Run created for a `certificate` identity whose plugin's
+/// exchange connection is not bound, or bound with a credential: its launch
+/// failed later as the plugin's 5xx, with the reason only in the broker's
+/// journal (flow audit 0.18.0 L17a).
+#[tokio::test]
+async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthrough() {
+    let Some((tdb, pg)) = crate::common::fresh_pg().await else {
+        return;
+    };
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let signer = signer();
+    assert!(pg.insert_cloud_identity(&identity()).await.unwrap());
+    pg.install(&installation()).await.unwrap();
+    let db: Arc<dyn Db> = Arc::new(InMemoryDb::new());
+    let governance = Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
+        "acme",
+        "web",
+        "prod",
+        Default::default(),
+    ));
+    let forge = FakeForge::new()
+        .with_minted_tokens()
+        .with_file(
+            ".scarab/ci.yaml",
+            "on:\n  push: {}\nenvironment: prod\nsteps:\n  - { id: build, image: busybox, \
+             command: [\"true\"], identities: [deploy] }\n",
+        )
+        .with_commit("refs/heads/main", SHA);
+    let push = Event::Push {
+        actor: "octocat".into(),
+        actor_id: String::new(),
+        repo: RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        },
+        r#ref: "refs/heads/main".into(),
+        after: SHA.into(),
+        message: "ship it".into(),
+        before: String::new(),
+        changed_paths: Default::default(),
+    };
+    let trigger = || async {
+        let mut ports = AdmissionPorts::governance(Some(governance.as_ref()));
+        ports.cloud_identities = Some(pg.as_ref());
+        ports.cloud_identity_signer = Some(signer.as_ref());
+        ports.plugins = Some(pg.as_ref());
+        trigger_run_from_event(&forge, db.as_ref(), clock.as_ref(), ports, &push)
+            .await
+            .expect("admission answers")
+    };
+    let refusal = || async {
+        let refused = db.refused_runs_for_tenant("acme", "web", 10).await.unwrap();
+        refused.first().expect("a refused Run").message.clone()
+    };
+    let bind = |auth_scheme| PluginConnection {
+        installation_id: PLUGIN_ID.into(),
+        slot: "sessions".into(),
+        base_url: "https://sessions.example".into(),
+        auth_scheme,
+        credential_ref: "sessions".into(),
+        ca_pem: None,
+        updated_by: "amy".into(),
+        updated_at: 1,
+    };
+
+    assert!(trigger().await.is_empty());
+    let why = refusal().await;
+    assert!(
+        why.contains("`deploy`") && why.contains("connection `sessions` is not bound"),
+        "{why}"
+    );
+
+    pg.put_connection(&bind(PluginConnectionAuthScheme::Bearer))
+        .await
+        .unwrap();
+    assert!(trigger().await.is_empty());
+    let why = refusal().await;
+    assert!(why.contains("must bind it as passthrough"), "{why}");
+
+    pg.put_connection(&bind(PluginConnectionAuthScheme::None))
+        .await
+        .unwrap();
+    assert_eq!(trigger().await.len(), 1);
+    tdb.cleanup().await;
+}
