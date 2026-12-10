@@ -222,7 +222,7 @@ async fn github_hook(st: &AppState, conn: &ForgeConnection) -> HookOutcome {
         Some(connections) => connections
             .last_delivery_at(
                 conn.kind,
-                &crate::api::forge::webhooks::connection_delivery_ids(conn),
+                &crate::base::forge::delivery_ids::connection_delivery_ids(conn),
             )
             .await
             .ok()

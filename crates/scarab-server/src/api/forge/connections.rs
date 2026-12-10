@@ -417,7 +417,7 @@ pub(crate) async fn list_connections(
         let last_delivery_at = connections
             .last_delivery_at(
                 conn.kind,
-                &crate::api::forge::webhooks::connection_delivery_ids(&conn),
+                &crate::base::forge::delivery_ids::connection_delivery_ids(&conn),
             )
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
