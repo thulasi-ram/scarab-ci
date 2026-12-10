@@ -59,6 +59,14 @@ release.yml uses that version's section as the GitHub Release text. See
   A restart of the server fails the Attempt as an infrastructure failure.
   See [Cloud identities](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#the-credential-server).
 
+### Bug Fixes
+
+- **A build with BuildKit's process sandbox failed with `moby/buildkit:v0.35.2-rootless`.** The
+  `/etc/subuid` and `/etc/subgid` Scarab writes for the build user had no newline after the last
+  line. shadow 4.20, in that image, refuses such a file, so rootlesskit could not map the ids and
+  buildkitd never started. The file now ends in a newline. Build Pods created before the upgrade
+  keep the old file (#292).
+
 ## [0.17.0] - 2026-12-09
 
 ### Breaking changes
