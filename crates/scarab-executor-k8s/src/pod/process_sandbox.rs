@@ -41,7 +41,11 @@ const BUILDKIT_SUBID_FILE: &str = "subid";
 /// in the node's user namespace these ranges would be node ids, the system
 /// accounts 1 to 999 included, which is why [`process_sandbox_refusal`]
 /// refuses such a Pod before and after it is created.
-pub(crate) const BUILDKIT_SUBID: &str = "1000:1:999\n1000:1001:64535";
+///
+/// Every line ends in a newline, the last one included: shadow 4.20
+/// (`moby/buildkit:v0.35.2-rootless`) refuses a subid file whose last line
+/// does not ("Non-text file."), and rootlesskit then cannot map the ids.
+pub(crate) const BUILDKIT_SUBID: &str = "1000:1:999\n1000:1001:64535\n";
 
 /// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`
 /// (the default), or as before it when the operator turned it off with

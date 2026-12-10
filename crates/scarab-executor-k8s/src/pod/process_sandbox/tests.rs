@@ -631,6 +631,16 @@ fn the_subordinate_ids_give_buildkit_every_id_up_to_65534() {
     assert_eq!(sorted.len(), outer.len(), "no Pod id is mapped twice");
 }
 
+/// GitHub #292: shadow 4.20 (`moby/buildkit:v0.35.2-rootless`) refuses a
+/// subid file whose last line has no newline ("/etc/subuid: Non-text
+/// file."), so rootlesskit could not map the ids and buildkitd never
+/// started. The file is [`BUILDKIT_SUBID`] byte for byte.
+#[test]
+fn the_subordinate_id_file_ends_in_a_newline() {
+    assert!(BUILDKIT_SUBID.ends_with('\n'), "{BUILDKIT_SUBID:?}");
+    assert!(!BUILDKIT_SUBID.ends_with("\n\n"), "{BUILDKIT_SUBID:?}");
+}
+
 /// A kube API error with `code` and `message`, as the API server answers a
 /// create it refuses.
 fn api_error(code: u16, message: &str) -> kube::Error {
