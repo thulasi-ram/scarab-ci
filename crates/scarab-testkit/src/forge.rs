@@ -167,6 +167,10 @@ pub struct FakeForge {
     /// When set, `push_changed_paths` signals `entered` and waits for
     /// `release` before it answers ([`FakeForge::hold_push_paths`]).
     push_paths_gate: Mutex<Option<Arc<ForgeGate>>>,
+    /// When set, the next `list_dir_at_ref` takes it, signals `entered` and
+    /// waits for `release` before it answers
+    /// ([`FakeForge::hold_next_dir_listing`]).
+    dir_listing_gate: Mutex<Option<Arc<ForgeGate>>>,
 }
 
 /// A point a [`FakeForge`] call stops at until the test lets it go: the call
@@ -238,6 +242,14 @@ impl FakeForge {
     pub fn hold_push_paths(&self) -> Arc<ForgeGate> {
         let gate = Arc::new(ForgeGate::default());
         *self.push_paths_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// Make the next `list_dir_at_ref` call stop at a gate the test opens:
+    /// the returned [`ForgeGate`]. The calls after it answer at once.
+    pub fn hold_next_dir_listing(&self) -> Arc<ForgeGate> {
+        let gate = Arc::new(ForgeGate::default());
+        *self.dir_listing_gate.lock().unwrap() = Some(gate.clone());
         gate
     }
 
@@ -862,6 +874,11 @@ impl ForgePort for FakeForge {
     ) -> Result<Vec<String>, ForgeError> {
         self.check_rate_limit()?;
         *self.file_reads.lock().unwrap() += 1;
+        let gate = self.dir_listing_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let prefix = format!("{}/", dir.trim_end_matches('/'));
         let trees = self.trees_at.lock().unwrap();
         let files = self.files.lock().unwrap();

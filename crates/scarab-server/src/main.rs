@@ -773,7 +773,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             secrets.clone(),
             pg.clone(),
         )?;
-    {
+    // The repositories `scarab.connections` binds: their schedules are
+    // indexed once the server is up, below.
+    let declared_repos = {
         let provisioned = scarab_server::forge::connections_config::provision(
             pg.as_ref(),
             secrets.as_ref(),
@@ -782,9 +784,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|e| format!("refusing to start: {e}"))?;
         if !provisioned.owned.is_empty() {
+            let bound: Vec<String> = provisioned
+                .bound
+                .iter()
+                .map(|r| format!("{}/{}", r.owner, r.name))
+                .collect();
             tracing::info!(
                 connections = ?provisioned.owned,
-                bound = ?provisioned.bound,
+                bound = ?bound,
                 "startup: provisioned config-owned forge connections (ADR-0060 part D)"
             );
         }
@@ -859,7 +866,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                  to the database; it is now editable/deletable in Settings"
             );
         }
-    }
+        provisioned.bound
+    };
 
     // The production forge (ADR-0046): a registry-routed ForgePort — each call
     // resolves its repo through the ForgeConnection registry, constructs the
@@ -1798,6 +1806,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if config.role.runs_driver() {
         scarab_server::schedules::CronScheduler::new(state.launch_ports(), replica_id.clone())
             .spawn();
+        // The repositories `scarab.connections` binds are bound at each
+        // start, never enabled through the API, which indexes the
+        // schedules of a repository it enables: index theirs now, one
+        // repository at a time, without holding up the start.
+        scarab_server::schedules::spawn_declared_repo_index(state.launch_ports(), declared_repos);
         tracing::info!(
             "cron: scheduler loop started (lease {})",
             scarab_server::schedules::CRON_LEASE

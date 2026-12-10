@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 
 use crate::base::config::ConnectionSpec;
 use crate::base::error::ApiError;
@@ -205,9 +205,8 @@ pub struct Provisioned {
     /// not disable its repositories.
     /// The operator can then delete it explicitly in the UI.
     pub released: Vec<String>,
-    /// Repo bindings written this boot (`owner/name`), each of which *is* a
-    /// Project.
-    pub bound: Vec<String>,
+    /// Repo bindings written this boot, each of which *is* a Project.
+    pub bound: Vec<RepoRef>,
     /// Config-owned connections whose `base_url` changed this boot (flow
     /// audit L32). Their hooks were on the old host, which holds their
     /// webhook secret: the hooks are forgotten and the secret deleted
@@ -377,7 +376,7 @@ pub async fn provision(
                 .bind_repo(&spec.id, repo, &repo.owner, &repo.name)
                 .await
             {
-                Ok(()) => out.bound.push(declared),
+                Ok(()) => out.bound.push(repo.clone()),
                 // A new second spelling of a repository the Org has enabled
                 // is left unbound and warned of: refusing the start would
                 // stop every new server on a block the API cannot repair.

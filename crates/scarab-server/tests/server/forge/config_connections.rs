@@ -185,7 +185,13 @@ async fn a_config_declared_forgejo_connection_is_provisioned_healthy_and_read_on
         .await
         .unwrap();
     assert_eq!(provisioned.owned, vec!["forgejo-main".to_string()]);
-    assert_eq!(provisioned.bound, vec!["acme/widgets".to_string()]);
+    assert_eq!(
+        provisioned.bound,
+        vec![RepoRef {
+            owner: "acme".into(),
+            name: "widgets".into(),
+        }]
+    );
 
     // It is a real registry row, so every existing consumer (forge router,
     // clone-step enricher, webhook resolution) sees it with no special case.
@@ -249,6 +255,69 @@ async fn a_config_declared_forgejo_connection_is_provisioned_healthy_and_read_on
     )
     .unwrap();
     assert!(msg.contains("managed by configuration"), "{msg}");
+}
+
+/// The repositories a start binds from `scarab.connections` get their
+/// `on: cron` schedules indexed, as the enable API indexes those of a
+/// repository it enables (review, flow audit 0.18.0). A repository the forge
+/// cannot be read for is skipped and the rest are indexed.
+/// Kills: a config-declared nightly Pipeline that starts no Run until
+/// someone pushes to its default branch.
+#[tokio::test]
+async fn a_start_indexes_the_schedules_of_config_declared_repos() {
+    use scarab_engine::ScheduleStore;
+    use scarab_testkit::InMemorySchedules;
+
+    const SHA: &str = "2222222222222222222222222222222222222222";
+    let specs = specs_from_block(BLOCK);
+    let db = Arc::new(InMemoryDb::new());
+    let provisioned = provision(db.as_ref(), &FakeSecrets::new(), &specs)
+        .await
+        .unwrap();
+    let forge = Arc::new(
+        FakeForge::new()
+            .with_file(
+                ".scarab/nightly.yaml",
+                "on: { cron: { schedule: \"0 3 * * *\" } }\n\
+                 steps: [{ id: a, image: busybox, command: [\"true\"] }]\n",
+            )
+            .with_commit("main", SHA),
+    );
+    let schedules = Arc::new(InMemorySchedules::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let state = AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+        .with_forge(forge.clone())
+        .with_forge_connections(db.clone())
+        .with_schedules(schedules.clone());
+
+    // A repository the start did not bind is skipped, and does not stop the
+    // declared one from being indexed.
+    let mut repos = vec![RepoRef {
+        owner: "acme".into(),
+        name: "not-bound".into(),
+    }];
+    repos.extend(provisioned.bound.iter().cloned());
+    let indexed =
+        scarab_server::schedules::index_declared_repos(&state.launch_ports(), &repos).await;
+    assert_eq!(indexed, 1);
+    let rows: Vec<_> = schedules
+        .project_schedules("acme", "widgets")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.pipeline, r.schedule, r.source_sha))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(
+            ".scarab/nightly.yaml".to_string(),
+            "0 3 * * *".to_string(),
+            SHA.to_string()
+        )]
+    );
 }
 
 /// **Every** mutating endpoint refuses a config-owned connection — not just the

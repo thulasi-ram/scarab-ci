@@ -697,6 +697,99 @@ async fn enabling_a_repo_indexes_its_cron_schedules() {
     assert!(db.resolve(&app_repo).await.unwrap().is_some());
 }
 
+/// A push to the default branch indexed while an enable reads the Pipeline
+/// files at the older head is not overwritten by the enable (review, flow
+/// audit 0.18.0): the enable writes only while the branch still points where
+/// it read, and otherwise reads again at the new head.
+/// Kills: an enable that writes the older head's index over the newer push's,
+/// so a schedule the push added never fires.
+#[tokio::test]
+async fn an_enable_does_not_overwrite_a_newer_pushs_schedule_index() {
+    use scarab_engine::ScheduleStore;
+    use scarab_server::{router, AppState, LogService};
+    use scarab_testkit::{FakeClock, InMemoryObjectStore, InMemorySchedules};
+
+    const OLD: &str = "1111111111111111111111111111111111111111";
+    const NEW: &str = "3333333333333333333333333333333333333333";
+    const NIGHTLY: &str = "on: { cron: { schedule: \"0 3 * * *\" } }\n\
+                           steps: [{ id: a, image: busybox, command: [\"true\"] }]\n";
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let forge = Arc::new(FakeForge::new().with_commit("main", OLD));
+    forge.put_tree_at(OLD, &[(".scarab/ci.yaml", CI_YAML)]);
+    forge.put_tree_at(
+        NEW,
+        &[
+            (".scarab/ci.yaml", CI_YAML),
+            (".scarab/nightly.yaml", NIGHTLY),
+        ],
+    );
+    let schedules = Arc::new(InMemorySchedules::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let app = router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_github_webhook_secret(SECRET.to_vec())
+            .with_forge_connections(db.clone())
+            .with_forge(forge.clone())
+            .with_schedules(schedules.clone()),
+    );
+    let resp = app
+        .clone()
+        .oneshot(installation_request(
+            "cron-race-i1",
+            42,
+            "acme",
+            &["acme/app"],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // The enable stops while it lists the Pipeline files at OLD.
+    let gate = forge.hold_next_dir_listing();
+    let enable = tokio::spawn(app.clone().oneshot(api(
+        "POST",
+        "/v1/connections/github-install-42/repos",
+        Some(serde_json::json!({ "owner": "acme", "name": "app", "register_webhook": false })),
+    )));
+    gate.entered().await;
+    // Meanwhile NEW is pushed and its push indexes the nightly schedule.
+    forge.set_commit("main", NEW);
+    let repo = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    let pushed = scarab_server::schedules::entries_from_files(
+        &repo,
+        NEW,
+        &[(".scarab/nightly.yaml".to_string(), NIGHTLY.to_string())],
+        scarab_engine::Timestamp(1_000),
+    );
+    schedules
+        .replace_project_schedules("acme", "app", NEW, &pushed)
+        .await
+        .unwrap();
+    gate.release();
+    let resp = enable.await.unwrap().unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_of(resp).await;
+    assert!(body["schedules_error"].is_null(), "{body}");
+
+    let rows: Vec<_> = schedules
+        .project_schedules("acme", "app")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.pipeline, r.source_sha))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(".scarab/nightly.yaml".to_string(), NEW.to_string())]
+    );
+}
+
 /// On GitHub the enable answer says what is known of the webhook (flow
 /// audit 0.18.0 L8): the server App's webhook, which delivered the
 /// installation event, is confirmed; a token connection has no webhook

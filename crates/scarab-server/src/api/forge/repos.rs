@@ -799,8 +799,8 @@ pub(crate) async fn bind_repo(
 
 /// Index the `on: cron` schedules of `repo`, just enabled through `conn`
 /// (flow audit 0.18.0 M3), as a push to its default branch would. Why they
-/// could not be read, when they could not; logged too. A server with no
-/// schedule store indexes nothing and reports nothing.
+/// could not be read, when they could not. A server with no schedule store
+/// indexes nothing and reports nothing.
 async fn index_schedules(
     st: &AppState,
     connections: &dyn scarab_forge::ForgeConnectionStore,
@@ -808,45 +808,19 @@ async fn index_schedules(
     repo: &scarab_forge::RepoRef,
 ) -> Option<String> {
     let store = st.schedules.as_deref()?;
-    let result = async {
-        let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn)
-            .await
-            .map_err(|_| "no forge adapter is wired for this connection".to_string())?;
-        let bound = connections
-            .resolve(repo)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "the repository is no longer enabled".to_string())?;
-        index_enabled_repo(
-            identity_ports(st, connections),
-            forge.as_ref(),
-            store,
-            &bound,
-            repo,
-        )
+    let Ok(forge) = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    else {
+        let why = "no forge adapter is wired for this connection";
+        tracing::warn!(
+            org = %repo.owner,
+            project = %repo.name,
+            "cron: the schedules of an enabled repository could not be read: {why}"
+        );
+        return Some(why.into());
+    };
+    index_enabled_repo(identity_ports(st, connections), forge.as_ref(), store, repo)
         .await
-    }
-    .await;
-    match result {
-        Ok(count) => {
-            tracing::info!(
-                org = %repo.owner,
-                project = %repo.name,
-                schedules = count,
-                "cron: indexed the schedules of an enabled repository"
-            );
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                org = %repo.owner,
-                project = %repo.name,
-                "cron: the schedules of an enabled repository could not be read; the next push \
-                 to its default branch indexes them: {e}"
-            );
-            Some(e)
-        }
-    }
+        .err()
 }
 
 /// Register (or re-register) a bound repo's webhook — the retry for the one step
