@@ -281,9 +281,12 @@ impl IdentityRefresher {
             ..step.clone()
         };
         let outcome = self.executor.refresh_identity_tokens(&fenced, spec).await;
-        // A refresh may take as long as a plugin's exchange: the next one
-        // counts from when this one ended.
-        let now = self.clock.now().await.0;
+        // A refresh may take as long as a plugin's exchange: a retry counts
+        // from when this one ended. The next refresh after a success counts
+        // from `now`, read before the lease was taken, so it is due within
+        // [`MAX_REFRESH_EVERY_MS`] of the lease's start and the holder
+        // renews the lease before its TTL lets a peer take it.
+        let ended = self.clock.now().await.0;
         match outcome {
             Ok(IdentityRefresh::Replaced { expires_at }) => {
                 known.next_at = now + next_refresh_in_ms(now, expires_at);
@@ -298,7 +301,7 @@ impl IdentityRefresher {
                 // name a token an earlier failed refresh recorded and never
                 // wrote.
                 let expires_at = known.expires_at.or(expires_at);
-                self.failed(&fenced, &attempt, &mut known, &error, expires_at, now)
+                self.failed(&fenced, &attempt, &mut known, &error, expires_at, ended)
                     .await?;
             }
             Err(e) => {
@@ -309,7 +312,7 @@ impl IdentityRefresher {
                     &mut known,
                     &e.to_string(),
                     expires_at,
-                    now,
+                    ended,
                 )
                 .await?;
             }

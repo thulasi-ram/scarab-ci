@@ -1021,3 +1021,52 @@ async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
     refresher.pass().await.unwrap();
     assert_eq!(calls(), 2);
 }
+
+/// Kills: the next refresh after a slow success counted from when the call
+/// ended, so it falls due after the lease taken before the call has passed
+/// its TTL and a peer may take the Attempt over (review, flow audit 0.18.0).
+#[tokio::test]
+async fn a_slow_refresh_schedules_the_next_one_within_its_lease() {
+    use scarab_server::identity_refresh::{
+        IdentityRefresher, MAX_REFRESH_EVERY_MS, REFRESH_EVERY_MS,
+    };
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    const SLOW_MS: i64 = 4 * 60_000;
+    let clock = s.clock.clone();
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let exec = Arc::new(DuringRefresh {
+        inner: s.executor(),
+        // The first call takes four minutes; each succeeds, with
+        // credentials that outlive any refresh interval.
+        during: Box::new(move || {
+            if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                clock.advance(SLOW_MS);
+            }
+            Box::pin(async {
+                Some(IdentityRefresh::Replaced {
+                    expires_at: i64::MAX / 1000,
+                })
+            })
+        }),
+        calls: Default::default(),
+    });
+    let refresher = Arc::new(IdentityRefresher::new(
+        exec.clone(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    let calls = || exec.calls.load(std::sync::atomic::Ordering::SeqCst);
+    s.clock.advance(REFRESH_EVERY_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 1);
+    // The bound counted from the refresh's start, not its end.
+    s.clock.advance(MAX_REFRESH_EVERY_MS - SLOW_MS);
+    refresher.pass().await.unwrap();
+    assert_eq!(calls(), 2, "due within the bound of the lease's start");
+}
