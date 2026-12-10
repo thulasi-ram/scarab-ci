@@ -826,7 +826,8 @@ pub(super) fn connection_dto(
 pub struct PutPluginConnectionRequest {
     /// `https://host[:port][/prefix]` (or `http://`, warned about). Every
     /// request the plugin sends on this slot goes here; it cannot pick
-    /// another host.
+    /// another host. A passthrough (`none`) slot takes `https://host[:port]`
+    /// alone: no `http://` and no path.
     pub base_url: String,
     /// The bearer token the broker adds upstream. Required on every bind of
     /// a `bearer` slot — a new destination never inherits a credential
