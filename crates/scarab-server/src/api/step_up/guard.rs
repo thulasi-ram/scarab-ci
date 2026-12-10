@@ -220,6 +220,15 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
             .and_then(Value::as_str)
             .map(str::to_string)
     };
+    // The Project of a cloud identity addressed by id, from its stored
+    // record. A failed read leaves the Org, which a Project token does not
+    // cover: no request is raised for it.
+    let identity_project = match (op.project_of, op.org_of) {
+        (ProjectOf::CloudIdentity, OrgOf::Path(org)) => {
+            cloud_identity_project(&st, param(org), param("id")).await
+        }
+        _ => None,
+    };
     // The scope the operation's handler authorizes at — what a token's scope
     // must cover before a request is raised for it.
     let requested_scope = match op.org_of {
@@ -255,6 +264,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
                 ProjectOf::Path(name) => param(name),
                 ProjectOf::Query(name) => query_param(name),
                 ProjectOf::Body(ptr) => body_str(ptr),
+                ProjectOf::CloudIdentity => identity_project,
             } {
                 // Exactly as the handler's `rbac_scope(org, repo)`.
                 Some(name) => Scope::Project { org, name },
@@ -390,6 +400,22 @@ fn unreadable_body(e: &serde_json::Error) -> Response {
         })),
     )
         .into_response()
+}
+
+/// The Project whose Administer writes cloud identity `id` of `org`, as its
+/// handler authorizes it
+/// ([`CloudIdentity::written_in_project`](scarab_cloud_identity::CloudIdentity::written_in_project)).
+/// `None`, the Org, for an identity at another scope, an id the Org has
+/// none for, no store, or a failed read.
+async fn cloud_identity_project(
+    st: &AppState,
+    org: Option<String>,
+    id: Option<String>,
+) -> Option<String> {
+    let store = st.cloud_identities.as_deref()?;
+    let id = scarab_cloud_identity::CloudIdentityId::parse(&id?).ok()?;
+    let identity = store.cloud_identity(&org?, &id).await.ok()??;
+    identity.written_in_project().map(str::to_string)
 }
 
 /// Does `caller`'s human hold a live role in Org `org` — a binding there

@@ -545,8 +545,8 @@ pub static CLOUD_IDENTITY_CREATE: Op = op(
 .in_project(ProjectOf::Body("/project"));
 
 // The Project of an identity addressed by id is in the stored record, which
-// the guard does not read: these two stay at the Org. A token scoped to the
-// identity's Project cannot raise a step-up request for them.
+// the guard reads, so a token scoped to that Project may raise a step-up
+// request for these two, as for a create.
 pub static CLOUD_IDENTITY_UPDATE: Op = op(
     "cloud_identity.update",
     "Change a cloud identity",
@@ -556,7 +556,8 @@ pub static CLOUD_IDENTITY_UPDATE: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:id"],
-);
+)
+.in_project(ProjectOf::CloudIdentity);
 
 pub static CLOUD_IDENTITY_DELETE: Op = op(
     "cloud_identity.delete",
@@ -567,7 +568,8 @@ pub static CLOUD_IDENTITY_DELETE: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:id"],
-);
+)
+.in_project(ProjectOf::CloudIdentity);
 
 pub static SECRET_MATCH: Op = op(
     "secret.match",

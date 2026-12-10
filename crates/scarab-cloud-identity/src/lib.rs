@@ -318,6 +318,17 @@ impl CloudIdentity {
     pub fn form(&self) -> CloudIdentityForm {
         self.service.form()
     }
+
+    /// The Project whose Administer may change or delete this identity: its
+    /// own, at Project scope. `None`, the Org's, at every other scope: a
+    /// scope that names an Environment is the org admin's, as the
+    /// Environment is.
+    pub fn written_in_project(&self) -> Option<&str> {
+        match self.scope.environment() {
+            Some(_) => None,
+            None => self.scope.project(),
+        }
+    }
 }
 
 /// Where cloud identities are kept.
