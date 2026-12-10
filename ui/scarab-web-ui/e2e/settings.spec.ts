@@ -35,7 +35,7 @@ test("an admin lands on their org's settings", async ({ page }) => {
 // lists its own sections and none of the other's.
 for (const [start, heading, count] of [
   ["/settings/profile", "Account settings", 5],
-  ["/orgs/acme/settings/connections", "Organization settings", 10],
+  ["/orgs/acme/settings/connections", "Organization settings", 11],
 ] as const) {
   test(`${heading} lists only its own sections, each at its own URL`, async ({ page }) => {
     const errors = collectErrors(page);
@@ -487,7 +487,7 @@ test("duplicating an environment shows what was copied and what is left to do", 
   await expect(dialog.getByText("Change the pipelines.")).toBeVisible();
   await expect(dialog.getByText("Review the policies.")).toBeVisible();
   await expect(dialog.getByText("Update cloud trust policies.")).toBeVisible();
-  await expect(dialog.getByText("scarab:org/acme/repo/*/env/production-eu/ref/*", { exact: false })).toBeVisible();
+  await expect(dialog.getByText(/must also trust en\S+, and the cloud identities you define for production-eu/)).toBeVisible();
 
   await dialog.getByRole("button", { name: "Open Production (copy)" }).click();
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/environments\/production-eu\/manage$/);

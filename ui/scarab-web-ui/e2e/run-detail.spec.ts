@@ -295,9 +295,10 @@ test("a run whose steps got less than the pipeline declares says what and where"
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
   const notice = page.getByRole("status").filter({ hasText: "got less than the pipeline declares" });
   await expect(notice).toContainText(
-    "a cloud identity: not set (plan · superhero-tools-common · aws-cluster, plan · superhero-tools-common · aws-post-cluster, plan · treebo-production · aws-cluster and 3 more)",
+    "a cloud identity: no identity of that name is defined at a scope the step reads (plan · superhero-tools-common · aws-cluster, plan · superhero-tools-common · aws-post-cluster, plan · treebo-production · aws-cluster and 3 more)",
   );
-  await expect(page.getByText("cloud identity `tofu-state` is not defined")).toBeVisible();
+  const reason = page.getByRole("paragraph").filter({ hasText: "is not defined for this repository or its org" });
+  await expect(reason.locator("code")).toHaveText("tofu-state");
 });
 
 // The MATRIX run's treebo-staging × aws-cluster cell printed a large plan
