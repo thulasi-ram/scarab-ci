@@ -2240,6 +2240,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "every_environment",
+            "in": "query",
+            "description": "With `project` and no `environment`: also the Project's identities\nin every Environment, the ones it may no longer deploy into\nincluded. Refused without `project`, or with `environment`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -2332,6 +2341,70 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/cloud-identities/plugins": {
+      "get": {
+        "tags": [
+          "Cloud Identities"
+        ],
+        "summary": "The plugins a certificate cloud identity can name, with their settings",
+        "operationId": "list_cloud_identity_plugins",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Project (matched ignoring ASCII case).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "description": "The Environment.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudIdentityPluginDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "no Administer where an identity at that scope is written"
           }
         },
         "security": [
@@ -13101,6 +13174,13 @@
             ],
             "description": "The Project of a Project or Environment+Project identity."
           },
+          "project_eligible": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For an Environment+Project identity: whether the Project may deploy\ninto the Environment now. While it may not, no Run of the Project\nruns in the Environment, so no Step gets the identity; it is kept,\nand used again once the Project is eligible. `null` for every other\nscope, and when this server does not govern Environments."
+          },
           "settings": {
             "type": "object"
           },
@@ -13117,6 +13197,66 @@
         "enum": [
           "token",
           "certificate"
+        ]
+      },
+      "CloudIdentityPluginDto": {
+        "type": "object",
+        "description": "A plugin installation a `certificate` identity can name.",
+        "required": [
+          "name",
+          "plugin",
+          "state",
+          "settings"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The installation's name: what an identity's `plugin` names."
+          },
+          "plugin": {
+            "type": "string",
+            "description": "The plugin's own name, from its manifest."
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudIdentityPluginSettingDto"
+            },
+            "description": "The settings an identity that names it holds, by name."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CloudIdentityPluginStateDto"
+          }
+        }
+      },
+      "CloudIdentityPluginSettingDto": {
+        "type": "object",
+        "description": "One setting a plugin's manifest declares for the identities that name\nit.",
+        "required": [
+          "name",
+          "pattern",
+          "optional"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "The pattern a value must match whole."
+          }
+        }
+      },
+      "CloudIdentityPluginStateDto": {
+        "type": "string",
+        "description": "Whether a plugin installation can serve a credential now.",
+        "enum": [
+          "serving",
+          "killed",
+          "held"
         ]
       },
       "CloudIdentityTrustDto": {
@@ -13334,7 +13474,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Unix-ms of the most recent accepted webhook delivery from this **forge\nkind**, if any. Deliveries are recorded per kind (the replay\nguard is keyed that way), so with two connections of one kind this is a\nper-kind liveness signal, not a per-connection one."
+            "description": "Unix-ms of the most recent webhook delivery recorded for this\nconnection, if any. A GitHub connection of an App the Org registered\nshares it with that App's other installations; the server App's\nconnections and token connections share one. A delivery to the shared\n`/webhooks/forgejo` endpoint counts for no connection."
           },
           "managed_by_config": {
             "type": "boolean",

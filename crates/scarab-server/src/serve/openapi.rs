@@ -15,6 +15,9 @@ use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
 use crate::api::auth::tokens::{
     ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
 };
+use crate::api::cloud_identities::plugins::{
+    CloudIdentityPluginDto, CloudIdentityPluginSettingDto, CloudIdentityPluginStateDto,
+};
 use crate::api::cloud_identities::{
     CloudIdentityDto, CloudIdentityFormDto, CloudIdentityTrustDto, CreateCloudIdentityRequest,
     UpdateCloudIdentityRequest,
@@ -184,6 +187,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
     } else if path.contains("/policies") || path.contains("/policy-") {
         // Before Runs: `/v1/runs/{id}/policy-decisions` is a Policy read.
         "Policies"
+    } else if path.contains("/cloud-identities") {
+        // Before Plugins: `…/cloud-identities/plugins` is a cloud identity
+        // read.
+        "Cloud Identities"
     } else if path.contains("/plugins")
         || path.contains("/plugin-fetch")
         || path.contains("/plugin-installations")
@@ -197,8 +204,6 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Environments"
     } else if path.contains("/secrets") {
         "Secrets"
-    } else if path.contains("/cloud-identities") {
-        "Cloud Identities"
     } else if path.contains("/runs") || path.starts_with("/v1/gates/") {
         "Runs"
     } else if path.starts_with("/v1/repos")
@@ -617,6 +622,7 @@ impl utoipa::Modify for StepUpResponses {
         api::cloud_identities::update_cloud_identity,
         api::cloud_identities::delete_cloud_identity,
         api::cloud_identities::cloud_identity_trust,
+        api::cloud_identities::plugins::list_cloud_identity_plugins,
         api::step_up::ceremony::me_security,
         api::step_up::ceremony::passkey_registration_options,
         api::step_up::ceremony::passkey_registration,
@@ -678,6 +684,9 @@ impl utoipa::Modify for StepUpResponses {
         CloudIdentityDto,
         CloudIdentityFormDto,
         CloudIdentityTrustDto,
+        CloudIdentityPluginDto,
+        CloudIdentityPluginSettingDto,
+        CloudIdentityPluginStateDto,
         CreateCloudIdentityRequest,
         UpdateCloudIdentityRequest,
         ApproveGateRequest,

@@ -664,6 +664,12 @@ fn route_list(routes: Routes) -> Routes {
         )
         .strict_body::<ci::CreateCloudIdentityRequest>()
         .get(
+            "/v1/orgs/{org}/cloud-identities/plugins",
+            &ops::SETTINGS_READ,
+            ci::plugins::list_cloud_identity_plugins,
+        )
+        .strict_query::<ci::plugins::CloudIdentityPluginsQuery>()
+        .get(
             "/v1/orgs/{org}/cloud-identities/{id}",
             &ops::SETTINGS_READ,
             ci::get_cloud_identity,

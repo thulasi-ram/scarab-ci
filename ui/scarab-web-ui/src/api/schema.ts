@@ -935,6 +935,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/cloud-identities/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The plugins a certificate cloud identity can name, with their settings */
+        get: operations["list_cloud_identity_plugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/cloud-identities/{id}": {
         parameters: {
             query?: never;
@@ -3908,6 +3925,14 @@ export interface components {
             plugin?: string | null;
             /** @description The Project of a Project or Environment+Project identity. */
             project?: string | null;
+            /**
+             * @description For an Environment+Project identity: whether the Project may deploy
+             *     into the Environment now. While it may not, no Run of the Project
+             *     runs in the Environment, so no Step gets the identity; it is kept,
+             *     and used again once the Project is eligible. `null` for every other
+             *     scope, and when this server does not govern Environments.
+             */
+            project_eligible?: boolean | null;
             settings: Record<string, never>;
             /**
              * Format: int64
@@ -3920,6 +3945,31 @@ export interface components {
          * @enum {string}
          */
         CloudIdentityFormDto: "token" | "certificate";
+        /** @description A plugin installation a `certificate` identity can name. */
+        CloudIdentityPluginDto: {
+            /** @description The installation's name: what an identity's `plugin` names. */
+            name: string;
+            /** @description The plugin's own name, from its manifest. */
+            plugin: string;
+            /** @description The settings an identity that names it holds, by name. */
+            settings: components["schemas"]["CloudIdentityPluginSettingDto"][];
+            state: components["schemas"]["CloudIdentityPluginStateDto"];
+        };
+        /**
+         * @description One setting a plugin's manifest declares for the identities that name
+         *     it.
+         */
+        CloudIdentityPluginSettingDto: {
+            name: string;
+            optional: boolean;
+            /** @description The pattern a value must match whole. */
+            pattern: string;
+        };
+        /**
+         * @description Whether a plugin installation can serve a credential now.
+         * @enum {string}
+         */
+        CloudIdentityPluginStateDto: "serving" | "killed" | "held";
         /**
          * @description What a cloud is configured with once to trust this install's cloud
          *     identity credentials. Public material only: no key.
@@ -4051,10 +4101,11 @@ export interface components {
             kind: string;
             /**
              * Format: int64
-             * @description Unix-ms of the most recent accepted webhook delivery from this **forge
-             *     kind**, if any. Deliveries are recorded per kind (the replay
-             *     guard is keyed that way), so with two connections of one kind this is a
-             *     per-kind liveness signal, not a per-connection one.
+             * @description Unix-ms of the most recent webhook delivery recorded for this
+             *     connection, if any. A GitHub connection of an App the Org registered
+             *     shares it with that App's other installations; the server App's
+             *     connections and token connections share one. A delivery to the shared
+             *     `/webhooks/forgejo` endpoint counts for no connection.
              */
             last_delivery_at?: number | null;
             /**
@@ -10724,6 +10775,12 @@ export interface operations {
                 project?: string;
                 /** @description The Environment. */
                 environment?: string;
+                /**
+                 * @description With `project` and no `environment`: also the Project's identities
+                 *     in every Environment, the ones it may no longer deploy into
+                 *     included. Refused without `project`, or with `environment`.
+                 */
+                every_environment?: boolean;
             };
             header?: never;
             path: {
@@ -10815,6 +10872,40 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_cloud_identity_plugins: {
+        parameters: {
+            query?: {
+                /** @description The Project (matched ignoring ASCII case). */
+                project?: string;
+                /** @description The Environment. */
+                environment?: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudIdentityPluginDto"][];
+                };
+            };
+            /** @description no Administer where an identity at that scope is written */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
