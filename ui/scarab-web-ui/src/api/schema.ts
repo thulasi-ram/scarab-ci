@@ -3735,7 +3735,7 @@ export interface components {
         };
         /**
          * @description The outcome of binding a repo: the Project it created, and what happened to
-         *     the webhook.
+         *     the webhook and its schedules.
          */
         BindRepoResultDto: {
             /**
@@ -3745,13 +3745,36 @@ export interface components {
             org: string;
             project: string;
             /**
-             * @description Why it did not, when it did not. The binding still stands — see the
-             *     handler's note on why a hook failure is reported rather than rolled back.
+             * @description Why the repository's `on: cron` schedules could not be read from its
+             *     default branch when it was enabled; `null` when they were indexed,
+             *     or when this call does not read them (Register webhook). The
+             *     binding stands either way, and the next push to the default branch
+             *     indexes them.
+             */
+            schedules_error?: string | null;
+            /** @description What is known of the webhook. */
+            webhook: components["schemas"]["BindWebhookDto"];
+            /**
+             * @description Why it is not there, or not recorded, when it is not. The binding
+             *     still stands — see the handler's note on why a hook failure is
+             *     reported rather than rolled back.
              */
             webhook_error?: string | null;
-            /** @description Did a forge-side webhook get registered (or already exist)? */
+            /**
+             * @description Is a webhook known to deliver this repository's events: a Forgejo
+             *     hook Scarab registered and recorded, or a GitHub App whose webhook
+             *     has delivered. `false` for a GitHub App with no delivery seen yet and
+             *     for a GitHub token connection, where Scarab registers nothing;
+             *     `webhook` says which (flow audit 0.18.0 L8).
+             */
             webhook_registered: boolean;
         };
+        /**
+         * @description What is known of a repository's webhook after enabling it, or after its
+         *     Register webhook action.
+         * @enum {string}
+         */
+        BindWebhookDto: "registered" | "not_recorded" | "failed" | "not_requested" | "github_app" | "github_app_unconfirmed" | "github_token";
         BindingDto: {
             /**
              * @description `false` = created by a forge import and not signed into yet — the
@@ -7328,7 +7351,8 @@ export interface components {
             /**
              * @description `https://host[:port][/prefix]` (or `http://`, warned about). Every
              *     request the plugin sends on this slot goes here; it cannot pick
-             *     another host.
+             *     another host. A passthrough (`none`) slot takes `https://host[:port]`
+             *     alone: no `http://` and no path.
              */
             base_url: string;
             /**

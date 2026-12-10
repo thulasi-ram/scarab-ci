@@ -12821,11 +12821,12 @@
       },
       "BindRepoResultDto": {
         "type": "object",
-        "description": "The outcome of binding a repo: the Project it created, and what happened to\nthe webhook.",
+        "description": "The outcome of binding a repo: the Project it created, and what happened to\nthe webhook and its schedules.",
         "required": [
           "org",
           "project",
-          "webhook_registered"
+          "webhook_registered",
+          "webhook"
         ],
         "properties": {
           "org": {
@@ -12835,18 +12836,42 @@
           "project": {
             "type": "string"
           },
+          "schedules_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the repository's `on: cron` schedules could not be read from its\ndefault branch when it was enabled; `null` when they were indexed,\nor when this call does not read them (Register webhook). The\nbinding stands either way, and the next push to the default branch\nindexes them."
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/BindWebhookDto",
+            "description": "What is known of the webhook."
+          },
           "webhook_error": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why it did not, when it did not. The binding still stands — see the\nhandler's note on why a hook failure is reported rather than rolled back."
+            "description": "Why it is not there, or not recorded, when it is not. The binding\nstill stands — see the handler's note on why a hook failure is\nreported rather than rolled back."
           },
           "webhook_registered": {
             "type": "boolean",
-            "description": "Did a forge-side webhook get registered (or already exist)?"
+            "description": "Is a webhook known to deliver this repository's events: a Forgejo\nhook Scarab registered and recorded, or a GitHub App whose webhook\nhas delivered. `false` for a GitHub App with no delivery seen yet and\nfor a GitHub token connection, where Scarab registers nothing;\n`webhook` says which (flow audit 0.18.0 L8)."
           }
         }
+      },
+      "BindWebhookDto": {
+        "type": "string",
+        "description": "What is known of a repository's webhook after enabling it, or after its\nRegister webhook action.",
+        "enum": [
+          "registered",
+          "not_recorded",
+          "failed",
+          "not_requested",
+          "github_app",
+          "github_app_unconfirmed",
+          "github_token"
+        ]
       },
       "BindingDto": {
         "type": "object",
@@ -19533,7 +19558,7 @@
         "properties": {
           "base_url": {
             "type": "string",
-            "description": "`https://host[:port][/prefix]` (or `http://`, warned about). Every\nrequest the plugin sends on this slot goes here; it cannot pick\nanother host."
+            "description": "`https://host[:port][/prefix]` (or `http://`, warned about). Every\nrequest the plugin sends on this slot goes here; it cannot pick\nanother host. A passthrough (`none`) slot takes `https://host[:port]`\nalone: no `http://` and no path."
           },
           "ca_pem": {
             "type": [
