@@ -69,7 +69,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Enabling a repository did not read its `on: cron` schedules.** They were read only at the next
   push to the default branch, so a nightly Pipeline of a newly enabled repository, or of one
   disabled and enabled again, never ran until then. Enabling now reads them from the default
-  branch. If the forge cannot be read, the repository is still enabled, the enable answer's new
+  branch, and a server start reads those of the repositories a config-declared connection lists.
+  If the forge cannot be read, the repository is still enabled, the enable answer's new
   `schedules_error` field and the page say why, and the next push reads them.
 - **The enable answer claimed a GitHub webhook nobody had checked.** `webhook_registered` was true
   for every GitHub repository. It is now true only once the GitHub App's webhook is known to
