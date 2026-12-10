@@ -358,6 +358,34 @@ pub struct SharedHookCutoff {
     pub closed: bool,
 }
 
+/// The ids one sender's webhook deliveries are recorded under (flow audit
+/// 0.18.0 L6): one of the prefixes, then the sender's delivery id, which
+/// holds no `:`. The empty prefix is the sender's id alone. Which prefixes
+/// a connection's deliveries take is the webhook endpoints' to say; the
+/// store only matches them ([`ForgeConnectionStore::last_delivery_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryIds {
+    prefixes: Vec<String>,
+}
+
+impl DeliveryIds {
+    pub fn new(prefixes: Vec<String>) -> Self {
+        Self { prefixes }
+    }
+
+    pub fn prefixes(&self) -> &[String] {
+        &self.prefixes
+    }
+
+    /// Whether a delivery recorded under `id` is one of these.
+    pub fn contains(&self, id: &str) -> bool {
+        self.prefixes.iter().any(|p| {
+            id.strip_prefix(p.as_str())
+                .is_some_and(|rest| !rest.contains(':'))
+        })
+    }
+}
+
 /// A webhook delivery as the store holds it
 /// ([`ForgeConnectionStore::delivery_record`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,13 +739,18 @@ pub trait ForgeConnectionStore: Send + Sync {
         Ok(None)
     }
 
-    /// Unix-ms of the most recent delivery recorded for `forge`, if any — a
-    /// liveness signal for the Settings connection health readout (ADR-0060).
+    /// Unix-ms of the most recent delivery recorded for `forge` under one of
+    /// `ids`, if any — a liveness signal for the Settings connection health
+    /// readout (ADR-0060).
     ///
     /// Defaults to `None` = *unknown*, which is what a store that keeps no
-    /// delivery history can honestly say. `None` therefore never means "the
+    /// delivery history can say. `None` therefore never means "the
     /// webhook is broken"; the UI must render it as unknown, not as a fault.
-    async fn last_delivery_at(&self, _forge: ForgeKind) -> Result<Option<i64>, RegistryError> {
+    async fn last_delivery_at(
+        &self,
+        _forge: ForgeKind,
+        _ids: &DeliveryIds,
+    ) -> Result<Option<i64>, RegistryError> {
         Ok(None)
     }
 

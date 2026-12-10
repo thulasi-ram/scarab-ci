@@ -177,10 +177,11 @@ pub struct ConnectionDto {
     /// most common breakage (a DB restored without its secrets, a reseed that
     /// never happened) is invisible until a run fails — this surfaces it.
     pub credential_present: bool,
-    /// Unix-ms of the most recent accepted webhook delivery from this **forge
-    /// kind**, if any. Deliveries are recorded per kind (the replay
-    /// guard is keyed that way), so with two connections of one kind this is a
-    /// per-kind liveness signal, not a per-connection one.
+    /// Unix-ms of the most recent webhook delivery recorded for this
+    /// connection, if any. A GitHub connection of an App the Org registered
+    /// shares it with that App's other installations; the server App's
+    /// connections and token connections share one. A delivery to the shared
+    /// `/webhooks/forgejo` endpoint counts for no connection.
     pub last_delivery_at: Option<i64>,
     /// How many repositories are enabled through this connection: its repo
     /// bindings, each a Project. A count, not the list: a
@@ -414,7 +415,10 @@ pub(crate) async fn list_connections(
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         let credential_present = credential_present(&st, &conn).await;
         let last_delivery_at = connections
-            .last_delivery_at(conn.kind)
+            .last_delivery_at(
+                conn.kind,
+                &crate::api::forge::webhooks::connection_delivery_ids(&conn),
+            )
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         // Which adapters implement `list_accessible_repos`. Decided from the kind

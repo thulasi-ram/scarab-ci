@@ -493,11 +493,12 @@ impl InMemoryState {
     fn last_delivery_at(
         &mut self,
         forge: scarab_forge::ForgeKind,
+        ids: &scarab_forge::DeliveryIds,
     ) -> Result<Option<i64>, scarab_forge::RegistryError> {
         Ok(self
             .webhook_deliveries
             .iter()
-            .filter(|((f, _), _)| f == forge.as_str())
+            .filter(|((f, id), _)| f == forge.as_str() && ids.contains(id))
             .map(|(_, row)| row.at)
             .max())
     }
@@ -724,8 +725,9 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
     async fn last_delivery_at(
         &self,
         forge: scarab_forge::ForgeKind,
+        ids: &scarab_forge::DeliveryIds,
     ) -> Result<Option<i64>, scarab_forge::RegistryError> {
-        self.state().last_delivery_at(forge)
+        self.state().last_delivery_at(forge, ids)
     }
 
     /// The single-owner marker (ADR-0060 part D), mirroring the Postgres

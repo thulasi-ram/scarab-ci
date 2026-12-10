@@ -6,6 +6,7 @@ import {
   connectionHref,
   enabledReposLabel,
   forgeName,
+  lastDeliveryNote,
   newOrgNameProblem,
   orgNameProblem,
   resyncNote,
@@ -112,6 +113,12 @@ describe("a connection's list row", () => {
       ["managed by configuration", "muted"],
     ]);
     expect(chips[1]!.title).toContain("GitHub");
+  });
+
+  it("says whose deliveries the last delivery counts", () => {
+    expect(lastDeliveryNote({ kind: "github", github_app_id: 42 })).toContain("GitHub App 42");
+    expect(lastDeliveryNote({ kind: "github" })).toContain("may be for another connection");
+    expect(lastDeliveryNote({ kind: "forgejo" })).toContain("this connection's own webhook endpoint");
   });
 
   it("counts enabled repositories in words", () => {

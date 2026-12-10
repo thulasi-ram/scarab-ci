@@ -1976,7 +1976,13 @@ async fn a_delivery_past_the_period_is_pruned_with_every_outcome() {
     assert_eq!(kept, ["d2"]);
     let registry = PostgresDb::with_pool(pool.clone());
     assert_eq!(
-        registry.last_delivery_at(ForgeKind::GitHub).await.unwrap(),
+        registry
+            .last_delivery_at(
+                ForgeKind::GitHub,
+                &scarab_forge::DeliveryIds::new(vec![String::new()])
+            )
+            .await
+            .unwrap(),
         Some(now - 29 * DAY_MS)
     );
     // A replica that does not hold the sweeper's lease prunes nothing.

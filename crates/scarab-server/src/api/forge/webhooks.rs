@@ -68,6 +68,30 @@ fn connection_try_id(connection: &str, delivery_id: &str) -> String {
     )
 }
 
+/// The ids `conn`'s deliveries are recorded under (flow audit 0.18.0 L6),
+/// for its "last delivery": a registered GitHub App's
+/// ([`app_try_id`]), whichever of its installations a delivery is for; the
+/// sender's id alone on `/webhooks/github` for the server's App and token
+/// connections, so those share one; a Forgejo connection's own endpoint
+/// ([`connection_try_id`]) and its hook moves ([`moving_hook_try_id`]). A
+/// delivery to the shared `/webhooks/forgejo` names no connection and
+/// counts for none.
+pub(crate) fn connection_delivery_ids(
+    conn: &scarab_forge::ForgeConnection,
+) -> scarab_forge::DeliveryIds {
+    let prefixes = match conn.kind {
+        scarab_forge::ForgeKind::GitHub => match scarab_forge::github_app_of(conn) {
+            Some(app) => vec![app_try_id(app, "")],
+            None => vec![String::new()],
+        },
+        scarab_forge::ForgeKind::Forgejo => vec![
+            connection_try_id(&conn.id, ""),
+            format!("{HOOK_MOVE_ID_PREFIX}{}:", conn.id),
+        ],
+    };
+    scarab_forge::DeliveryIds::new(prefixes)
+}
+
 /// What every id the server records a delivery under during a hook move
 /// starts with ([`moving_hook_try_id`]); no sender's delivery id may
 /// ([`require_delivery_id`]).
