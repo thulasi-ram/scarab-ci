@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { clampPage, orgPageHref, orgRunStats, pageCount, pageSpan, paginate, sharedEndpoint, webhookNote } from "./org-page";
+import {
+  clampPage,
+  enableNote,
+  orgPageHref,
+  orgRunStats,
+  pageCount,
+  pageSpan,
+  paginate,
+  sharedEndpoint,
+  webhookNote,
+} from "./org-page";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_000 * HOUR;
@@ -126,10 +136,12 @@ describe("webhook note", () => {
     expect(u.note).not.toContain("Security exposure");
   });
 
-  it("marks an enabled repository with no webhook recorded", () => {
+  it("marks an enabled repository with no webhook recorded, without saying none exists", () => {
     const n = webhookNote(row("missing"), unset)!;
-    expect(n.tag).toBe("no webhook");
-    expect(n.note).toContain("registers one");
+    expect(n.tag).toBe("no webhook recorded");
+    expect(n.note).toContain("No webhook is recorded");
+    expect(n.note).toContain("Unless one exists on Forgejo");
+    expect(n.note).toContain("registers and records one");
   });
 
   it("does not offer Register webhook for a connection managed by configuration", () => {
@@ -138,5 +150,37 @@ describe("webhook note", () => {
       expect(n.note).not.toContain("Register webhook");
       expect(n.note).toContain("managed by configuration");
     }
+  });
+});
+
+describe("enable note", () => {
+  const res = { org: "acme", project: "app" };
+
+  it("says Enabled alone when the webhook is known and the schedules were read", () => {
+    for (const webhook of ["registered", "github_app", "not_requested"]) {
+      expect(enableNote({ ...res, webhook })).toBe("Enabled acme/app.");
+    }
+  });
+
+  it("says what is known of a webhook that is not known to deliver", () => {
+    expect(enableNote({ ...res, webhook: "failed", webhook_error: "forge down" })).toContain(
+      "could not be registered: forge down",
+    );
+    const unrecorded = enableNote({ ...res, webhook: "not_recorded", webhook_error: "db down" });
+    expect(unrecorded).toContain("No webhook is recorded");
+    expect(unrecorded).not.toContain("start no runs");
+    expect(enableNote({ ...res, webhook: "github_app_unconfirmed" })).toContain("No delivery");
+    expect(enableNote({ ...res, webhook: "github_token" })).toContain("/webhooks/github");
+  });
+
+  it("reads an older server's answer, which has no webhook field", () => {
+    expect(enableNote({ ...res, webhook_error: "forge down" })).toContain("could not be registered");
+    expect(enableNote(res)).toBe("Enabled acme/app.");
+  });
+
+  it("says when the cron schedules could not be read", () => {
+    const n = enableNote({ ...res, webhook: "registered", schedules_error: "rate limited" });
+    expect(n).toContain("cron schedules could not be read (rate limited)");
+    expect(n).toContain("next push to the default branch");
   });
 });

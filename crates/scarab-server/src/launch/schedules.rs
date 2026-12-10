@@ -138,6 +138,87 @@ pub async fn read_pipeline_files(
     Ok(files)
 }
 
+/// Rewrite the project's index from every Pipeline file at `sha`, the head
+/// of its default branch. A failed read writes nothing
+/// ([`read_pipeline_files`]).
+async fn index_head(
+    forge: &dyn ForgePort,
+    store: &dyn ScheduleStore,
+    repo: &RepoRef,
+    sha: &str,
+    now: Timestamp,
+) -> Result<usize, ForgeError> {
+    let files = read_pipeline_files(forge, repo, sha).await?;
+    let entries = entries_from_files(repo, sha, &files, now);
+    store
+        .replace_project_schedules(&repo.owner, &repo.name, sha, &entries)
+        .await
+        .map_err(|e| ForgeError::Api(format!("database: {e}")))?;
+    Ok(entries.len())
+}
+
+/// Index the schedules of a repository just enabled (flow audit 0.18.0
+/// M3), from its default branch's head read now, as a push there would.
+/// Without it a Pipeline's `on: cron` starts nothing until the next push to
+/// the default branch, and a repository disabled and enabled again loses
+/// its schedules the same way. `bound` is its binding, read after the
+/// enable: a repository the forge answers another id for than the one
+/// recorded is not read. A repository with no commit indexes none. The
+/// count of schedules indexed, or why they could not be read, for a
+/// person; the binding stands either way.
+pub(crate) async fn index_enabled_repo(
+    ports: IdentityPorts<'_>,
+    forge: &dyn ForgePort,
+    store: &dyn ScheduleStore,
+    bound: &scarab_forge::ResolvedRepo,
+    repo: &RepoRef,
+) -> Result<usize, String> {
+    match compare_repo_identity(ports, forge, bound, repo).await {
+        RepoIdentity::Same | RepoIdentity::NotCompared => {}
+        RepoIdentity::Recreated {
+            recorded,
+            now,
+            diagnosis,
+        } => {
+            return Err(recreated_refusal(
+                repo,
+                recorded,
+                now,
+                diagnosis.as_deref(),
+                "its schedules were not read",
+            ))
+        }
+        RepoIdentity::Gone => {
+            return Err("the forge has no repository of that name for the connection".into())
+        }
+        RepoIdentity::Unread(e) => return Err(e.to_string()),
+    }
+    let now = ports.clock.now().await;
+    let branch = forge
+        .default_branch(repo)
+        .await
+        .map_err(|e| e.to_string())?;
+    let head = match forge.latest_commit(repo, &branch).await {
+        Ok(head) => head,
+        Err(ForgeError::NotFound(_)) => {
+            store
+                .replace_project_schedules(&repo.owner, &repo.name, "", &[])
+                .await
+                .map_err(|e| format!("database: {e}"))?;
+            return Ok(0);
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if !scarab_forge::is_commit_sha(&head.sha) {
+        return Err(
+            "the forge resolved the default branch to a value that is not a commit SHA".into(),
+        );
+    }
+    index_head(forge, store, repo, &head.sha, now)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Rewrite the project's index from a push, when the push is the head of the
 /// live default branch. `files` are the push's Pipeline files, already read
 /// at its commit. A push to another branch, or one a newer push has already
@@ -669,12 +750,14 @@ impl CronScheduler {
         }
         let moved = rows.is_empty() || rows.iter().any(|r| r.source_sha != head.sha);
         if moved {
-            let files = read_pipeline_files(forge.as_ref(), repo, &head.sha).await?;
-            let entries = entries_from_files(repo, &head.sha, &files, Timestamp(now));
-            store
-                .replace_project_schedules(&repo.owner, &repo.name, &head.sha, &entries)
-                .await
-                .map_err(db_err)?;
+            index_head(
+                forge.as_ref(),
+                store.as_ref(),
+                repo,
+                &head.sha,
+                Timestamp(now),
+            )
+            .await?;
         }
         let rows = store
             .project_schedules(&repo.owner, &repo.name)

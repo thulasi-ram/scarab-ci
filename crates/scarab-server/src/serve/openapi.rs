@@ -28,8 +28,8 @@ use crate::api::forge::connections::{
     GrantedPermissionDto, ResyncResultDto,
 };
 use crate::api::forge::repos::{
-    AvailableRepoDto, BindRepoRequest, BindRepoResultDto, OrgRepoDto, OrgReposPageDto,
-    RepoWebhookDto, UnlistedConnectionDto,
+    AvailableRepoDto, BindRepoRequest, BindRepoResultDto, BindWebhookDto, OrgRepoDto,
+    OrgReposPageDto, RepoWebhookDto, UnlistedConnectionDto,
 };
 use crate::api::org_environments;
 use crate::api::runs::browse::{
@@ -734,6 +734,7 @@ impl utoipa::Modify for StepUpResponses {
         UnlistedConnectionDto,
         BindRepoRequest,
         BindRepoResultDto,
+        BindWebhookDto,
         ResyncResultDto,
         ConnectionPreflightDto,
         GithubAppDto,

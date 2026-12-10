@@ -346,9 +346,11 @@ async fn register_new_hook(st: &AppState, f: &RepositoryRecreated) -> Option<Str
     if conn.kind != scarab_forge::ForgeKind::Forgejo {
         return None;
     }
-    match crate::api::forge::hooks::try_register_webhook(st, &conn, &f.repo(), Vec::new()).await {
-        Ok(()) => None,
-        Err(e) => Some(format!(
+    let outcome =
+        crate::api::forge::hooks::try_register_webhook(st, &conn, &f.repo(), Vec::new()).await;
+    match outcome.failure() {
+        None => None,
+        Some(e) => Some(format!(
             "The webhook could not be registered on the new {}/{}: {e}. Press Register webhook \
              on its Settings tab (for a connection declared in configuration, the server's next \
              start registers it)",

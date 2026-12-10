@@ -1001,13 +1001,16 @@ async fn hook_or_warn(
     repo: &scarab_forge::RepoRef,
     replaces: Vec<String>,
 ) {
-    match try_register_webhook(st, conn, repo, replaces).await {
-        Ok(()) => tracing::info!(
+    match try_register_webhook(st, conn, repo, replaces)
+        .await
+        .failure()
+    {
+        None => tracing::info!(
             connection = %conn.id,
             repo = %format!("{}/{}", repo.owner, repo.name),
             "re-sync: the hook posts to the connection's endpoint now"
         ),
-        Err(e) => tracing::warn!(
+        Some(e) => tracing::warn!(
             connection = %conn.id,
             repo = %format!("{}/{}", repo.owner, repo.name),
             error = %e,
