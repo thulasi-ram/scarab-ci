@@ -268,7 +268,7 @@ fn step_credential_plugin() -> scarab_plugin::PluginInstallation {
         "plugin": "cloud-sessions",
         "capabilities": ["use_connection", "provide_step_credentials"],
         "connections": [{"name": "sessions", "auth_schemes": ["none"]}],
-        "config_keys": ["account"],
+        "config_keys": ["ACCOUNT"],
         "extensions": [{
             "point": "step_credential",
             "settings": {
@@ -299,7 +299,7 @@ fn step_credential_plugin() -> scarab_plugin::PluginInstallation {
         manifest_sha256: "0".repeat(64),
         source: None,
         source_connection: None,
-        config: [("account".to_string(), PLUGIN_CONFIG_VALUE.to_string())].into(),
+        config: [("ACCOUNT".to_string(), PLUGIN_CONFIG_VALUE.to_string())].into(),
         state: InstallationState::Enabled,
         state_version: 0,
         runtime_status: RuntimeStatus::Pending,
@@ -428,7 +428,9 @@ async fn the_plugins_read_is_for_whoever_may_write_the_identity() {
         PLUGIN_IMAGE,
         PLUGIN_CONFIG_VALUE,
         EXCHANGE_PATH,
-        "sessions\"",
+        // The exchange connection's name as a whole JSON string; the
+        // plugin's own name, `cloud-sessions`, ends in it.
+        "\"sessions\"",
     ] {
         assert!(!text.contains(withheld), "{withheld} shown: {text}");
     }

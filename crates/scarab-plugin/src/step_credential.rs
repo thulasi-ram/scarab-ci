@@ -235,7 +235,7 @@ pub struct StepCredentialAnswer {
 ///   `*_ASKPASS`; runtime start-up hooks: `DOTNET_*` (such as
 ///   `DOTNET_STARTUP_HOOKS`), `CORECLR_*`, `PHPRC`, `PHP_INI_SCAN_DIR`,
 ///   `LUA_*` and `ERL_*`; and the programs a tool starts to page, edit or
-///   open a link: `PAGER`, `*_PAGER` (such as `AWS_PAGER`), `EDITOR`,
+///   open a link: `PAGER`, `MANPAGER`, `*_PAGER` (such as `AWS_PAGER`), `EDITOR`,
 ///   `*_EDITOR`, `VISUAL`, `BROWSER` and `LESS*` (such as `LESSOPEN`);
 /// - **shell** start-up hooks and search paths: `BASH_ENV`, `ENV`, `PS4`,
 ///   `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `SHELL`, `CDPATH`,
@@ -278,6 +278,7 @@ pub fn step_env_name_refusal(name: &str) -> Option<&'static str> {
         "PHPRC",
         "PHP_INI_SCAN_DIR",
         "PAGER",
+        "MANPAGER",
         "EDITOR",
         "VISUAL",
         "BROWSER",
