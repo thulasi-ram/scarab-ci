@@ -1776,8 +1776,8 @@ async fn a_replay_that_does_not_finish_is_stopped_and_settled_by_its_handler() {
 /// Kills: a change or delete of a Project's cloud identity that a token
 /// scoped to that Project cannot raise a step-up request for, while it can
 /// for the create (flow audit 0.18.0 L16); and a request raised for an
-/// identity the Project does not write (the Org's, or an id the Org has
-/// none for).
+/// identity the Project does not write (the Org's, another Project's, the
+/// Project's own in an Environment, or an id the Org has none for).
 #[tokio::test]
 async fn a_project_token_may_ask_to_change_its_project_s_cloud_identity() {
     use scarab_cloud_identity::{
@@ -1813,7 +1813,23 @@ async fn a_project_token_may_ask_to_change_its_project_s_cloud_identity() {
         },
     );
     let org = identity(2, SecretScope::Org { org: "acme".into() });
-    for i in [&web, &org] {
+    let api = identity(
+        4,
+        SecretScope::Repo {
+            org: "acme".into(),
+            repo: "api".into(),
+        },
+    );
+    // The Project's own in an Environment: the org admin's to write.
+    let web_prod = identity(
+        5,
+        SecretScope::EnvironmentProject {
+            org: "acme".into(),
+            project: "web".into(),
+            environment: "prod".into(),
+        },
+    );
+    for i in [&web, &org, &api, &web_prod] {
         assert!(pg.insert_cloud_identity(i).await.unwrap());
     }
     let none = CloudIdentityId::from_random_bytes([3; 24]);
@@ -1831,6 +1847,8 @@ async fn a_project_token_may_ask_to_change_its_project_s_cloud_identity() {
     for (id, requestable) in [
         (web.id.to_string(), true),
         (org.id.to_string(), false),
+        (api.id.to_string(), false),
+        (web_prod.id.to_string(), false),
         (none.to_string(), false),
     ] {
         for (method, body) in [("PUT", Some(json!({"audience": "b"}))), ("DELETE", None)] {
