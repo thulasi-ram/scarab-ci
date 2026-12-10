@@ -201,7 +201,8 @@ impl Stack {
         let forge = FakeForge::new()
             .with_minted_tokens()
             .with_file(".scarab/ci.yaml", yaml)
-            .with_commit("refs/heads/main", SHA);
+            .with_commit("refs/heads/main", SHA)
+            .with_commit("refs/heads/feature", SHA);
         let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()));
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = self.signer.as_deref();
@@ -394,6 +395,50 @@ async fn run_creation_refuses_an_identity_the_run_cannot_have() {
             .await
             .len(),
         1
+    );
+}
+
+/// Kills: Run creation refusing a Run for the identities of a Step its
+/// `when:` leaves out of the Run (flow audit 0.18.0 L5): a main-only deploy
+/// Step that names an identity defined nowhere refuses a main push, not a
+/// feature-branch push.
+#[tokio::test]
+async fn run_creation_checks_identities_only_for_steps_that_will_run() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let yaml =
+        "on:\n  push: {}\nsteps:\n  - { id: build, image: busybox, command: [\"true\"] }\n  \
+                - { id: deploy, image: busybox, command: [\"true\"], identities: [nope], \
+                when: \"event.branch == 'main'\" }\n";
+    let feature = match push() {
+        Event::Push {
+            actor,
+            actor_id,
+            repo,
+            after,
+            message,
+            before,
+            changed_paths,
+            ..
+        } => Event::Push {
+            actor,
+            actor_id,
+            repo,
+            r#ref: "refs/heads/feature".into(),
+            after,
+            message,
+            before,
+            changed_paths,
+        },
+        _ => unreachable!("push() is a push"),
+    };
+    assert_eq!(s.trigger(yaml, &feature).await.len(), 1);
+    assert!(s.trigger(yaml, &push()).await.is_empty());
+    let why = s.refusal().await;
+    assert!(
+        why.contains("step `deploy`") && why.contains("`nope` is not defined"),
+        "{why}"
     );
 }
 

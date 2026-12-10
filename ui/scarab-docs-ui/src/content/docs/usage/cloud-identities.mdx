@@ -113,9 +113,9 @@ steps:
 ```
 
 A step may list up to 8 identities. Only a step in the Pipeline file names them: a library step
-never does. Run creation refuses a Run whose step asks for an identity that resolves to nothing
-for the Run's org, Project and Environment, and every Run that asks for one on a server with no
-signing keys.
+never does. Run creation refuses a Run in which a step that will run (one its `when:` does not
+leave out) asks for an identity that resolves to nothing for the Run's org, Project and
+Environment, and every such Run on a server with no signing keys.
 
 ## What a step gets
 
