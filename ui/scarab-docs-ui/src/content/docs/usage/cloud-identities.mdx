@@ -159,12 +159,18 @@ no longer counts toward the 256 KiB of values a log is checked against (see
 In a Run an Environment governs, a cloud identity is the Environment's authority: its allowed
 refs, its approval gate and its fork rules apply to it, and every launch is admitted again (see
 [Environments](/scarab-ci/usage/environments/)). A step gets its identities only when the
-Environment admits it at that launch. It gets none, and the Run page says why on the step, when:
+Environment admits it at that launch.
+
+A step that asks for an identity uses the Environment's authority, so Scarab refuses its launch
+when no Environment approval gate upstream admits it now: none has released, the approval is older
+than the maximum approval age, the approvers changed, or the Run's ref is no longer allowed. The
+step fails, and the Run page gives the reason on it; it does not launch without its identities.
+Each replacement of a running step's credential makes the same check, and once it no longer
+passes, the credential is not renewed (see [What a step gets](#what-a-step-gets)).
+
+The step launches without its identities, and the Run page says why on the step, when:
 
 - the Run is fork code;
-- no Environment approval gate upstream admits the step now: none has released, the approval is
-  older than the maximum approval age, the approvers changed, or the Run's ref is no longer
-  allowed;
 - the Environment the Run was created under was deleted and one of the same name created since.
   The Run records the Environment's id when it is created, and the new Environment never admitted
   it. (A Run created before Scarab recorded the id uses the Environment it finds by name.)

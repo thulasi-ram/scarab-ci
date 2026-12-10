@@ -254,10 +254,11 @@ pub(crate) enum CloudIdentityDecision {
 ///   admission before this is asked (a Step that uses the authority and
 ///   whose approval no longer holds was refused there), so each is admitted,
 ///   naming `admitted_in`, the id of the Environment that admitted the Step,
-///   unless the Run is fork code (locked out), no approval admits the Step
-///   now (`before_approval`), or `admitted_in` is not the Environment the
-///   Run was created under (`environment_replaced`: deleted and created
-///   again under the name since).
+///   unless the Run is fork code (locked out) or `admitted_in` is not the
+///   Environment the Run was created under (`environment_replaced`:
+///   deleted and created again under the name since). A Step no approval
+///   admits now (`before_approval`) is withheld too, though that is not
+///   reached today: see the comment where it is checked.
 /// - In a Run with no Environment, each is admitted only when the Run builds
 ///   the repository's own code ([`own_code_run`]), naming no Environment.
 ///
@@ -304,6 +305,12 @@ pub(crate) async fn decide_cloud_identities(
                     )
                 });
             }
+            // Not reached today: a Step that asks for an identity uses the
+            // Environment's authority (`uses_environment_authority`), so the
+            // launch-time re-check refuses its launch, and fails its
+            // refresh as `no_longer_admitted`, before this is asked. Kept
+            // so that a change there withholds the identities instead of
+            // signing for a Step the Environment does not admit.
             if before_approval {
                 return withhold_all(Cause::BeforeApproval, &|n| {
                     format!(
