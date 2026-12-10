@@ -143,6 +143,32 @@ fn normalize_connection_base_url(raw: &str) -> Result<String, ApiError> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+/// A passthrough destination (ADR-0090) is `https://host[:port]` with no
+/// path (flow audit 0.18.0 L17b). The plugin signs each exchange request
+/// with the path its manifest rule names, so a path prefix here would make
+/// the cloud see another path than the one signed; and the exchange carries
+/// a certificate-signed request and answers with a cloud credential, which
+/// never travels over plain http. `base_url` is already normalized.
+fn check_passthrough_base_url(base_url: &str) -> Result<(), ApiError> {
+    let url = reqwest::Url::parse(base_url)
+        .map_err(|_| ApiError::BadRequest("base_url is not an absolute URL".into()))?;
+    if url.scheme() != "https" {
+        return Err(ApiError::BadRequest(
+            "a passthrough connection's base_url must be https: it carries cloud credentials"
+                .into(),
+        ));
+    }
+    if url.path() != "/" {
+        return Err(ApiError::BadRequest(format!(
+            "a passthrough connection's base_url takes no path (`{}`): the plugin signs each \
+             request with the path its exchange rule names, so give `{}` alone",
+            url.path(),
+            url.origin().ascii_serialization()
+        )));
+    }
+    Ok(())
+}
+
 /// The credential as the broker will send it: a bearer token, so visible
 /// ASCII with no spaces — which also keeps it from ever splitting a header.
 fn check_connection_credential(raw: &str) -> Result<String, ApiError> {
@@ -1333,6 +1359,9 @@ pub(crate) async fn put_plugin_connection(
         )));
     };
     let base_url = normalize_connection_base_url(&body.base_url)?;
+    if auth_scheme == PluginConnectionAuthScheme::None {
+        check_passthrough_base_url(&base_url)?;
+    }
     let ca_pem = check_connection_ca(body.ca_pem.as_deref(), &base_url)?;
 
     // Secret first, row second: a failure in between leaves an orphan
@@ -1534,6 +1563,23 @@ mod tests {
     fn the_argocd_fixture_manifest_is_admitted() {
         let m: PluginManifest = serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
         assert_eq!(scarab_plugin::admit_for_mmp(&m), Ok(()));
+    }
+
+    /// A passthrough destination is https with no path, as the cloud
+    /// identities docs say (flow audit 0.18.0 L17b). Kills: a binding at
+    /// `http://` (a cloud credential in clear) or with a path prefix (the
+    /// cloud sees another path than the one the plugin signed).
+    #[test]
+    fn a_passthrough_destination_is_https_with_no_path() {
+        let check = |raw: &str| {
+            normalize_connection_base_url(raw)
+                .is_ok_and(|url| check_passthrough_base_url(&url).is_ok())
+        };
+        assert!(check("https://sessions.example.com"));
+        assert!(check("https://sessions.example.com/"));
+        assert!(check("https://sessions.example.com:8443"));
+        assert!(!check("http://sessions.example.com"));
+        assert!(!check("https://sessions.example.com/v1"));
     }
 
     #[test]
