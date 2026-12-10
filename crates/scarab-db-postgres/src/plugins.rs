@@ -597,21 +597,32 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
 
-        // Bindings of slots the new manifest no longer declares: their rows
-        // go now, their secrets are the caller's to delete.
-        let slots: Vec<String> = upgrade
+        // Bindings of slots the new manifest no longer declares, and of a
+        // kept slot whose schemes no longer allow the bound one (a bearer
+        // slot turned passthrough, flow audit 0.18.0 L12): their rows go
+        // now, their secrets are the caller's to delete. A binding kept
+        // would be shown as bound while the broker refuses every request on
+        // it, its credential still stored.
+        let (slots, schemes): (Vec<String>, Vec<String>) = upgrade
             .manifest
             .connections
             .iter()
-            .map(|s| s.name.clone())
-            .collect();
+            .flat_map(|s| {
+                s.auth_schemes
+                    .iter()
+                    .map(|scheme| (s.name.clone(), scheme.clone()))
+            })
+            .unzip();
         let mut connection_credential_refs: Vec<String> = sqlx::query_scalar(
-            "DELETE FROM plugin_connections
-              WHERE installation_id = $1 AND NOT (slot = ANY($2))
-             RETURNING credential_ref",
+            "DELETE FROM plugin_connections c
+              WHERE c.installation_id = $1
+                AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS k(slot, scheme)
+                                 WHERE k.slot = c.slot AND k.scheme = c.auth_scheme)
+             RETURNING c.credential_ref",
         )
         .bind(&current.id)
         .bind(&slots)
+        .bind(&schemes)
         .fetch_all(&mut *tx)
         .await
         .map_err(plugin_store_err)?;
