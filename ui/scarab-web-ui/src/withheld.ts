@@ -62,7 +62,8 @@ const CAUSE_WORDS: Record<string, string> = {
   not_confirmed: "the build library did not confirm it",
   not_set_up: "this server is not set up to give it",
   not_repository_code: "the run may not build the repository's own code",
-  form_not_served: "this server does not give a credential of this form yet",
+  form_not_served:
+    "its plugin cannot serve it now: the plugin is killed, held by the plugin runtime or not installed, or the identity's settings no longer match what it accepts",
   no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
   changed: "its name now names another identity than the step launched with, so it is not renewed",
   environment_replaced: "the run's Environment was deleted and created again since the run was created",
