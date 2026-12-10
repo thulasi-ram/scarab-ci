@@ -414,7 +414,8 @@ extensions:
   `*_CONFIG_FILE`), which servers a tool trusts (`*_CA_BUNDLE`, `*_CACERT`, `SSL_CERT_*`,
   `*_SKIP_VERIFY`, `*INSECURE*`, `*_TLS_*`) and where its traffic goes (`*_PROXY`, `*_ENDPOINT*`,
   `HOSTALIASES`, `*_ADDR`, `*_HOST`, `KUBERNETES_*`, `PGHOST` and libpq's other variables,
-  `SSH_AUTH_SOCK`), and every name Scarab sets (`SCARAB_*`).
+  `SSH_AUTH_SOCK`), and every name Scarab sets (`SCARAB_*`). A `*_HOST` name such as
+  `AZURE_AUTHORITY_HOST` is refused too, because it chooses where a token is fetched from.
 
 A plugin that binds `credential_server_url` gets [the credential server](#the-credential-server)
 in the step's Pod; one that binds neither server value leaves the step to read

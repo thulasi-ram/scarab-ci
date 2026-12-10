@@ -251,7 +251,8 @@ pub struct StepCredentialAnswer {
 ///   a client connects to: `*_ADDR` (such as `VAULT_ADDR`), `*_HOST`,
 ///   `KUBERNETES_*` (such as `KUBERNETES_SERVICE_HOST`), libpq's (`PG` and
 ///   no `_`, such as `PGHOST` and `PGSERVICEFILE`), `MYSQL_*` and `SSH_*`
-///   (such as `SSH_AUTH_SOCK`).
+///   (such as `SSH_AUTH_SOCK`). `*_HOST` refuses `AZURE_AUTHORITY_HOST`
+///   too: it chooses where a token is fetched from.
 ///
 /// `SCARAB_*` and every other name Scarab sets itself
 /// ([`scarab_pipeline::scarab_sets_env`]) are Scarab's. Names are compared
