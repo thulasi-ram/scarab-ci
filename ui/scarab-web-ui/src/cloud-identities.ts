@@ -18,25 +18,31 @@ export function nameError(name: string): string | null {
   return "Lowercase letters, digits and dashes, starting with a letter or digit, at most 63 characters.";
 }
 
-/** The scopes a page lists: the Org (no `project`) or a Project, then each
- *  Environment at that level. The Org page asks for every identity of the
- *  org in one request and keeps the Org-level ones (`orgLevel`). */
-export function pageScopes(project: string | undefined, environments: readonly string[]): CloudIdentityScope[] {
-  if (project === undefined) return [{}];
-  return [{ project }, ...environments.map((environment) => ({ project, environment }))];
-}
+/** Is `identity` one the Org page lists: at Org or Environment scope, or
+ *  a Project's in an Environment the Project may no longer deploy into,
+ *  which only an org admin changes. A repository's page lists all of its
+ *  Project's. */
+export const onOrgPage = (identity: CloudIdentity) => !identity.project || identity.project_eligible === false;
 
-/** Is `identity` one the Org page lists: at Org or Environment scope. */
-export const orgLevel = (identity: CloudIdentity) => !identity.project;
+/** Why no Step gets `identity` now, or `null`: its Project may no longer
+ *  deploy into its Environment. It is kept, and used again once the
+ *  Project is eligible. */
+export function notUsedReason(identity: CloudIdentity): string | null {
+  if (identity.project_eligible !== false) return null;
+  return `Not used: ${identity.project} may not deploy into ${identity.environment}, so no Step gets it. It is used again once ${identity.project} is eligible.`;
+}
 
 /** The page's scope column of `identity`: `""` for the Org or Project itself,
  *  else its Environment, as the secret list names its columns. */
 export const identityColumn = (identity: CloudIdentity) => identity.environment ?? REPO_DEFAULT_COLUMN;
 
 /** The scope as a row names it: "Org default", "Repository default", or the
- *  Environment's name. */
-export const identityScopeLabel = (identity: CloudIdentity) =>
-  scopeLabel(identityColumn(identity), !identity.project);
+ *  Environment's name. The Org page (`orgPage`) also names the Project of
+ *  a Project's identity. */
+export const identityScopeLabel = (identity: CloudIdentity, orgPage = false) =>
+  orgPage && identity.project
+    ? `${identity.project} in ${identity.environment ?? "every Environment"}`
+    : scopeLabel(identityColumn(identity), !identity.project);
 
 /** May a caller change or delete `identity`: one that names an Environment
  *  needs an org admin (`orgAdmin`), because an Environment+Project identity

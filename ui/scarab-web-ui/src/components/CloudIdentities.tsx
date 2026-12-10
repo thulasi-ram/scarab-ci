@@ -3,6 +3,10 @@
 // repository's Secrets tab its Project and Environment+Project scopes. One
 // row per identity with its id, which the cloud's trust rule pins, so it can
 // be copied. Org settings also shows the trust material a cloud is given once.
+// An identity of a Project in an Environment the Project may no longer
+// deploy into stays listed on both pages, marked as not used. With no trust
+// material the server has no signing keys, and both pages say identities
+// are off.
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   deleteCloudIdentity,
@@ -17,8 +21,8 @@ import {
   identityScopeLabel,
   jwksText,
   mayChange,
-  orgLevel,
-  pageScopes,
+  notUsedReason,
+  onOrgPage,
   sortIdentities,
 } from "../cloud-identities";
 import { absTime, relTime } from "../fmt";
@@ -79,15 +83,19 @@ export default function CloudIdentities(props: {
     (k) => pageEnvironments(k.org, k.project).catch(() => [] as string[]),
   );
   const [identities, { refetch }] = createResource(
-    () => (environments() ? { org: props.org, project: props.project, envs: environments()! } : null),
+    () => ({ org: props.org, project: props.project }),
     async (k) => {
-      const list = await listCloudIdentities(k.org, pageScopes(k.project, k.envs));
-      return list === null ? null : sortIdentities(k.project === undefined ? list.filter(orgLevel) : list);
+      const list = await listCloudIdentities(k.org, k.project);
+      return list === null ? null : sortIdentities(k.project === undefined ? list.filter(onOrgPage) : list);
     },
   );
+  // No trust material: the server has no signing keys, so a Run whose Steps
+  // ask for an identity is refused. A trust read that failed says nothing.
+  const [trust] = createResource(() => getCloudIdentityTrust().catch(() => undefined));
   // `latest` keeps the rows on screen while a write refetches them.
   const rows = () => identities.latest ?? [];
-  const off = () => !identities.loading && !identities.error && identities.latest === null;
+  const noStore = () => !identities.loading && !identities.error && identities.latest === null;
+  const off = () => trust() === null || noStore();
 
   const [creating, setCreating] = createSignal(false);
   const [editing, setEditing] = createSignal<CloudIdentity | null>(null);
@@ -102,7 +110,7 @@ export default function CloudIdentities(props: {
             <span class="tok-count">{rows().length}</span>
           </Show>
         </span>
-        <Show when={!off()}>
+        <Show when={!noStore()}>
           <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
             <Icon icon="plus" size={14} /> New cloud identity
           </button>
@@ -114,12 +122,15 @@ export default function CloudIdentities(props: {
             Could not load {isOrg() ? "the org's" : "this repository's"} cloud identities.
           </p>
         </Show>
+        <Show when={off()}>
+          <OffNote />
+        </Show>
         <Show when={identities.latest !== undefined || identities.error} fallback={<p class="empty">loading…</p>}>
-          <Show when={!off()} fallback={<OffNote />}>
+          <Show when={!noStore()}>
             <Show
               when={rows().length > 0}
               fallback={
-                <Show when={!identities.error}>
+                <Show when={!identities.error && !off()}>
                   <p class="empty">
                     No cloud identities {isOrg() ? "in the org" : "for this repository"} yet. A cloud
                     identity lets a Step that asks for it by name act as one role in an outside cloud,
@@ -133,6 +144,7 @@ export default function CloudIdentities(props: {
             >
               <IdentityTable
                 label={isOrg() ? `Cloud identities of ${props.org}` : "Cloud identities"}
+                orgPage={isOrg()}
                 rows={rows()}
                 orgAdmin={orgAdmin()}
                 onEdit={setEditing}
@@ -176,7 +188,7 @@ export default function CloudIdentities(props: {
           <ConfirmDestructive
             title={`Delete ${identity().name}?`}
             purpose="Steps that ask for it get none from the next launch. Credentials already signed for it work until they expire."
-            eyebrow={`${identityScopeLabel(identity())} · cloud identities`}
+            eyebrow={`${identityScopeLabel(identity(), isOrg())} · cloud identities`}
             name={identity().name}
             confirmLabel="Delete cloud identity"
             busyLabel="Deleting…"
@@ -201,6 +213,8 @@ export default function CloudIdentities(props: {
  *  A row in an Environment offers edit and delete to an org admin only. */
 function IdentityTable(props: {
   label: string;
+  /** The Org page, which names the Project of a Project's identity. */
+  orgPage: boolean;
   rows: readonly CloudIdentity[];
   orgAdmin: boolean;
   onEdit: (i: CloudIdentity) => void;
@@ -229,6 +243,13 @@ function IdentityTable(props: {
                     <Pill title={i.form === "token" ? "a signed token file in the Step" : "exchanged by a plugin"}>
                       {i.form}
                     </Pill>
+                    <Show when={notUsedReason(i)}>
+                      {(why) => (
+                        <Pill tone="warn" look="dotted" title={why()}>
+                          not used
+                        </Pill>
+                      )}
+                    </Show>
                   </span>
                 </td>
                 <td>
@@ -236,7 +257,16 @@ function IdentityTable(props: {
                     {i.form === "token" ? i.audience : i.plugin}
                   </span>
                 </td>
-                <td class="nw" classList={{ mono: !!i.environment }}>{identityScopeLabel(i)}</td>
+                <td classList={{ nw: !notUsedReason(i), mono: !!i.environment }}>
+                  {identityScopeLabel(i, props.orgPage)}
+                  <Show when={notUsedReason(i)}>
+                    {(why) => (
+                      <div class="subtle">
+                        <small>{why()}</small>
+                      </div>
+                    )}
+                  </Show>
+                </td>
                 <td class="nw">
                   <span class="mono">{i.id}</span>{" "}
                   <CopyButton text={i.id} aria-label={`Copy the id of ${i.name}`} />
@@ -276,12 +306,13 @@ function IdentityTable(props: {
   );
 }
 
-/** What the page says when the server gives no cloud identities. */
+/** What a page says when the server has no signing keys. */
 function OffNote() {
   return (
     <p class="empty">
-      Cloud identities are off: this server has no signing keys. An operator mounts them from a
-      Kubernetes Secret.{" "}
+      Cloud identities are off: this server has no signing keys, so Steps cannot get identities,
+      and a Run whose Steps ask for one is refused. An operator mounts the keys from a Kubernetes
+      Secret.{" "}
       <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
         How cloud identities work
       </a>
@@ -301,7 +332,10 @@ export function TrustMaterial() {
       <div class="secrets-body">
         <Show when={!trust.loading} fallback={<p class="empty">loading…</p>}>
           <Show when={!trust.error} fallback={<p class="error">Could not load the trust material.</p>}>
-            <Show when={trust()} fallback={<OffNote />}>
+            <Show
+              when={trust()}
+              fallback={<p class="empty">No trust material: this server has no signing keys.</p>}
+            >
               {(t) => (
                 <>
                   <p>

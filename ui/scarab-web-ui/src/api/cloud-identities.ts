@@ -31,28 +31,21 @@ function serviceBody(s: CloudIdentityService) {
 }
 
 /**
- * The identities at each of `scopes`, in one list. `[{}]` alone asks for
- * every identity of the org (the server's answer without a query), which
- * needs Administer on the org. `null`: this server has no cloud identity store.
+ * The identities a page lists. With no `project`, every identity of the
+ * org, which needs Administer on the org. With one, the Project's own and
+ * its identities in every Environment, those of an Environment it may no
+ * longer deploy into included. `null`: this server has no cloud identity
+ * store.
  */
-export async function listCloudIdentities(
-  org: string,
-  scopes: readonly CloudIdentityScope[],
-): Promise<CloudIdentity[] | null> {
-  const lists = await Promise.all(
-    scopes.map(async (scope) => {
-      const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities", {
-        params: { path: { org }, query: scope },
-      });
-      if (response.status === 404) return null;
-      if (error !== undefined || !data) {
-        throw new Error(errorText(error) || `could not list cloud identities (${response.status})`);
-      }
-      return data;
-    }),
-  );
-  if (lists.some((l) => l === null)) return null;
-  return lists.flatMap((l) => l ?? []);
+export async function listCloudIdentities(org: string, project?: string): Promise<CloudIdentity[] | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities", {
+    params: { path: { org }, query: project === undefined ? {} : { project, every_environment: true } },
+  });
+  if (response.status === 404) return null;
+  if (error !== undefined || !data) {
+    throw new Error(errorText(error) || `could not list cloud identities (${response.status})`);
+  }
+  return data;
 }
 
 /** The plugins a certificate identity at `scope` can name

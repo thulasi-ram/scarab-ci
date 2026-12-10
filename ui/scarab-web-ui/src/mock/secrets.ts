@@ -302,14 +302,19 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
       return json(made, { status: 201 });
     }
     // Without a query, every identity of the org; with one, those at exactly
-    // that scope.
+    // that scope; with a project and every_environment, the Project's in
+    // every scope.
     const q = new URLSearchParams(search);
     const project = q.get("project");
     const environment = q.get("environment");
     const all = project === null && environment === null;
+    const every = project !== null && q.get("every_environment") === "true";
     return json(
       cloudIdentities.filter(
-        (i) => all || ((i.project ?? null) === project && (i.environment ?? null) === environment),
+        (i) =>
+          all ||
+          (every && i.project === project) ||
+          ((i.project ?? null) === project && (i.environment ?? null) === environment),
       ),
     );
   }

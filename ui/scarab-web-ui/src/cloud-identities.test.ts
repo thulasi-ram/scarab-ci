@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { CloudIdentityPlugin } from "./api/client";
-import { mayChange, nameError, pageScopes, pickablePlugins, pickedPlugin, settingError } from "./cloud-identities";
+import type { CloudIdentity, CloudIdentityPlugin } from "./api/client";
+import {
+  identityScopeLabel,
+  mayChange,
+  nameError,
+  notUsedReason,
+  onOrgPage,
+  pickablePlugins,
+  pickedPlugin,
+  settingError,
+} from "./cloud-identities";
 
 describe("settings", () => {
   // The settings the plugins read gives for an AWS Roles Anywhere plugin.
@@ -69,13 +78,20 @@ describe("names and scopes", () => {
     expect(nameError("a".repeat(64))).not.toBeNull();
   });
 
-  it("asks the Org page for the whole org, a repository for each of its scopes", () => {
-    expect(pageScopes(undefined, ["production"])).toEqual([{}]);
-    expect(pageScopes("scarab", ["production", "qa"])).toEqual([
-      { project: "scarab" },
-      { project: "scarab", environment: "production" },
-      { project: "scarab", environment: "qa" },
-    ]);
+  // Kills: an identity of a Project in an Environment it may no longer
+  // deploy into hidden from both pages.
+  it("keeps an identity of an ineligible Project on the Org page, marked as not used", () => {
+    const at = (project: string | null, environment: string | null, project_eligible: boolean | null) =>
+      ({ project, environment, project_eligible }) as CloudIdentity;
+    expect(onOrgPage(at(null, null, null))).toBe(true);
+    expect(onOrgPage(at(null, "production", null))).toBe(true);
+    expect(onOrgPage(at("scarab", null, null))).toBe(false);
+    expect(onOrgPage(at("scarab", "production", true))).toBe(false);
+    expect(onOrgPage(at("scarab", "production", false))).toBe(true);
+    expect(notUsedReason(at("scarab", "production", true))).toBeNull();
+    expect(notUsedReason(at("scarab", "production", false))).toMatch(/^Not used: scarab may not deploy into production/);
+    expect(identityScopeLabel(at("scarab", "production", false), true)).toBe("scarab in production");
+    expect(identityScopeLabel(at("scarab", "production", false))).toBe("production");
   });
 
   it("leaves an identity in an Environment to an org admin", () => {
