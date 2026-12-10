@@ -8,6 +8,9 @@ import { api, errorText } from "./http";
 export type CloudIdentity = components["schemas"]["CloudIdentityDto"];
 export type CloudIdentityForm = components["schemas"]["CloudIdentityFormDto"];
 export type CloudIdentityTrust = components["schemas"]["CloudIdentityTrustDto"];
+/** A plugin installation a certificate identity can name, with the
+ *  settings its manifest declares. */
+export type CloudIdentityPlugin = components["schemas"]["CloudIdentityPluginDto"];
 
 /** A scope below the org: none is the Org scope. */
 export type CloudIdentityScope = { project?: string; environment?: string };
@@ -50,6 +53,22 @@ export async function listCloudIdentities(
   );
   if (lists.some((l) => l === null)) return null;
   return lists.flatMap((l) => l ?? []);
+}
+
+/** The plugins a certificate identity at `scope` can name
+ *  (`GET …/cloud-identities/plugins`). Whoever may write an identity at
+ *  `scope` may read them: a repository's admin for its Project. */
+export async function listCloudIdentityPlugins(
+  org: string,
+  scope: CloudIdentityScope,
+): Promise<CloudIdentityPlugin[]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities/plugins", {
+    params: { path: { org }, query: scope },
+  });
+  if (error !== undefined || !data) {
+    throw new Error(errorText(error) || `could not load the plugins (${response.status})`);
+  }
+  return data;
 }
 
 /** Define an identity at `scope` (`POST …/cloud-identities`). */

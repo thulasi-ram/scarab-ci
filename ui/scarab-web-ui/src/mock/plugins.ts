@@ -194,6 +194,18 @@ export const pluginInstallation = (
 // settings an identity holds, the one request it may send Roles Anywhere,
 // and the variables it sets in the Step.
 const AWS_REPO = "ghcr.io/scarab-ci/plugin-aws";
+// The settings an `aws` identity holds: the manifest's `setting` lines, and
+// what the plugins read for the identity form answers.
+const awsSettings = [
+  { name: "profile_arn", optional: false, pattern: "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:profile/[0-9a-f-]{36}" },
+  { name: "region", optional: false, pattern: "[a-z]{2}(-[a-z]+)+-[0-9]" },
+  { name: "role_arn", optional: false, pattern: "arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}" },
+  {
+    name: "trust_anchor_arn",
+    optional: false,
+    pattern: "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:trust-anchor/[0-9a-f-]{36}",
+  },
+];
 const awsManifest: PluginManifestDto = {
   plugin: "aws",
   image: AWS_REPO,
@@ -203,10 +215,9 @@ const awsManifest: PluginManifestDto = {
   gates: [],
   endpoint_operations: [],
   step_credential: [
-    'setting profile_arn matches "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:profile/[0-9a-f-]{36}"',
-    'setting region matches "[a-z]{2}(-[a-z]+)+-[0-9]"',
-    'setting role_arn matches "arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}"',
-    'setting trust_anchor_arn matches "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:trust-anchor/[0-9a-f-]{36}"',
+    ...awsSettings.map(
+      (r) => `setting ${r.name}${r.optional ? " (optional)" : ""} matches ${JSON.stringify(r.pattern)}`,
+    ),
     'exchange create_session: POST /sessions on connection rolesanywhere; header authorization = pattern "AWS4-X509-ECDSA-SHA256 Credential=[0-9]+/[0-9]{8}/[a-z0-9-]+/rolesanywhere/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]+"; header content-type = "application/json"; header x-amz-date = pattern "[0-9]{8}T[0-9]{6}Z"; header x-amz-x509 = the issued certificate; body "profileArn" = setting profile_arn; body "roleArn" = setting role_arn; body "trustAnchorArn" = setting trust_anchor_arn',
     "env AWS_CONTAINER_CREDENTIALS_FULL_URI = the credential server's address",
     "env AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE = the credential server's token file",
@@ -365,3 +376,16 @@ export const brokerJournal: Record<string, BrokerJournalEntryDto[]> = (() => {
   }
   return { argocd: rows.reverse(), "argocd-us": [] };
 })();
+
+/** `GET /v1/orgs/{org}/cloud-identities/plugins`: each installation that
+ *  provides step credentials, with its state and settings. */
+export function cloudIdentityPlugins() {
+  return plugins
+    .filter((p) => p.manifest.capabilities.includes("provide_step_credentials"))
+    .map((p) => ({
+      name: p.name,
+      plugin: p.plugin,
+      state: p.state === "killed" ? "killed" : p.runtime_status === "probe_failed" ? "held" : "serving",
+      settings: p.plugin === "aws" ? awsSettings : [],
+    }));
+}

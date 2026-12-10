@@ -2,7 +2,7 @@
 // lists, how a row reads, the settings a certificate plugin declares, and the
 // checks the forms make before sending. The server checks everything again
 // and its answer wins. Pure functions, so the no-DOM vitest tier covers them.
-import type { CloudIdentity, CloudIdentityScope, PluginInstallation } from "./api/client";
+import type { CloudIdentity, CloudIdentityPlugin, CloudIdentityScope } from "./api/client";
 import { REPO_DEFAULT_COLUMN } from "./api/client";
 import { scopeLabel } from "./secret-keys";
 
@@ -64,33 +64,39 @@ export function sortIdentities(list: readonly CloudIdentity[]): CloudIdentity[] 
 }
 
 /** One setting a certificate plugin declares. */
-export type SettingRule = { name: string; optional: boolean; pattern: string };
+export type SettingRule = CloudIdentityPlugin["settings"][number];
 
-/** The settings in a plugin manifest's `step_credential` lines: each
- *  `setting <name>[ (optional)] matches "<pattern>"` line, in order. The
- *  pattern is JSON-quoted. Other lines (exchange requests, environment
- *  variables) are not settings. */
-export function settingRules(lines: readonly string[]): SettingRule[] {
-  const out: SettingRule[] = [];
-  for (const line of lines) {
-    const m = /^setting (\S+?)( \(optional\))? matches (".*")$/.exec(line);
-    if (!m) continue;
-    try {
-      const pattern = JSON.parse(m[3]!) as unknown;
-      if (typeof pattern === "string") out.push({ name: m[1]!, optional: !!m[2], pattern });
-    } catch {
-      /* a line this UI cannot read: the server still checks the value */
-    }
-  }
-  return out;
+/** The plugins the form offers: those that can serve now, and the one the
+ *  identity names (`current`) whatever its state, so an edit shows it. */
+export function pickablePlugins(installs: readonly CloudIdentityPlugin[], current: string): CloudIdentityPlugin[] {
+  return installs.filter((p) => p.state === "serving" || p.name === current);
 }
 
-/** The installations that can serve a certificate identity: they hold
- *  `provide_step_credentials` and are not killed. */
-export function certificatePlugins(installs: readonly PluginInstallation[]): PluginInstallation[] {
-  return installs.filter(
-    (p) => p.state !== "killed" && p.manifest.capabilities.includes("provide_step_credentials"),
-  );
+/** The plugin picked, once its settings are known: the form may send them
+ *  only then, so an edit never sends empty settings by accident. Not known
+ *  while the plugins load or failed to (`installs` undefined), with none
+ *  picked, or for a plugin the org no longer has (`why` says so). A plugin
+ *  that cannot serve now is known, with a `warning`: the server takes an
+ *  identity that names it. */
+export function pickedPlugin(
+  installs: readonly CloudIdentityPlugin[] | undefined,
+  name: string,
+): { known: true; plugin: CloudIdentityPlugin; warning: string | null } | { known: false; why: string | null } {
+  if (installs === undefined || name === "") return { known: false, why: null };
+  const plugin = installs.find((p) => p.name === name);
+  if (!plugin) {
+    return {
+      known: false,
+      why: `Plugin ${name} is not installed in the org, or was not approved to provide step credentials, so its settings are unknown. Pick another plugin.`,
+    };
+  }
+  const warning =
+    plugin.state === "killed"
+      ? `Plugin ${name} is killed: Steps get no credential from it until an org admin enables it.`
+      : plugin.state === "held"
+        ? `The plugin runtime holds plugin ${name}: Steps get no credential from it until it runs again.`
+        : null;
+  return { known: true, plugin, warning };
 }
 
 /** Why `value` breaks `rule`, or `null`. The pattern is matched whole, as

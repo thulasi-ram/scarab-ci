@@ -1,41 +1,62 @@
 import { describe, expect, it } from "vitest";
-import { mayChange, nameError, pageScopes, settingError, settingRules } from "./cloud-identities";
+import type { CloudIdentityPlugin } from "./api/client";
+import { mayChange, nameError, pageScopes, pickablePlugins, pickedPlugin, settingError } from "./cloud-identities";
 
-describe("settingRules", () => {
-  // The lines the server's install review shows for a step_credential
-  // registration: settings, then exchange requests and environment variables.
-  const lines = [
-    'setting profile_arn matches "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:profile/[0-9a-f-]{36}"',
-    'setting session_name (optional) matches "[A-Za-z0-9_=,.@-]{2,64}"',
-    "exchange create-session: POST /sessions on connection rolesanywhere; body \"profileArn\" = setting profile_arn",
-    "env AWS_CONTAINER_CREDENTIALS_FULL_URI = the credential server's address",
-  ];
-
-  it("reads each setting with its pattern and leaves the other lines out", () => {
-    expect(settingRules(lines)).toEqual([
-      {
-        name: "profile_arn",
-        optional: false,
-        pattern: "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:profile/[0-9a-f-]{36}",
-      },
-      { name: "session_name", optional: true, pattern: "[A-Za-z0-9_=,.@-]{2,64}" },
-    ]);
-  });
+describe("settings", () => {
+  // The settings the plugins read gives for an AWS Roles Anywhere plugin.
+  const profile = {
+    name: "profile_arn",
+    optional: false,
+    pattern: "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:profile/[0-9a-f-]{36}",
+  };
+  const session = { name: "session_name", optional: true, pattern: "[A-Za-z0-9_=,.@-]{2,64}" };
 
   it("matches a value whole, as the server anchors the pattern", () => {
-    const [profile, session] = settingRules(lines);
     expect(
-      settingError(profile!, "arn:aws:rolesanywhere:eu-west-1:123456789012:profile/0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"),
+      settingError(profile, "arn:aws:rolesanywhere:eu-west-1:123456789012:profile/0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"),
     ).toBeNull();
-    expect(settingError(profile!, "x arn:aws:rolesanywhere:eu-west-1:123456789012:profile/0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0")).toMatch(
+    expect(settingError(profile, "x arn:aws:rolesanywhere:eu-west-1:123456789012:profile/0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0")).toMatch(
       /does not match/i,
     );
-    expect(settingError(profile!, "")).toBe("Required.");
-    expect(settingError(session!, "")).toBeNull();
+    expect(settingError(profile, "")).toBe("Required.");
+    expect(settingError(session, "")).toBeNull();
   });
 
   it("leaves a pattern JavaScript cannot compile to the server", () => {
     expect(settingError({ name: "x", optional: false, pattern: "(?P<n>a)" }, "b")).toBeNull();
+  });
+});
+
+describe("the plugin a certificate identity names", () => {
+  const plugin = (name: string, state: CloudIdentityPlugin["state"]): CloudIdentityPlugin => ({
+    name,
+    plugin: "aws-roles-anywhere",
+    state,
+    settings: [{ name: "role_arn", optional: false, pattern: "arn:aws:iam::[0-9]{12}:role/.+" }],
+  });
+  const installs = [plugin("aws", "serving"), plugin("aws-old", "killed"), plugin("aws-held", "held")];
+
+  // Kills: an edit whose plugins had not loaded, or failed to, or whose
+  // plugin the org no longer has, sending `settings: {}` and wiping the
+  // identity's settings.
+  it("knows the settings only once the plugins have loaded and hold the plugin", () => {
+    expect(pickedPlugin(undefined, "aws")).toEqual({ known: false, why: null });
+    expect(pickedPlugin(installs, "")).toEqual({ known: false, why: null });
+    const gone = pickedPlugin(installs, "gcp");
+    expect(gone.known).toBe(false);
+    expect(!gone.known && gone.why).toMatch(/not installed in the org/);
+    const ok = pickedPlugin(installs, "aws");
+    expect(ok.known && ok.plugin.settings.map((s) => s.name)).toEqual(["role_arn"]);
+    expect(ok.known && ok.warning).toBeNull();
+  });
+
+  it("warns about a plugin that cannot serve now, and offers it only to the identity that names it", () => {
+    const killed = pickedPlugin(installs, "aws-old");
+    expect(killed.known && killed.warning).toMatch(/killed/);
+    const held = pickedPlugin(installs, "aws-held");
+    expect(held.known && held.warning).toMatch(/holds/);
+    expect(pickablePlugins(installs, "").map((p) => p.name)).toEqual(["aws"]);
+    expect(pickablePlugins(installs, "aws-old").map((p) => p.name)).toEqual(["aws", "aws-old"]);
   });
 });
 
