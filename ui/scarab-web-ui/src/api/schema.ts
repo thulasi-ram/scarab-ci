@@ -3992,7 +3992,7 @@ export interface components {
          * @description Whether a plugin installation can serve a credential now.
          * @enum {string}
          */
-        CloudIdentityPluginStateDto: "serving" | "killed" | "held";
+        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough";
         /**
          * @description What a cloud is configured with once to trust this install's cloud
          *     identity credentials. Public material only: no key.

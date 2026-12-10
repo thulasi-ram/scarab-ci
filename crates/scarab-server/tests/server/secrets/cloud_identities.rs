@@ -415,7 +415,7 @@ async fn the_plugins_read_is_for_whoever_may_write_the_identity() {
         json!([{
             "name": "cloud",
             "plugin": "cloud-sessions",
-            "state": "serving",
+            "state": "connection_not_passthrough",
             "settings": [
                 {"name": "role", "pattern": "role/[a-z0-9-]+", "optional": false},
                 {"name": "session_name", "pattern": "[a-z]{2,8}", "optional": true}
@@ -453,6 +453,55 @@ async fn the_plugins_read_is_for_whoever_may_write_the_identity() {
     let (st, b) = call(&app, "GET", &read("?environment=prod"), None, Some(&ada)).await;
     assert_eq!(st, StatusCode::OK, "the org admin: {b}");
     assert_eq!(b.as_array().unwrap().len(), 1, "{b}");
+    tdb.cleanup().await;
+}
+
+/// The plugins read says a plugin serves by the rule Run creation, launches
+/// and refreshes apply (review, flow audit 0.18.0): its exchange connection
+/// bound as passthrough. Kills: a form that offers a plugin as serving while
+/// every Run naming it is refused because the connection is not bound, or
+/// is bound with a credential.
+#[tokio::test]
+async fn the_plugins_read_says_when_the_exchange_connection_is_not_passthrough() {
+    use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
+    let Some((tdb, app, _)) = scoped_app().await else {
+        return;
+    };
+    let pg = scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone());
+    let ada = login(&app, "ada-code").await;
+    let state = || async {
+        let (st, b) = call(&app, "GET", &format!("{BASE}/plugins"), None, Some(&ada)).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        b[0]["state"].clone()
+    };
+    let bind = |auth_scheme| PluginConnection {
+        installation_id: step_credential_plugin().id,
+        slot: "sessions".into(),
+        base_url: "https://sessions.example".into(),
+        auth_scheme,
+        credential_ref: "sessions".into(),
+        ca_pem: None,
+        updated_by: "ada".into(),
+        updated_at: 1,
+    };
+
+    assert_eq!(
+        state().await,
+        json!("connection_not_passthrough"),
+        "unbound"
+    );
+    pg.put_connection(&bind(PluginConnectionAuthScheme::Bearer))
+        .await
+        .unwrap();
+    assert_eq!(
+        state().await,
+        json!("connection_not_passthrough"),
+        "bound with a credential"
+    );
+    pg.put_connection(&bind(PluginConnectionAuthScheme::None))
+        .await
+        .unwrap();
+    assert_eq!(state().await, json!("serving"), "bound as passthrough");
     tdb.cleanup().await;
 }
 

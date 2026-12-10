@@ -72,10 +72,14 @@ export function sortIdentities(list: readonly CloudIdentity[]): CloudIdentity[] 
 /** One setting a certificate plugin declares. */
 export type SettingRule = CloudIdentityPlugin["settings"][number];
 
-/** The plugins the form offers: those that can serve now, and the one the
- *  identity names (`current`) whatever its state, so an edit shows it. */
+/** The plugins the form offers: those that can serve now, those that will
+ *  once an org admin binds their exchange connection (a plugin just
+ *  installed is set up in either order), and the one the identity names
+ *  (`current`) whatever its state, so an edit shows it. */
 export function pickablePlugins(installs: readonly CloudIdentityPlugin[], current: string): CloudIdentityPlugin[] {
-  return installs.filter((p) => p.state === "serving" || p.name === current);
+  return installs.filter(
+    (p) => p.state === "serving" || p.state === "connection_not_passthrough" || p.name === current,
+  );
 }
 
 /** The plugin picked, once its settings are known: the form may send them
@@ -101,8 +105,25 @@ export function pickedPlugin(
       ? `Plugin ${name} is killed: Steps get no credential from it until an org admin enables it.`
       : plugin.state === "held"
         ? `The plugin runtime holds plugin ${name}: Steps get no credential from it until it runs again.`
-        : null;
+        : plugin.state === "connection_not_passthrough"
+          ? `Plugin ${name}'s exchange connection is not bound as passthrough: Steps get no credential from it until an org admin binds it on the plugin's page.`
+          : null;
   return { known: true, plugin, warning };
+}
+
+/** What the plugin list shows beside a plugin that cannot serve now;
+ *  empty for one that serves. */
+export function pluginStateLabel(state: CloudIdentityPlugin["state"]): string {
+  switch (state) {
+    case "serving":
+      return "";
+    case "killed":
+      return "killed";
+    case "held":
+      return "held";
+    case "connection_not_passthrough":
+      return "connection not bound as passthrough";
+  }
 }
 
 /** Why `value` breaks `rule`, or `null`. The pattern is matched whole, as

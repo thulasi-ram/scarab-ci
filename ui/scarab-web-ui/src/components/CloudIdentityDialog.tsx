@@ -23,6 +23,7 @@ import {
   nameError,
   pickablePlugins,
   pickedPlugin,
+  pluginStateLabel,
   settingError,
 } from "../cloud-identities";
 import { scopeLabel } from "../secret-keys";
@@ -277,7 +278,7 @@ export default function CloudIdentityDialog(props: {
                   <For each={pickablePlugins(loaded() ?? [], props.identity?.plugin ?? "")}>
                     {(p) => (
                       <option value={p.name}>
-                        {p.name} ({p.plugin}){p.state === "serving" ? "" : ` · ${p.state}`}
+                        {p.name} ({p.plugin}){p.state === "serving" ? "" : ` · ${pluginStateLabel(p.state)}`}
                       </option>
                     )}
                   </For>

@@ -13281,7 +13281,8 @@
         "enum": [
           "serving",
           "killed",
-          "held"
+          "held",
+          "connection_not_passthrough"
         ]
       },
       "CloudIdentityTrustDto": {

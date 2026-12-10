@@ -10,7 +10,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
-use scarab_plugin::{InstallationState, PluginInstallation};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -18,6 +17,7 @@ use super::IdentityAccess;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::stored_project_name;
+use crate::exec::step_credential::{withheld, Withheld};
 use crate::plugin::store::plugin_store_api_error;
 use crate::state::AppState;
 
@@ -46,16 +46,25 @@ pub enum CloudIdentityPluginStateDto {
     /// The plugin runtime holds it (its isolation probe failed, or the
     /// runtime refused to run it): Steps get no credential from it.
     Held,
+    /// The connection its exchange uses is not bound, or is bound with a
+    /// credential: until an org admin binds it as passthrough, Steps get no
+    /// credential from it.
+    ConnectionNotPassthrough,
 }
 
 impl CloudIdentityPluginStateDto {
-    fn of(installation: &PluginInstallation) -> Self {
-        if installation.state == InstallationState::Killed {
-            Self::Killed
-        } else if installation.held_by_the_runtime() {
-            Self::Held
-        } else {
-            Self::Serving
+    /// The state of an installation, from why it serves no identity now
+    /// ([`withheld`]); `None` for one not approved to provide step
+    /// credentials, which no identity can name.
+    fn of(withheld: Option<&Withheld>) -> Option<Self> {
+        match withheld {
+            None => Some(Self::Serving),
+            Some(Withheld::Killed) => Some(Self::Killed),
+            Some(Withheld::Held) => Some(Self::Held),
+            Some(Withheld::ConnectionHasCredential { .. } | Withheld::ConnectionUnbound { .. }) => {
+                Some(Self::ConnectionNotPassthrough)
+            }
+            Some(Withheld::NotApproved) => None,
         }
     }
 }
@@ -83,11 +92,12 @@ pub struct CloudIdentityPluginDto {
 }
 
 /// **The plugins a certificate identity can name**: each of the org's
-/// installations approved to provide step credentials, killed and held ones
-/// included (an identity may still name one), with the settings its
-/// manifest declares. Needs what defining an identity at the scope given
-/// needs: Administer on the Project for Project scope, or on the Org for
-/// any other.
+/// installations approved to provide step credentials, with whether it
+/// serves now and the settings its manifest declares. One that serves
+/// nothing now (killed, held, or its exchange connection not bound as
+/// passthrough) is listed: an identity may still name it. Needs what
+/// defining an identity at the scope given needs: Administer on the
+/// Project for Project scope, or on the Org for any other.
 #[utoipa::path(
     get,
     path = "/v1/orgs/{org}/cloud-identities/plugins",
@@ -122,27 +132,34 @@ pub(crate) async fn list_cloud_identity_plugins(
         .installations(&org)
         .await
         .map_err(plugin_store_api_error)?;
-    Ok(Json(
-        installations
-            .iter()
-            .filter(|i| i.manifest.provides_step_credentials())
-            .filter_map(|i| {
-                let registration = i.manifest.step_credential()?;
-                Some(CloudIdentityPluginDto {
-                    name: i.name.clone(),
-                    plugin: i.plugin.clone(),
-                    state: CloudIdentityPluginStateDto::of(i),
-                    settings: registration
-                        .settings
-                        .iter()
-                        .map(|(name, rule)| CloudIdentityPluginSettingDto {
-                            name: name.clone(),
-                            pattern: rule.pattern.clone(),
-                            optional: rule.optional,
-                        })
-                        .collect(),
+    let mut out = Vec::new();
+    for installation in &installations {
+        if !installation.manifest.provides_step_credentials() {
+            continue;
+        }
+        let why = withheld(plugins, installation)
+            .await
+            .map_err(plugin_store_api_error)?;
+        let (Some(state), Some(registration)) = (
+            CloudIdentityPluginStateDto::of(why.as_ref()),
+            installation.manifest.step_credential(),
+        ) else {
+            continue;
+        };
+        out.push(CloudIdentityPluginDto {
+            name: installation.name.clone(),
+            plugin: installation.plugin.clone(),
+            state,
+            settings: registration
+                .settings
+                .iter()
+                .map(|(name, rule)| CloudIdentityPluginSettingDto {
+                    name: name.clone(),
+                    pattern: rule.pattern.clone(),
+                    optional: rule.optional,
                 })
-            })
-            .collect(),
-    ))
+                .collect(),
+        });
+    }
+    Ok(Json(out))
 }

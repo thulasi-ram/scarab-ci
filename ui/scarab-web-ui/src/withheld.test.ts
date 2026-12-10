@@ -120,6 +120,9 @@ describe("wording", () => {
     expect(withheldEntryText({ kind: "cloud_identity", cause: "form_not_served" })).toMatch(
       /^a cloud identity: its plugin cannot serve it now/,
     );
+    expect(withheldEntryText({ kind: "cloud_identity", cause: "form_not_served" })).toContain(
+      "its exchange connection is not bound as passthrough",
+    );
     expect(withheldNoun("cloud_identity", "fork_code")).toBe("a cloud identity");
     expect(withheldLabel("cloud_identity")).toBe("Cloud identity");
   });

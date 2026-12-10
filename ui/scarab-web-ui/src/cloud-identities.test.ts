@@ -7,6 +7,7 @@ import {
   notUsedReason,
   onOrgPage,
   pickablePlugins,
+  pluginStateLabel,
   pickedPlugin,
   settingError,
 } from "./cloud-identities";
@@ -43,7 +44,12 @@ describe("the plugin a certificate identity names", () => {
     state,
     settings: [{ name: "role_arn", optional: false, pattern: "arn:aws:iam::[0-9]{12}:role/.+" }],
   });
-  const installs = [plugin("aws", "serving"), plugin("aws-old", "killed"), plugin("aws-held", "held")];
+  const installs = [
+    plugin("aws", "serving"),
+    plugin("aws-old", "killed"),
+    plugin("aws-held", "held"),
+    plugin("aws-new", "connection_not_passthrough"),
+  ];
 
   // Kills: an edit whose plugins had not loaded, or failed to, or whose
   // plugin the org no longer has, sending `settings: {}` and wiping the
@@ -64,8 +70,17 @@ describe("the plugin a certificate identity names", () => {
     expect(killed.known && killed.warning).toMatch(/killed/);
     const held = pickedPlugin(installs, "aws-held");
     expect(held.known && held.warning).toMatch(/holds/);
-    expect(pickablePlugins(installs, "").map((p) => p.name)).toEqual(["aws"]);
-    expect(pickablePlugins(installs, "aws-old").map((p) => p.name)).toEqual(["aws", "aws-old"]);
+    expect(pickablePlugins(installs, "").map((p) => p.name)).toEqual(["aws", "aws-new"]);
+    expect(pickablePlugins(installs, "aws-old").map((p) => p.name)).toEqual(["aws", "aws-old", "aws-new"]);
+  });
+
+  // Kills: a form that offers a plugin with no passthrough binding as if it
+  // served, while every Run that names it is refused.
+  it("warns about a plugin whose exchange connection is not bound as passthrough", () => {
+    const unbound = pickedPlugin(installs, "aws-new");
+    expect(unbound.known && unbound.warning).toMatch(/not bound as passthrough/);
+    expect(pluginStateLabel("connection_not_passthrough")).toBe("connection not bound as passthrough");
+    expect(pluginStateLabel("serving")).toBe("");
   });
 });
 

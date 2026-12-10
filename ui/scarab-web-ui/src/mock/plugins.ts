@@ -270,7 +270,8 @@ export const plugins: PluginInstallationDto[] = [
   }),
 ];
 // Connections: `argocd` is bound over https; `argocd-us` was
-// bound to an in-cluster Service over plain http (the flagged case). The
+// bound to an in-cluster Service over plain http (the flagged case); `aws`'s
+// exchange slot is bound as passthrough, so it serves cloud identities. The
 // credential itself is never part of any response.
 export const pluginConnection = (
   slot: string,
@@ -296,6 +297,15 @@ export const pluginConnections: Record<string, PluginConnectionDto[]> = {
       base_url: "http://argocd-server.argocd.svc:80",
       insecure_http: true,
       updated_by: "j.lee",
+    }),
+  ],
+  aws: [
+    pluginConnection("rolesanywhere", {
+      auth_schemes: ["none"],
+      read_rules: [],
+      base_url: "https://rolesanywhere.us-east-1.amazonaws.com",
+      auth_scheme: "none",
+      credential_set: false,
     }),
   ],
 };
@@ -378,14 +388,27 @@ export const brokerJournal: Record<string, BrokerJournalEntryDto[]> = (() => {
 })();
 
 /** `GET /v1/orgs/{org}/cloud-identities/plugins`: each installation that
- *  provides step credentials, with its state and settings. */
+ *  provides step credentials, with its state and settings. It serves only
+ *  with its passthrough slot (the one whose schemes allow `none`) bound with
+ *  no credential. */
 export function cloudIdentityPlugins() {
+  const passthrough = (p: PluginInstallationDto) => {
+    const slot = p.manifest.connections.find((c) => c.auth_schemes.includes("none"))?.name;
+    return (pluginConnections[p.name] ?? []).some((c) => c.slot === slot && c.auth_scheme === "none");
+  };
   return plugins
     .filter((p) => p.manifest.capabilities.includes("provide_step_credentials"))
     .map((p) => ({
       name: p.name,
       plugin: p.plugin,
-      state: p.state === "killed" ? "killed" : p.runtime_status === "probe_failed" ? "held" : "serving",
+      state:
+        p.state === "killed"
+          ? "killed"
+          : p.runtime_status === "probe_failed"
+            ? "held"
+            : passthrough(p)
+              ? "serving"
+              : "connection_not_passthrough",
       settings: p.plugin === "aws" ? awsSettings : [],
     }));
 }

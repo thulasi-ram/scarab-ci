@@ -69,12 +69,8 @@ const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 /// The installation of `org` named `plugin` when it serves `certificate`
 /// identities now (`Ok(Ok)`), or why not (`Ok(Err)`, naming the plugin):
-/// installed, enabled (not killed), not held by the plugin runtime,
-/// approved with `provide_step_credentials` and a `step_credential`
-/// registration, and with the connection its exchange uses bound as
-/// passthrough, so the broker forwards the plugin's requests to the cloud.
-/// A store failure is the outer `Err`. Run creation and every launch and
-/// refresh ask it.
+/// installed, and nothing [`withheld`] names. A store failure is the outer
+/// `Err`. Run creation and every launch and refresh ask it.
 pub(crate) async fn serving(
     plugins: &dyn PluginStore,
     org: &str,
@@ -86,38 +82,82 @@ pub(crate) async fn serving(
             "plugin `{plugin}` is not installed in the org"
         )));
     };
+    Ok(
+        match withheld(plugins, &installation).await.map_err(store_err)? {
+            None => Ok(installation),
+            Some(why) => Err(why.message(plugin)),
+        },
+    )
+}
+
+/// Why an installed plugin serves no `certificate` identity now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Withheld {
+    /// An org admin killed it.
+    Killed,
+    /// The plugin runtime holds it.
+    Held,
+    /// It was not approved with `provide_step_credentials`, or its manifest
+    /// has no `step_credential` registration.
+    NotApproved,
+    /// The connection slot its exchange uses is bound with a credential, so
+    /// the broker would sign the plugin's requests to the cloud.
+    ConnectionHasCredential { slot: String },
+    /// The connection slot its exchange uses is not bound, so the broker has
+    /// nowhere to forward the plugin's requests to the cloud.
+    ConnectionUnbound { slot: String },
+}
+
+impl Withheld {
+    /// What a person is told, naming the installation `plugin`.
+    pub(crate) fn message(&self, plugin: &str) -> String {
+        match self {
+            Self::Killed => format!("plugin `{plugin}` is killed"),
+            Self::Held => format!("plugin `{plugin}` is held by the plugin runtime"),
+            Self::NotApproved => {
+                format!("plugin `{plugin}` was not approved to provide step credentials")
+            }
+            Self::ConnectionHasCredential { slot } => format!(
+                "plugin `{plugin}`'s connection `{slot}` is bound with a credential; an org \
+                 admin must bind it as passthrough"
+            ),
+            Self::ConnectionUnbound { slot } => format!(
+                "plugin `{plugin}`'s connection `{slot}` is not bound: an org admin has not set \
+                 where its exchange requests go"
+            ),
+        }
+    }
+}
+
+/// Why `installation` serves no `certificate` identity now, `None` when it
+/// serves them: enabled (not killed), not held by the plugin runtime,
+/// approved with `provide_step_credentials` and a `step_credential`
+/// registration, and with the connection its exchange uses bound as
+/// passthrough, so the broker forwards the plugin's requests to the cloud.
+/// The one rule Run creation, launches, refreshes and the plugins an
+/// identity can name all read.
+pub(crate) async fn withheld(
+    plugins: &dyn PluginStore,
+    installation: &PluginInstallation,
+) -> Result<Option<Withheld>, scarab_plugin::PluginStoreError> {
     if installation.state == InstallationState::Killed {
-        return Ok(Err(format!("plugin `{plugin}` is killed")));
+        return Ok(Some(Withheld::Killed));
     }
     if installation.held_by_the_runtime() {
-        return Ok(Err(format!(
-            "plugin `{plugin}` is held by the plugin runtime"
-        )));
+        return Ok(Some(Withheld::Held));
     }
     let Some(registration) = installation
         .manifest
         .step_credential()
         .filter(|_| installation.manifest.provides_step_credentials())
     else {
-        return Ok(Err(format!(
-            "plugin `{plugin}` was not approved to provide step credentials"
-        )));
+        return Ok(Some(Withheld::NotApproved));
     };
     let slot = &registration.exchange.connection;
-    let connection = plugins
-        .connection(&installation.id, slot)
-        .await
-        .map_err(store_err)?;
-    Ok(match connection {
-        Some(c) if c.auth_scheme == PluginConnectionAuthScheme::None => Ok(installation),
-        Some(_) => Err(format!(
-            "plugin `{plugin}`'s connection `{slot}` is bound with a credential; an org admin \
-             must bind it as passthrough"
-        )),
-        None => Err(format!(
-            "plugin `{plugin}`'s connection `{slot}` is not bound: an org admin has not set \
-             where its exchange requests go"
-        )),
+    Ok(match plugins.connection(&installation.id, slot).await? {
+        Some(c) if c.auth_scheme == PluginConnectionAuthScheme::None => None,
+        Some(_) => Some(Withheld::ConnectionHasCredential { slot: slot.clone() }),
+        None => Some(Withheld::ConnectionUnbound { slot: slot.clone() }),
     })
 }
 
