@@ -296,8 +296,8 @@ export default function RunPipelineDialog(props: {
         <p class="rpd-notice">
           <Icon icon="info" size={13} />
           <span>This run starts at a commit, not at a branch or tag, so it is treated as code
-          from a fork: its steps get none of their secrets, and an Environment that limits
-          refs refuses it. To run with secrets,{" "}
+          from a fork: its steps get none of their secrets or cloud identities, and an
+          Environment that limits refs refuses it. To run with them,{" "}
           <a href={launcher} onClick={() => props.onClose()}>
             start it from a branch or tag
           </a>
