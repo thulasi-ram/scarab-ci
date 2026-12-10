@@ -472,3 +472,35 @@ async fn a_cloud_identity_holds_its_environment_and_a_cascade_deletes_it() {
     assert_eq!(left[0].scope, env_scope("web", "staging"));
     f.tdb.cleanup().await;
 }
+
+/// A cascade on a name with no Environment is 404 and deletes nothing
+/// (flow audit 0.18.0 L13): the secrets left under the name are orphans,
+/// listed and deleted one by one.
+/// Kills: a cascade that deletes the orphaned secrets and identities, then
+/// answers 404 with nothing recorded.
+#[tokio::test]
+async fn a_cascade_on_a_name_with_no_environment_deletes_nothing() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let h = &f.h;
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let s = h.browser_session(owner("amy")).await;
+    let mut soft = passkey();
+    h.enroll(&s, &mut soft, "Laptop").await;
+    h.open_window(&s, &mut soft).await;
+
+    // The fixture leaves `web`'s `staging` secret with no `staging`
+    // Environment.
+    let (st, b) = h
+        .cookie(
+            "DELETE",
+            "/v1/orgs/acme/environments/staging?cascade=true",
+            None,
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{b}");
+    assert_eq!(secret_keys(&f, "staging").await, ["web/DB_PASSWORD"]);
+    f.tdb.cleanup().await;
+}
