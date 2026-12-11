@@ -171,8 +171,9 @@ async fn secret_used_not_logged_and_build_produces_digest() {
     );
     let container = &pod.spec.as_ref().unwrap().containers[0];
     let image = container.image.as_deref().unwrap();
+    // Rootless BuildKit pinned by digest; the tag moves with each re-pin.
     assert!(
-        image.starts_with("moby/buildkit:rootless@sha256:"),
+        image.starts_with("moby/buildkit:") && image.contains("rootless@sha256:"),
         "{image}"
     );
     let sc = container.security_context.as_ref().unwrap();
