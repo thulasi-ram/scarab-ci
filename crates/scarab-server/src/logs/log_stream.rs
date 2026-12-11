@@ -34,11 +34,18 @@
 //!   is no longer latest. An attempt that is not running stops being polled
 //!   once it has sent everything and nothing new came for [`SETTLE`] (the read
 //!   of an ended unit's log can land a few seconds after it ends).
-//! - **Still being stored.** An attempt that is not running and whose tail
-//!   lease is live
-//!   ([`scarab_engine::LogLease::Tail`]) is still being read into the store: a log
-//!   tail can fall behind a step that prints fast and store its end long
-//!   after the step ended. Such a source is followed like a running one, and
+//! - **Still being stored.** An attempt that is not running may still be being
+//!   read into the store: a log tail can fall behind a step that prints fast
+//!   and store its end long after the step ended, and a stream a crashed
+//!   replica was reading is read again only once its tail lease
+//!   ([`scarab_engine::LogLease::Tail`]) has expired and another replica
+//!   claimed it. Between those two the lease is not live, but the stream is not
+//!   finished: the tail's pending-final-read pass reads it, or marks it
+//!   `incomplete` when its budget runs out. So a source counts from the time a
+//!   tail claims its lease, live or since expired (a lease row is never
+//!   deleted), until its stream is `complete`, `closed` or pruned; a stream no
+//!   tail claimed (written by a tool) never counts. Such a source is followed
+//!   like a running one, and
 //!   the stream does not end while one is, for at most [`STORE_WAIT`] after
 //!   it would have ended; a stream of a settled run opens live while one is.
 //!   A `storing` event says when that starts (`{"storing":true}`) and when it
@@ -444,9 +451,9 @@ impl LogStream {
         self.index_reads
     }
 
-    /// Check the tail lease of every source, mark the ones that are not
-    /// running and still being stored, and say whether any is; queue a
-    /// `storing` event when that changed. A failed check marks none.
+    /// Mark the sources that are not running and still being stored (see
+    /// "Still being stored" above), and say whether any is; queue a
+    /// `storing` event when that changed.
     async fn check_storing(&mut self) -> bool {
         // The 0.7 tail lease, and the one a 0.6.x server took for a stream
         // it was storing during an upgrade.
@@ -470,12 +477,34 @@ impl LogStream {
         } else {
             self.db.live_leases(&flat).await.unwrap_or_default()
         };
+        // The tail leases ever taken, live or expired, of the sources that
+        // are not running (this store's resource, not the 0.6 one).
+        let ended: Vec<String> = self
+            .sources
+            .iter()
+            .zip(&resources)
+            .filter(|(src, _)| !src.may_grow)
+            .map(|(_, rs)| rs[0].clone())
+            .collect();
+        let claimed = if ended.is_empty() {
+            Vec::new()
+        } else {
+            self.db.claimed_leases(&ended).await.unwrap_or_default()
+        };
         // Only a source that cannot grow otherwise counts: the running
-        // attempt's tail always holds its lease while it reads. A stream
-        // that is terminal is not being stored.
+        // attempt's tail always holds its lease while it reads. A source is
+        // being stored while a tail holds its lease, and also after a tail
+        // claimed it and stopped before finishing it (a crashed reader's
+        // lease expired and the next has not claimed it yet), until its
+        // stream is complete, closed or pruned. A stream no tail claimed (a
+        // tool's writes) is not being stored.
         let mut any = false;
         for (src, rs) in self.sources.iter_mut().zip(&resources) {
-            let leased = !src.may_grow && rs.iter().any(|r| live.contains(r));
+            if src.may_grow {
+                src.storing = false;
+                continue;
+            }
+            let leased = rs.iter().any(|r| live.contains(r)) || claimed.contains(&rs[0]);
             src.storing = leased
                 && !matches!(
                     self.db
@@ -485,7 +514,7 @@ impl LogStream {
                             &src.attempt
                         ))
                         .await,
-                    Ok(Some(row)) if row.state.is_terminal()
+                    Ok(Some(row)) if row.state.is_terminal() || row.pruned
                 );
             any |= src.storing;
         }

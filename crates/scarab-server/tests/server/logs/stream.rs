@@ -992,7 +992,7 @@ async fn a_settled_attempt_index_is_not_read_on_every_poll() {
 /// The stream of an attempt whose log is still being stored (its tail lease
 /// is live) does not end when the run has settled: it opens live, says the
 /// log is being stored, follows the chunks still stored, and says when that
-/// stops and ends one pass after the lease is given up.
+/// stops and ends one pass after the tail completes the stream.
 #[tokio::test(start_paused = true)]
 async fn a_stream_does_not_end_while_the_log_is_still_being_stored() {
     let (db, logs) = live_store(
@@ -1058,7 +1058,7 @@ async fn a_stream_does_not_end_while_the_log_is_still_being_stored() {
     logs.append(&run, &step, &attempt, b"three\n")
         .await
         .unwrap();
-    db.release_lease(&resource, "replica-a").await.unwrap();
+    complete_and_give_up(&db, &resource, "replica-a").await;
     assert_eq!(s.next(true).await.unwrap(), Some(Item::Storing(false)));
     assert_eq!(
         s.next(true).await.unwrap(),
@@ -1066,9 +1066,97 @@ async fn a_stream_does_not_end_while_the_log_is_still_being_stored() {
             id: "a1:3".into(),
             text: "three\n".into(),
         }),
-        "what was stored before the lease was given up still goes out"
+        "what was stored before the stream completed still goes out"
     );
     assert_eq!(s.next(true).await.unwrap(), None);
+}
+
+/// Complete stream `r1`/`build`/`a1` under `owner`'s tail lease over
+/// `resource`, as a tail does after a confirmed end, and give the lease up.
+async fn complete_and_give_up(db: &Arc<InMemoryDb>, resource: &str, owner: &str) {
+    let stream = scarab_engine::LogStreamId::new(
+        &RunId("r1".into()),
+        &StepId("build".into()),
+        &AttemptId("a1".into()),
+    );
+    let lease = db.lease(resource, owner, 45_000).await.unwrap();
+    let writer = scarab_engine::LogWriter::holding(
+        scarab_engine::LogLease::Tail,
+        &lease.held_by(resource, owner).unwrap(),
+    );
+    db.set_log_stream_state(
+        &stream,
+        &writer,
+        scarab_engine::LogStreamState::Complete,
+        Timestamp(1),
+    )
+    .await
+    .unwrap();
+    db.release_lease(resource, owner).await.unwrap();
+}
+
+/// A reader that stops without finishing the stream (a server SIGKILLed
+/// mid-read) leaves its tail lease to expire; the next reader claims it
+/// only after that. In between no lease is live, but the log is not
+/// stored yet: the stream of the settled run still says it is being
+/// stored, and sends what the next reader stores before it ends. Before,
+/// it ended as soon as the lease expired, without step 1's log
+/// (crash_resume_completes_exactly_once, `{"storing":false}` with no line).
+#[tokio::test(start_paused = true)]
+async fn a_stream_waits_for_the_next_reader_after_a_reader_stopped() {
+    let (db, logs) = live_store(
+        Some(RunStatus::Succeeded),
+        &[("a1", AttemptOutcome::Succeeded, vec![])],
+    )
+    .await;
+    let resource = scarab_engine::LogLease::Tail.resource(&scarab_engine::LogStreamId::new(
+        &RunId("r1".into()),
+        &StepId("build".into()),
+        &AttemptId("a1".into()),
+    ));
+    // The stopped reader: claimed, wrote nothing, its lease expired.
+    db.lease(&resource, "killed", 45_000).await.unwrap();
+    db.release_lease(&resource, "killed").await.unwrap();
+    assert!(db
+        .live_leases(&[resource.clone()])
+        .await
+        .unwrap()
+        .is_empty());
+
+    let mut s = open_live(&db, &logs, Start::Full).await;
+    assert_eq!(opening(&mut s).await, [Item::Storing(true)]);
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < SETTLE + std::time::Duration::from_secs(2) {
+        assert_eq!(
+            s.next(true).await.unwrap(),
+            Some(Item::Keepalive),
+            "no lease is live, and the log is still not stored"
+        );
+    }
+    // The next reader stores the step's whole log and completes it.
+    let run = RunId("r1".into());
+    let step = StepId("build".into());
+    let attempt = AttemptId("a1".into());
+    logs.append(&run, &step, &attempt, b"slow step done\n")
+        .await
+        .unwrap();
+    complete_and_give_up(&db, &resource, "restarted").await;
+    let mut rest = Vec::new();
+    while let Some(item) = s.next(true).await.unwrap() {
+        if item != Item::Keepalive {
+            rest.push(item);
+        }
+    }
+    assert_eq!(
+        rest,
+        [
+            Item::Storing(false),
+            Item::Data {
+                id: "a1:1".into(),
+                text: "slow step done\n".into(),
+            },
+        ]
+    );
 }
 
 /// A stream that waits on a tail lease that is never given up (a tail that

@@ -27,6 +27,15 @@ impl InMemoryState {
         }
     }
 
+    /// Which of `resources` were ever leased: an entry is never removed.
+    fn claimed_leases(&self, resources: &[String]) -> Vec<String> {
+        resources
+            .iter()
+            .filter(|r| self.leases.contains_key(*r))
+            .cloned()
+            .collect()
+    }
+
     fn live_leases(&self, resources: &[String]) -> Vec<String> {
         let now = std::time::Instant::now();
         resources
@@ -81,6 +90,10 @@ impl LeaseStore for InMemoryDb {
 
     async fn live_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError> {
         Ok(self.state().live_leases(resources))
+    }
+
+    async fn claimed_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError> {
+        Ok(self.state().claimed_leases(resources))
     }
 
     async fn lease(&self, resource: &str, owner: &str, ttl_ms: i64) -> Result<Lease, DbError> {
