@@ -594,6 +594,28 @@ async fn a_released_lease_is_taken_over_at_once(db: &dyn Db) {
 
 contract_test!(lease_release, a_released_lease_is_taken_over_at_once);
 
+/// A lease row is never deleted: a lease that was taken, live or since
+/// released, stays claimed; one never taken is not. A log stream counts a
+/// claimed and unfinished stream as still being stored.
+async fn a_lease_once_taken_stays_claimed(db: &dyn Db) {
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    db.lease("tail2:r:s:a1", "a", 60_000).await.unwrap();
+    db.lease("tail2:r:s:a2", "a", 60_000).await.unwrap();
+    db.release_lease("tail2:r:s:a2", "a").await.unwrap();
+    let asked = names(&["tail2:r:s:a1", "tail2:r:s:a2", "tail2:r:s:a3"]);
+    let mut claimed = db.claimed_leases(&asked).await.unwrap();
+    claimed.sort();
+    assert_eq!(claimed, names(&["tail2:r:s:a1", "tail2:r:s:a2"]));
+    assert_eq!(
+        db.live_leases(&asked).await.unwrap(),
+        names(&["tail2:r:s:a1"]),
+        "the released lease is claimed, not live"
+    );
+    assert!(db.claimed_leases(&[]).await.unwrap().is_empty());
+}
+
+contract_test!(lease_claimed, a_lease_once_taken_stays_claimed);
+
 // ---------------------------------------------------------------------------
 // 6. Attempt-ordering determinism: attempts list back ordered by the
 //    NUMERIC `a{n}` id suffix alone (so `a2` < `a10`), no matter the insertion

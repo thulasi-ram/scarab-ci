@@ -66,6 +66,21 @@ impl LeaseStore for PostgresDb {
             .collect())
     }
 
+    async fn claimed_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError> {
+        if resources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query("SELECT resource FROM leases WHERE resource = ANY($1)")
+            .bind(resources)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| r.get::<String, _>("resource"))
+            .collect())
+    }
+
     async fn lease(&self, resource: &str, owner: &str, ttl_ms: i64) -> Result<Lease, DbError> {
         // Read first, without a lock. Only the holder's renewal and the
         // takeover of an EXPIRED lease write the row, so a follower that finds

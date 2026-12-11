@@ -18,6 +18,15 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **A step's log could be left out of a Run's log after a server restart.** When a server stopped
+  while reading a step's log (killed, or its node lost), the next server reads it only once the
+  first one's tail lease has expired, up to 45 seconds later. A log stream opened in between saw
+  no live lease, said the log was stored, and ended without that step's output; reloading showed
+  it. A stream now waits until the step's log is complete or closed, whoever holds the lease, for
+  at most the 10 minutes it already waits for a log still being stored.
+
 ## [0.18.0] - 2026-12-11
 
 ### Breaking changes

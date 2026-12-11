@@ -117,6 +117,13 @@ pub trait LeaseStore: Send + Sync {
     /// log still being stored from a whole one.
     async fn live_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError>;
 
+    /// Which of `resources` were ever leased, live or expired: a lease row
+    /// is never deleted. Read only, like [`live_leases`](Self::live_leases).
+    /// A reader of a log asks it for the tail leases of streams that are
+    /// not finished: claimed and not finished means a tail is reading it,
+    /// or stopped and another will read it.
+    async fn claimed_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError>;
+
     /// Claim the periodic work `name` (an hourly pass, a throttled read of
     /// one repository) when it was last claimed at least `every_ms` before
     /// `at`, or never: `true` for exactly one caller across every replica,
