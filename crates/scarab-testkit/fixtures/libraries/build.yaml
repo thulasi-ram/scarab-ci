@@ -7,9 +7,12 @@
 # use it, and with the registry credential before any Run may push with it.
 # A build with `push: false` needs only the build-sandbox trust.
 #
-# It needs Scarab 0.14.0 or later (`requires:` below), the first release
-# that reads `registry_auth: ${{ inputs.push }}`. An older server refuses
-# to install it.
+# It needs Scarab 0.18.0 or later (`requires:` below). Its BuildKit,
+# moby/buildkit v0.35.2-rootless, carries shadow 4.20, whose newuidmap
+# refuses a subordinate id file whose last line has no newline; Scarab
+# before 0.18.0 wrote /etc/subuid that way in a Pod made for BuildKit's
+# process sandbox, so every build failed there (scarab-ci #292). An older
+# server refuses to install it.
 #
 # One platform, the node's own (`platforms` defaults to `native`):
 #
@@ -251,7 +254,7 @@
 #               Step refuses it (exit 2) when it holds a registry login
 kind: library
 requires:
-  scarab: ">=0.14.0"
+  scarab: ">=0.18.0"
 interface:
   inputs:
     - name: image
@@ -337,7 +340,7 @@ steps:
     matrix:
       dimensions:
         arch: "${{ inputs.platforms }}"
-    image: moby/buildkit:rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
+    image: moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
     security: { sandbox: rootless-buildkit }
     env:
       # Without BuildKit's process sandbox, unless the script below finds
