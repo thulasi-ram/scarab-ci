@@ -107,6 +107,18 @@ pub fn environment_approval_gates(ir: &PipelineIr) -> Vec<String> {
         .collect()
 }
 
+/// The Steps after `gate` (through `needs`, transitively) that use the
+/// Environment's authority, in Pipeline order. A Step counts whether or not
+/// its `when:` leaves it out of a given Run.
+pub fn authority_steps_after<'a>(ir: &'a PipelineIr, gate: &str) -> Vec<&'a str> {
+    let after = downstream(ir, gate);
+    ir.steps
+        .iter()
+        .filter(|s| after.contains(s.id.as_str()) && uses_environment_authority(ir, s))
+        .map(|s| s.id.as_str())
+        .collect()
+}
+
 /// Mark each `manual` gate of `ir` with whether it is an Environment
 /// approval gate ([`StepSpec::environment_approval_gate`]), for a Run that
 /// an Environment governs. Run creation calls it once; the mark is stored

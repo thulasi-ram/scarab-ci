@@ -1433,8 +1433,12 @@ When it is decided:
 - Once per combination for a gate in a `matrix`, from that combination's values.
 
 A Run whose Environment approval gate has `approve_when` is refused at creation, with an error
-that names the gate. A step's results are written by the commit's own code, so anyone who can
-push could otherwise approve the gate and get the Environment's authority without its approvers.
+that names the gate and the step after it that uses the Environment's authority. A step's results
+are written by the commit's own code, so anyone who can push could otherwise approve the gate and
+get the Environment's authority without its approvers. A step counts even when its `when:` leaves
+it out of a given Run, so a gate in front of a deploy that runs only on `main` makes every Run
+refused, pull request Runs included. When the gate comes from a library, put a `gate: manual` of
+the pipeline's own before that step. `scarab validate` reports the refusal and fails.
 
 ### Releasing an external gate
 
