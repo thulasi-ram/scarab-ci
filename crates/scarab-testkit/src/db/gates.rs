@@ -374,6 +374,66 @@ impl InMemoryState {
         });
         Ok(Some(attempt))
     }
+
+    /// [`GateStore::decide_gate_reach`] under the caller's lock.
+    #[allow(clippy::too_many_arguments)] // the port's arguments
+    fn decide_gate_reach(
+        &mut self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        started_at: Timestamp,
+        at: Timestamp,
+        reach: &scarab_engine::GateReach,
+    ) -> Result<Option<Attempt>, DbError> {
+        // One lock = the Postgres transaction.
+        self.holds_leader_term(leader)?;
+        if self.run_rearm_seqs.get(run).copied().unwrap_or(0) != rearm_seq {
+            return Ok(None);
+        }
+        let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {
+            return Ok(None);
+        };
+        rec.attempts.sort_by_key(attempt_order_key);
+        if rec.status != Some(StepStatus::Pending)
+            || rec
+                .attempts
+                .last()
+                .is_some_and(|a| a.outcome == AttemptOutcome::Running)
+        {
+            return Ok(None);
+        }
+        match reach {
+            scarab_engine::GateReach::Approved(res) => {
+                let res = scarab_engine::GateResolution {
+                    fence: None,
+                    legacy_started_at: started_at,
+                    at,
+                    ..res.clone()
+                };
+                let Some(id) = self.resolve_gate_wait(run, step, &res) else {
+                    return Ok(None);
+                };
+                Ok(self
+                    .steps
+                    .get(&(run.clone(), step.clone()))
+                    .and_then(|r| r.attempts.iter().find(|a| a.id == id).cloned()))
+            }
+            scarab_engine::GateReach::Waits(decided) => {
+                let opened = self.open_gate_wait(leader, run, step, started_at, at)?;
+                if opened.is_some() {
+                    self.events.push(EventKind {
+                        version: scarab_engine::EVENT_VERSION,
+                        run: run.clone(),
+                        kind: decided.clone(),
+                        at,
+                    });
+                }
+                Ok(opened)
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -526,52 +586,7 @@ impl GateStore for InMemoryDb {
         at: Timestamp,
         reach: &scarab_engine::GateReach,
     ) -> Result<Option<Attempt>, DbError> {
-        // One lock = the Postgres transaction.
-        let mut state = self.state();
-        state.holds_leader_term(leader)?;
-        if state.run_rearm_seqs.get(run).copied().unwrap_or(0) != rearm_seq {
-            return Ok(None);
-        }
-        let Some(rec) = state.steps.get_mut(&(run.clone(), step.clone())) else {
-            return Ok(None);
-        };
-        rec.attempts.sort_by_key(attempt_order_key);
-        if rec.status != Some(StepStatus::Pending)
-            || rec
-                .attempts
-                .last()
-                .is_some_and(|a| a.outcome == AttemptOutcome::Running)
-        {
-            return Ok(None);
-        }
-        match reach {
-            scarab_engine::GateReach::Approved(res) => {
-                let res = scarab_engine::GateResolution {
-                    fence: None,
-                    legacy_started_at: started_at,
-                    at,
-                    ..res.clone()
-                };
-                let Some(id) = state.resolve_gate_wait(run, step, &res) else {
-                    return Ok(None);
-                };
-                Ok(state
-                    .steps
-                    .get(&(run.clone(), step.clone()))
-                    .and_then(|r| r.attempts.iter().find(|a| a.id == id).cloned()))
-            }
-            scarab_engine::GateReach::Waits(decided) => {
-                let opened = state.open_gate_wait(leader, run, step, started_at, at)?;
-                if opened.is_some() {
-                    state.events.push(EventKind {
-                        version: scarab_engine::EVENT_VERSION,
-                        run: run.clone(),
-                        kind: decided.clone(),
-                        at,
-                    });
-                }
-                Ok(opened)
-            }
-        }
+        self.state()
+            .decide_gate_reach(leader, run, step, rearm_seq, started_at, at, reach)
     }
 }

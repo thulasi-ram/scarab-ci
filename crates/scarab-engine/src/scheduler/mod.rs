@@ -35,12 +35,13 @@ mod teardown;
 pub use self::cancel::cancel_run_request;
 pub use self::gate_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::gate_wait::{
-    current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
+    current_gate_wait, is_waiting_gate, wait_began_at, waiting_gates, CurrentGateWait,
+    GateWaitState,
 };
 pub use self::gates::{
     approvable_gate_wait, environment_approval_met, gate_approvers, gate_released_at,
     note_plugin_gate, record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
-    releases_plugin_gate, resolve_plugin_gate, wait_began_at, EnvironmentApproval, PluginGateError,
+    releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, PluginGateError,
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{

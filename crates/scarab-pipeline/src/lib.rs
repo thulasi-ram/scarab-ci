@@ -34,7 +34,6 @@ pub mod cron;
 pub mod diagnostic;
 pub mod event;
 pub mod event_reads;
-mod gate;
 mod ir;
 pub mod oci;
 pub mod params;

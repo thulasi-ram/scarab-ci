@@ -12,7 +12,7 @@
 //!
 //! [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
 
-use super::gates::{gate_reached, open_gate_attempt, wait_began_at};
+use super::gate_wait::{gate_reached, is_gate_rearm, open_gate_attempt, wait_began_at};
 use super::*;
 
 /// The reason a true condition gives on the gate it approves.
@@ -129,7 +129,7 @@ pub struct ConditionDecided {
 pub fn gate_condition_decided(events: &[EventKind], step: &StepId) -> Option<ConditionDecided> {
     let from = events
         .iter()
-        .rposition(|e| super::gates::is_gate_rearm(&e.kind, step))
+        .rposition(|e| is_gate_rearm(&e.kind, step))
         .map_or(0, |i| i + 1);
     events[from..].iter().rev().find_map(|e| match &e.kind {
         EventPayload::GateResolved {

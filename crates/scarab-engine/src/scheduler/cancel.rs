@@ -2,7 +2,7 @@
 //! cancel owes, the scheduler's own cancel, and the one commit every Run
 //! ending with its Steps cancelled makes.
 
-use super::gates::open_gate_attempt;
+use super::gate_wait::open_gate_attempt;
 use super::rerun::in_flight_attempt;
 use super::run_status::run_transition_writes;
 use super::services::{cancel_services_intent, current_service_take, unread_services_intent};

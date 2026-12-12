@@ -325,7 +325,7 @@ pub fn retired_build(step: &RetiredBuild<'_>) -> String {
 /// Step that is not a gate. For a reader that does not decode the whole
 /// [`StepSpec`].
 pub fn stored_gate(step: &serde_json::Value) -> Option<Gate> {
-    let mut gate = Gate::deserialize(step.get("gate")?).ok()?;
+    let mut gate = <Gate as Deserialize>::deserialize(step.get("gate")?).ok()?;
     read_moved_gate_keys(
         &mut gate,
         step.get("gate_after"),

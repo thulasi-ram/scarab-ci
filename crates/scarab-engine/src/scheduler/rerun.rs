@@ -1,6 +1,7 @@
 //! Rerun and Retry: planning which steps a request re-arms, and committing the re-arm.
 
-use super::gates::{fork_run_approval_gate_ids, open_gate_attempt, NeedsGraph};
+use super::gate_wait::open_gate_attempt;
+use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
 use super::run_status::{ensure_creation_finished, run_transition_writes};
 use super::*;
 

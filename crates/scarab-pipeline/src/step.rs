@@ -2,12 +2,13 @@
 //! services, secrets, cache, retry, matrix, gates), and the placement and
 //! retention profiles a step names.
 
-pub use crate::gate::Gate;
 use crate::params::{Interface, OutputSpec, ParamType};
 use crate::scope::{Guard, Scope};
 use crate::{cel, params};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// One step. The step contract (ADR-0008) is an OCI `image` + a `command`; the
 /// rest are DAG/placement modifiers. In authored YAML a step may carry a
@@ -344,6 +345,83 @@ pub struct PluginGateDef {
     /// SHA-256 of the installation's approved manifest, recorded as the
     /// gate's `origin` content hash.
     pub manifest_sha256: String,
+}
+
+/// A gate Step's `gate:` (ADR-0091 §1): the gate's kind, and the settings
+/// that kind takes. Written as the kind alone (`gate: manual`) or as a map
+/// (`gate: { kind: timer, after: 600 }`), whose unknown keys are refused.
+/// Stored the same way: the kind alone when no setting is set. Which setting
+/// a kind takes is [`validate`](crate::validate)'s to check. The map form's
+/// serde is derived with `remote = "Self"`; the impls below add the short
+/// form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct Gate {
+    /// `manual`, `timer`, `external` or `plugin`. Unset only on an `invoke:
+    /// plugin:…` Step: its plugin sets it, and it compiles to `plugin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// `timer` only, required there: seconds to wait, from when its `needs`
+    /// finished, before the gate releases itself (ADR-0008).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
+    /// Opt-in expiry (ADR-0047), in seconds: the gate (and the Run) fails if
+    /// still unreleased this long after its `needs` finished, on its own
+    /// clock. Unset, it may wait forever; a plugin gate must set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_after: Option<u32>,
+    /// `manual` only (ADR-0091 §2): a CEL condition decided once when the
+    /// gate is reached. Only `true` approves it (**approved by
+    /// condition**); anything else leaves it waiting for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_when: Option<String>,
+}
+
+impl Gate {
+    /// A gate of `kind` with no settings, as `gate: <kind>` is written.
+    pub fn of_kind(kind: &str) -> Self {
+        Gate {
+            kind: Some(kind.to_string()),
+            ..Gate::default()
+        }
+    }
+
+    /// The gate's kind; `None` on an `invoke: plugin:` Step before it
+    /// compiles.
+    pub fn kind(&self) -> Option<&str> {
+        self.kind.as_deref()
+    }
+}
+
+impl Serialize for Gate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.kind() {
+            Some(kind) if *self == Gate::of_kind(kind) => serializer.serialize_str(kind),
+            _ => Gate::serialize(self, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Gate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct GateVisitor;
+        impl<'de> Visitor<'de> for GateVisitor {
+            type Value = Gate;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a gate kind, or a map of `kind` and the gate's settings")
+            }
+
+            fn visit_str<E: de::Error>(self, kind: &str) -> Result<Gate, E> {
+                Ok(Gate::of_kind(kind))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Gate, A::Error> {
+                Gate::deserialize(de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_any(GateVisitor)
+    }
 }
 
 /// The longest `gate.expires_after` a plugin gate may set: 30 days, in
