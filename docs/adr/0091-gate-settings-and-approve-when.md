@@ -109,10 +109,11 @@ run. When it is anything else, the gate waits for a person, as today.
    the values read, so a replay of the Run's events gives the same answer
    without evaluating it again. When the condition does not approve, the wait
    opens then, and its expiry clock starts as it does today.
-5. **Only upstream steps.** `approve_when` reads `outputs` and `run.steps` of
-   steps upstream of the gate through `needs`, plus `event`, `inputs` and
-   `matrix`. Reading any other step is a compile error. It cannot read
-   `secrets` or `env`.
+5. **Only upstream steps.** `approve_when` reads `outputs` of the gate's
+   direct `needs`, the same rule as every other template, and `run.steps` of
+   any step upstream of it through `needs`, plus `event`, `inputs` and
+   `matrix`. An `outputs` read names a result its step declares. Reading any
+   other step is a compile error. It cannot read `secrets` or `env`.
 6. **Never on an Environment approval gate.** A Run whose Environment approval
    gate (0078 §1) has `approve_when` is refused at creation, with an error that
    names the gate. Results are written by the commit's own code, so anyone who
