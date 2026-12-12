@@ -99,9 +99,11 @@ run. When it is anything else, the gate waits for a person, as today.
    after it) is unchanged.
 3. **`gate.resolve` Policies decide it.** An approval by condition goes through
    the `gate.resolve` checkpoint like a person's. Its input has no `actor`, and
-   a new optional field names the condition and the values read. A rule that
-   reads `actor` without `has()` errors, and an error denies, so in an org with
-   such a rule the gate waits for a person. An org can write a rule that allows
+   a new optional field names the condition and the values read. `actor` is a
+   top-level variable, null here, so a rule guards a read of it with
+   `actor != null`. A rule that reads `actor.principal` without that guard
+   errors, and an error denies, so in an org with such a rule the gate waits for
+   a person. An org can write a rule that allows
    or refuses approvals by condition per Project or per gate.
 4. **Decided once per reach.** The gate is reached when every need has
    succeeded or is an allowed failure; a need that failed skips the gate as
