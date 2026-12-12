@@ -107,6 +107,9 @@ data:
   {{- if ne (toString .Values.scarab.driverStalledAfterSecs) "" }}
   SCARAB_DRIVER_STALLED_AFTER_SECS: {{ .Values.scarab.driverStalledAfterSecs | quote }}
   {{- end }}
+  {{- if ne (toString .Values.scarab.depotOutageWaitSecs) "" }}
+  SCARAB_DEPOT_OUTAGE_WAIT_SECS: {{ .Values.scarab.depotOutageWaitSecs | quote }}
+  {{- end }}
   {{- if ne (toString .Values.scarab.logAutomataBudgetMib) "" }}
   SCARAB_LOG_AUTOMATA_BUDGET_MIB: {{ .Values.scarab.logAutomataBudgetMib | quote }}
   {{- end }}
