@@ -14,11 +14,12 @@
 
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue};
 use cel::common::types::{CelString, LIST_TYPE, STRING_TYPE};
 use cel::common::value::CowVal;
-use cel::{Context, Env, ExecutionError, Program};
+use cel::{Context, Deadline, Env, ExecutionError, Program, RuntimeOptions};
 
 use crate::PipelineError;
 
@@ -30,6 +31,29 @@ pub const MAX_EXPRESSION_BYTES: usize = 4096;
 /// The deepest bracket nesting (`(`, `[`, `{` combined) accepted in a CEL
 /// expression. Brackets inside string literals and `//` comments do not count.
 pub const MAX_EXPRESSION_NESTING: usize = 64;
+
+/// The most loop iterations one evaluation may run: every element `all`,
+/// `exists`, `exists_one`, `map` and `filter` visit counts, nested and
+/// sibling loops together. CEL always terminates, but a loop nested in a loop
+/// over a large list (a Result holds up to 64 KiB) can run for minutes, and
+/// the server waits on each evaluation. An evaluation over the limit fails
+/// with the reason, as any other evaluation error does.
+pub const MAX_ITERATIONS: u64 = 100_000;
+
+/// The longest one evaluation may run. The iteration limit bounds how many
+/// loop bodies run; this bounds what one body costs, such as a body that
+/// concatenates a large list on every iteration. It is checked before each
+/// iteration. An expression over a pipeline's inputs runs in microseconds.
+pub const MAX_EVALUATION_TIME: Duration = Duration::from_millis(250);
+
+/// The most values a result may hold: each list item, map entry and scalar
+/// counts one. Lists share their items, so `l.map(x, l)` over a 30,000-item
+/// list is cheap to build and holds 900 million values once written out as
+/// JSON. A result is counted before it is converted.
+pub const MAX_RESULT_VALUES: usize = 100_000;
+
+/// The most bytes of text (strings, bytes and map keys) a result may hold.
+pub const MAX_RESULT_BYTES: usize = 1 << 20;
 
 /// Stack size of the thread that parses and evaluates CEL.
 ///
@@ -49,7 +73,7 @@ pub const MAX_EXPRESSION_NESTING: usize = 64;
 /// release on an M-series Mac (69 µs against 12 µs inline for a two-clause
 /// guard), which is small next to the Postgres writes around each caller.
 /// These figures were measured on `cel-interpreter` 0.10; the limit tests
-/// below run every worst-case shape on `cel` 0.15 under this stack.
+/// below run every worst-case shape on `cel` 0.16 under this stack.
 /// `scarab-policy` parses and evaluates Policy rules under the same stack.
 pub const CEL_STACK_BYTES: usize = if cfg!(debug_assertions) {
     256 << 20
@@ -158,7 +182,7 @@ fn skip_string(b: &[u8], open: usize, q: u8) -> usize {
 /// It also contains any panic in the parser. `cel-parser` 0.10 (antlr4rust
 /// 0.3.0-rc2) reached an `unreachable!()` on some malformed inputs, e.g. a
 /// trailing binary operator (`1 +`), instead of returning a `ParseError`.
-/// `cel` 0.15 (antlr4rust 0.6) returns an error for every malformed input we
+/// `cel` 0.16 (antlr4rust 0.6) returns an error for every malformed input we
 /// have tried, `1 +` included, but the parser is still generated code over a
 /// third-party runtime. A malformed *user* pipeline must be a submit-time
 /// validation error, never a control-plane crash, so a panic on the CEL thread
@@ -202,6 +226,7 @@ fn env() -> Arc<Env> {
     static ENV: OnceLock<Arc<Env>> = OnceLock::new();
     ENV.get_or_init(|| {
         let mut env = Env::stdlib();
+        env.set_options(RuntimeOptions::default().with_max_iterations(MAX_ITERATIONS));
         // Neither overload is in the standard library, so neither fails.
         let _ = env.add_member_overload("join", "list.join()", LIST_TYPE, vec![], join);
         let _ = env.add_member_overload(
@@ -265,27 +290,115 @@ pub fn check_interpolation(template: &str) -> Result<(), PipelineError> {
 /// variable), returning the result as JSON.
 pub fn eval(expr: &str, ctx: &serde_json::Value) -> Result<serde_json::Value, PipelineError> {
     with_program(expr, |program| {
-        let mut context = Context::with_env(env());
-        bind(&mut context, ctx, expr)?;
-        let value = program
-            .execute(&context)
-            .map_err(|e| PipelineError::Cel(format!("`{}`: {e}", shown(expr))))?;
-        value
-            .json()
-            .map_err(|e| PipelineError::Cel(format!("`{}`: {e:?}", shown(expr))))
+        to_json(&execute_in(program, ctx, expr)?, expr)
     })
 }
 
 /// Evaluate `expr` as a boolean guard (for `when:` and matrix predicates).
 /// Anything that does not resolve to a bool is an error.
 pub fn eval_bool(expr: &str, ctx: &serde_json::Value) -> Result<bool, PipelineError> {
-    match eval(expr, ctx)? {
-        serde_json::Value::Bool(b) => Ok(b),
+    with_program(expr, |program| {
+        let value = execute_in(program, ctx, expr)?;
+        as_bool(value, expr)
+    })
+}
+
+/// Run `program` once against `ctx`, under [`MAX_EVALUATION_TIME`].
+fn execute_in(
+    program: &Program,
+    ctx: &serde_json::Value,
+    expr: &str,
+) -> Result<cel::Value, PipelineError> {
+    let deadline = Deadline::after(MAX_EVALUATION_TIME);
+    let mut context = Context::with_env(env());
+    context.set_interrupt(&deadline);
+    bind(&mut context, ctx, expr)?;
+    execute(program, &context, expr)
+}
+
+/// Run `program` in `context`, which carries the evaluation's deadline.
+fn execute(
+    program: &Program,
+    context: &Context<'_, '_>,
+    expr: &str,
+) -> Result<cel::Value, PipelineError> {
+    program.execute(context).map_err(|e| {
+        let why = match e {
+            ExecutionError::IterationBudgetExceeded { .. } => format!(
+                "evaluation stopped at the limit of {MAX_ITERATIONS} loop iterations \
+                 (`all`, `exists`, `map`, `filter`)"
+            ),
+            ExecutionError::Interrupted => format!(
+                "evaluation stopped at the time limit of {} ms",
+                MAX_EVALUATION_TIME.as_millis()
+            ),
+            e => e.to_string(),
+        };
+        PipelineError::Cel(format!("`{}`: {why}", shown(expr)))
+    })
+}
+
+/// A guard's value as a bool, or an error naming what it was instead.
+fn as_bool(value: cel::Value, expr: &str) -> Result<bool, PipelineError> {
+    match value {
+        cel::Value::Bool(b) => Ok(b),
         other => Err(PipelineError::Cel(format!(
-            "`{}`: expected a boolean, got `{other}`",
-            shown(expr)
+            "`{}`: expected a boolean, got `{}`",
+            shown(expr),
+            to_json(&other, expr)
+                .map(|v| shown(&v.to_string()))
+                .unwrap_or_else(|_| other.type_of().to_string())
         ))),
     }
+}
+
+/// A result as JSON, once it is known to be within [`MAX_RESULT_VALUES`] and
+/// [`MAX_RESULT_BYTES`]. Items are counted as they are queued, so a list of
+/// shared lists stops the count at the limit, not after walking all of it.
+fn to_json(value: &cel::Value, expr: &str) -> Result<serde_json::Value, PipelineError> {
+    let (mut values, mut bytes) = (1usize, 0usize);
+    let mut queue = vec![value];
+    while let Some(v) = queue.pop() {
+        match v {
+            cel::Value::List(items) => {
+                values += items.len();
+                if values <= MAX_RESULT_VALUES {
+                    queue.extend(items.iter());
+                }
+            }
+            cel::Value::Map(map) => {
+                values += map.map.len();
+                if values <= MAX_RESULT_VALUES {
+                    for (k, v) in map.map.iter() {
+                        if let cel::objects::Key::String(k) = k {
+                            bytes += k.len();
+                        }
+                        queue.push(v);
+                    }
+                }
+            }
+            cel::Value::String(s) => bytes += s.len(),
+            cel::Value::Bytes(b) => bytes += b.len(),
+            _ => {}
+        }
+        if values > MAX_RESULT_VALUES {
+            return Err(PipelineError::Cel(format!(
+                "`{}`: the result holds more than {MAX_RESULT_VALUES} values; \
+                 the limit is {MAX_RESULT_VALUES}",
+                shown(expr)
+            )));
+        }
+        if bytes > MAX_RESULT_BYTES {
+            return Err(PipelineError::Cel(format!(
+                "`{}`: the result holds more than {MAX_RESULT_BYTES} bytes of text; \
+                 the limit is {MAX_RESULT_BYTES}",
+                shown(expr)
+            )));
+        }
+    }
+    value
+        .json()
+        .map_err(|e| PipelineError::Cel(format!("`{}`: {e:?}", shown(expr))))
 }
 
 /// Whether `expr` calls the function or method `name` anywhere, by the
@@ -342,8 +455,12 @@ pub(crate) fn eval_bool_product(
 ) -> Result<Vec<bool>, PipelineError> {
     with_program(expr, |program| {
         // One context, over the functions every expression has (built once,
-        // `join` included). Each binding replaces the last.
+        // `join` included). Each binding replaces the last. One deadline for
+        // every point: a costly guard over a large product stops at the time
+        // limit, not at the limit times the number of points.
+        let deadline = Deadline::after(MAX_EVALUATION_TIME);
         let mut context = Context::with_env(env());
+        context.set_interrupt(&deadline);
         for (name, value) in fixed {
             context.add_variable_from_value(*name, cel::Value::String(value.clone()));
         }
@@ -357,20 +474,7 @@ pub(crate) fn eval_bool_product(
                     context.add_variable_from_value(d.name, cel::Value::String(value));
                     rest /= n;
                 }
-                let value = program
-                    .execute(&context)
-                    .map_err(|e| PipelineError::Cel(format!("`{}`: {e}", shown(expr))))?;
-                match value {
-                    cel::Value::Bool(b) => Ok(b),
-                    other => Err(PipelineError::Cel(format!(
-                        "`{}`: expected a boolean, got `{}`",
-                        shown(expr),
-                        other
-                            .json()
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|_| format!("{other:?}"))
-                    ))),
-                }
+                as_bool(execute(program, &context, expr)?, expr)
             })
             .collect()
     })
@@ -772,27 +876,44 @@ mod tests {
         on_worker_stack(|| {
             let ctx = limits_ctx();
             let max = MAX_EXPRESSION_BYTES;
-            let links = (max as u64 - 1) / 2 + 1;
-            // `1+1+…` is the deepest per byte: one parser level per 2 bytes.
-            assert_eq!(eval(&chain("1", "+1", max), &ctx).unwrap(), json!(links));
-            assert_eq!(eval(&chain("x", "+x", max), &ctx).unwrap(), json!(links));
-            assert_eq!(eval(&chain("1", "*1", max), &ctx).unwrap(), json!(1));
+            // `&&` and `||` chains of any length the size limit allows parse
+            // and evaluate.
             assert_eq!(eval(&chain("t", "&&t", max), &ctx).unwrap(), json!(true));
             assert_eq!(eval(&chain("f", "||f", max), &ctx).unwrap(), json!(false));
-            // Member, index and comparison chains parse; evaluating them fails
-            // at the first missing field or type mismatch — an error, not an abort.
-            for deep in [
-                chain("a", ".b", max),
-                chain("l", "[0]", max),
-                chain("1", "<1", max),
+            // Every other chain (`1+1+…`, the deepest per byte, and member,
+            // index and comparison chains) stops at `cel`'s parser recursion
+            // limit of 96: the longest is a submit-time error, not an abort,
+            // and 96 links evaluate.
+            for (head, unit) in [
+                ("1", "+1"),
+                ("x", "+x"),
+                ("1", "*1"),
+                ("a", ".b"),
+                ("l", "[0]"),
+                ("1", "<1"),
             ] {
-                check(&deep).unwrap();
+                let err = check(&chain(head, unit, max)).unwrap_err().to_string();
+                assert!(err.contains("Recursion limit"), "{}", shown(&err));
+                check(&format!("{head}{}", unit.repeat(96))).unwrap();
+            }
+            assert_eq!(
+                eval(&format!("1{}", "+1".repeat(96)), &ctx).unwrap(),
+                json!(97)
+            );
+            assert_eq!(
+                eval(&format!("x{}", "*x".repeat(96)), &ctx).unwrap(),
+                json!(1)
+            );
+            // Member, index and comparison chains fail at the first missing
+            // field or type mismatch: an error, not an abort.
+            for deep in [
+                format!("a{}", ".b".repeat(96)),
+                format!("l{}", "[0]".repeat(96)),
+                format!("1{}", "<1".repeat(96)),
+            ] {
                 assert!(eval(&deep, &ctx).is_err());
             }
-            // A ternary chain nests to the right. `cel` 0.15's parser stops at
-            // a recursion depth of 96 and returns an error, so the longest
-            // chain is a submit-time error, not an abort; a chain within that
-            // depth evaluates.
+            // A ternary chain nests to the right, under the same limit.
             let ternary = format!("{}1", "t?1:".repeat((max - 1) / 4));
             let err = check(&ternary).unwrap_err().to_string();
             assert!(err.contains("Recursion limit"), "{}", shown(&err));
@@ -808,7 +929,7 @@ mod tests {
     #[test]
     fn expression_over_the_size_limit_is_rejected_before_parsing() {
         on_worker_stack(|| {
-            check(&chain("1", "+1", MAX_EXPRESSION_BYTES)).unwrap();
+            check(&chain("t", "&&t", MAX_EXPRESSION_BYTES)).unwrap();
             // 10 KB: the chain the ADR-0075 spike found aborts cel 0.15 in release.
             for over in [
                 chain("1", "+1", MAX_EXPRESSION_BYTES + 2),
@@ -823,6 +944,77 @@ mod tests {
             let err = check_interpolation(&template).unwrap_err().to_string();
             assert!(err.contains("the limit is 4096 bytes"), "{err}");
         });
+    }
+
+    // --- evaluation cost limits (git-bug b9f449f) ----------------------------
+
+    /// A context with `l`, a list of `n` numbers: what a 64 KiB Result holds.
+    fn list_ctx(n: usize) -> serde_json::Value {
+        json!({ "l": vec![0; n] })
+    }
+
+    #[test]
+    fn a_loop_in_a_loop_over_a_large_list_stops_with_the_reason() {
+        let ctx = list_ctx(30_000);
+        let started = std::time::Instant::now();
+        // The expression the red team found: about 10^9 operations unbounded.
+        let err = eval_bool("l.map(x, l.map(y, l)).size() > 0", &ctx)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("loop iterations") || err.contains("time limit"),
+            "{err}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // 400 × 400 = 160,000 iterations, over the limit.
+        let err = eval_bool("l.all(x, !l.exists(y, false))", &list_ctx(400))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("loop iterations") || err.contains("time limit"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_costly_loop_body_stops_at_the_time_limit() {
+        let ctx = list_ctx(30_000);
+        let started = std::time::Instant::now();
+        // 30,000 iterations, within the iteration limit, each copying 60,000 items.
+        let err = eval_bool("l.map(x, l + l).size() > 0", &ctx)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("time limit of 250 ms"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_result_too_large_to_write_out_is_an_error() {
+        let ctx = list_ctx(400);
+        // Cheap to build (each item is the same list), 160,000 values as JSON.
+        let err = eval("l.map(x, l)", &ctx).unwrap_err().to_string();
+        assert!(err.contains("more than 100000 values"), "{err}");
+        let err = interpolate("${{ l.map(x, l) }}", &ctx)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("more than 100000 values"), "{err}");
+        // A guard that is not a bool says what it was, without writing it out.
+        let err = eval_bool("l.map(x, l)", &ctx).unwrap_err().to_string();
+        assert!(err.contains("expected a boolean, got `list`"), "{err}");
+        let big = json!({ "s": "a".repeat(MAX_RESULT_BYTES) });
+        let err = eval("[s, s]", &big).unwrap_err().to_string();
+        assert!(err.contains("bytes of text"), "{err}");
+    }
+
+    #[test]
+    fn expressions_within_the_limits_evaluate() {
+        // One pass over a 30,000-item list, and a 200 × 200 nested loop.
+        assert!(eval_bool("l.all(x, x == 0)", &list_ctx(30_000)).unwrap());
+        assert!(eval_bool("l.all(x, l.exists(y, y == x))", &list_ctx(200)).unwrap());
+        assert_eq!(
+            eval("l.map(x, x + 1).size()", &list_ctx(30_000)).unwrap(),
+            json!(30_000)
+        );
     }
 
     #[test]

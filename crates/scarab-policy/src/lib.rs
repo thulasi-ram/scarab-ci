@@ -20,11 +20,11 @@
 //! - [`fork_run_approval_gate`]: the gate the org's Fork Run approval
 //!   setting adds to a Run of fork code (ADR-0086 §9). A setting, not a
 //!   Policy: no Policy adds a gate.
-//! - [`check`]: the type checker over the AST `cel` 0.15 parses, with the
+//! - [`check`]: the type checker over the AST `cel` 0.16 parses, with the
 //!   `has()` guard warning, literal regexes and the static cost bound. It and
 //!   every evaluation run on a large-stack thread.
 //! - [`eval`]: binding a checkpoint input as CEL variables and evaluating
-//!   one checked `when` with `cel` 0.15 (`matches()` compiled once per
+//!   one checked `when` with `cel` 0.16 (`matches()` compiled once per
 //!   pattern per evaluation); [`evaluate`](mod@evaluate) is its caller.
 
 pub mod approval_gate;

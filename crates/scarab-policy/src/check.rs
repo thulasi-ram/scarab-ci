@@ -1,7 +1,7 @@
 //! The type checker for Policy rules: the CEL subset of ADR-0075 §6, checked
 //! against one checkpoint's [`Schema`].
 //!
-//! It walks the AST `cel` 0.15 parses, macros already expanded, so the tree it
+//! It walks the AST `cel` 0.16 parses, macros already expanded, so the tree it
 //! checks is the tree the evaluator runs. The standard macros expand to
 //! comprehensions; [`MacroKind::of`] recognises `exists`, `all` and
 //! `exists_one` by the accumulator their expansion starts from, and checks only
@@ -282,7 +282,7 @@ pub(crate) fn check_limits(source: &str) -> Result<(), Vec<Diagnostic>> {
 /// [`check_limits`].
 ///
 /// A stack overflow is not a panic: it aborts the process. In a debug build
-/// `cel` 0.15's parser overflows a 2 MiB thread at about 12 nested
+/// `cel` 0.16's parser overflows a 2 MiB thread at about 12 nested
 /// parentheses; in release a left-recursive chain (`a.b.b.b…`, `x + x + x…`)
 /// of about 5,000 links does, in the parser or in dropping the AST.
 pub(crate) fn parse(source: &str) -> Result<cel::Program, Vec<Diagnostic>> {

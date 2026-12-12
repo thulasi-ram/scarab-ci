@@ -51,6 +51,17 @@ release.yml uses that version's section as the GitHub Release text. See
   and the events an approval by condition writes. The chart's default `strategy: Recreate` stops
   every old replica first; with `RollingUpdate`, scale to one replica before you upgrade.
 
+### Security
+
+- **One expression could hold the server for minutes.** CEL always ends, but a loop in a loop over
+  a large list (`l.map(x, l.map(y, l))` over a Result's 30,000 items) ran about 10^9 operations,
+  and the server waited on it; a `gate.approve_when` was evaluated again by each new scheduler
+  leader. Anyone who could push a pipeline could stall the control plane. An evaluation now stops
+  at 100,000 loop iterations or 250 ms, and a result over 100,000 values or 1 MiB of text is an
+  error, each with the limit in the message. A chain of one operator (`a + b + …`, `a.b.c…`) now
+  has at most 96 links; `&&` and `||` chains are not limited. See
+  [Expression limits](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#expression-limits).
+
 ### Features
 
 - **A `manual` gate can approve itself when a step's result allows it.** `gate.approve_when` is a
@@ -90,6 +101,11 @@ release.yml uses that version's section as the GitHub Release text. See
   default: at one replica it blocks node drains). During a rolling upgrade, a server from before
   this change counts these attempts as before, and so does a server with a `scarab-wsfetch`
   image from before it, which exits 1 for a Depot outage too.
+
+### Dependency
+
+- `cel` 0.15 → 0.16.1, for its loop-iteration limit and evaluation deadline.
+
 
 ## [0.18.0] - 2026-12-11
 

@@ -937,8 +937,29 @@ error names the step, the field and the limit (the expression is cut short here)
 step `build`: when cel error: `1+1+1+…`: expression is 5000 bytes; the limit is 4096 bytes
 ```
 
+A chain of one operator, such as `a + b + c`, `a.b.c` or `l[0][0]`, can have at most **96**
+links; `&&` and `||` chains have no limit of their own.
+
 The CEL parser recurses once per nesting level and once per operator in a chain such as
 `a + b + c`, so these limits bound how much stack one expression can use on the server.
+
+The server also bounds what evaluating an expression costs, because it waits on each one:
+
+| Limit | Value |
+|-------|-------|
+| Loop iterations (each item `all`, `exists`, `exists_one`, `map` or `filter` visits, nested loops counted together) | 100,000 |
+| Time | 250 ms |
+| Values in a result (each list item, map entry and scalar counts one) | 100,000 |
+| Text in a result | 1 MiB |
+
+An expression over a pipeline's inputs and results takes less than a millisecond. One that
+passes a limit fails like any other evaluation error, with the limit in the message: a `when:`
+guard or a `${{ … }}` refuses the Run or the step, and a `gate.approve_when` leaves the gate to a
+person.
+
+```
+cel error: `l.all(x, !l.exists(y, false))`: evaluation stopped at the limit of 100000 loop iterations (`all`, `exists`, `map`, `filter`)
+```
 
 ### Size limits
 
