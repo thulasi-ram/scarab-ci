@@ -5,13 +5,16 @@
 //! replica with grace 0; ranks 2 and 4 signal a server replica from the
 //! kind node (`crate::servers`); `pause-node` pauses the whole kind node
 //! container past the lease TTL and short of the Pod's grace period;
-//! `two-replicas` fires nothing.
+//! `depot-down` scales the workspace StatefulSet to zero while a consumer
+//! fetches and back after `scenario::DEPOT_DOWN_SECS`; `two-replicas` fires
+//! nothing.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::core::v1::Pod;
-use kube::api::{Api as KubeApi, DeleteParams, ListParams, LogParams};
+use kube::api::{Api as KubeApi, DeleteParams, ListParams, LogParams, Patch, PatchParams};
 
 use crate::env::{fence_pack_rows, log, Stack, TERMINAL_RUN_STATUSES};
 use crate::fault::{Fault, NodePause, Trigger};
@@ -163,7 +166,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     if kind.has_fault() {
         let holds = move |p: &PodView| match kind {
             Kind::MidDrain | Kind::KillServer | Kind::PauseNode => pods::drain_in_flight(p),
-            Kind::MidFeed => pods::feed_in_flight(p),
+            Kind::MidFeed | Kind::DepotDown => pods::feed_in_flight(p),
             Kind::StopLeader | Kind::KillTailer => pods::step_running(p),
             Kind::TwoReplicas => false,
         };
@@ -232,6 +235,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
                     Kind::PauseNode => {
                         pause_node(stack, &pods_api, &views, t, &Node::from_env(), &holds).await?
                     }
+                    Kind::DepotDown => depot_down(stack, &views, t, &scenario, &holds).await?,
                     Kind::TwoReplicas => unreachable!("two-replicas has no fault"),
                 };
                 scenario.faults.push(fault);
@@ -327,7 +331,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     let text = release_log_lines(&pods_api, since, &needles).await;
     let _ = std::fs::write(dir.join(RELEASE_LOG), text);
     if let Some(t) = scenario.faults.iter().find_map(|f| f.trigger.as_ref()) {
-        if kind == Kind::MidFeed {
+        if matches!(kind, Kind::MidFeed | Kind::DepotDown) {
             // The fetcher's own account of the fault (retries, resets).
             let lp = LogParams {
                 container: Some(pods::INIT_CONTAINER.into()),
@@ -403,7 +407,8 @@ pub fn window(kind: Kind, records: &[pods::PodRecord], uid: &str) -> (Option<i64
         | Kind::KillServer
         | Kind::KillTailer
         | Kind::StopLeader
-        | Kind::PauseNode => (None, None),
+        | Kind::PauseNode
+        | Kind::DepotDown => (None, None),
     }
 }
 
@@ -430,7 +435,7 @@ async fn wait_trigger(
                     Kind::MidDrain | Kind::KillServer | Kind::PauseNode => {
                         "step exited 0, egress running, no workspace-root annotation".into()
                     }
-                    Kind::MidFeed => "scarab-workspace-init running".into(),
+                    Kind::MidFeed | Kind::DepotDown => "scarab-workspace-init running".into(),
                     Kind::StopLeader | Kind::KillTailer => "step container running".into(),
                     Kind::TwoReplicas => String::new(),
                 },
@@ -497,6 +502,69 @@ async fn delete_depot(
         fired_at_ms,
         ..Default::default()
     })
+}
+
+/// `depot-down` (GH 298): scale the workspace StatefulSet to zero, keep it
+/// there for [`crate::scenario::DEPOT_DOWN_SECS`], then scale it back to the
+/// scenario's Depot replicas. Every Depot Pod is gone meanwhile, so each
+/// fetch and drain fails until they are back. A harness stopped while the
+/// Depot is down leaves it at zero; `deploy/kind/chaos.sh` scales it back
+/// on exit.
+async fn depot_down(
+    stack: &Stack,
+    views: &Views,
+    t: Trigger,
+    scenario: &Scenario,
+    holds: &impl Fn(&PodView) -> bool,
+) -> Result<Fault, String> {
+    let name = format!("{}-workspace", stack.release);
+    let sets: KubeApi<StatefulSet> = KubeApi::namespaced(stack.kube.clone(), &stack.namespace);
+    let held = views
+        .lock()
+        .expect("views lock")
+        .get(&t.pod_uid)
+        .is_some_and(holds);
+    let fired_at_ms = now_ms();
+    scale_statefulset(&sets, &name, 0).await?;
+    let down = crate::scenario::DEPOT_DOWN_SECS;
+    log(&format!(
+        "scaled {name} to 0 for {down} s; condition held: {held}"
+    ));
+    tokio::time::sleep(Duration::from_secs(down)).await;
+    let replicas = scenario.depot_replicas;
+    let mut up = scale_statefulset(&sets, &name, replicas).await;
+    if up.is_err() {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        up = scale_statefulset(&sets, &name, replicas).await;
+    }
+    let resumed_at_ms = now_ms();
+    up?;
+    log(&format!(
+        "scaled {name} back to {replicas} after {} ms",
+        resumed_at_ms - fired_at_ms
+    ));
+    Ok(Fault {
+        action: "scale-depot-to-zero".into(),
+        pod: name,
+        trigger: Some(t),
+        condition_held_at_fire: held,
+        fired_at_ms,
+        resumed_at_ms: Some(resumed_at_ms),
+        ..Default::default()
+    })
+}
+
+/// Set `name`'s `spec.replicas`.
+async fn scale_statefulset(
+    sets: &KubeApi<StatefulSet>,
+    name: &str,
+    replicas: u32,
+) -> Result<(), String> {
+    let patch = serde_json::json!({ "spec": { "replicas": replicas } });
+    sets.patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("scale {name} to {replicas}: {e}"))
 }
 
 /// `pause-node`: `docker pause` the kind node for `scenario::pause_secs` (past

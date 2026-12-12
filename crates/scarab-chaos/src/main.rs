@@ -20,7 +20,9 @@
 //! a printing step's tail lease; see `logs`), stop-leader (rank 4: SIGSTOP of the scheduler
 //! leader past the lease TTL, then SIGCONT), pause-node (`docker pause` of
 //! the whole kind node mid-drain, past the lease TTL and short of the Pod's
-//! grace period, then `docker unpause`). See `scenario::Kind`.
+//! grace period, then `docker unpause`), depot-down (the workspace
+//! StatefulSet at zero replicas mid-feed for `scenario::DEPOT_DOWN_SECS`,
+//! then scaled back; GH 298). See `scenario::Kind`.
 //!
 //! Connections come from the environment `deploy/kind/chaos.sh` sets:
 //! SCARAB_CHAOS_API, SCARAB_CHAOS_KUBECONFIG, SCARAB_CHAOS_NAMESPACE,

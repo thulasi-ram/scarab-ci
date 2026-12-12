@@ -22,9 +22,15 @@
 #                 of the Pod's grace period (min(grace - 120 s, 240 s): 240 s
 #                 for a workspace Pod), then `docker unpause` it; every Run
 #                 must still succeed. Not an ADR-0077 rank; about 8-10 minutes.
+#   depot-down    scale the workspace StatefulSet to 0 while a consumer's
+#                 fetcher pulls its inputs, for 240 s (longer than three
+#                 attempts of the fetcher's 60 s window), then back (GH 298);
+#                 the consumers wait for the Depot and every Run must still
+#                 succeed, none dead-lettered. Not an ADR-0077 rank; about
+#                 12 minutes.
 # Groups: rank1 (mid-drain mid-feed), rank2 (two-replicas kill-server
 # kill-tailer), rank4 (stop-leader), all (the six ranked scenarios, then
-# pause-node). The server signals go from the kind node's PID
+# depot-down and pause-node). The server signals go from the kind node's PID
 # namespace (`docker exec <node> kill`), because the server is PID 1 in its
 # container; see crates/scarab-chaos/src/node.rs.
 #
@@ -76,16 +82,16 @@ cd "$root"
 . "$here/test-env.sh"
 
 case "$what" in
-  mid-drain|mid-feed|two-replicas|kill-server|kill-tailer|stop-leader|pause-node) kinds=("$what") ;;
+  mid-drain|mid-feed|two-replicas|kill-server|kill-tailer|stop-leader|depot-down|pause-node) kinds=("$what") ;;
   rank1) kinds=(mid-drain mid-feed) ;;
   rank2) kinds=(two-replicas kill-server kill-tailer) ;;
   rank4) kinds=(stop-leader) ;;
-  all) kinds=(mid-drain mid-feed two-replicas kill-server kill-tailer stop-leader pause-node) ;;
+  all) kinds=(mid-drain mid-feed two-replicas kill-server kill-tailer stop-leader depot-down pause-node) ;;
   replay)
     [ -f "$arg" ] || die "just test chaos replay <scenario.json>: '$arg' does not exist"
     replay_file="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")"
     ;;
-  *) die "unknown scenario '$what' (expected mid-drain, mid-feed, two-replicas, kill-server, kill-tailer, stop-leader, pause-node, rank1, rank2, rank4, all or replay <file>)" ;;
+  *) die "unknown scenario '$what' (expected mid-drain, mid-feed, two-replicas, kill-server, kill-tailer, stop-leader, depot-down, pause-node, rank1, rank2, rank4, all or replay <file>)" ;;
 esac
 if [ "$what" != replay ]; then
   case "$arg" in ''|*[!0-9]*) die "seed must be a non-negative integer, got '$arg'" ;; esac
@@ -181,6 +187,14 @@ cleanup() {
     exit "$rc"
   fi
   resume_servers
+  # depot-down scales the workspace StatefulSet back on its own paths; a
+  # harness stopped while the Depot was down left it at zero.
+  if [ -n "${depot_replicas:-}" ] \
+    && [ "$(kc get statefulset "$release-workspace" -n "$ns" -o jsonpath='{.spec.replicas}' 2>/dev/null || true)" = 0 ]; then
+    echo "==> scaling $release-workspace back to $depot_replicas"
+    kc scale statefulset "$release-workspace" -n "$ns" --replicas="$depot_replicas" >/dev/null \
+      || echo "error: could not scale $release-workspace back to $depot_replicas" >&2
+  fi
   # A Run the quiesce bound gave up on stays non-terminal in scarab_chaos and
   # would resume beside the next session's workload. Cancel it through the
   # API while the chaos release still runs (the next `just test chaos` refuses to
