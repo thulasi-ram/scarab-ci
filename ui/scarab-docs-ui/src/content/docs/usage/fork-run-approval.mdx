@@ -58,8 +58,7 @@ In the stored Run the gate looks like this:
 
 ```yaml
 - id: fork-run-approval
-  gate: manual
-  gate_expires_after: 259200
+  gate: { kind: manual, expires_after: 259200 }
   environment_approval_gate: false
   origin: [{ kind: fork_run_approval_gate, name: fork_run_approval, content_hash: "" }]
 ```
