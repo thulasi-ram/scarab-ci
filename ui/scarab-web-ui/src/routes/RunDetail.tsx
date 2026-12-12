@@ -75,6 +75,7 @@ import {
   approvalReleaseIn,
   environmentGateLabel,
   gateBlockers,
+  gateConditionLines,
   gateStatus,
   pluginGateLeft,
 } from "../gates";
@@ -1550,6 +1551,7 @@ export default function RunDetail() {
                     gateStatus={
                       !timeTraveling() && selectedStep() ? gateStatus(selectedStep()!, gateApprovers(selectedStep()!)) : null
                     }
+                    gateCondition={!timeTraveling() && selectedStep() ? gateConditionLines(selectedStep()!) : null}
                     pipeline={r().pipeline ?? null}
                     now={nowTick()}
                     gateLabel={

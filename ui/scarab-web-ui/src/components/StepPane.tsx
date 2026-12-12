@@ -68,7 +68,7 @@ import {
   type LogFollower,
   type StoreState,
 } from "../log-stream";
-import { approvalReleaseIn, pluginGateWaitText, type GateStatus } from "../gates";
+import { approvalReleaseIn, pluginGateWaitText, type GateConditionLines, type GateStatus } from "../gates";
 import { clock, clockLow, expiryPercent, isYankRefusal, pluginGateState } from "../run-origin";
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
@@ -201,6 +201,10 @@ export default function StepPane(props: {
   /** The step's gate verdict (gates.ts `gateStatus`) — shown under the stamp. `null` = nothing to say (or viewing
    * an older version, which this line does not describe). */
   gateStatus?: GateStatus | null;
+  /** A `manual` gate's `approve_when` (gates.ts `gateConditionLines`): the
+   * condition, the values it read, and why it did not approve. `null` for a
+   * gate without one, and while viewing an older version. */
+  gateCondition?: GateConditionLines | null;
   /** The Run's pipeline name, for the origin line when the Run kept no
    * file. */
   pipeline?: string | null;
@@ -866,6 +870,15 @@ export default function StepPane(props: {
               {(g) => (
                 <div class={`gate-status ${g().tone}`} role="status">
                   {g().text}
+                </div>
+              )}
+            </Show>
+            <Show when={props.gateCondition}>
+              {(c) => (
+                <div class="gate-status gate-cond-line">
+                  {`approve_when: ${c().expression}`}
+                  <Show when={c().reads.length > 0}>{` · read ${c().reads.join(", ")}`}</Show>
+                  <Show when={c().verdict}>{(v) => ` · ${v()}`}</Show>
                 </div>
               )}
             </Show>

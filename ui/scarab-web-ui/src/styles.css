@@ -878,6 +878,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   color: var(--muted-sage);
   font-variant-numeric: tabular-nums;
 }
+/* A gate's approve_when that did not approve it: the condition, its values, why. */
+.gate-cond {
+  color: var(--muted-sage);
+  font: var(--t-body);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 /* Push the actions to the trailing edge, matching .run-toolbar's alignment. */
 .gate-row { flex-wrap: wrap; }
 .gate-kind { color: var(--muted-sage); }

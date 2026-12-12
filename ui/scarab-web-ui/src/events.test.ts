@@ -525,3 +525,32 @@ describe("activeInfraConditions since", () => {
     expect(activeInfraConditions(evs).plan?.since).toBe(5_000);
   });
 });
+
+describe("a gate's approve_when on the rail", () => {
+  const condition = { expression: "outputs.coverage.percent >= 80", values: { "outputs.coverage.percent": 91.2 } };
+
+  it("an approval by condition names the condition and what it read", () => {
+    const e = ev(1, {
+      GateResolved: { step: "approve", attempt: "a1", passed: true, reason: "approved by its condition", condition },
+    });
+    expect(eventParts(e)).toEqual({
+      step: "approve",
+      text: "approved by condition: outputs.coverage.percent >= 80 · outputs.coverage.percent = 91.2",
+    });
+    expect(eventCategory(e)).toBe("gate");
+  });
+
+  it("a condition that did not approve says why, and that a person decides", () => {
+    const e = ev(1, {
+      GateConditionNotApproved: {
+        step: "approve",
+        condition: { expression: "outputs.trivy.critical == 0", values: {} },
+        reason: "`outputs.trivy.critical` has no value",
+      },
+    });
+    expect(describeEvent(e)).toBe(
+      "approve — not approved by its condition: `outputs.trivy.critical` has no value (outputs.trivy.critical == 0) — waits for a person",
+    );
+    expect(eventCategory(e)).toBe("gate");
+  });
+});

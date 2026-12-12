@@ -39,9 +39,11 @@ import {
   expiryWaitSecs,
   rejecterSegments,
   waitText as writtenWait,
+  conditionNotApproved,
+  gateConditionLines,
 } from "./gates";
 import { mockRuns } from "./mock/runs";
-import { waitApprovers } from "./run-tabs";
+import { tryWords, waitApprovers } from "./run-tabs";
 import { ev, transitioned } from "./event-fixtures";
 
 /** A step lookup over plain statuses: what the Run page looks needs up in. */
@@ -666,5 +668,71 @@ describe("rejecterSegments", () => {
     const via = { token_kind: "pat", token_id: "tok-1", token_name: "ci-bot" };
     expect(segmentsText(rejecterSegments("a.kim", via))).toBe("an agent for a.kim with the API token ci-bot");
     expect(segmentsText(rejecterSegments(null, null))).toBe("an unknown person");
+  });
+});
+
+describe("a gate approved by condition", () => {
+  const condition = {
+    approved: true,
+    expression: "outputs.coverage.percent >= 80",
+    values: { "outputs.coverage.percent": 91.2 },
+  };
+  const approved = {
+    id: "approve-coverage",
+    status: "succeeded",
+    gate: "manual",
+    approve_when: condition.expression,
+    attempt_list: [{ id: "a1" }],
+    gate_resolution: { passed: true, reason: "approved by its condition", attempt: "a1" },
+    gate_condition: condition,
+  };
+
+  it("shows as approved by condition with what it read, never a person", () => {
+    expect(gateStatus(approved, ["a.kim"])).toEqual({
+      tone: "passed",
+      text: "approved by condition",
+      detail: "approved by condition: outputs.coverage.percent >= 80 · outputs.coverage.percent = 91.2",
+    });
+    expect(gateConditionLines(approved)).toEqual({
+      expression: "outputs.coverage.percent >= 80",
+      reads: ["outputs.coverage.percent = 91.2"],
+      verdict: null,
+    });
+    expect(tryWords(1, { id: "a1", outcome: "succeeded" }, "Wait", approved.gate_resolution)).toBe(
+      "Wait 1 · approved by condition",
+    );
+  });
+
+  it("a waiting gate says why its condition did not approve it", () => {
+    const waiting = {
+      id: "approve-vulns",
+      status: "pending",
+      gate: "manual",
+      approve_when: "outputs.trivy.critical == 0",
+      gate_condition: {
+        approved: false,
+        expression: "outputs.trivy.critical == 0",
+        values: {},
+        reason: "`outputs.trivy.critical` has no value",
+      },
+    };
+    expect(conditionNotApproved(waiting)).toBe(waiting.gate_condition);
+    expect(gateConditionLines(waiting)?.verdict).toBe(
+      "not approved by its condition: `outputs.trivy.critical` has no value",
+    );
+    // A plain false has no reason.
+    const plainFalse = { ...waiting, gate_condition: { ...waiting.gate_condition, reason: null } };
+    expect(gateConditionLines(plainFalse)?.verdict).toBe("not approved by its condition: it is false");
+    // Approved by a person since: the bar no longer lists it.
+    expect(conditionNotApproved({ ...waiting, status: "succeeded" })).toBeNull();
+  });
+
+  it("a gate not reached yet shows its condition, undecided", () => {
+    expect(gateConditionLines({ status: "pending", gate: "manual", approve_when: "inputs.fast" })).toEqual({
+      expression: "inputs.fast",
+      reads: [],
+      verdict: "decided when the gate is reached",
+    });
+    expect(gateConditionLines(gate("approve", "pending"))).toBeNull();
   });
 });

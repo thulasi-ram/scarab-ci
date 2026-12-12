@@ -2,7 +2,13 @@
 // `kind` is either a bare string (unit variant) or a single-key tagged object.
 import type { RunEvent } from "./api/client";
 import { duration } from "./fmt";
-import { agentForSegments, segmentsText, type DelegationTrailLike } from "./gates";
+import {
+  agentForSegments,
+  conditionText,
+  conditionVerdictText,
+  segmentsText,
+  type DelegationTrailLike,
+} from "./gates";
 
 /** A Run or Step status read from an event payload, in the form the UI
  * compares: the server writes the engine's names (`Running`, `DeadLettered`),
@@ -38,6 +44,8 @@ export function describeEvent(e: RunEvent): string {
       return `${s(v.step)} — gate released`;
     case "GateResolved":
       return `${s(v.step)} — ${gateResolvedSummary(v)}`;
+    case "GateConditionNotApproved":
+      return `${s(v.step)} — ${conditionNotApprovedSummary(v)}`;
     case "StepSkipped":
       return `${s(v.step)} — skipped (${s(v.reason)})`;
     case "RunRerunRequested":
@@ -107,9 +115,29 @@ function actorWords(by: unknown, via: unknown): string {
  * verdict of one gate wait — passed or failed, with its reason, and who
  * rejected it when a human (or an external gate's token) did. */
 function gateResolvedSummary(v: Record<string, unknown>): string {
+  const condition = eventCondition(v.condition);
+  if (v.passed && condition) return `approved by condition: ${conditionText(condition)}`;
   const reason = v.reason ? ` — ${String(v.reason)}` : "";
   if (v.passed) return `gate passed${reason}`;
   return `gate ${v.by ? `rejected by ${actorWords(v.by, v.via)}` : "failed"}${reason}`;
+}
+
+/** The `condition` an event carries (`{ expression, values }`), or null. */
+function eventCondition(x: unknown): { expression: string; values: Record<string, unknown> } | null {
+  if (!x || typeof x !== "object") return null;
+  const c = x as Record<string, unknown>;
+  if (typeof c.expression !== "string") return null;
+  const values = c.values && typeof c.values === "object" ? (c.values as Record<string, unknown>) : {};
+  return { expression: c.expression, values };
+}
+
+/** The human line for a GateConditionNotApproved payload, step omitted: the
+ * gate's condition did not approve it when it was reached, so it waits for a
+ * person. */
+function conditionNotApprovedSummary(v: Record<string, unknown>): string {
+  const condition = eventCondition(v.condition);
+  const verdict = conditionVerdictText({ approved: false, reason: typeof v.reason === "string" ? v.reason : null });
+  return `${verdict} (${condition ? conditionText(condition) : "no condition recorded"}) — waits for a person`;
 }
 
 /** The human line for a WorkspaceInputCollisions payload, step omitted:
@@ -164,6 +192,8 @@ export function eventParts(e: RunEvent): { step: string | null; text: string } {
       return { step, text: "gate released" };
     case "GateResolved":
       return { step, text: gateResolvedSummary(v) };
+    case "GateConditionNotApproved":
+      return { step, text: conditionNotApprovedSummary(v) };
     case "StepSkipped":
       return { step, text: `skipped (${s(v.reason)})` };
     case "AttemptReadopted":
@@ -208,6 +238,9 @@ export function eventCategory(e: RunEvent): EventCat {
       return "gate";
     case "GateResolved":
       return v.passed ? "gate" : "err";
+    // The wait opened for a person: a gate mark, as any wait.
+    case "GateConditionNotApproved":
+      return "gate";
     case "RunRerunRequested":
       return "take";
     case "StepRetryRequested":
