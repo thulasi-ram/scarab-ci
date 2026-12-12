@@ -558,6 +558,24 @@ Every key in this table exists in `values.yaml`:
 
 See `deploy/helm/scarab/README.md` and `values.yaml` for every value.
 
+### When the Data Depot moves
+
+At `workspace.replicaCount: 1`, the chart default, the Data Depot is one Pod with one
+ReadWriteOnce volume. When that Pod moves to another node (a node drain, a node replaced by an
+autoscaler, a spot interruption), the volume detaches from the old node and attaches to the new
+one, which can take minutes. Steps with `needs:` that start meanwhile cannot fetch their inputs.
+Each is launched again after 15 seconds, then after a delay that doubles up to 5 minutes, and
+these attempts do not count against its retries. After `scarab.depotOutageWaitSecs` (default
+1800) from its first such failure, the next one fails it and the Run dead-letters, with a message
+naming the Depot. Steps without `needs:` do not use the Depot to start.
+
+| Key | Default | Notes |
+|-----|---------|-------|
+| `scarab.depotOutageWaitSecs` | `""` = 1800 | how long a step waits for the Depot before it fails; `0` turns the wait off, and each such failure uses an attempt |
+| `workspace.podSecurityContext` | `fsGroupChangePolicy: OnRootMismatch` | merged over `podSecurityContext` for the Depot Pods. With the Kubernetes default the kubelet changes the owner of every file of the warm tier on each start, which takes about a minute on a large one |
+| `workspace.podAnnotations` | `{}` | annotations on the Depot Pods only, for example `karpenter.sh/do-not-disrupt: "true"` to keep a node autoscaler from moving the Depot by choice. `podAnnotations` reach the server Pods too |
+| `workspace.podDisruptionBudget.enabled` | `false` | a PodDisruptionBudget for the Depot StatefulSet (`minAvailable: 1`, or `maxUnavailable` when set). At one replica it blocks `kubectl drain` of the Depot's node until the budget or the Pod is deleted |
+
 ### Where step Pods run
 
 Step Pods run pipeline code, so by default they run in a namespace of their own,
