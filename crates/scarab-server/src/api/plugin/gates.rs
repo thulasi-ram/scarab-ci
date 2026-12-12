@@ -218,9 +218,9 @@ pub(crate) async fn list_pending_gates(
             .unwrap_or_default()
             .to_string();
         let expires_at = entry
-            .and_then(|e| e.get("gate_expires_after"))
-            .and_then(|t| t.as_i64())
-            .map(|secs| w.started_at.0.saturating_add(secs.saturating_mul(1000)));
+            .and_then(scarab_pipeline::stored_gate)
+            .and_then(|g| g.expires_after)
+            .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
         let key = st
             .db
             .step_key(&w.run, &w.step)

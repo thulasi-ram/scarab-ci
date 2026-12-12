@@ -46,15 +46,15 @@ steps:
     needs: [bump]
     invoke: plugin:argocd-prod/wait-live
     with: { app: web, image: "${{ outputs.bump.image }}" }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
   - id: stage
     needs: [bump]
     invoke: plugin:argocd-stage/wait-live
     with: { app: web, image: x }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
   - { id: approve, gate: manual, needs: [bump] }
   - { id: ext, gate: external, needs: [bump] }
-  - { id: later, gate: timer, gate_after: 86400, needs: [bump] }
+  - { id: later, gate: { kind: timer, after: 86400 }, needs: [bump] }
   - { id: after, image: alpine, needs: [live], env: [[REV, "${{ outputs.live.revision }}"]] }
 "#;
 
@@ -556,7 +556,7 @@ async fn a_plugin_cannot_release_an_external_timer_or_manual_gate_of_its_run() {
     w.tdb.cleanup().await;
 }
 
-const MIXED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin:argocd-prod/wait-live\n    with: { app: web, image: x }\n    gate_expires_after: 600\n  - id: stage\n    invoke: plugin:argocd-stage/wait-live\n    with: { app: web, image: x }\n    gate_expires_after: 600\n  - { id: approve, gate: manual }\n";
+const MIXED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin:argocd-prod/wait-live\n    with: { app: web, image: x }\n    gate: { expires_after: 600 }\n  - id: stage\n    invoke: plugin:argocd-stage/wait-live\n    with: { app: web, image: x }\n    gate: { expires_after: 600 }\n  - { id: approve, gate: manual }\n";
 
 async fn yanked_world() -> Option<World> {
     let libs = Arc::new(InMemoryLibraries::new());
@@ -786,6 +786,7 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
                 .into_iter()
                 .collect(),
         ),
+        condition: None,
     };
     let took =
         w.pg.resolve_gate_wait(&w.run, &StepId("live".into()), &late)
@@ -1053,7 +1054,7 @@ steps:
   - id: live
     invoke: plugin:only-in-other/wait-live
     with: { app: web, image: x }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
 "#;
     let forge = FakeForge::new()
         .with_file(".scarab/ci.yaml", pipeline)
@@ -1120,7 +1121,7 @@ steps:
   - id: live
     invoke: plugin:argocd-prod/wait-live
     with: { app: web, image: x }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
 "#;
     let forge = FakeForge::new()
         .with_file(".scarab/ci.yaml", pipeline)

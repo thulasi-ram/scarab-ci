@@ -370,7 +370,7 @@ pub fn origin_of(
 }
 
 pub fn gate_kind(step: &scarab_pipeline::StepSpec) -> Result<GateKind, CapExceeded> {
-    match step.gate.as_deref() {
+    match step.gate_kind() {
         Some("manual") => Ok(GateKind::Manual),
         Some("timer") => Ok(GateKind::Timer),
         Some("external") => Ok(GateKind::External),

@@ -44,8 +44,8 @@ mod validate;
 mod when;
 
 pub use render::{
-    decide_registry_auth, preview_image, render, render_inputs, Facts, Rendered, Results,
-    StepStatuses, Templates,
+    decide_condition, decide_registry_auth, preview_image, render, render_inputs,
+    ConditionDecision, Facts, Rendered, Results, StepStatuses, Templates,
 };
 pub use scope::{Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs};
 
@@ -63,12 +63,12 @@ pub use compile::{
 pub use diagnostic::PipelineError;
 pub use ir::{
     cron_schedules, is_clone_library, library_name_error, library_name_last_part, retired_build,
-    scarab_sets_env, upstream_follows, url_path_segment, Concurrency, PipelineIr, PipelineKind,
-    RetiredBuild, TriggerFilter, Triggers, BUILDKIT_PROCESS_SANDBOX_ENV, BUILD_LIBRARY_DOCS,
-    FORK_PR_ENV, IR_VERSION, IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED,
-    LIBRARY_NAME_MAX, LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE,
-    RETIRED_DEPLOYMENTS, SCARAB_SET_ENV, SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR,
-    UPSTREAM_STATUSES,
+    scarab_sets_env, stored_gate, upstream_follows, url_path_segment, Concurrency, PipelineIr,
+    PipelineKind, RetiredBuild, StoredGateKeys, TriggerFilter, Triggers,
+    BUILDKIT_PROCESS_SANDBOX_ENV, BUILD_LIBRARY_DOCS, FORK_PR_ENV, IR_VERSION,
+    IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE,
+    MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
+    SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
 pub use params::{Interface, OutputSpec, ParamSpec, ParamType};
 pub use scope::ValueSource;
@@ -76,8 +76,8 @@ pub use step::{
     check_gate_outputs, cloud_identity_credential_server_url, cloud_identity_credentials_file,
     cloud_identity_token_env, cloud_identity_token_file, default_profile, is_cloud_identity_name,
     is_env_var_name, is_secret_file_name, profile_named, validate_gate_interface,
-    validate_profile_registry, AllowFailure, CacheSpec, ExitCodes, ForgeToken, HttpReady, Matrix,
-    MatrixDimension, NamedProfile, Needs, OriginEntry, OriginKind, PlacementProfile,
+    validate_profile_registry, AllowFailure, CacheSpec, ExitCodes, ForgeToken, Gate, HttpReady,
+    Matrix, MatrixDimension, NamedProfile, Needs, OriginEntry, OriginKind, PlacementProfile,
     PlacementProfiles, PluginGateDef, PluginGateSpec, ReadyProbe, RegistryAuth, Resources,
     RetentionProfile, Retry, RetryOn, Sandbox, SecretRef, ServiceSpec, SharedServiceSpec,
     StepSecurity, StepSpec, When, CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR,

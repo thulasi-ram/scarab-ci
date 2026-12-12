@@ -734,6 +734,7 @@ impl<'a> Scheduler<'a> {
                             never_started: true
                         } | FailureClass::Config
                             | FailureClass::MissingInputs
+                            | FailureClass::DepotUnavailable
                     ) {
                         let _ = self.executor.cancel(&handle).await;
                     }
@@ -747,9 +748,16 @@ impl<'a> Scheduler<'a> {
                         FailureClass::Timeout => FailureKind::Timeout,
                         FailureClass::Config => FailureKind::Config,
                         FailureClass::MissingInputs => FailureKind::MissingInputs,
+                        // Recorded as what it is under the policy every
+                        // other reader knows: the process never ran. The
+                        // wait for the Depot is the settle path's (GH 298).
+                        FailureClass::DepotUnavailable => FailureKind::Infra {
+                            never_started: true,
+                        },
                     };
                     let failure = AttemptFailure {
                         exit_code,
+                        depot_unavailable: class == FailureClass::DepotUnavailable,
                         ..AttemptFailure::new(kind, cause)
                     };
                     self.settle_failed_attempt(&run, &step, &attempt, failure)

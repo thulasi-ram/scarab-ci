@@ -96,36 +96,34 @@ pub(crate) fn validate_interface(
         if t.id == step.id {
             continue;
         }
-        for text in own_templates(t).into_iter().map(|w| w.text) {
-            for i in cel::scan_interpolations(text).0 {
-                let Ok(reads) = cel::reads(text[i.inner].trim()) else {
-                    continue;
-                };
-                let fields = reads
-                    .into_iter()
-                    .filter(|r| r.var == "outputs" && r.first.as_deref() == Some(step.id.as_str()))
-                    .filter_map(|r| r.second);
-                for field in fields {
-                    if matrixed {
-                        diagnostics.push(format!(
-                            "step `{}`: references output `outputs.{}.{field}` of a matrixed invoke — per-coordinate output references are not supported (ADR-0041)",
-                            t.id, step.id
-                        ));
-                    } else if !exposed.contains(field.as_str()) {
-                        diagnostics.push(format!(
-                            "step `{}`: references undeclared output `outputs.{}.{field}` (library `{key}` exposes: [{}])",
-                            t.id,
-                            step.id,
-                            iface.output_names().join(", ")
-                        ));
-                    } else if !t.needs.0.contains(&step.id) {
-                        // The value is only guaranteed to exist at launch if `t`
-                        // depends on the invoke (ADR-0041 §4).
-                        diagnostics.push(format!(
-                            "step `{}`: reads `outputs.{}.{field}` but does not `needs: [{}]`",
-                            t.id, step.id, step.id
-                        ));
-                    }
+        for expr in own_templates(t).iter().flat_map(|w| w.exprs()) {
+            let Ok(reads) = cel::reads(expr) else {
+                continue;
+            };
+            let fields = reads
+                .into_iter()
+                .filter(|r| r.var == "outputs" && r.first.as_deref() == Some(step.id.as_str()))
+                .filter_map(|r| r.second);
+            for field in fields {
+                if matrixed {
+                    diagnostics.push(format!(
+                        "step `{}`: references output `outputs.{}.{field}` of a matrixed invoke — per-coordinate output references are not supported (ADR-0041)",
+                        t.id, step.id
+                    ));
+                } else if !exposed.contains(field.as_str()) {
+                    diagnostics.push(format!(
+                        "step `{}`: references undeclared output `outputs.{}.{field}` (library `{key}` exposes: [{}])",
+                        t.id,
+                        step.id,
+                        iface.output_names().join(", ")
+                    ));
+                } else if !t.needs.0.contains(&step.id) {
+                    // The value is only guaranteed to exist at launch if `t`
+                    // depends on the invoke (ADR-0041 §4).
+                    diagnostics.push(format!(
+                        "step `{}`: reads `outputs.{}.{field}` but does not `needs: [{}]`",
+                        t.id, step.id, step.id
+                    ));
                 }
             }
         }

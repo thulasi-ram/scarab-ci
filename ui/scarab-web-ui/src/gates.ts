@@ -123,7 +123,78 @@ export type GateStatusLike = GateLike & {
   gate_resolution?: GateResolutionLike | null;
   /** A waiting plugin gate: why its plugin has not answered yet. */
   gate_note?: { note: string; at: number } | null;
+  /** A `manual` gate's `approve_when`, as written. */
+  approve_when?: string | null;
+  /** How `approve_when` decided the gate's current reach. */
+  gate_condition?: GateConditionLike | null;
 };
+
+// --- Approved by condition ---------------------------------------------------
+// A `manual` gate's `approve_when` is decided once when the gate is reached.
+// Only a true value approves it: the gate passes with the condition, never a
+// person, as its approver. Anything else leaves it waiting for a person, with
+// the reason when the condition did not come out a plain false.
+
+/** How a gate's condition decided its current reach (`GateConditionDto`). */
+export type GateConditionLike = {
+  approved: boolean;
+  expression: string;
+  /** The values it read, by the path it read them at. */
+  values: Record<string, unknown>;
+  reason?: string | null;
+};
+
+/** The reason the engine journals on a gate its condition approved. */
+export const APPROVED_BY_CONDITION_REASON = "approved by its condition";
+
+/** The values a condition read, each as `path = value`:
+ *  `outputs.coverage.percent = 91.2`, `run.steps.trivy.status = "failed"`. */
+export function conditionReads(values: Record<string, unknown> | null | undefined): string[] {
+  return Object.entries(values ?? {}).map(([read, v]) => `${read} = ${JSON.stringify(v)}`);
+}
+
+/** Why a condition did not approve its gate, or that it did. */
+export function conditionVerdictText(c: Pick<GateConditionLike, "approved" | "reason">): string {
+  if (c.approved) return "approved by condition";
+  const why = c.reason?.trim();
+  return `not approved by its condition: ${why || "it is false"}`;
+}
+
+/** A condition in one line: the expression, then the values it read. */
+export function conditionText(c: Pick<GateConditionLike, "expression" | "values">): string {
+  const reads = conditionReads(c.values);
+  return reads.length ? `${c.expression} · ${reads.join(", ")}` : c.expression;
+}
+
+/** The condition of an open `manual` gate that did not approve it, or null:
+ *  the gate bar shows it beside Approve and Reject. */
+export function conditionNotApproved(s: GateStatusLike): GateConditionLike | null {
+  const c = s.gate_condition;
+  return s.gate === "manual" && isGateOpen(s) && c && !c.approved ? c : null;
+}
+
+/** What the step pane says about a `manual` gate's `approve_when`, or null
+ *  for a gate without one. `verdict` is null when the gate's status line
+ *  already says it was approved by condition, and for a settled gate the
+ *  condition never decided (a need failed). */
+export type GateConditionLines = {
+  expression: string;
+  /** The values it read (`conditionReads`). */
+  reads: string[];
+  verdict: string | null;
+};
+
+export function gateConditionLines(s: GateStatusLike): GateConditionLines | null {
+  if (s.gate !== "manual") return null;
+  const c = s.gate_condition;
+  const expression = c?.expression ?? s.approve_when;
+  if (!expression) return null;
+  let verdict: string | null = null;
+  if (c && !c.approved) verdict = conditionVerdictText(c);
+  else if (!c && isGateOpen(s)) verdict = "decided when the gate is reached";
+  return { expression, reads: conditionReads(c?.values), verdict };
+}
+
 
 /** What a waiting plugin gate shows: its plugin's latest note, when it
  * posted one. */
@@ -131,8 +202,9 @@ export function pluginGateWaitText(s: Pick<GateStatusLike, "gate_note">): string
   return s.gate_note?.note ? `waiting for its plugin · ${s.gate_note.note}` : "waiting for its plugin";
 }
 
-/** The tone a status line renders with, and its text. */
-export type GateStatus = { tone: "passed" | "failed" | "waiting"; text: string };
+/** The tone a status line renders with, its text, and the full account for
+ *  a hover title when the text shortens it. */
+export type GateStatus = { tone: "passed" | "failed" | "waiting"; text: string; detail?: string };
 
 /** The verdict that speaks for the gate as it is NOW, or null.
  *
@@ -160,12 +232,14 @@ const APPROVED_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /** A pass in words when an approval caused it: "approved by a.kim, b.lee",
- * or "approved" when the approvers are not known (yet). Null for a pass no
+ * "approved" when the approvers are not known (yet), or "approved by
+ * condition" for a gate its `approve_when` approved. Null for a pass no
  * approval caused (a timer, a plugin's verdict). */
 export function approvalWords(
   reason: string | null | undefined,
   approvers: readonly string[] | undefined,
 ): string | null {
+  if (reason?.trim() === APPROVED_BY_CONDITION_REASON) return "approved by condition";
   if (!APPROVED_REASONS.has(reason?.trim() ?? "")) return null;
   return approvers?.length ? `approved by ${approvers.join(", ")}` : "approved";
 }
@@ -174,6 +248,7 @@ export function approvalWords(
  * say beyond its status:
  *
  *   approved by <who>, <who>             a manual gate an approval released
+ *   approved by condition                a manual gate its approve_when released
  *   passed: <reason>                     any other settled gate's verdict
  *   failed: <reason> (rejected by <who>) a settled gate's verdict
  *
@@ -187,6 +262,10 @@ export function gateStatus(s: GateStatusLike, approvers?: readonly string[]): Ga
   if (r.passed) {
     // Only a plugin's verdict names who released a passing gate.
     const approved = s.gate === "manual" && !r.by ? approvalWords(reason, approvers) : null;
+    const c = s.gate_condition;
+    if (approved && c?.approved) {
+      return { tone: "passed", text: approved, detail: `${approved}: ${conditionText(c)}` };
+    }
     if (approved) return { tone: "passed", text: approved };
     return { tone: "passed", text: reason ? `passed: ${reason}` : "passed" };
   }

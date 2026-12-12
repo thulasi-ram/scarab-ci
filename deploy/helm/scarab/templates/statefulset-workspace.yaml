@@ -59,7 +59,7 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- with .Values.podAnnotations }}
+        {{- with (mergeOverwrite (deepCopy (default (dict) .Values.podAnnotations)) (default (dict) .Values.workspace.podAnnotations)) }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
@@ -70,8 +70,10 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The shared podSecurityContext with workspace.podSecurityContext over
+      # it (fsGroupChangePolicy: OnRootMismatch by default, GH 298).
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml (mergeOverwrite (deepCopy (default (dict) .Values.podSecurityContext)) (default (dict) .Values.workspace.podSecurityContext)) | nindent 8 }}
       containers:
         - name: scarab-workspace
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"

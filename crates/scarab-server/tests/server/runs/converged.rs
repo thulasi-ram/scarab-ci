@@ -78,6 +78,7 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
         30_000,
         3_600_000,
         None,
+        scarab_engine::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
         "http://scarab.test".to_string(),
         true,
         driver.clone(),

@@ -186,7 +186,7 @@ async fn post_start_classes_fail_immediately_without_the_assertion() {
         // Terminal semantics (ADR-0047): a code verdict (Step/Timeout) fails
         // the run; a verdict-less post-start infra failure dead-letters it.
         let expected = match class {
-            FailureClass::Infra { .. } => RunStatus::DeadLettered,
+            FailureClass::Infra { .. } | FailureClass::DepotUnavailable => RunStatus::DeadLettered,
             // Config/MissingInputs are never-started (not iterated here), but
             // fail fast to a developer verdict like Step/Timeout.
             FailureClass::Step
@@ -222,6 +222,7 @@ async fn a_failure_before_the_process_ran_tears_the_unit_down() {
         ),
         (FailureClass::Config, true),
         (FailureClass::MissingInputs, true),
+        (FailureClass::DepotUnavailable, true),
         (
             FailureClass::Infra {
                 never_started: false,
@@ -647,4 +648,249 @@ async fn re_adoption_after_a_crash_reuses_the_fence_and_consumes_no_budget() {
         "re-adoption consumed no budget"
     );
     assert_eq!(exec.launch_count(&handle(1)), 1);
+}
+
+/// One scheduler cycle like [`tick`], with the Data Depot wait set to
+/// `wait_ms` (GH 298).
+async fn tick_waiting(db: &InMemoryDb, clock: &FakeClock, exec: &FakeExecutor, wait_ms: i64) {
+    Scheduler::new(
+        db as &dyn Db,
+        clock as &dyn Clock,
+        exec as &dyn Executor,
+        "sched",
+    )
+    .with_outbox_visibility_ms(0)
+    .with_depot_outage_wait_ms(wait_ms)
+    .tick(&run_id())
+    .await
+    .unwrap();
+}
+
+async fn step_status(db: &InMemoryDb) -> scarab_engine::StepStatus {
+    db.steps_of_run(&run_id())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step == step_id())
+        .expect("the step")
+        .status
+}
+
+/// GH 298: a Data Depot outage longer than the fetcher's window × 3 attempts
+/// dead-lettered the Run. A step whose inputs could not be fetched because
+/// the Depot was unavailable now waits: back to `Pending`, held there until
+/// its not-before time, launched again, and none of those attempts uses the
+/// budget. Each tick builds a new Scheduler, as a restarted server would,
+/// so the hold is read from the journal, not from memory.
+#[tokio::test]
+async fn a_depot_outage_waits_with_a_growing_delay_and_uses_no_attempts() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed(&db, None).await;
+    for _ in 0..4 {
+        exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    }
+    exec.script_outcome(ExecState::Succeeded);
+
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 1, "a1 failed on the Depot");
+    assert_eq!(
+        step_status(&db).await,
+        scarab_engine::StepStatus::Pending,
+        "a deferred step waits Pending, where the claim cannot take it"
+    );
+    // Held for 15 s: passes before then launch nothing.
+    clock.advance(14_000);
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(
+        attempts(&db).await.len(),
+        1,
+        "held until its not-before time"
+    );
+    clock.advance(1_000);
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 2, "launched again at 15 s");
+    // The second failure waits 30 s, not 15.
+    clock.advance(29_000);
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 2, "the delay doubled");
+
+    for _ in 0..10 {
+        clock.advance(5 * 60 * 1000);
+        tick(&db, &clock, &exec).await;
+    }
+    // Five attempts, more than the budget of three: the four on the Depot
+    // used none of it, and the Run succeeded instead of dead-lettering.
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+    let a = attempts(&db).await;
+    assert_eq!(a.len(), 5);
+    for x in &a[..4] {
+        assert_eq!(
+            x.failure,
+            Some(FailureKind::Infra {
+                never_started: true
+            }),
+            "{}: recorded as never-started infra",
+            x.id.0
+        );
+        let detail = x.failure_detail.as_deref().unwrap_or_default();
+        assert!(detail.contains("without using an attempt"), "{detail}");
+    }
+}
+
+/// The wait is bounded: once a step has waited the server's limit since its
+/// first failure on the Depot, the next one fails it as never-started infra
+/// does when its attempts are spent, naming the Depot and the setting.
+#[tokio::test]
+async fn a_depot_outage_past_the_limit_fails_the_step_naming_the_depot() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed(&db, None).await;
+    for _ in 0..40 {
+        exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    }
+
+    for _ in 0..40 {
+        tick(&db, &clock, &exec).await;
+        clock.advance(5 * 60 * 1000);
+    }
+
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::DeadLettered)
+    );
+    let a = attempts(&db).await;
+    assert!(
+        a.len() > 3 && a.len() < 40,
+        "it waited past the attempt budget, and stopped: {} attempts",
+        a.len()
+    );
+    let last = a.last().unwrap();
+    let detail = last.failure_detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("Data Depot") && detail.contains("SCARAB_DEPOT_OUTAGE_WAIT_SECS"),
+        "{detail}"
+    );
+}
+
+/// Only the Depot failures are free: in a mixed sequence the other
+/// never-started failures still count, three of them fail the step.
+#[tokio::test]
+async fn in_a_mixed_sequence_only_the_other_failures_use_attempts() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed(&db, None).await;
+    let infra = failed(FailureClass::Infra {
+        never_started: true,
+    });
+    let depot = failed(FailureClass::DepotUnavailable);
+    for outcome in [depot.clone(), infra.clone(), depot, infra.clone(), infra] {
+        exec.script_outcome(outcome);
+    }
+
+    for _ in 0..12 {
+        tick(&db, &clock, &exec).await;
+        clock.advance(60_000);
+    }
+
+    // a1 (Depot), a2 (infra, 1 of 3), a3 (Depot), a4 (2 of 3), a5 (3 of 3).
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::DeadLettered)
+    );
+    assert_eq!(attempts(&db).await.len(), 5);
+}
+
+/// `SCARAB_DEPOT_OUTAGE_WAIT_SECS=0` turns the wait off: a Depot failure
+/// uses an attempt, as before GH 298.
+#[tokio::test]
+async fn with_the_wait_off_a_depot_failure_uses_an_attempt() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed(&db, None).await;
+    for _ in 0..3 {
+        exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    }
+
+    for _ in 0..4 {
+        tick_waiting(&db, &clock, &exec, 0).await;
+    }
+
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::DeadLettered)
+    );
+    assert_eq!(attempts(&db).await.len(), 3);
+}
+
+/// A wait for the Depot ends when an attempt finishes without being
+/// deferred. A blip defers a1; a2 gets past the fetch, runs 40 minutes and
+/// exits non-zero; the author's `retry:` launches a3, which meets a new
+/// outage. a3 starts a new wait (15 s, the whole limit): it was failed at
+/// once for the 40 minutes since a1's blip, skipping its `retry:` budget.
+#[tokio::test]
+async fn a_new_outage_after_an_attempt_that_ran_starts_a_new_wait() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed(&db, Some(1)).await;
+
+    exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 1, "a1 failed on the Depot");
+
+    // a2 fetches its inputs and runs for 40 minutes.
+    clock.advance(15_000);
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 2, "a2 launched");
+    clock.advance(40 * 60 * 1000);
+    exec.script_outcome(ExecState::Failed {
+        exit_code: Some(1),
+        class: FailureClass::Step,
+        cause: None,
+    });
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 3, "retry: launched a3");
+
+    // a3 meets a new outage: deferred 15 s, not failed.
+    exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    tick(&db, &clock, &exec).await;
+    assert_eq!(step_status(&db).await, scarab_engine::StepStatus::Pending);
+    let a = attempts(&db).await;
+    let detail = a[2].failure_detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("launched again in 15s"), "{detail}");
+
+    clock.advance(15_000);
+    exec.script_outcome(ExecState::Succeeded);
+    for _ in 0..3 {
+        tick(&db, &clock, &exec).await;
+    }
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+    assert_eq!(attempts(&db).await.len(), 4);
 }

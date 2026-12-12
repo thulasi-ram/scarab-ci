@@ -95,7 +95,7 @@ async fn events(db: &InMemoryDb) -> Vec<EventKind> {
 /// need's finish ONLY in `StepTransitioned → Succeeded` / `GateReleased` /
 /// `GateResolved{passed}`. A gate that resolved through the CAS but crashed
 /// before journalling emits none of them, so a downstream gate's clock falls
-/// back to the run's FIRST `→ Running` — and its `gate_expires_after` fires
+/// back to the run's FIRST `→ Running` — and its `gate.expires_after` fires
 /// the instant it is reached, ten minutes "late".
 ///
 /// build → g1(manual) → g2(manual, expires 60s) → deploy; g1 resolves at
@@ -117,6 +117,8 @@ async fn a_downstream_gate_clock_does_not_fall_back_to_run_start_after_an_upstre
         &serde_json::json!({ "ir_version": 1, "steps": [
             { "id": "build", "image": "img" },
             { "id": "g1", "gate": "manual", "needs": ["build"] },
+            // As v0.18.0 stored it, before the expiry moved under `gate:`
+            // (ADR-0091): the flat key still reads back.
             { "id": "g2", "gate": "manual", "needs": ["g1"], "gate_expires_after": 60 },
             { "id": "deploy", "image": "img", "needs": ["g2"] },
         ]}),

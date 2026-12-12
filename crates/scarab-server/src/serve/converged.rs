@@ -61,6 +61,7 @@ pub async fn tick_once(
         visibility_ms,
         step_timeout_ms,
         project_run_cap,
+        scarab_engine::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
         public_url,
         supervision,
         health,
@@ -89,6 +90,7 @@ async fn tick_cycle(
     visibility_ms: i64,
     step_timeout_ms: i64,
     project_run_cap: Option<u32>,
+    depot_outage_wait_ms: i64,
     public_url: &str,
     supervision: &Supervision,
     health: &TickHealth,
@@ -119,6 +121,7 @@ async fn tick_cycle(
         .with_snapshots(snapshots.map(|s| &**s as &dyn WorkspaceSnapshots))
         .with_outbox_visibility_ms(visibility_ms)
         .with_default_step_timeout_ms(step_timeout_ms)
+        .with_depot_outage_wait_ms(depot_outage_wait_ms)
         .with_supervision(supervision.clone())
         .with_tick_health(health.clone())
         .with_attempt_wakes(wakes.clone())
@@ -293,6 +296,7 @@ pub fn spawn_driver(
     visibility_ms: i64,
     step_timeout_ms: i64,
     project_run_cap: Option<u32>,
+    depot_outage_wait_ms: i64,
     public_url: String,
     collects_results: bool,
     driver: Arc<DriverHealth>,
@@ -326,6 +330,7 @@ pub fn spawn_driver(
         visibility_ms,
         step_timeout_ms,
         project_run_cap,
+        depot_outage_wait_ms,
         public_url,
         supervision,
         health,
@@ -383,6 +388,7 @@ struct CycleInputs {
     visibility_ms: i64,
     step_timeout_ms: i64,
     project_run_cap: Option<u32>,
+    depot_outage_wait_ms: i64,
     public_url: String,
     supervision: Supervision,
     health: TickHealth,
@@ -406,6 +412,7 @@ impl CycleInputs {
             self.visibility_ms,
             self.step_timeout_ms,
             self.project_run_cap,
+            self.depot_outage_wait_ms,
             &self.public_url,
             &self.supervision,
             &self.health,

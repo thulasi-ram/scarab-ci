@@ -163,7 +163,7 @@ pipeline holds no Argo token: the plugin reads the Application through Scarab's 
     with:
       app: payments-api
       image: ${{ outputs.bump.image }}
-    gate_expires_after: 1800
+    gate: { expires_after: 1800 }
 ```
 
 The plugin passes the gate when Argo CD reports the Application synced and healthy, with no

@@ -15,6 +15,10 @@ pub(super) struct AttemptFailure {
     /// The step's author allowed this failure; decided once the retry
     /// budget is spent.
     pub(super) allowed: bool,
+    /// The step's inputs were not fetched because the Data Depot was
+    /// unavailable (GH 298): the step waits for it instead of using an
+    /// attempt ([`depot_wait`](crate::scheduler::depot_wait)). `kind` is never-started infra.
+    pub(super) depot_unavailable: bool,
 }
 
 impl AttemptFailure {
@@ -25,6 +29,7 @@ impl AttemptFailure {
             cause,
             exit_code: None,
             allowed: false,
+            depot_unavailable: false,
         }
     }
 }
@@ -83,6 +88,13 @@ impl<'a> Scheduler<'a> {
     /// `AttemptFinished` event, never the retry decision — `kind` alone owns
     /// policy. The exit code is recorded on the attempt, and decides only
     /// whether a spent budget ends in an allowed failure.
+    ///
+    /// - **Data Depot unavailable** (GH 298) — never-started infra whose
+    ///   cause is one service expected back: the step goes back to `Pending`
+    ///   with a not-before time and a growing delay, and uses no attempt,
+    ///   until it has waited the server's limit since its first such
+    ///   failure; the next one then fails it, naming the Depot. Attempts
+    ///   deferred this way are not counted against the budget of the others.
     pub(super) async fn settle_failed_attempt(
         &self,
         run: &RunId,
@@ -117,6 +129,37 @@ impl<'a> Scheduler<'a> {
         if !is_frontier || torn_down {
             return Ok(());
         }
+        let events = self.db.events(run).await?;
+
+        // A failure on an unavailable Data Depot (GH 298): wait for it, or,
+        // past the limit, fail naming it. Decided before the attempt row is
+        // written, so the row carries the cause the step ends with.
+        let mut failure = failure;
+        let depot_wait = crate::DepotWait::of_step(&events, step);
+        let mut deferral = None;
+        if failure.depot_unavailable && self.cfg.depot_outage_wait_ms > 0 {
+            let now = self.clock.now().await;
+            match depot_wait.next(now, self.cfg.depot_outage_wait_ms) {
+                crate::DepotRetry::Defer { not_before } => {
+                    failure.cause = Some(format!(
+                        "{}; launched again in {}s, without using an attempt",
+                        failure.cause.as_deref().unwrap_or(
+                            "workspace service (Data Depot) unreachable or failing; the \
+                             step's inputs were not fetched (transient)"
+                        ),
+                        (not_before.0 - now.0) / 1000
+                    ));
+                    deferral = Some(not_before);
+                }
+                crate::DepotRetry::GiveUp { waited_ms } => {
+                    failure.cause = Some(depot_gave_up(
+                        failure.cause.as_deref(),
+                        waited_ms,
+                        self.cfg.depot_outage_wait_ms,
+                    ));
+                }
+            }
+        }
 
         // Record the classified failure on the (frontier) attempt row (idempotent).
         self.db
@@ -130,6 +173,19 @@ impl<'a> Scheduler<'a> {
             )
             .await?;
 
+        if let Some(not_before) = deferral {
+            return self
+                .rearm_step(run, step, attempt, failure, Some(not_before))
+                .await;
+        }
+        if failure.depot_unavailable && self.cfg.depot_outage_wait_ms > 0 {
+            // Past the limit: the step fails as never-started infra does
+            // once its attempts are spent.
+            return self
+                .finalize_step(run, step, attempt, StepStatus::Failed, Some(failure))
+                .await;
+        }
+
         // The author `retry:` budget is per-Take (ADR-0056): a Rerun opens a new
         // Take and re-arms this step with a fresh attempt, so its retries reset.
         // Count only the CURRENT Take's attempts by replaying the event log in
@@ -141,7 +197,7 @@ impl<'a> Scheduler<'a> {
         // `StepRetryRequested` is NOT a Take boundary — manual in-Take retries
         // still consume the budget.)
         let mut used = 0u32;
-        for e in self.db.events(run).await? {
+        for e in &events {
             match &e.kind {
                 EventPayload::RunRerunRequested { invalidated, .. }
                     if invalidated.contains(step) =>
@@ -154,6 +210,9 @@ impl<'a> Scheduler<'a> {
                 _ => {}
             }
         }
+        // Attempts that waited for the Data Depot used no budget (GH 298).
+        // Same Take boundary as above: only a Rerun resets either count.
+        let used = used.saturating_sub(depot_wait.deferred_in_take());
 
         let configured = self.step_retry(run, step).await?.map(|r| 1 + r.max);
         let allowed = match kind {
@@ -174,7 +233,7 @@ impl<'a> Scheduler<'a> {
         };
 
         if used < allowed {
-            self.rearm_step(run, step, attempt, failure).await
+            self.rearm_step(run, step, attempt, failure, None).await
         } else {
             // ADR-0088: only once the budget is spent, and only the step's
             // own non-zero exit with a code its author listed. A timeout,
@@ -200,38 +259,58 @@ impl<'a> Scheduler<'a> {
     /// cooperating sink rejects it (ADR-0047). Re-adoption (same fence, no
     /// budget) is the stored-handle path in [`reconcile`](Self::reconcile),
     /// never this one.
+    ///
+    /// With `not_before` (a wait for the Data Depot, GH 298) the step goes
+    /// `Running → Pending` instead, and the [`StepRetryDeferred`] record
+    /// lands in the same commit: admission promotes it from that time, so
+    /// the claim, which takes any `Ready` step, never sees it early.
+    ///
+    /// [`StepRetryDeferred`]: crate::StepRetryDeferred
     async fn rearm_step(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         failure: AttemptFailure,
+        not_before: Option<Timestamp>,
     ) -> Result<(), SchedulerError> {
         // The CAS and its events are one commit (git-bug 586187a).
         let now = self.clock.now().await;
-        let events = [
-            EventPayload::AttemptFinished {
-                step: step.clone(),
-                attempt: attempt.clone(),
-                failure: Some(failure.kind),
-                cause: failure.cause,
-                exit_code: failure.exit_code,
-                allowed_failure: false,
-            },
-            EventPayload::StepTransitioned {
-                step: step.clone(),
-                from: StepStatus::Running,
-                to: StepStatus::Ready,
-            },
-        ]
-        .map(|k| event(run, k, now));
+        let to = match not_before {
+            Some(_) => StepStatus::Pending,
+            None => StepStatus::Ready,
+        };
+        let mut kinds = vec![EventPayload::AttemptFinished {
+            step: step.clone(),
+            attempt: attempt.clone(),
+            failure: Some(failure.kind),
+            cause: failure.cause,
+            exit_code: failure.exit_code,
+            allowed_failure: false,
+        }];
+        if let Some(not_before) = not_before {
+            kinds.push(
+                crate::StepRetryDeferred {
+                    step: step.clone(),
+                    attempt: attempt.clone(),
+                    not_before,
+                }
+                .payload(),
+            );
+        }
+        kinds.push(EventPayload::StepTransitioned {
+            step: step.clone(),
+            from: StepStatus::Running,
+            to,
+        });
+        let events: Vec<EventKind> = kinds.into_iter().map(|k| event(run, k, now)).collect();
         match self
             .db
             .commit_step_transition(
                 run,
                 step,
                 StepStatus::Running,
-                StepStatus::Ready,
+                to,
                 // Only while `attempt` is still the latest (git-bug 7f0744c):
                 // a status-only CAS would match a rerun's newer Running
                 // attempt and re-arm it on this attempt's stale failure.
@@ -423,4 +502,21 @@ impl<'a> Scheduler<'a> {
         .map(|kind| event(run, kind, at))
         .collect()
     }
+}
+
+/// The cause a step fails with once it has waited for the Data Depot for
+/// `limit_ms` or more (GH 298): what the last attempt saw, how long the
+/// step waited, and where to look.
+fn depot_gave_up(cause: Option<&str>, waited_ms: i64, limit_ms: i64) -> String {
+    let seen = cause.unwrap_or(
+        "workspace service (Data Depot) unreachable or failing; the step's inputs were not \
+         fetched",
+    );
+    format!(
+        "{seen}. The Data Depot stayed unavailable for {}s since this step's first failure on \
+         it, and this server waits {}s (SCARAB_DEPOT_OUTAGE_WAIT_SECS): check the workspace \
+         StatefulSet's Pods and their volume",
+        waited_ms / 1000,
+        limit_ms / 1000
+    )
 }

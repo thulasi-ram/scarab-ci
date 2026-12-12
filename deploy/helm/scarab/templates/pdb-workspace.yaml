@@ -1,0 +1,24 @@
+{{- if and (include "scarab.workspaceEnabled" .) .Values.workspace.podDisruptionBudget.enabled -}}
+{{- /*
+  An optional PodDisruptionBudget for the workspace StatefulSet (GH 298). Off
+  by default: at replicaCount 1, minAvailable 1 blocks every voluntary
+  eviction of the Depot Pod, and a node drain waits on it. See
+  workspace.podDisruptionBudget in values.yaml.
+*/ -}}
+{{- $pdb := .Values.workspace.podDisruptionBudget -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "scarab.fullname" . }}-workspace
+  labels:
+    {{- include "scarab.workspaceLabels" . | nindent 4 }}
+spec:
+  {{- if ne (toString $pdb.maxUnavailable) "" }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "scarab.workspaceSelectorLabels" . | nindent 6 }}
+{{- end }}

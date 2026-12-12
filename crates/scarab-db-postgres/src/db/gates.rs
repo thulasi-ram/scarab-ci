@@ -459,29 +459,7 @@ impl GateStore for PostgresDb {
             tx.commit().await.map_err(db_err)?;
             return Ok(Some(open));
         }
-        let attempt = Attempt {
-            id: AttemptId(format!("a{}", next_attempt_number(&attempts))),
-            started_at: Timestamp(started_at.0.min(at.0)),
-            failure: None,
-            failure_detail: None,
-            outcome: AttemptOutcome::Running,
-            exit_code: None,
-            allowed_failure: false,
-        };
-        insert_attempt(&mut tx, run, step, &attempt).await?;
-        insert_event(
-            &mut *tx,
-            &EventKind {
-                version: scarab_engine::EVENT_VERSION,
-                run: run.clone(),
-                kind: EventPayload::AttemptStarted {
-                    step: step.clone(),
-                    attempt: attempt.id.clone(),
-                },
-                at,
-            },
-        )
-        .await?;
+        let attempt = mint_gate_wait(&mut tx, run, step, &attempts, started_at, at, None).await?;
         tx.commit().await.map_err(db_err)?;
         Ok(Some(attempt))
     }
@@ -498,112 +476,238 @@ impl GateStore for PostgresDb {
         if !lock_pending_step(&mut tx, run, step).await? {
             return Ok(None);
         }
-        let (failure, outcome, to) = if res.passed {
-            (None, AttemptOutcome::Succeeded, StepStatus::Succeeded)
-        } else {
-            (
-                Some(FailureKind::Gate),
-                AttemptOutcome::Failed,
-                StepStatus::Failed,
-            )
+        let Some(attempt) = resolve_locked(&mut tx, run, step, res).await? else {
+            return Ok(None);
         };
-        let detail = res.attempt_detail();
-        let open = match &res.fence {
-            Some(f) => Some(f.clone()),
-            None => attempts_on(&mut *tx, run, step)
-                .await?
-                .last()
-                .filter(|a| a.outcome == AttemptOutcome::Running)
-                .map(|a| a.id.clone()),
-        };
-        let (attempt, minted) = match open {
-            // The fenced (or open) wait closes only while it is still running:
-            // a wait superseded or cancelled since the caller's snapshot takes
-            // no verdict.
-            Some(a) => {
-                let closed =
-                    close_attempt_on(&mut tx, run, step, &a, outcome, failure, detail.as_deref())
-                        .await?;
-                if !closed {
-                    return Ok(None);
-                }
-                (a, false)
-            }
-            // Unfenced, no open wait (a pre-upgrade suspended run): mint the
-            // Attempt already closed.
-            None => {
-                let attempts = attempts_on(&mut *tx, run, step).await?;
-                let minted = Attempt {
-                    id: AttemptId(format!("a{}", next_attempt_number(&attempts))),
-                    started_at: Timestamp(res.legacy_started_at.0.min(res.at.0)),
-                    failure,
-                    failure_detail: detail.clone(),
-                    outcome,
-                    exit_code: None,
-                    allowed_failure: false,
-                };
-                insert_attempt(&mut tx, run, step, &minted).await?;
-                (minted.id, true)
-            }
-        };
-        let moved = sqlx::query(
-            "UPDATE step_runs
-             SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
-             WHERE run_id = $1 AND step_id = $2 AND status = $3",
-        )
-        .bind(&run.0)
-        .bind(&step.0)
-        .bind(step_status_str(StepStatus::Pending))
-        .bind(step_status_str(to))
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?
-        .rows_affected();
-        if moved == 0 {
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(attempt.id))
+    }
+
+    async fn decide_gate_reach(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        started_at: Timestamp,
+        at: Timestamp,
+        reach: &scarab_engine::GateReach,
+        policy_decision: Option<&serde_json::Value>,
+    ) -> Result<Option<Attempt>, DbError> {
+        let mut tx = self.begin_fenced(leader).await?;
+        // FOR SHARE: an intervention's FOR NO KEY UPDATE waits for this
+        // decision, or this sees its count and writes nothing.
+        let seq: Option<i64> =
+            sqlx::query_scalar("SELECT rearm_seq FROM runs WHERE id = $1 FOR SHARE")
+                .bind(&run.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if seq != Some(rearm_seq as i64) || !lock_pending_step(&mut tx, run, step).await? {
             return Ok(None);
         }
-        // A release's outputs (ADR-0076 §7) are the gate's results, written
-        // with the verdict so a dependent never runs without them.
-        if let (true, Some(outputs)) = (res.passed, &res.outputs) {
-            let json = serde_json::to_value(outputs).map_err(|e| DbError::Other(e.to_string()))?;
-            sqlx::query(
-                "UPDATE step_runs SET results = $3, evidence_attempt = $4
-                 WHERE run_id = $1 AND step_id = $2",
-            )
-            .bind(&run.0)
-            .bind(&step.0)
-            .bind(&json)
-            .bind(&attempt.0)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-            sqlx::query(
-                "UPDATE attempts SET results = $4
-                 WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3",
-            )
-            .bind(&run.0)
-            .bind(&step.0)
-            .bind(&attempt.0)
-            .bind(&json)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        let attempts = attempts_on(&mut *tx, run, step).await?;
+        if attempts
+            .last()
+            .is_some_and(|a| a.outcome == AttemptOutcome::Running)
+        {
+            return Ok(None);
         }
-        for kind in scarab_engine::gate_resolution_events(step, &attempt, minted, res) {
-            insert_event(
-                &mut *tx,
-                &EventKind {
-                    version: scarab_engine::EVENT_VERSION,
-                    run: run.clone(),
-                    kind,
-                    at: res.at,
-                },
-            )
-            .await?;
+        let attempt = match reach {
+            scarab_engine::GateReach::Approved(res) => {
+                let res = scarab_engine::GateResolution {
+                    fence: None,
+                    legacy_started_at: started_at,
+                    at,
+                    ..res.clone()
+                };
+                match resolve_locked(&mut tx, run, step, &res).await? {
+                    Some(a) => a,
+                    None => return Ok(None),
+                }
+            }
+            scarab_engine::GateReach::Waits(decided) => {
+                mint_gate_wait(&mut tx, run, step, &attempts, started_at, at, Some(decided)).await?
+            }
+        };
+        // The `gate.resolve` decision the reach was decided with, in the
+        // reach's transaction: recorded exactly when the reach is.
+        if let Some(decision) = policy_decision {
+            let record = serde_json::from_value(decision.clone())
+                .map_err(|e| DbError::Other(format!("a gate.resolve decision: {e}")))?;
+            crate::policies::insert_decision(&mut *tx, &record)
+                .await
+                .map_err(|e| DbError::Other(format!("policy store: {e}")))?;
         }
         tx.commit().await.map_err(db_err)?;
         Ok(Some(attempt))
     }
+}
+
+/// Mint gate `step`'s next wait Attempt `Running` (one past `attempts`) with
+/// `started_at` clamped to no later than `at`, and journal its
+/// `AttemptStarted`, then `decided` when given, at `at`. The caller holds
+/// the step row locked and has checked no wait is open.
+async fn mint_gate_wait(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    run: &RunId,
+    step: &StepId,
+    attempts: &[Attempt],
+    started_at: Timestamp,
+    at: Timestamp,
+    decided: Option<&EventPayload>,
+) -> Result<Attempt, DbError> {
+    let attempt = Attempt {
+        id: AttemptId(format!("a{}", next_attempt_number(attempts))),
+        started_at: Timestamp(started_at.0.min(at.0)),
+        failure: None,
+        failure_detail: None,
+        outcome: AttemptOutcome::Running,
+        exit_code: None,
+        allowed_failure: false,
+    };
+    insert_attempt(tx, run, step, &attempt).await?;
+    let started = EventPayload::AttemptStarted {
+        step: step.clone(),
+        attempt: attempt.id.clone(),
+    };
+    for kind in std::iter::once(started).chain(decided.cloned()) {
+        insert_event(
+            &mut **tx,
+            &EventKind {
+                version: scarab_engine::EVENT_VERSION,
+                run: run.clone(),
+                kind,
+                at,
+            },
+        )
+        .await?;
+    }
+    Ok(attempt)
+}
+
+/// End gate `step`'s wait per `res` in `tx`, which holds the step row locked
+/// and `Pending` ([`GateStore::resolve_gate_wait`]): the closed Attempt, or
+/// `None` when the fenced wait is no longer open or the step moved, and the
+/// caller rolls back.
+async fn resolve_locked(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    run: &RunId,
+    step: &StepId,
+    res: &scarab_engine::GateResolution,
+) -> Result<Option<Attempt>, DbError> {
+    let (failure, outcome, to) = if res.passed {
+        (None, AttemptOutcome::Succeeded, StepStatus::Succeeded)
+    } else {
+        (
+            Some(FailureKind::Gate),
+            AttemptOutcome::Failed,
+            StepStatus::Failed,
+        )
+    };
+    let detail = res.attempt_detail();
+    let attempts = attempts_on(&mut **tx, run, step).await?;
+    let open = match &res.fence {
+        Some(f) => attempts.iter().find(|a| &a.id == f).cloned(),
+        None => attempts
+            .last()
+            .filter(|a| a.outcome == AttemptOutcome::Running)
+            .cloned(),
+    };
+    let (attempt, minted) = match (&res.fence, open) {
+        // The fenced (or open) wait closes only while it is still running:
+        // a wait superseded or cancelled since the caller's snapshot takes
+        // no verdict.
+        (_, Some(a)) => {
+            let closed =
+                close_attempt_on(tx, run, step, &a.id, outcome, failure, detail.as_deref()).await?;
+            if !closed {
+                return Ok(None);
+            }
+            (
+                Attempt {
+                    outcome,
+                    failure,
+                    failure_detail: detail.clone(),
+                    ..a
+                },
+                false,
+            )
+        }
+        // Fenced on a wait that is not there: nothing to close.
+        (Some(_), None) => return Ok(None),
+        // Unfenced, no open wait (a pre-upgrade suspended run, or a gate
+        // approved by its condition): mint the Attempt already closed.
+        (None, None) => {
+            let minted = Attempt {
+                id: AttemptId(format!("a{}", next_attempt_number(&attempts))),
+                started_at: Timestamp(res.legacy_started_at.0.min(res.at.0)),
+                failure,
+                failure_detail: detail.clone(),
+                outcome,
+                exit_code: None,
+                allowed_failure: false,
+            };
+            insert_attempt(tx, run, step, &minted).await?;
+            (minted, true)
+        }
+    };
+    let moved = sqlx::query(
+        "UPDATE step_runs
+         SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
+         WHERE run_id = $1 AND step_id = $2 AND status = $3",
+    )
+    .bind(&run.0)
+    .bind(&step.0)
+    .bind(step_status_str(StepStatus::Pending))
+    .bind(step_status_str(to))
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    if moved == 0 {
+        return Ok(None);
+    }
+    // A release's outputs (ADR-0076 §7) are the gate's results, written
+    // with the verdict so a dependent never runs without them.
+    if let (true, Some(outputs)) = (res.passed, &res.outputs) {
+        let json = serde_json::to_value(outputs).map_err(|e| DbError::Other(e.to_string()))?;
+        sqlx::query(
+            "UPDATE step_runs SET results = $3, evidence_attempt = $4
+             WHERE run_id = $1 AND step_id = $2",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&json)
+        .bind(&attempt.id.0)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            "UPDATE attempts SET results = $4
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.id.0)
+        .bind(&json)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    for kind in scarab_engine::gate_resolution_events(step, &attempt.id, minted, res) {
+        insert_event(
+            &mut **tx,
+            &EventKind {
+                version: scarab_engine::EVENT_VERSION,
+                run: run.clone(),
+                kind,
+                at: res.at,
+            },
+        )
+        .await?;
+    }
+    Ok(Some(attempt))
 }
 
 /// The `runs r` columns a [`scarab_engine::GateRunLabel`] is read from.

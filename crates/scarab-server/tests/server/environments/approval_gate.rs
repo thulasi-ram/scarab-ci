@@ -439,7 +439,7 @@ async fn refuse_mode_refuses_the_run_and_names_the_yaml_to_add() {
     };
     let s = Stack::new(protection).await;
     let err = s.dispatch(UNGATED).await.expect_err("refused");
-    let DispatchError::MissingApprovalGate(messages) = &err else {
+    let DispatchError::ApprovalGate(messages) = &err else {
         panic!("{err:?}")
     };
     let message = messages.join("; ");
@@ -451,6 +451,41 @@ async fn refuse_mode_refuses_the_run_and_names_the_yaml_to_add() {
     assert!(s.db.list_runs(100).await.unwrap().is_empty());
     // A pipeline that has its gate is admitted in the same mode.
     s.dispatch(GATED).await.expect("an authored gate is enough");
+}
+
+/// ADR-0091 §2: a Run whose Environment approval gate has a
+/// `gate.approve_when` is refused at creation, naming the gate; nothing is
+/// created. A conditioned gate with no authority Step after it is a plain
+/// gate, and the Run is admitted.
+#[tokio::test]
+async fn a_condition_on_the_approval_gate_refuses_the_run() {
+    let s = Stack::new(rules(&["carol"])).await;
+    let conditioned = TWO_GATES.replace(
+        "{ id: approve, gate: manual, needs: [build] }",
+        "{ id: approve, needs: [build], gate: { kind: manual, approve_when: 'true' } }",
+    );
+    let err = s.dispatch(&conditioned).await.expect_err("refused");
+    let DispatchError::ApprovalGate(messages) = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(
+        messages,
+        &[
+            "gate `approve` has `gate.approve_when`, but a Step after it uses environment \
+           `prod`'s authority, so it is the Environment's approval gate and only its \
+           approvers decide it; remove `approve_when` from it"
+                .to_string()
+        ]
+    );
+    assert!(s.db.list_runs(100).await.unwrap().is_empty());
+
+    let plain = TWO_GATES.replace(
+        "{ id: qa, gate: manual, needs: [build] }",
+        "{ id: qa, needs: [build], gate: { kind: manual, approve_when: 'true' } }",
+    );
+    s.dispatch(&plain)
+        .await
+        .expect("a plain gate keeps its condition");
 }
 
 /// Only the gate with an authority Step after it needs the approvers: the

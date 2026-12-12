@@ -45,6 +45,14 @@ struct FakeExecState {
     /// Cache saves (ADR-0065 s1) each *step* reports on success, keyed by
     /// step id — what `Executor::cache_saves` answers.
     cache_saves: HashMap<String, scarab_engine::CacheSaves>,
+    /// Why an approval by condition of each gate (by step id) is refused,
+    /// as a `gate.resolve` Policy's deny — what
+    /// `Executor::check_condition` answers. Absent = allowed. Each call
+    /// is recorded in `condition_asks`.
+    condition_refusals: HashMap<String, String>,
+    /// Each condition `Executor::check_condition` was asked about, with
+    /// its gate's step id, in order.
+    condition_asks: Vec<(String, scarab_engine::GateCondition)>,
     /// Cache dir → saved root each *step* reports on success, saved under
     /// the key its launch carried (as the k8s backend reads the key back off
     /// the Pod it launched). [`FakeExecutor::set_cache_saves`] wins over it.
@@ -252,6 +260,22 @@ impl FakeExecutor {
             .unwrap()
             .cache_saves
             .insert(step.to_string(), saves);
+    }
+
+    /// Refuse every approval by condition of gate `step` (by id) with
+    /// `reason`, as a `gate.resolve` Policy's deny would (ADR-0091 §2).
+    pub fn refuse_condition(&self, step: &str, reason: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .condition_refusals
+            .insert(step.to_string(), reason.to_string());
+    }
+
+    /// The conditions `Executor::check_condition` was asked about, with
+    /// their gate's step id, in order.
+    pub fn condition_asks(&self) -> Vec<(String, scarab_engine::GateCondition)> {
+        self.inner.lock().unwrap().condition_asks.clone()
     }
 
     /// The cache dirs `step` (by id) saves on success, as `dir → root`:
@@ -712,6 +736,20 @@ impl Executor for FakeExecutor {
         _gate: &scarab_engine::StepRun,
     ) -> Result<Option<String>, scarab_engine::ExecError> {
         Ok(None)
+    }
+
+    async fn check_condition(
+        &self,
+        gate: &scarab_engine::StepRun,
+        condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        let mut st = self.inner.lock().unwrap();
+        st.condition_asks
+            .push((gate.step.0.clone(), condition.clone()));
+        Ok(scarab_engine::ConditionCheck {
+            refusal: st.condition_refusals.get(&gate.step.0).cloned(),
+            decision: None,
+        })
     }
 
     async fn delete_unit_secrets(&self, handle: &ExecHandle) -> Result<(), ExecError> {

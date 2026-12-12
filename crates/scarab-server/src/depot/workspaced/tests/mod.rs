@@ -494,6 +494,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         driver_stalled_after_secs: 90,
         log_automata_budget_mib: 128,
         project_run_cap: None,
+        depot_outage_wait_secs: 1800,
         client_addresses: Default::default(),
         public_url: "http://localhost:8080".into(),
         ui_url: "http://localhost:8080".into(),

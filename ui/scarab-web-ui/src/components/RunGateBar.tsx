@@ -12,6 +12,9 @@ import {
   addedByEnvironment,
   approvalNote,
   approvalReleaseIn,
+  conditionNotApproved,
+  conditionReads,
+  conditionVerdictText,
   gateBlockers,
   gateNoteFor,
   gateNoteOn,
@@ -174,6 +177,19 @@ export default function RunGateBar(props: {
                 <span class="gate-hint" title={gateWaitHint(g(), needOf)}>
                   {gateWaitHint(g(), needOf)}
                 </span>
+                {/* Its approve_when did not approve it when it was reached:
+                    the condition, what it read, and why. */}
+                <Show when={conditionNotApproved(g())}>
+                  {(c) => (
+                    <span class="gate-cond">
+                      <span class="mono">{c().expression}</span>
+                      <Show when={conditionReads(c().values).length > 0}>
+                        <span class="mono"> · {conditionReads(c().values).join(", ")}</span>
+                      </Show>
+                      {` · ${conditionVerdictText(c())}`}
+                    </span>
+                  )}
+                </Show>
                 <Show when={approvalReleaseIn(g(), props.now)}>
                   {(left) => (
                     <span class="gate-clock">

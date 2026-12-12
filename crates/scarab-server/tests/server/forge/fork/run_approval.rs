@@ -293,6 +293,7 @@ async fn the_setting_decides_which_runs_of_fork_code_get_the_gate() {
             assert_eq!(gates.len(), 1, "{case}: {ir}");
             let g = &gates[0];
             assert_eq!(g["id"], GATE, "{case}");
+            // Stored as 0.18.0 stored it, so a server of that version reads it.
             assert_eq!(g["gate"], "manual", "{case}");
             assert_eq!(g["gate_expires_after"], 259_200, "{case}");
             assert_eq!(g["environment_approval_gate"], false, "{case}");

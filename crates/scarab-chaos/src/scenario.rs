@@ -62,6 +62,16 @@ pub fn pause_secs(grace_secs: Option<i64>) -> u64 {
 /// the control plane keeps re-driving a failing drain before it gives up.
 pub const DRAIN_ESCALATION_SECS: u64 = 300;
 
+/// How long `depot-down` keeps the workspace StatefulSet at zero replicas
+/// (GH 298). Longer than a consumer survived before the fix: its fetcher
+/// retries for 60 s (the window of the default 3600 s step timeout), and
+/// three attempts of that with their Pod starts end about 200 s after the
+/// first fetch. Shorter than [`DRAIN_ESCALATION_SECS`], so a drain of
+/// another Run in flight when the Depot goes down is still re-driven when it
+/// comes back: `depot-down` tests the wait of a fetch, not of a drain.
+pub const DEPOT_DOWN_SECS: u64 = 240;
+const _: () = assert!(DEPOT_DOWN_SECS > 3 * 60 && DEPOT_DOWN_SECS < DRAIN_ESCALATION_SECS);
+
 /// The scenarios. Rank 1 (ADR-0077 §3): one Depot Pod deleted with grace 0,
 /// at two moments. Rank 2: two server replicas with no fault, one server
 /// SIGKILLed mid-drain, and one SIGKILLed while it stores a step's log. Rank 4: the scheduler leader SIGSTOPped past the
@@ -105,6 +115,13 @@ pub enum Kind {
     /// mid-drain and both servers freeze together, as in a host suspend, and
     /// the wall clock jumps on the resume. Every Run must still succeed.
     PauseNode,
+    /// While a consumer's `scarab-workspace-init` fetcher is pulling its
+    /// inputs (the `mid-feed` trigger), scale the workspace StatefulSet to
+    /// zero, keep it there for [`DEPOT_DOWN_SECS`], then scale it back
+    /// (GH 298). The consumer's fetches fail for longer than its attempts
+    /// used to cover; it must wait for the Depot, and every Run must still
+    /// succeed. Not an ADR-0077 rank.
+    DepotDown,
 }
 
 impl Kind {
@@ -117,13 +134,14 @@ impl Kind {
             Kind::KillTailer => "kill-tailer",
             Kind::StopLeader => "stop-leader",
             Kind::PauseNode => "pause-node",
+            Kind::DepotDown => "depot-down",
         }
     }
 
     /// The step whose Pod the trigger watches.
     pub fn target_step(self) -> &'static str {
         match self {
-            Kind::MidFeed => "consume",
+            Kind::MidFeed | Kind::DepotDown => "consume",
             _ => "produce",
         }
     }
@@ -133,7 +151,7 @@ impl Kind {
     pub fn window(self) -> Option<Kind> {
         match self {
             Kind::MidDrain | Kind::KillServer | Kind::PauseNode => Some(Kind::MidDrain),
-            Kind::MidFeed => Some(Kind::MidFeed),
+            Kind::MidFeed | Kind::DepotDown => Some(Kind::MidFeed),
             Kind::TwoReplicas | Kind::StopLeader | Kind::KillTailer => None,
         }
     }
@@ -168,6 +186,8 @@ impl Kind {
             // Early in the drain window: the pause must start before the
             // drain records its root.
             Kind::PauseNode => 0..=2_000,
+            // Early in the fetch, so its first attempt fails on the outage.
+            Kind::DepotDown => 0..=2_000,
             Kind::TwoReplicas => 0..=0,
         }
     }
@@ -662,5 +682,20 @@ mod tests {
         assert_eq!(classify(k, 15, Some(10), Some(20)).class, "mid-drain");
         assert_eq!(classify(k, 15, Some(10), None).class, "mid-drain");
         assert_eq!(classify(k, 25, Some(10), Some(20)).class, "after-window");
+    }
+
+    /// `depot-down` parses from the recipe's argument, keeps the mid-feed
+    /// trigger and window on the consumer, faults the Depot (not a server),
+    /// and holds the Depot down past what three attempts used to cover but
+    /// short of the drain escalation.
+    #[test]
+    fn depot_down_parses_and_holds_the_depot_down_for_its_window() {
+        use clap::ValueEnum as _;
+        assert_eq!(Kind::from_str("depot-down", false), Ok(Kind::DepotDown));
+        assert_eq!(serde_json::to_value(Kind::DepotDown).unwrap(), "depot-down");
+        assert_eq!(Kind::DepotDown.as_str(), "depot-down");
+        assert_eq!(Kind::DepotDown.window(), Some(Kind::MidFeed));
+        assert_eq!(Kind::DepotDown.target_step(), "consume");
+        assert!(Kind::DepotDown.has_fault() && !Kind::DepotDown.targets_servers());
     }
 }

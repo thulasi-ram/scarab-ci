@@ -13,6 +13,10 @@
 //!   ([`scarab_engine::current_gate_wait`]): the same answer a Plugin's
 //!   frame gets in its context.
 //!
+//! - **`gate_condition`** — how a `manual` gate's `approve_when` decided
+//!   its current reach ([`scarab_engine::gate_condition_decided`]): approved
+//!   by condition, or not and why, with the values it read.
+//!
 //! A rejection a token or a plugin installation made for a person carries
 //! its **DelegationTrail** ([`DelegationTrailDto`]), the same shape the gate
 //! lists (`GET /v1/gates/failed`) use.
@@ -40,6 +44,8 @@ pub(crate) struct StepGateView {
     pub approval_release_at: Option<i64>,
     /// A waiting plugin gate's note on its open wait.
     pub gate_note: Option<crate::api::runs::read::gate_view::GateNoteDto>,
+    /// How a `manual` gate's `approve_when` decided its current reach.
+    pub gate_condition: Option<GateConditionDto>,
 }
 
 /// The gate view of every step that has one, by step id. `events` is the run's
@@ -55,7 +61,15 @@ pub(crate) async fn step_gate_views(
     }
     for gate in steps.iter().filter(|s| s.is_gate()) {
         let wait = scarab_engine::current_gate_wait(gate, steps, events);
-        views.entry(gate.step.0.clone()).or_default().gate_state = Some(wait.state.into());
+        let view = views.entry(gate.step.0.clone()).or_default();
+        view.gate_state = Some(wait.state.into());
+        view.gate_condition =
+            scarab_engine::gate_condition_decided(events, &gate.step).map(|d| GateConditionDto {
+                approved: d.approved,
+                expression: d.condition.expression,
+                values: d.condition.values,
+                reason: d.reason,
+            });
     }
     // Who resolved a gate shows by handle (ADR-0080 §3).
     let events = crate::base::people::shown(st.identities.as_deref(), events.to_vec()).await;
@@ -222,7 +236,7 @@ pub struct GateVerdictDto {
     pub step: String,
     /// `rejected`: a person, an agent acting for one (`via`), or an external
     /// gate's token (`by` `external:<step>`) said no. `expired`: nobody
-    /// answered within the gate's `gate_expires_after`.
+    /// answered within the gate's `gate.expires_after`.
     pub outcome: GateFailureOutcome,
     /// Who rejected it, by handle; `external:<step>` for an external gate's
     /// token. Absent for an expiry.
@@ -283,6 +297,26 @@ pub struct GateNoteDto {
     pub at: i64,
 }
 
+/// How a `manual` gate's `gate.approve_when` decided its current reach: the
+/// gate is **approved by condition** (`approved`), or it waits for a person.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GateConditionDto {
+    /// `true`: the condition was true and the `gate.resolve` Policies
+    /// allowed it, so the gate passed with no one deciding. `false`: the
+    /// gate waits for a person, as any `manual` gate.
+    pub approved: bool,
+    /// The condition as written.
+    pub expression: String,
+    /// The values the condition read, by the path it read them at
+    /// (`outputs.coverage.percent`). A read with no value is absent.
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Why it did not approve, when that was not a plain `false`: a value it
+    /// read was missing or of the wrong type, it did not evaluate, or a
+    /// `gate.resolve` Policy refused the approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// How a gate's wait resolved: its `GateResolved` journal entry.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GateResolutionDto {
@@ -319,7 +353,7 @@ pub enum GateStateDto {
     Passed,
     /// Rejected, or failed by its releaser.
     Failed,
-    /// Failed because its `gate_expires_after` deadline passed.
+    /// Failed because its `gate.expires_after` deadline passed.
     Expired,
     /// The Run was cancelled before the wait resolved.
     Cancelled,

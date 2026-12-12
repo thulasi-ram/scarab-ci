@@ -67,7 +67,7 @@ impl Ir {
                 .iter()
                 .find(|s| s.id == step.id)
                 .is_some_and(|s| s.counts_as_environment_approval_gate()),
-            None => step.gate.as_deref() == Some("manual"),
+            None => step.gate.as_ref().and_then(|g| g.kind()) == Some("manual"),
         }
     }
 }
@@ -80,11 +80,17 @@ struct IrStep {
     #[serde(default)]
     plugin_gate: Option<IrPluginGate>,
     #[serde(default)]
-    gate_expires_after: Option<u64>,
-    #[serde(default)]
     scope: Option<serde_json::Value>,
-    #[serde(default)]
-    gate: Option<String>,
+    /// The gate with its settings, read from the keys a stored IR holds
+    /// them in ([`scarab_pipeline::StoredGateKeys`]).
+    #[serde(flatten, deserialize_with = "stored_gate")]
+    gate: Option<scarab_pipeline::Gate>,
+}
+
+fn stored_gate<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<scarab_pipeline::Gate>, D::Error> {
+    Ok(scarab_pipeline::StoredGateKeys::deserialize(d)?.gate())
 }
 
 #[derive(Deserialize, Clone)]
@@ -225,7 +231,7 @@ pub struct PluginGateViewDto {
     pub killed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub killed_at: Option<i64>,
-    /// `gate_expires_after`, seconds.
+    /// The gate's `gate.expires_after`, seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_after: Option<u64>,
     /// When the latest wait began (Unix ms).
@@ -249,6 +255,8 @@ pub(crate) struct StepOriginView {
     /// The gate is an Environment approval gate (ADR-0078 §1), as Run
     /// creation decided and stored it.
     pub environment_approval_gate: bool,
+    /// A `manual` gate's `gate.approve_when` (ADR-0091 §2).
+    pub approve_when: Option<String>,
 }
 
 /// One input in the scope of a Step's invocation.
@@ -420,13 +428,23 @@ pub(crate) async fn step_views(
             None => None,
         };
         let environment_approval_gate = ir.is_environment_approval_gate(s);
-        if !origin.is_empty() || plugin_gate.is_some() || environment_approval_gate {
+        let approve_when = s
+            .gate
+            .as_ref()
+            .filter(|g| g.kind() == Some("manual"))
+            .and_then(|g| g.approve_when.clone());
+        if !origin.is_empty()
+            || plugin_gate.is_some()
+            || environment_approval_gate
+            || approve_when.is_some()
+        {
             views.insert(
                 s.id.clone(),
                 StepOriginView {
                     origin,
                     plugin_gate,
                     environment_approval_gate,
+                    approve_when,
                 },
             );
         }
@@ -483,6 +501,7 @@ async fn plugin_gate_view(
         None => None,
     };
     let released = st.db.step_results(run, &step_id).await?;
+    let expires_after = s.gate.as_ref().and_then(|g| g.expires_after).map(u64::from);
     let installation = match (st.plugins.as_deref(), st.db.run_tenant(run).await?) {
         (Some(p), Some((org, _))) => p.installation(&org, &g.installation).await.ok().flatten(),
         _ => None,
@@ -494,9 +513,9 @@ async fn plugin_gate_view(
         plugin_state: installation.as_ref().map(|i| i.state.as_str().to_string()),
         killed_by: installation.as_ref().and_then(|i| i.killed_by.clone()),
         killed_at: installation.as_ref().and_then(|i| i.killed_at),
-        expires_after: s.gate_expires_after,
+        expires_after,
         waiting_since,
-        expires_at: match (waiting_since, s.gate_expires_after) {
+        expires_at: match (waiting_since, expires_after) {
             (Some(at), Some(secs)) => Some(at.saturating_add((secs as i64).saturating_mul(1000))),
             _ => None,
         },

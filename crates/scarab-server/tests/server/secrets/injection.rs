@@ -40,6 +40,16 @@ impl Executor for CapturingExec {
         Ok(None)
     }
 
+    async fn check_condition(
+        &self,
+
+        _gate: &scarab_engine::StepRun,
+
+        _condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        Ok(Default::default())
+    }
+
     async fn infra_condition(
         &self,
         _handle: &ExecHandle,
@@ -357,6 +367,16 @@ impl Executor for SpecCapturingExec {
         Ok(None)
     }
 
+    async fn check_condition(
+        &self,
+
+        _gate: &scarab_engine::StepRun,
+
+        _condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        Ok(Default::default())
+    }
+
     async fn infra_condition(
         &self,
         _handle: &ExecHandle,
@@ -487,6 +507,16 @@ impl Executor for ConditionExec {
         _gate: &scarab_engine::StepRun,
     ) -> Result<Option<String>, scarab_engine::ExecError> {
         Ok(None)
+    }
+
+    async fn check_condition(
+        &self,
+
+        _gate: &scarab_engine::StepRun,
+
+        _condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        Ok(Default::default())
     }
 
     async fn infra_condition(
@@ -720,6 +750,7 @@ steps:
                 deployment: None,
                 by: None,
                 via: None,
+                condition: None,
             },
             at: scarab_engine::Timestamp(0),
         })

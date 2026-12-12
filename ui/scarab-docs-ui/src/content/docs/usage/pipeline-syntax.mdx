@@ -1296,9 +1296,9 @@ or Scarab already sets. `scarab validate` warns when a step's command reads `$KE
 for a secret listed without `env: true`, since that variable is empty when the step runs. It reads
 only the step's `command`: a script file the command runs is not checked.
 
-**Gates** are durable suspend points with no image: `gate: manual` is an approval, `gate: timer` waits
-`gate_after` seconds, `gate: external` releases via API/webhook. Placed before a deploy step, a
-manual gate is the approval mechanism for a governed environment:
+**Gates** are durable suspend points with no image: `gate: manual` is an approval, `gate: timer`
+waits a number of seconds, `gate: external` releases via API/webhook. Placed before a deploy step,
+a manual gate is the approval mechanism for a governed environment:
 
 ```yaml
 - id: approve
@@ -1309,6 +1309,28 @@ manual gate is the approval mechanism for a governed environment:
   image: deployer
   needs: [approve]
 ```
+
+`gate: manual` is the short form. A gate with settings writes `gate:` as a map: `kind` is the
+gate kind, and the other keys are its settings.
+
+```yaml
+- id: cool-off
+  gate: { kind: timer, after: 600 }            # release itself 600 seconds after its needs finish
+
+- id: sign-off
+  gate: { kind: manual, expires_after: 86400 } # fail if nobody decides within a day
+```
+
+| Key | Kinds | What it does |
+|---|---|---|
+| `kind` | all | `manual`, `timer` or `external`. Required in the map form. |
+| `after` | `timer` only, required there | Seconds to wait, from when the gate's `needs` finished, before it releases itself. Greater than zero. |
+| `expires_after` | all | Seconds from when the gate's `needs` finished until the gate fails if it is still waiting. Greater than zero. Unset, the gate has no deadline. |
+| `approve_when` | `manual` only | A CEL condition decided once when the gate is reached. True approves the gate; anything else leaves it waiting for a person. See [Approving by condition](#approving-by-condition-approve_when). |
+
+Any other key in the map is a compile error. These settings used to be the step keys `gate_after`
+and `gate_expires_after`; a pipeline that still uses them does not compile, and the error shows
+the `gate:` line to write instead.
 
 Any gate can fail with a reason: by expiry, by a human reject, or by an external gate released
 with `{"passed": false, "reason": "..."}`. An external gate's release with no body, or with
@@ -1321,6 +1343,77 @@ An approve or a reject (`POST /v1/runs/<run>/gates/<step>/approve`, `…/reject`
 decides, `{"attempt": "<id>"}`, with `"reason"` beside it for a reject. The wait is the gate's
 latest attempt while it runs. A decision for a wait that has closed (a rerun or a retry opened
 another) is refused with 409, and the open wait is unchanged.
+
+### Approving by condition: `approve_when`
+
+A `manual` gate can approve itself when the steps before it allow it: when test coverage is at
+least 80%, or when a scan found nothing. `gate.approve_when` is a CEL condition, decided once when
+the gate is reached. When it is true, the gate is approved by condition and the steps after it
+run. When it is anything else, the gate waits for a person, as any `manual` gate does.
+
+```yaml
+- id: coverage
+  image: tester                  # writes /scarab/results/percent.json
+  results: [percent]
+- id: trivy
+  image: aquasec/trivy
+  command: [trivy, image, --exit-code, "1", app]
+  allow_failure: { exit_codes: [1] }
+
+- id: approve-coverage
+  needs: [coverage]
+  gate:
+    kind: manual
+    approve_when: "outputs.coverage.percent >= 80"
+
+- id: approve-vulns
+  needs: [trivy]
+  gate:
+    kind: manual
+    approve_when: "run.steps.trivy.status == 'succeeded'"
+
+- id: deploy
+  image: deployer
+  needs: [approve-coverage, approve-vulns]
+```
+
+The condition reads:
+
+- `outputs.<id>.<name>` of the gate's direct `needs`, for a result that step lists in
+  `results:`, the same rule as every other template;
+- `run.steps.<id>.status` of any step upstream of the gate through `needs`
+  (see [Reading a step's status](#reading-a-steps-status-runsteps));
+- `event`, `inputs` and `matrix`.
+
+Reading any other step is a compile error, and so is reading `secrets` or `env`.
+`approve_when` on a `timer`, `external` or plugin gate is a compile error too.
+
+Only `true` approves. When the condition is false, reads a result its step did not publish (an
+allowed failure publishes none), reads a value of the wrong type, or does not evaluate, the gate
+waits for a person, and the Run page shows the reason on the gate. A step that breaks never lets a
+Run through without a person deciding.
+
+An approval by condition is an approval: the gate passes as it does when a person approves. It is
+recorded as approved by condition, with the expression and the values it read
+(`outputs.coverage.percent = 91.2`), never with a person's name, and it is never shown as skipped.
+It never opens a wait, so it is not listed in the approvals inbox. Your org's `gate.resolve` [Policies](/scarab-ci/usage/policies/) decide it as they decide a
+person's approval: their input has no `actor` and has a `condition` instead. When a Policy refuses
+it, the gate waits for a person, with the Policy's reason.
+
+When it is decided:
+
+- Once per reach. The gate is reached when every need has succeeded or is an allowed failure. A
+  need that failed skips the gate, as before, and the condition is not decided. The decision is
+  written to the Run's events with the values it read, so it is not evaluated again. When the
+  condition does not approve, the wait opens then, and its `expires_after` clock starts as it
+  does for any gate.
+- Again after a Rerun or a Retry that arms the gate again, from the new results. Approvals from
+  an earlier wait do not carry over.
+- Once per combination for a gate in a `matrix`, from that combination's values.
+
+A Run whose Environment approval gate has `approve_when` is refused at creation, with an error
+that names the gate. A step's results are written by the commit's own code, so anyone who can
+push could otherwise approve the gate and get the Environment's authority without its approvers.
 
 ### Releasing an external gate
 
@@ -1355,7 +1448,7 @@ A pipeline waits on one with `invoke: plugin:<installation>/<gate>`:
   with:
     app: payments-api
     image: ${{ outputs.bump.image }}
-  gate_expires_after: 1800
+  gate: { expires_after: 1800 }
 
 - id: smoke
   image: cgr.dev/chainguard/busybox@sha256:…
@@ -1368,9 +1461,9 @@ can release it. `with:` is checked against the gate's declared inputs when the p
 and a value that reads an upstream output is rendered once, when the gate is reached. A value that
 does not render fails the gate with the reason. The inputs are sent to the plugin, so `with:`
 cannot read `secrets` or `env`, and an upstream output it reads must be one that step declares;
-each is a compile error. `gate_expires_after` is required, at most 2592000 seconds (30 days): a
-gate the plugin never answers fails when it expires. Anyone with write access to the project can
-reject it sooner.
+each is a compile error. `gate: { expires_after: … }` is required, at most 2592000 seconds (30
+days): a gate the plugin never answers fails when it expires. It takes no `kind`, since the plugin
+sets the kind, and no `after`. Anyone with write access to the project can reject it sooner.
 
 The plugin releases the gate with the outputs it declares, each of its declared type, and a later
 step reads them as `${{ outputs.<gate>.<name> }}`. They are values from outside the pipeline, like
@@ -1769,6 +1862,14 @@ The timeout counts from when the step's process starts running. Waiting for a no
 the image and fetching the workspace do not count against it. They have their own limit of
 30 minutes: a step that has not started running by then fails as never started, with a message
 saying so, and is retried automatically.
+
+A step whose inputs could not be fetched because the Data Depot was unreachable or failing
+waits for the Depot instead of using up its attempts. It is launched again after 15 seconds,
+then after a delay that doubles up to 5 minutes, and these attempts do not count against its
+retries. After 30 minutes from its first such failure the next one fails it, with a message
+naming the Depot. An attempt that gets past the fetch, or fails for another reason, ends the
+wait: a later outage starts a new one. An operator sets that limit with
+[`SCARAB_DEPOT_OUTAGE_WAIT_SECS`](/scarab-ci/usage/environment-variables/).
 
 Re-execution that a person starts is modelled as **Takes**: a *rerun* re-executes a run from
 the top, a *retry* resumes from a failed step, and an earlier attempt becomes *superseded* or

@@ -68,7 +68,7 @@ steps:
     needs: [bump]
     invoke: plugin:argocd-prod/wait-live
     with: {{ app: web, image: "${{{{ outputs.bump.image }}}}" }}
-    gate_expires_after: 600
+    gate: {{ expires_after: 600 }}
 {gate_extra}
 {after}
 "#
@@ -80,10 +80,10 @@ steps:
 #[test]
 fn a_hand_written_plugin_gate_is_refused_however_complete_it_looks() {
     for yaml in [
-        "steps: [{ id: g, gate: plugin, gate_expires_after: 60, plugin_gate: { installation: argocd-prod, gate: wait-live, outputs: [revision] } }]",
-        "steps: [{ id: g, gate: plugin, gate_expires_after: 60, plugin_gate: { installation: argocd-prod, gate: wait-live } }]",
-        "steps: [{ id: g, gate: Plugin, gate_expires_after: 60 }]",
-        "steps: [{ id: g, gate: plugin, gate_expires_after: 60, origin: [{ kind: plugin, name: argocd-prod, content_hash: x }] }]",
+        "steps: [{ id: g, gate: { kind: plugin, expires_after: 60 }, plugin_gate: { installation: argocd-prod, gate: wait-live, outputs: [revision] } }]",
+        "steps: [{ id: g, gate: { kind: plugin, expires_after: 60 }, plugin_gate: { installation: argocd-prod, gate: wait-live } }]",
+        "steps: [{ id: g, gate: { kind: Plugin, expires_after: 60 } }]",
+        "steps: [{ id: g, gate: { kind: plugin, expires_after: 60 }, origin: [{ kind: plugin, name: argocd-prod, content_hash: x }] }]",
         "steps: [{ id: g, gate: external, plugin_gate: { installation: argocd-prod, gate: wait-live } }]",
         "steps: [{ id: g, image: alpine, plugin_gate: { installation: argocd-prod, gate: wait-live } }]",
     ] {
@@ -94,7 +94,7 @@ fn a_hand_written_plugin_gate_is_refused_however_complete_it_looks() {
 
 #[test]
 fn an_installed_library_cannot_hand_write_a_plugin_gate_either() {
-    let lib = "kind: library\nsteps:\n  - { id: g, gate: plugin, gate_expires_after: 60, plugin_gate: { installation: argocd-prod, gate: wait-live, outputs: [revision] } }\n";
+    let lib = "kind: library\nsteps:\n  - { id: g, gate: { kind: plugin, expires_after: 60 }, plugin_gate: { installation: argocd-prod, gate: wait-live, outputs: [revision] } }\n";
     let mut libs = libraries();
     libs.installed.insert(
         "acme/sneaky".into(),
@@ -125,7 +125,7 @@ fn a_plugin_target_is_matched_exactly() {
         "plugin:argocd-prod/",
     ] {
         let yaml = format!(
-            "steps: [{{ id: s, invoke: \"{target}\", with: {{ app: a, image: b }}, gate_expires_after: 60 }}]"
+            "steps: [{{ id: s, invoke: \"{target}\", with: {{ app: a, image: b }}, gate: {{ expires_after: 60 }} }}]"
         );
         let errs = refused(&yaml);
         assert!(!errs.is_empty(), "{target}");
@@ -137,16 +137,32 @@ fn a_plugin_invoke_carries_nothing_that_runs_or_changes_when_it_passes() {
     for (field, extra) in [
         ("resources", "    resources: { cpu_millis: 500 }"),
         ("placement_profiles", "    placement_profiles: [gpu]"),
-        ("gate_after", "    gate_after: 1"),
         ("forge_token", "    forge_token: write"),
         ("image", "    image: alpine"),
         ("command", "    command: [sh, -c, id]"),
         ("retry", "    retry: { max: 3 }"),
         ("deploy", "    deploy: true"),
         ("timeout", "    timeout: 5"),
-        ("gate", "    gate: manual"),
     ] {
         let yaml = pipeline(extra, "");
+        let errs = refused(&yaml);
+        assert!(!errs.is_empty(), "{field}");
+    }
+    // Under `gate:`, only the plugin gate's expiry: its kind is the
+    // plugin's, and a wait of its own would release it unanswered.
+    for (field, gate) in [
+        ("after", "gate: { expires_after: 600, after: 1 }"),
+        ("kind", "gate: { kind: manual, expires_after: 600 }"),
+        (
+            "kind",
+            "gate: { kind: timer, expires_after: 600, after: 1 }",
+        ),
+        (
+            "gate_after",
+            "gate: { expires_after: 600 }\n    gate_after: 1",
+        ),
+    ] {
+        let yaml = pipeline("", "").replace("gate: { expires_after: 600 }", gate);
         let errs = refused(&yaml);
         assert!(!errs.is_empty(), "{field}");
     }
@@ -165,14 +181,17 @@ fn an_expiry_is_positive_and_fits() {
         "600.5",
     ] {
         let yaml = pipeline("", "").replace(
-            "gate_expires_after: 600",
-            &format!("gate_expires_after: {v}"),
+            "gate: { expires_after: 600 }",
+            &format!("gate: {{ expires_after: {v} }}"),
         );
         let errs = refused(&yaml);
         assert!(!errs.is_empty(), "{v}");
     }
     // 30 days is the most.
-    let yaml = pipeline("", "").replace("gate_expires_after: 600", "gate_expires_after: 2592000");
+    let yaml = pipeline("", "").replace(
+        "gate: { expires_after: 600 }",
+        "gate: { expires_after: 2592000 }",
+    );
     compile(&yaml).expect("30 days compiles");
 }
 
@@ -200,7 +219,7 @@ steps:
     needs: [bump]
     invoke: plugin:argocd-prod/wait-live
     with: {with}
-    gate_expires_after: 600
+    gate: {{ expires_after: 600 }}
   - {{ id: after, image: alpine, needs: [live], results: [x] }}
 "#
         );
@@ -264,7 +283,7 @@ fn inputs_that_read_a_secret_env_or_an_undeclared_result_are_refused_at_compile(
         let yaml = format!(
             "steps:\n  - {{ id: bump, image: alpine, results: [image] }}\n  - id: live\n    \
              needs: [bump]\n    invoke: plugin:argocd-prod/wait-live\n    with: {with}\n    \
-             gate_expires_after: 600\n"
+             gate: {{ expires_after: 600 }}\n"
         );
         let errs = refused(&yaml);
         assert!(errs.iter().any(|e| e.contains(want)), "{with}: {errs:?}");

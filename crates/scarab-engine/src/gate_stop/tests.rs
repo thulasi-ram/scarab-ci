@@ -54,6 +54,7 @@ fn verdict(ms: i64, step: &str, attempt: &str, by: Option<&str>) -> EventKind {
             deployment: None,
             by: by.map(str::to_string),
             via: None,
+            condition: None,
         },
     )
 }
@@ -76,6 +77,7 @@ fn expiry(ms: i64, step: &str, attempt: &str) -> Vec<EventKind> {
                 deployment: None,
                 by: None,
                 via: None,
+                condition: None,
             },
         ),
     ]

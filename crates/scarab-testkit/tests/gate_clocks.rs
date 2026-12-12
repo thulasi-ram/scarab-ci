@@ -357,7 +357,7 @@ async fn two_timer_gates_release_independently_from_their_own_needs() {
     );
 }
 
-/// build (50s) → approve(manual, gate_expires_after 300s) → deploy, plus a
+/// build (50s) → approve(manual, gate.expires_after 300s) → deploy, plus a
 /// long `lint`. The expiry is measured from build's finish (51000 → deadline
 /// 351000), not the run's start, and it fires while the run is RUNNING — the
 /// old run-level clock only ever expired a gate of a suspended run.
@@ -378,8 +378,8 @@ async fn gate_expiry_counts_from_needs_finish_and_fires_while_the_run_is_running
         serde_json::json!({ "ir_version": 1, "steps": [
             { "id": "build", "image": "img", "timeout": 86400 },
             { "id": "lint", "image": "img", "timeout": 86400 },
-            { "id": "approve", "gate": "manual", "needs": ["build"],
-              "gate_expires_after": 300 },
+            { "id": "approve", "gate": { "kind": "manual", "expires_after": 300 },
+              "needs": ["build"] },
             { "id": "deploy", "image": "img", "needs": ["approve"] },
         ]}),
     )
@@ -444,8 +444,8 @@ async fn a_failed_gate_records_its_reason_skips_dependents_and_fails_the_run() {
         &db,
         serde_json::json!({ "ir_version": 1, "steps": [
             { "id": "build", "image": "img" },
-            { "id": "approve", "gate": "manual", "needs": ["build"],
-              "gate_expires_after": 60 },
+            { "id": "approve", "gate": { "kind": "manual", "expires_after": 60 },
+              "needs": ["build"] },
             { "id": "deploy", "image": "img", "needs": ["approve"] },
         ]}),
     )
@@ -511,8 +511,8 @@ async fn retrying_an_expired_gate_opens_a_fresh_attempt_and_forgets_old_approval
         &db,
         serde_json::json!({ "ir_version": 1, "steps": [
             { "id": "build", "image": "img" },
-            { "id": "approve", "gate": "manual", "needs": ["build"],
-              "gate_expires_after": 60 },
+            { "id": "approve", "gate": { "kind": "manual", "expires_after": 60 },
+              "needs": ["build"] },
             { "id": "deploy", "image": "img", "needs": ["approve"] },
         ]}),
     )
@@ -618,8 +618,8 @@ async fn a_gate_clock_starts_at_the_mint_when_a_needs_finish_was_never_journalle
         &db,
         serde_json::json!({ "ir_version": 1, "steps": [
             { "id": "build", "image": "img" },
-            { "id": "approve", "gate": "manual", "needs": ["build"],
-              "gate_expires_after": 60 },
+            { "id": "approve", "gate": { "kind": "manual", "expires_after": 60 },
+              "needs": ["build"] },
             { "id": "deploy", "image": "img", "needs": ["approve"] },
         ]}),
     )

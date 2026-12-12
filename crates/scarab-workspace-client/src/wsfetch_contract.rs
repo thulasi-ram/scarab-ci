@@ -26,6 +26,28 @@ pub const TRANSFER_BYTE_BUDGET_ENV: &str = "SCARAB_WORKSPACE_TRANSFER_BUDGET_BYT
 /// small next to any real deadline.
 pub const STEP_TIMEOUT_ENV: &str = "SCARAB_WORKSPACE_STEP_TIMEOUT_SECS";
 
+/// The step timeout `scarab-wsfetch` assumes when [`STEP_TIMEOUT_ENV`] is
+/// absent or garbled: a 30s window.
+const UNSTAMPED_STEP_TIMEOUT_SECS: u64 = 300;
+
+/// Parse the executor-stamped step timeout ([`STEP_TIMEOUT_ENV`]). Absent or
+/// garbage (image/CP skew: an OLD executor stamps nothing) → 300s, i.e. a
+/// 30s window. Never an error: the timeout only sizes the window.
+pub fn parse_step_timeout_secs(raw: Option<String>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(UNSTAMPED_STEP_TIMEOUT_SECS)
+}
+
+/// The transient-retry window for one whole leg (fetch OR drain):
+/// `clamp(step_timeout / 10, 5s, 60s)`, proportional cost (ADR-0066: a Depot
+/// outage delays a boundary; the delay must stay a fraction of the budget it
+/// bills). One function, read by the binary that waits and by the executor
+/// that reports how long it waited ([`EXIT_FETCH_DEPOT_UNAVAILABLE`]'s cause).
+pub fn retry_window(step_timeout_secs: u64) -> std::time::Duration {
+    std::time::Duration::from_secs((step_timeout_secs / 10).clamp(5, 60))
+}
+
 /// `scarab-wsfetch fetch` exit codes — the wire contract the executor's
 /// classification maps from (ticket e140121). Defined here (not in the
 /// binary) so the executor and the binary read the SAME constants: the
@@ -35,8 +57,10 @@ pub const STEP_TIMEOUT_ENV: &str = "SCARAB_WORKSPACE_STEP_TIMEOUT_SECS";
 /// | exit | meaning | executor class |
 /// |---|---|---|
 /// | 0 | workspace provisioned | — |
-/// | 1 | transient, retry window exhausted (unreachable Depot, 5xx/429/408,
-///       idle timeout, local I/O, torn read) | `Infra { never_started: true }` |
+/// | 1 | transient, retry window exhausted on anything but the Depot itself
+///       (local I/O such as a full or read-only disk, a torn read that stayed
+///       torn, the async runtime failing to start) | `Infra { never_started:
+///       true }`: uses an attempt |
 /// | 2 | an input snapshot is GONE — a live Depot answered 404, meaning warm,
 ///       the pack index and the cold archive all miss it (`NotFound` ONLY;
 ///       a cold-tier outage is a 5xx → exit 1) | `MissingInputs` |
@@ -52,6 +76,11 @@ pub const STEP_TIMEOUT_ENV: &str = "SCARAB_WORKSPACE_STEP_TIMEOUT_SECS";
 ///       symlink in the other). Refused BEFORE any write — permanent and
 ///       author-fixable | `Config` + the termination-log cause naming the
 ///       path and both roots |
+/// | 6 | the Data Depot was unavailable for the whole retry window: its last
+///       request got no HTTP answer (connect refused, DNS, a reset, a
+///       timeout) or a 5xx/429/408 ([`crate::depot_unavailable`]) |
+///       `DepotUnavailable`: launched again after a growing delay without
+///       using an attempt, for a bounded time (GH 298) |
 ///
 /// Anything ELSE (137, signals) is not this table's verdict and stays
 /// `Infra { never_started: true }` in the executor's pinned default arm.
@@ -69,3 +98,9 @@ pub const EXIT_FETCH_CONFIG: i32 = 4;
 /// THROUGH the symlink (outside the workspace when X is absolute), because
 /// `create_dir_all` follows links and `safe_join` is lexical.
 pub const EXIT_FETCH_INPUT_CONFLICT: i32 = 5;
+/// See [`EXIT_FETCH_TRANSIENT`]. The retry window ran out on errors talking
+/// to the Depot (GH 298). A code of its own, not exit 1, so that only an
+/// unavailable Depot waits without using attempts: a local fault keeps exit
+/// 1. A server from before this code reads 6 in its default arm, as
+/// never-started infra, and a fetcher from before it never exits 6.
+pub const EXIT_FETCH_DEPOT_UNAVAILABLE: i32 = 6;

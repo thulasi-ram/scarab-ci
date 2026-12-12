@@ -22,6 +22,8 @@
 mod admit;
 mod advance;
 mod cancel;
+pub mod depot_wait;
+mod gate_condition;
 mod gate_wait;
 mod gates;
 mod launch;
@@ -32,13 +34,15 @@ mod steps;
 mod teardown;
 
 pub use self::cancel::cancel_run_request;
+pub use self::gate_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::gate_wait::{
-    current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
+    current_gate_wait, is_waiting_gate, wait_began_at, waiting_gates, CurrentGateWait,
+    GateWaitState,
 };
 pub use self::gates::{
     approvable_gate_wait, environment_approval_met, gate_approvers, gate_released_at,
     note_plugin_gate, record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
-    releases_plugin_gate, resolve_plugin_gate, wait_began_at, EnvironmentApproval, PluginGateError,
+    releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, PluginGateError,
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{
@@ -58,9 +62,9 @@ use crate::ports::{ExecHandle, ExecState, FailureClass, StepLaunch, SCHEDULER_LE
 use crate::{
     ports::WorkspaceSnapshots, Attempt, AttemptFrontier, AttemptId, AttemptOutcome, AttemptStamp,
     Clock, ConcurrencyPolicy, Db, DbError, DelegationTrail, EventKind, EventPayload, ExecError,
-    Executor, FailureKind, GateResolution, InterventionWrite, OutboxMessage, RunGuard, RunId,
-    RunIntervention, RunStatus, StepChange, StepId, StepRun, StepSpec, StepStatus, Timestamp,
-    TransitionError, EVENT_VERSION,
+    Executor, FailureKind, GateCondition, GateReach, GateResolution, InterventionWrite,
+    OutboxMessage, RunGuard, RunId, RunIntervention, RunStatus, StepChange, StepId, StepRun,
+    StepSpec, StepStatus, Timestamp, TransitionError, EVENT_VERSION,
 };
 
 /// The allowed failures among `steps` with what each consumed,
@@ -363,6 +367,11 @@ struct Config {
     /// creation is a handful of db writes, so a run this old is not being
     /// written by any live request — the server that began it stopped.
     unfinished_creation_bound_ms: i64,
+    /// How long a step may wait for an unavailable Data Depot, from its
+    /// first failure on it, before the next one fails it (GH 298,
+    /// [`depot_wait`](crate::scheduler::depot_wait)). `0` turns the wait off. Default 30 min
+    /// (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`).
+    depot_outage_wait_ms: i64,
 }
 
 /// The most launch keys an [`AttemptWakes`] holds between two reconciles.
@@ -621,6 +630,7 @@ impl<'a> Scheduler<'a> {
                 service_ready_timeout_ms: 300_000,
                 tick_failure_deadline_ms: 300_000,
                 unfinished_creation_bound_ms: crate::UNFINISHED_CREATION_BOUND_MS,
+                depot_outage_wait_ms: crate::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
             },
         }
     }
@@ -630,6 +640,13 @@ impl<'a> Scheduler<'a> {
     /// correct degradation for deployments with no workspace CAS.
     pub fn with_snapshots(mut self, snapshots: Option<&'a dyn WorkspaceSnapshots>) -> Self {
         self.snapshots = snapshots;
+        self
+    }
+
+    /// Override how long a step may wait for an unavailable Data Depot
+    /// before it fails (GH 298); `0` turns the wait off.
+    pub fn with_depot_outage_wait_ms(mut self, ms: i64) -> Self {
+        self.cfg.depot_outage_wait_ms = ms;
         self
     }
 

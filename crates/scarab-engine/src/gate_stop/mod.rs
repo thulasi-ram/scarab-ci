@@ -4,7 +4,7 @@
 //! A gate whose wait failed is `Failed` like any other step, and so is the
 //! Run. Read with its verdict, the failure says more: a person (or an agent
 //! acting for one, or an external gate's token) said no, or nobody answered
-//! before the gate's `gate_expires_after`. [`gate_stop`] decides it from a
+//! before the gate's `gate.expires_after`. [`gate_stop`] decides it from a
 //! Run's failed steps and their failed gate verdicts; the store reads those
 //! for a page of Runs in one statement, and [`failed_gate_verdicts`] reads
 //! them from one Run's steps and journal.
@@ -24,7 +24,7 @@ pub struct FailedGateVerdict {
     pub by: Option<String>,
     /// How the decision arrived when a token or a plugin acted for `by`.
     pub via: Option<DelegationTrail>,
-    /// The wait outlived its `gate_expires_after`: a `GateExpired` for the
+    /// The wait outlived its `gate.expires_after`: a `GateExpired` for the
     /// step was journalled with the verdict.
     pub expired: bool,
 }
@@ -47,7 +47,7 @@ impl FailedGateVerdict {
 pub enum GateStopOutcome {
     /// See [`FailedGateVerdict::is_rejection`].
     Rejected,
-    /// Nobody answered within the gate's `gate_expires_after`.
+    /// Nobody answered within the gate's `gate.expires_after`.
     Expired,
 }
 

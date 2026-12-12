@@ -95,10 +95,11 @@ fn gate_resolve_input(actor: &str) -> Value {
             dependents: Capped::new(vec!["ship".to_string()]).unwrap(),
         },
         verdict: gr::Verdict::Release,
-        actor: gr::Actor {
+        actor: Some(gr::Actor {
             principal: actor.into(),
             principal_id: None,
-        },
+        }),
+        condition: None,
         approvals: Capped::new(vec![actor.to_string()]).unwrap(),
         approval_ids: None,
         run: gr::GateRun {

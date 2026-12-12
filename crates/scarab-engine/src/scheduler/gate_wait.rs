@@ -7,9 +7,17 @@
 //! resolved gate: its old verdict and its old Attempt belong to the wait
 //! before, so a re-armed gate is `not_reached` again until the engine opens
 //! a new wait.
+//!
+//! The facts every reader of a wait and every writer of one starts from
+//! live here, below the code that acts on gates: whether a gate is reached,
+//! its open wait, what re-arms it, and when its wait clock starts.
 
-use super::gates::{gate_reached, is_gate_rearm, open_gate_attempt};
-use crate::{AttemptId, AttemptOutcome, EventKind, EventPayload, StepRun, StepStatus, Timestamp};
+use std::collections::HashMap;
+
+use crate::{
+    Attempt, AttemptId, AttemptOutcome, EventKind, EventPayload, RunStatus, StepId, StepRun,
+    StepStatus, Timestamp,
+};
 
 /// Where a gate's current wait stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +31,7 @@ pub enum GateWaitState {
     Passed,
     /// Failed: rejected, or failed by its releaser.
     Failed,
-    /// Failed because its `gate_expires_after` deadline passed.
+    /// Failed because its `gate.expires_after` deadline passed.
     Expired,
     /// The Run was cancelled (or dead-lettered) before the wait resolved.
     Cancelled,
@@ -172,6 +180,122 @@ pub fn current_gate_wait(
     }
 }
 
+/// Is gate `gate` **reached** — has every one of its needs Succeeded, or
+/// ended an allowed failure?
+pub(super) fn gate_reached(gate: &StepRun, steps: &[StepRun]) -> bool {
+    gate.needs
+        .iter()
+        .all(|n| steps.iter().any(|s| &s.step == n && s.meets_needs()))
+}
+
+/// The gate's open wait: its last Attempt while that Attempt is still
+/// `Running`. A gate's step status stays `Pending` while it waits, so the open
+/// Attempt — not the status — is what distinguishes "waiting" from "not yet
+/// reached". `None` for a non-gate step.
+pub(super) fn open_gate_attempt(step: &StepRun) -> Option<&Attempt> {
+    if !step.is_gate() {
+        return None;
+    }
+    step.attempts
+        .last()
+        .filter(|a| a.outcome == AttemptOutcome::Running)
+}
+
+/// Is `kind` a **re-arm** of gate `step` — the boundary between two wait
+/// episodes? The gate itself went back to `Pending` (a Retry/Rerun of a
+/// resolved gate), its still-open Attempt was superseded (a Rerun of an
+/// upstream, or of the gate, while it waited), or a Rerun named it in its
+/// invalidation set — which also covers a gate that was reached but had no
+/// Attempt yet, so neither of the other two was written for it.
+pub(super) fn is_gate_rearm(kind: &EventPayload, step: &StepId) -> bool {
+    match kind {
+        EventPayload::StepTransitioned {
+            step: s,
+            to: StepStatus::Pending,
+            ..
+        } => s == step,
+        EventPayload::AttemptSuperseded { step: s, .. } => s == step,
+        EventPayload::RunRerunRequested { invalidated, .. } => invalidated.contains(step),
+        _ => false,
+    }
+}
+
+/// When gate `gate`'s current wait began — the per-gate clock start (slice b,
+/// criterion 3), never later than `now`: the later of
+///
+/// - its needs' finishes, taken **per need**: each need's latest finish
+///   (`StepTransitioned → Succeeded`, `GateReleased`, or
+///   `GateResolved { passed: true }`) since that need's own latest re-arm to
+///   `Pending`. A need with no such finish in the log — it is Succeeded in
+///   the rows, but its finish event was never written (a crash between a CAS
+///   and its journal) — counts as `now`, so the clock can only ever start
+///   late, never early: a wait is never shortened;
+/// - the latest **re-arm** of the gate itself (see [`is_gate_rearm`]), so a
+///   Retry/Rerun starts a fresh clock;
+/// - for a gate with **no** needs only, the run's first `→ Running`.
+///
+/// A pure function of the event log, computed once when the gate's Attempt
+/// is minted and then frozen on `Attempt::started_at` — so it survives a
+/// crash and is identical on every re-tick. `now` when the log holds none of
+/// these (a hand-seeded run).
+pub fn wait_began_at(events: &[EventKind], gate: &StepRun, now: Timestamp) -> Timestamp {
+    let mut first_running: Option<i64> = None;
+    let mut rearmed: Option<i64> = None;
+    let mut finished: HashMap<&StepId, Option<i64>> =
+        gate.needs.iter().map(|n| (n, None)).collect();
+    for e in events {
+        let at = e.at.0;
+        match &e.kind {
+            EventPayload::RunTransitioned {
+                to: RunStatus::Running,
+                ..
+            } => {
+                first_running.get_or_insert(at);
+            }
+            EventPayload::StepTransitioned {
+                step,
+                to: StepStatus::Succeeded,
+                ..
+            }
+            | EventPayload::GateReleased { step }
+            | EventPayload::GateResolved {
+                step, passed: true, ..
+            } => {
+                if let Some(f) = finished.get_mut(step) {
+                    *f = Some(f.map_or(at, |l| l.max(at)));
+                }
+            }
+            // A need re-armed: its earlier finish belongs to an earlier episode.
+            EventPayload::StepTransitioned {
+                step,
+                to: StepStatus::Pending,
+                ..
+            } => {
+                if let Some(f) = finished.get_mut(step) {
+                    *f = None;
+                }
+            }
+            _ => {}
+        }
+        if is_gate_rearm(&e.kind, &gate.step) {
+            rearmed = Some(rearmed.map_or(at, |l| l.max(at)));
+        }
+    }
+    let needs_finished = if gate.needs.is_empty() {
+        first_running
+    } else if finished.values().any(Option::is_none) {
+        Some(now.0)
+    } else {
+        finished.values().flatten().copied().max()
+    };
+    let start = match (needs_finished, rearmed) {
+        (Some(f), Some(r)) => f.max(r),
+        (Some(t), None) | (None, Some(t)) => t,
+        (None, None) => now.0,
+    };
+    Timestamp(start.min(now.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +367,7 @@ mod tests {
             deployment: None,
             by: None,
             via: None,
+            condition: None,
         }
     }
 

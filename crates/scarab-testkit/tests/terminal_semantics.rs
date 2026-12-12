@@ -249,8 +249,8 @@ async fn unapproved_gate_expires_at_its_deadline_and_fails_the_run() {
         &run_id(),
         &serde_json::json!({ "ir_version": 1, "steps": [
             { "id": "build", "image": "img" },
-            { "id": "approve", "gate": "manual", "needs": ["build"],
-              "gate_expires_after": 300 },
+            { "id": "approve", "gate": { "kind": "manual", "expires_after": 300 },
+              "needs": ["build"] },
         ]}),
     )
     .await

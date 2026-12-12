@@ -334,6 +334,18 @@ pub fn exercised(kind: Kind, faults: &[Fault]) -> Vec<String> {
                     Some(_) => {}
                 }
             }
+            // Down for the whole planned time, so the consumer's fetches
+            // failed for longer than its attempts used to cover (GH 298).
+            Kind::DepotDown => {
+                let held_ms = x.resumed_at_ms.map_or(0, |r| r - x.fired_at_ms);
+                let want_ms = (crate::scenario::DEPOT_DOWN_SECS as i64) * 1000;
+                if held_ms < want_ms {
+                    why.push(format!(
+                        "{} {}: the Depot was down {held_ms} ms, less than the planned {want_ms} ms",
+                        x.action, x.pod
+                    ));
+                }
+            }
             Kind::PauseNode => match &x.pause {
                 None => why.push(format!("{} {}: no pause was recorded", x.action, x.pod)),
                 Some(p) => {

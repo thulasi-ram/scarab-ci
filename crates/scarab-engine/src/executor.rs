@@ -159,6 +159,15 @@ pub enum FailureClass {
     /// oracle (ADR-0061 s5). One attempt, run `Failed` (never
     /// `DeadLettered`), cause names that recovery.
     MissingInputs,
+    /// The step's inputs could not be fetched because the **Data Depot**
+    /// (the workspace service) was unreachable or failing for the whole of
+    /// the fetcher's retry window (GH 298). Like never-started `Infra` the
+    /// process never ran, so no side effect is possible; unlike it the cause
+    /// is one service that is expected back (a Pod rescheduling, a volume
+    /// re-attaching). So the engine does not spend the step's attempts on
+    /// it: the step is launched again after a growing backoff, for a bounded
+    /// time, and is recorded as `Infra { never_started: true }`.
+    DepotUnavailable,
 }
 
 /// Observed state of a launched execution when polled.
@@ -471,6 +480,27 @@ pub trait Executor: Send + Sync {
     /// that inherited a `None` default would release a gate the executor it
     /// wraps refuses, and nothing would fail. Decorators forward it.
     async fn gate_refusal(&self, gate: &StepRun) -> Result<Option<String>, ExecError>;
+
+    /// Whether `manual` gate `gate` may be **approved by its condition**
+    /// now (ADR-0091 §2): the `gate.resolve` Policies' decision, made with
+    /// no actor and `condition` (the condition and the values it read) in
+    /// the input, the checkpoint a person's approval passes. The scheduler
+    /// asks it, after [`gate_refusal`](Self::gate_refusal), when the
+    /// condition is true; a [`refusal`](ConditionCheck::refusal)
+    /// leaves the gate waiting for a person, with this reason. The
+    /// implementation must not record the decision itself: it returns it in
+    /// [`decision`](ConditionCheck::decision), which is written with
+    /// the reach or not at all. An `Err` holds the gate for the next pass,
+    /// with nothing journalled.
+    ///
+    /// **Deliberately REQUIRED — no default**, as for `gate_refusal`: a
+    /// decorator that inherited a `None` default would let a condition
+    /// approve a gate the Policies of the executor it wraps refuse.
+    async fn check_condition(
+        &self,
+        gate: &StepRun,
+        condition: &crate::GateCondition,
+    ) -> Result<ConditionCheck, ExecError>;
 
     /// The backend's current **infra condition** for a launched unit, or
     /// `Ok(None)` when it has nothing noteworthy to say — the unit is running,
@@ -881,4 +911,21 @@ mod mounted_tests {
         );
         assert!(document_strings(b"not json").is_empty());
     }
+}
+
+/// What [`Executor::check_condition`] says of an approval by condition
+/// (ADR-0091 §2).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConditionCheck {
+    /// Why the approval is refused; `None` lets the condition approve.
+    pub refusal: Option<String>,
+    /// The `gate.resolve` decision as the server's decision log records it,
+    /// when Policies were consulted. Opaque to the engine:
+    /// [`GateStore::decide_gate_reach`] writes it in the transaction that
+    /// writes the reach, so it is recorded exactly when the reach is, and
+    /// never for one that a crash, a lost lease or an intervention cut
+    /// short (the next pass decides again and brings its own).
+    ///
+    /// [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
+    pub decision: Option<serde_json::Value>,
 }

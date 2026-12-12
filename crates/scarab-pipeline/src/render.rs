@@ -392,6 +392,104 @@ pub fn render_inputs(
     Ok(bound.inputs)
 }
 
+/// What a gate's `approve_when` decided when the gate was reached (ADR-0091
+/// §2): [`decide_condition`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConditionDecision {
+    /// Only a value that is exactly `true` approves.
+    pub approved: bool,
+    /// The values the condition read, by the path it read them at
+    /// (`outputs.coverage.percent`). A read with no value is absent.
+    pub values: BTreeMap<String, Value>,
+    /// Why it did not approve, when that is not a plain `false`: a read with
+    /// no value (a Result the Step did not publish), a value of the wrong
+    /// type, an error.
+    pub reason: Option<String>,
+}
+
+/// Decide gate condition `expr` once, when its gate is reached, by the
+/// binder a launch and a plugin gate's `with:` use: `outputs` the `results`
+/// of the gate's `needs`, `run` the `statuses` of the Steps upstream of it,
+/// `inputs`, `matrix` and `event` as a template on the gate reads them, in
+/// its `scope`. Never fails: anything but `true` leaves the gate waiting
+/// for a person.
+pub fn decide_condition(
+    expr: &str,
+    scope: Option<&Scope>,
+    matrix_values: &BTreeMap<String, String>,
+    params: &BTreeMap<String, Value>,
+    results: &Results,
+    statuses: &StepStatuses,
+    event: &Map<String, Value>,
+) -> ConditionDecision {
+    let not = |values, reason: String| ConditionDecision {
+        approved: false,
+        values,
+        reason: Some(reason),
+    };
+    let bound = match bind_inputs(
+        scope,
+        matrix_values,
+        params,
+        event,
+        Some((results, statuses)),
+        Mode::Launch,
+        inputs_read([expr]).as_ref(),
+    ) {
+        Ok(bound) => bound,
+        Err(e) => return not(BTreeMap::new(), e),
+    };
+    let ctx = Value::Object(bound.ctx);
+    let (values, missing) = condition_reads(expr, &ctx);
+    match cel::eval(expr, &ctx) {
+        Ok(Value::Bool(approved)) => ConditionDecision {
+            approved,
+            values,
+            reason: None,
+        },
+        Ok(other) => not(
+            values,
+            format!("the condition is `{other}`, not `true` or `false`"),
+        ),
+        Err(e) => match missing {
+            Some(path) => not(values, format!("`{path}` has no value")),
+            None => not(values, e.to_string()),
+        },
+    }
+}
+
+/// The values `expr` reads from `ctx`, by path, and the first read with a
+/// member that has no value. A read of a whole variable is not listed.
+fn condition_reads(expr: &str, ctx: &Value) -> (BTreeMap<String, Value>, Option<String>) {
+    let mut values = BTreeMap::new();
+    let mut missing = None;
+    for r in cel::reads(expr).unwrap_or_default() {
+        let keys: Vec<&str> = [&r.first, &r.second, &r.third]
+            .into_iter()
+            .map_while(|k| k.as_deref())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let path = std::iter::once(r.var.as_str())
+            .chain(keys.iter().copied())
+            .collect::<Vec<_>>()
+            .join(".");
+        let mut value = ctx.get(&r.var);
+        for k in &keys {
+            value = value.and_then(|v| v.get(*k));
+        }
+        match value {
+            Some(v) => {
+                values.insert(path, v.clone());
+            }
+            None if missing.is_none() => missing = Some(path),
+            None => {}
+        }
+    }
+    (values, missing)
+}
+
 /// Evaluate a guard (`when:`) of a library Step or gate at Run creation, in
 /// `scope` (ADR-0076): `inputs` are the scope's bound inputs, `matrix` its
 /// coordinate, and `event` the trigger's values, which a `when:` in the

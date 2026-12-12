@@ -234,6 +234,57 @@ pub async fn render_gate_inputs(
     )
 }
 
+/// Decide `manual` gate `gate`'s `approve_when` `expr` once, when it is
+/// reached (ADR-0091 §2), by the one binder
+/// ([`scarab_pipeline::decide_condition`]) with the Run's stored facts, as a
+/// plugin gate's inputs render: its launch parameters, its `event` values,
+/// the results of the gate's `needs`, the status of each Step upstream of
+/// it, and the gate's own scope and matrix values from the stored IR.
+/// `steps` are the Run's Steps, read with the decision. `Err` is the store
+/// failing.
+pub(crate) async fn decide_gate_condition(
+    db: &dyn Db,
+    run: &RunId,
+    gate: &StepRun,
+    expr: &str,
+    steps: &[StepRun],
+) -> Result<scarab_pipeline::ConditionDecision, DbError> {
+    let not = |reason: String| scarab_pipeline::ConditionDecision {
+        approved: false,
+        values: BTreeMap::new(),
+        reason: Some(reason),
+    };
+    let ir = db.run_ir(run).await?;
+    if let Err(why) = known_ir_version(ir.as_ref()) {
+        return Ok(not(why));
+    }
+    let spec = ir.as_ref().and_then(|ir| ir_step(ir, &gate.step));
+    let scope = match spec.and_then(|s| s.get("scope")) {
+        Some(raw) => match serde_json::from_value::<scarab_pipeline::Scope>(raw.clone()) {
+            Ok(s) => Some(s),
+            Err(e) => return Ok(not(format!("its scope cannot be read: {e}"))),
+        },
+        None => None,
+    };
+    let matrix_values: BTreeMap<String, String> = spec
+        .and_then(|s| s.get("matrix_values"))
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default();
+    let params = db.run_params(run).await?;
+    let event = db.run_event_facts(run).await?;
+    let results = needs_results(db, run, &gate.needs, steps).await?;
+    let statuses = upstream_statuses(&gate.step, steps);
+    Ok(scarab_pipeline::decide_condition(
+        expr,
+        scope.as_ref(),
+        &matrix_values,
+        &params,
+        &results,
+        &statuses,
+        &event,
+    ))
+}
+
 /// The outputs plugin gate `step` of `run` declares, from its stored IR
 /// (ADR-0076 §7). `None` when the step is not a plugin gate there.
 pub(crate) async fn gate_declared_outputs(

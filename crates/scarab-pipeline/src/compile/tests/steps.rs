@@ -1,13 +1,16 @@
-//! Step kinds and blocks: concurrency, environments, gates, inputs, outputs, cache
-//! and `allow_failure`.
+//! Step kinds and blocks: concurrency, environments, gates (and a `manual`
+//! gate's `approve_when`), inputs, outputs, cache and `allow_failure`.
 
 use super::{
     compile, compile_with, errors, errors_with, library_errors, libs, parse_error, step_by_id,
 };
 use crate::compile::{compile_with_libraries, compile_yaml, Libraries};
 use crate::diagnostic::PipelineError;
+use crate::ir::stored_gate;
 use crate::ir::PipelineIr;
 use crate::params::Interface;
+use crate::render::{decide_condition, ConditionDecision, Results, StepStatuses};
+use crate::step::Gate;
 use crate::step::{AllowFailure, ExitCodes, PluginGateDef, Retry, RetryOn, StepSpec};
 use crate::validate::validate;
 use serde_json::json;
@@ -158,7 +161,7 @@ fn gate_step_compiles_without_an_image() {
     );
     let approve = ir.steps.iter().find(|s| s.id == "approve").unwrap();
     assert!(approve.is_gate());
-    assert_eq!(approve.gate.as_deref(), Some("manual"));
+    assert_eq!(approve.gate_kind(), Some("manual"));
     assert!(approve.image.is_empty());
     // The gate keeps its DAG position between build and deploy.
     assert_eq!(approve.needs.0, vec!["build".to_string()]);
@@ -181,35 +184,218 @@ fn gate_step_rejects_unknown_kind_and_a_stray_image() {
 }
 
 #[test]
-fn timer_gate_requires_a_positive_gate_after() {
+fn timer_gate_requires_a_positive_after() {
     // A timer gate compiles with a wait.
-    let ir = compile(r#"steps: [{ id: wait, gate: timer, gate_after: 3600 }]"#);
+    let ir = compile(r#"steps: [{ id: wait, gate: { kind: timer, after: 3600 } }]"#);
     let g = ir.steps.iter().find(|s| s.id == "wait").unwrap();
-    assert_eq!(g.gate.as_deref(), Some("timer"));
-    assert_eq!(g.gate_after, Some(3600));
+    assert_eq!(g.gate_kind(), Some("timer"));
+    assert_eq!(g.gate.as_ref().unwrap().after, Some(3600));
 
     // Missing / zero wait is rejected.
     assert!(errors(r#"steps: [{ id: w, gate: timer }]"#)
         .iter()
-        .any(|d| d.contains("must set `gate_after`")));
-    assert!(errors(r#"steps: [{ id: w, gate: timer, gate_after: 0 }]"#)
-        .iter()
-        .any(|d| d.contains("greater than zero")));
+        .any(|d| d.contains("must set `gate.after`")));
+    assert!(
+        errors(r#"steps: [{ id: w, gate: { kind: timer, after: 0 } }]"#)
+            .iter()
+            .any(|d| d.contains("greater than zero"))
+    );
 }
 
 #[test]
-fn gate_after_only_valid_on_a_timer_gate() {
+fn after_only_valid_on_a_timer_gate() {
     for yaml in [
-        r#"steps: [{ id: w, gate: manual, gate_after: 60 }]"#,
-        r#"steps: [{ id: w, image: busybox, gate_after: 60 }]"#,
+        r#"steps: [{ id: w, gate: { kind: manual, after: 60 } }]"#,
+        r#"steps: [{ id: w, gate: { kind: external, after: 60 } }]"#,
     ] {
         assert!(
             errors(yaml)
                 .iter()
-                .any(|d| d.contains("only valid on a timer gate")),
+                .any(|d| d.contains("`gate.after` is only valid on a timer gate")),
             "expected rejection for {yaml}"
         );
     }
+}
+
+/// `gate:` in its map form needs a kind (only a plugin gate's invoke step
+/// leaves it to the plugin), and refuses a key it does not take.
+#[test]
+fn a_gate_map_needs_a_kind_and_refuses_unknown_keys() {
+    assert!(errors(r#"steps: [{ id: w, gate: { expires_after: 60 } }]"#)
+        .iter()
+        .any(|d| d
+            == "step `w`: `gate:` must name its `kind` (one of manual, timer, external, plugin)"),);
+    let e = parse_error(r#"steps: [{ id: w, gate: { kind: manual, expire_after: 60 } }]"#);
+    assert!(e.contains("unknown field `expire_after`"), "{e}");
+}
+
+/// The flat keys ADR-0091 moved under `gate:` are refused with the
+/// `gate:` line to write, built from the Step as written.
+#[test]
+fn the_moved_gate_keys_are_refused_with_the_gate_line_to_write() {
+    for (yaml, want) in [
+        (
+            "steps: [{ id: wait, gate: timer, gate_after: 600 }]",
+            "step `wait`: `gate_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: timer, after: 600 }",
+        ),
+        (
+            "steps: [{ id: ok, gate: manual, gate_expires_after: 86400 }]",
+            "step `ok`: `gate_expires_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: manual, expires_after: 86400 }",
+        ),
+        (
+            "steps: [{ id: t, gate: timer, gate_after: 5, gate_expires_after: 60 }]",
+            "step `t`: `gate_after` and `gate_expires_after` were removed; a gate's settings \
+             are written under `gate:`. Write:\n    gate: { kind: timer, after: 5, \
+             expires_after: 60 }",
+        ),
+        (
+            "steps: [{ id: a, image: alpine, gate_expires_after: 60 }]",
+            "step `a`: `gate_expires_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: manual, expires_after: 60 }",
+        ),
+        (
+            "steps: [{ id: live, invoke: plugin:argocd/wait, gate_expires_after: 1800 }]",
+            "step `live`: `gate_expires_after` was removed; a gate's settings are written \
+             under `gate:`. Write:\n    gate: { expires_after: 1800 }",
+        ),
+    ] {
+        let e = errors(yaml);
+        assert!(e.iter().any(|d| d == want), "{yaml}: {e:?}");
+    }
+}
+
+/// An IR stored before ADR-0091 holds a gate's settings in flat keys; it
+/// still decodes, with them under `gate:`.
+#[test]
+fn a_stored_ir_with_the_flat_gate_keys_still_decodes() {
+    let stored = serde_json::json!({
+        "steps": [
+            { "id": "wait", "gate": "timer", "gate_after": 600 },
+            { "id": "ok", "gate": "manual", "gate_expires_after": 86400, "needs": ["wait"] }
+        ]
+    });
+    let ir: PipelineIr = serde_json::from_value(stored).expect("old IR decodes");
+    assert_eq!(
+        ir.steps[0].gate,
+        Some(Gate {
+            kind: Some("timer".into()),
+            after: Some(600),
+            expires_after: None,
+            approve_when: None,
+        })
+    );
+    assert_eq!(ir.steps[1].gate_kind(), Some("manual"));
+    assert_eq!(ir.steps[1].gate_expires_after(), Some(86400));
+    // A reader of the stored JSON finds them the same way.
+    let step = json!({ "id": "t", "gate": "timer", "gate_after": 600, "gate_expires_after": 900 });
+    let gate = stored_gate(&step).unwrap();
+    assert_eq!(
+        (gate.kind(), gate.after, gate.expires_after),
+        (Some("timer"), Some(600), Some(900))
+    );
+    assert_eq!(stored_gate(&json!({ "id": "s", "image": "x" })), None);
+}
+
+/// A gate is stored as v0.18.0 stored it, so a server of that version reads
+/// a Run during a rolling update or after a rollback: its kind alone, its
+/// settings in the flat keys beside it. That server refuses unknown keys,
+/// so a gate step stores no key it did not know.
+#[test]
+fn a_gate_is_stored_in_the_shape_0_18_reads() {
+    let ir = compile(
+        "steps:\n  - { id: a, gate: manual }\n  - { id: b, gate: { kind: manual } }\n  \
+         - { id: c, gate: { kind: timer, after: 60, expires_after: 600 } }\n",
+    );
+    let stored = serde_json::to_value(&ir).unwrap();
+    assert_eq!(stored["steps"][0]["gate"], json!("manual"));
+    assert_eq!(stored["steps"][1]["gate"], json!("manual"));
+    let c = &stored["steps"][2];
+    assert_eq!(c["gate"], json!("timer"));
+    assert_eq!(c["gate_after"], json!(60));
+    assert_eq!(c["gate_expires_after"], json!(600));
+    // Every key of 0.18.0's `StepSpec` (`deny_unknown_fields`).
+    let known = [
+        "id",
+        "image",
+        "gate",
+        "deployment",
+        "clone",
+        "forge_token",
+        "registry_auth",
+        "build",
+        "invoke",
+        "with",
+        "gate_after",
+        "gate_expires_after",
+        "artifacts",
+        "deploy",
+        "command",
+        "env",
+        "secrets",
+        "identities",
+        "security",
+        "needs",
+        "inputs",
+        "outputs",
+        "cache",
+        "timeout",
+        "retry",
+        "allow_failure",
+        "matrix",
+        "when",
+        "placement_profiles",
+        "resources",
+        "matrix_values",
+        "services",
+        "uses",
+        "results",
+        "deployment_requests",
+        "origin",
+        "scope",
+        "guards",
+        "plugin_gate",
+        "environment_approval_gate",
+    ];
+    for step in stored["steps"].as_array().unwrap() {
+        for key in step.as_object().unwrap().keys() {
+            assert!(known.contains(&key.as_str()), "`{key}` in {step}");
+        }
+    }
+    // It reads back the same, and stores the same again.
+    let back: PipelineIr = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(
+        back.steps
+            .iter()
+            .map(|s| s.gate.clone())
+            .collect::<Vec<_>>(),
+        ir.steps.iter().map(|s| s.gate.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(serde_json::to_value(&back).unwrap(), stored);
+    // A gate stored as the map (before this shape) reads too.
+    let map = json!({ "id": "c", "gate": { "kind": "timer", "after": 60 } });
+    assert_eq!(
+        serde_json::from_value::<StepSpec>(map).unwrap().gate,
+        Some(Gate {
+            kind: Some("timer".into()),
+            after: Some(60),
+            expires_after: None,
+            approve_when: None,
+        })
+    );
+}
+
+/// `approve_when` is written under `gate:`; beside it is the stored shape,
+/// which a Pipeline file does not write.
+#[test]
+fn a_flat_approve_when_in_a_pipeline_file_is_refused() {
+    let e = errors("steps:\n  - { id: a, gate: manual, approve_when: \"true\" }\n");
+    assert!(
+        e.iter()
+            .any(|d| d.contains("`approve_when` is a gate setting, written under `gate:`")),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -695,7 +881,7 @@ fn a_plugin_gate_cannot_allow_failure() {
         )]),
         ..Default::default()
     };
-    let yaml = "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate_expires_after: 60, allow_failure: { exit_codes: any } }\n";
+    let yaml = "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 }, allow_failure: { exit_codes: any } }\n";
     let e = library_errors(yaml, &libraries);
     assert!(
         e.iter()
@@ -704,7 +890,7 @@ fn a_plugin_gate_cannot_allow_failure() {
     );
     // A stored IR is checked too: a gate node holding one is refused.
     let mut ir = compile_with_libraries(
-        "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate_expires_after: 60 }\n",
+        "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 } }\n",
         &libraries,
     )
     .unwrap();
@@ -828,5 +1014,275 @@ fn a_library_steps_allow_failure_is_kept_through_nested_invokes() {
     assert_eq!(
         step_by_id(&ir, "app/inner/test[os=linux]").allow_failure,
         None
+    );
+}
+
+// --- a `manual` gate's `approve_when` (ADR-0091 §2) ---------------------
+
+/// Decide `gate`'s condition as the engine does when it is reached.
+fn decide(
+    gate: &StepSpec,
+    results: serde_json::Value,
+    statuses: serde_json::Value,
+) -> ConditionDecision {
+    let results: Results = serde_json::from_value(results).unwrap();
+    let statuses: StepStatuses = serde_json::from_value(statuses).unwrap();
+    let expr = gate
+        .gate
+        .as_ref()
+        .and_then(|g| g.approve_when.as_deref())
+        .expect("a condition");
+    decide_condition(
+        expr,
+        gate.scope.as_ref(),
+        &gate.matrix_values,
+        &BTreeMap::new(),
+        &results,
+        &statuses,
+        &serde_json::Map::new(),
+    )
+}
+
+const COVERAGE: &str = r#"
+steps:
+  - { id: coverage, image: busybox, results: [percent] }
+  - { id: trivy, image: busybox, allow_failure: { exit_codes: [1] } }
+  - id: approve
+    needs: [coverage, trivy]
+    gate:
+      kind: manual
+      approve_when: "outputs.coverage.percent >= 80 && run.steps.trivy.status == 'succeeded'"
+  - { id: deploy, image: busybox, needs: [approve] }
+"#;
+
+#[test]
+fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_values() {
+    let ir = compile(COVERAGE);
+    let gate = step_by_id(&ir, "approve");
+    let stored = serde_json::to_value(gate).unwrap();
+    assert_eq!(stored["gate"], "manual");
+    assert!(stored["approve_when"]
+        .as_str()
+        .is_some_and(|c| c.starts_with("outputs.coverage.percent")));
+    // A stored IR decodes it again, and `stored_gate` reads it.
+    assert_eq!(
+        crate::stored_gate(&stored).and_then(|g| g.approve_when),
+        gate.gate.as_ref().and_then(|g| g.approve_when.clone())
+    );
+
+    let ok = decide(
+        gate,
+        json!({ "coverage": { "percent": 91.2 } }),
+        json!({ "coverage": "succeeded", "trivy": "succeeded" }),
+    );
+    assert!(ok.approved, "{ok:?}");
+    assert_eq!(ok.reason, None);
+    assert_eq!(ok.values["outputs.coverage.percent"], json!(91.2));
+    assert_eq!(ok.values["run.steps.trivy.status"], json!("succeeded"));
+
+    // Plain false: no reason.
+    let low = decide(
+        gate,
+        json!({ "coverage": { "percent": 61 } }),
+        json!({ "coverage": "succeeded", "trivy": "succeeded" }),
+    );
+    assert!(!low.approved);
+    assert_eq!(low.reason, None);
+
+    // A Result the Step did not publish: waits, and says which.
+    let missing = decide(
+        gate,
+        json!({}),
+        json!({ "coverage": "succeeded", "trivy": "succeeded" }),
+    );
+    assert!(!missing.approved);
+    assert_eq!(
+        missing.reason.as_deref(),
+        Some("`outputs.coverage.percent` has no value")
+    );
+
+    // A value of the wrong type: waits, with the error.
+    let text = decide(
+        gate,
+        json!({ "coverage": { "percent": "91" } }),
+        json!({ "coverage": "succeeded", "trivy": "succeeded" }),
+    );
+    assert!(!text.approved);
+    assert!(text.reason.is_some(), "{text:?}");
+    assert_eq!(text.values["outputs.coverage.percent"], json!("91"));
+}
+
+#[test]
+fn a_condition_that_is_not_a_boolean_waits_with_a_reason() {
+    let ir = compile(
+        r#"
+steps:
+  - { id: a, image: busybox, results: [n] }
+  - { id: g, needs: [a], gate: { kind: manual, approve_when: "outputs.a.n" } }
+"#,
+    );
+    let d = decide(step_by_id(&ir, "g"), json!({ "a": { "n": 3 } }), json!({}));
+    assert!(!d.approved);
+    assert_eq!(
+        d.reason.as_deref(),
+        Some("the condition is `3`, not `true` or `false`")
+    );
+}
+
+#[test]
+fn a_condition_is_refused_off_a_manual_gate_and_where_it_reads_what_it_may_not() {
+    let cases = [
+        (
+            "{ id: g, needs: [a], gate: { kind: timer, after: 60, approve_when: 'true' } }",
+            "step `g`: `gate.approve_when` is allowed only on a `manual` gate, not on a `timer` gate",
+        ),
+        (
+            "{ id: g, needs: [a], gate: { kind: external, approve_when: 'true' } }",
+            "not on a `external` gate",
+        ),
+        (
+            "{ id: g, needs: [a], gate: { kind: manual, approve_when: 'secrets.TOKEN == \"x\"' } }",
+            "step `g`: `gate.approve_when` reads `secrets`",
+        ),
+        (
+            "{ id: g, needs: [a], gate: { kind: manual, approve_when: 'env.HOME == \"/\"' } }",
+            "reads `env`",
+        ),
+        (
+            "{ id: g, needs: [a], gate: { kind: manual, approve_when: 'outputs.a.n >' } }",
+            "step `g`: `gate.approve_when`:",
+        ),
+        // A result `a` does not declare.
+        (
+            "{ id: g, needs: [a], gate: { kind: manual, approve_when: 'outputs.a.typo > 1' } }",
+            "step `g`: reads `outputs.a.typo`, which step `a` does not declare",
+        ),
+        // The outputs of a Step that is not a need.
+        (
+            "{ id: g, needs: [a], gate: { kind: manual, approve_when: 'outputs.b.n > 1' } }",
+            "step `g`: reads `outputs.b.n` but does not `needs: [b]`",
+        ),
+        // The status of a Step that is not upstream.
+        (
+            "{ id: g, needs: [a], gate: { kind: manual, approve_when: \"run.steps.b.status == 'succeeded'\" } }",
+            "step `g`: `gate.approve_when` reads `run.steps.b.status`, but `b` is not upstream of step `g`",
+        ),
+    ];
+    for (gate, want) in cases {
+        let yaml = format!(
+            "steps:\n  - {{ id: a, image: busybox, results: [n] }}\n  - {{ id: b, image: busybox, results: [n] }}\n  - {gate}\n"
+        );
+        let diags = errors(&yaml);
+        assert!(
+            diags.iter().any(|d| d.contains(want)),
+            "{gate}: want `{want}` in {diags:?}"
+        );
+    }
+}
+
+#[test]
+fn a_condition_reads_the_status_of_any_step_upstream_through_needs() {
+    let ir = compile(
+        r#"
+steps:
+  - { id: scan, image: busybox, allow_failure: { exit_codes: [1] } }
+  - { id: build, image: busybox, needs: [scan] }
+  - id: g
+    needs: [build]
+    gate: { kind: manual, approve_when: "run.steps.scan.status == 'succeeded'" }
+"#,
+    );
+    let g = step_by_id(&ir, "g");
+    let failed = decide(
+        g,
+        json!({}),
+        json!({ "build": "succeeded", "scan": "failed" }),
+    );
+    assert!(!failed.approved);
+    assert_eq!(failed.reason, None);
+    assert_eq!(failed.values["run.steps.scan.status"], json!("failed"));
+    assert!(
+        decide(
+            g,
+            json!({}),
+            json!({ "build": "succeeded", "scan": "succeeded" })
+        )
+        .approved
+    );
+}
+
+#[test]
+fn a_matrix_gate_decides_each_combination_from_its_own_values() {
+    let ir = compile(
+        r#"
+steps:
+  - { id: a, image: busybox }
+  - id: g
+    needs: [a]
+    matrix: { dimensions: { os: [linux, mac] } }
+    gate: { kind: manual, approve_when: "matrix.os == 'linux'" }
+"#,
+    );
+    assert!(decide(step_by_id(&ir, "g[os=linux]"), json!({}), json!({})).approved);
+    assert!(!decide(step_by_id(&ir, "g[os=mac]"), json!({}), json!({})).approved);
+}
+
+#[test]
+fn a_condition_in_a_library_reads_its_own_scope() {
+    let lib = r#"
+interface:
+  inputs:
+    - { name: min, type: number, required: false, default: 80 }
+steps:
+  - { id: cover, image: busybox, results: [percent] }
+  - id: approve
+    needs: [cover]
+    gate: { kind: manual, approve_when: "outputs.cover.percent >= inputs.min && run.steps.cover.status == 'succeeded'" }
+"#;
+    let files = libs(&[(".scarab/lib/q.yaml", lib)]);
+    let ir = compile_with(
+        r#"
+steps:
+  - { id: cover, image: busybox, results: [percent] }
+  - { id: q, invoke: file:.scarab/lib/q.yaml, with: { min: 90 } }
+"#,
+        &files,
+    );
+    let gate = step_by_id(&ir, "q/approve");
+    // `outputs.cover` is the library's own Step, never the Pipeline's.
+    let d = decide(
+        gate,
+        json!({ "cover": { "percent": 99 }, "q/cover": { "percent": 85 } }),
+        json!({ "cover": "succeeded", "q/cover": "succeeded" }),
+    );
+    assert!(!d.approved, "85 is under the caller's 90: {d:?}");
+    assert_eq!(d.values["outputs.cover.percent"], json!(85));
+    let d = decide(
+        gate,
+        json!({ "q/cover": { "percent": 95 } }),
+        json!({ "q/cover": "succeeded" }),
+    );
+    assert!(d.approved, "{d:?}");
+
+    // A library's condition names only the library's own Steps, and inputs
+    // it declares.
+    let bad = r#"
+steps:
+  - { id: cover, image: busybox, results: [percent] }
+  - id: approve
+    needs: [cover]
+    gate: { kind: manual, approve_when: "outputs.other.x > 1 || inputs.nope == 1" }
+"#;
+    let diags = errors_with(
+        "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n",
+        &libs(&[(".scarab/lib/q.yaml", bad)]),
+    );
+    assert!(
+        diags.iter().any(|d| d.contains("reads `outputs.other`")),
+        "{diags:?}"
+    );
+    assert!(
+        diags.iter().any(|d| d.contains("reads `inputs.nope`")),
+        "{diags:?}"
     );
 }

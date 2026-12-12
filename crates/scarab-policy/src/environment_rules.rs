@@ -9,7 +9,9 @@
 //!
 //! - `run.create` ([`gate_requirement`]): a Step that uses the Environment's
 //!   authority with no `manual` gate upstream gets the Environment's gate,
-//!   or, in missing-gate mode `refuse`, the Run is refused.
+//!   or, in missing-gate mode `refuse`, the Run is refused. A Run whose
+//!   Environment approval gate has a `gate.approve_when` is refused
+//!   (ADR-0091 §2).
 //! - `gate.resolve` ([`gate_release`]): an Environment approval gate
 //!   releases when its approvals meet the Environment's approvers and
 //!   required count, the Run's ref is allowed, and the wait timer has run
@@ -64,8 +66,9 @@ pub struct GateRequirement {
     /// The rule's result; `None` when it does not apply (the Environment has
     /// no approvers).
     pub result: Option<PolicyResult>,
-    /// In missing-gate mode `refuse`: why the Run is refused, naming the YAML
-    /// to add.
+    /// Why the Run is refused: in missing-gate mode `refuse`, naming the
+    /// YAML to add; or an Environment approval gate with a condition, naming
+    /// the gate. `result` then holds the refusal too.
     pub refusal: Option<String>,
 }
 
@@ -75,7 +78,11 @@ pub struct GateRequirement {
 /// gate upstream, the Environment adds one gate in front of the earliest
 /// such Steps, or, in missing-gate mode `refuse`, the Run is refused. Then
 /// every `manual` gate is marked with whether it is an Environment approval
-/// gate. Steps in `excluded` (a `when:` that is false) are left out.
+/// gate, and the Run is refused when one of those has a `gate.approve_when`
+/// (ADR-0091 §2): its Results are written by the commit's own code, so
+/// anyone who can push could approve it and receive the Environment's
+/// authority without its approvers. Steps in `excluded` (a `when:` that is
+/// false) are left out.
 pub fn gate_requirement(
     ir: &PipelineIr,
     environment: &str,
@@ -140,11 +147,46 @@ pub fn gate_requirement(
         ));
     }
     ag::mark_environment_approval_gates(&mut ir);
+    if let Some(refusal) = conditioned_approval_gates(&ir, environment) {
+        return GateRequirement {
+            ir,
+            result: Some(builtin(
+                GATE_REQUIREMENT_ID,
+                "environment-approval-gate",
+                PolicyOutcome::Denied {
+                    messages: vec![refusal.clone()],
+                },
+            )),
+            refusal: Some(refusal),
+        };
+    }
     GateRequirement {
         ir,
         result,
         refusal: None,
     }
+}
+
+/// Why `ir`, its gates marked, is refused for an Environment approval gate
+/// with a `gate.approve_when`, naming each; `None` when it has none.
+fn conditioned_approval_gates(ir: &PipelineIr, environment: &str) -> Option<String> {
+    let gates: Vec<String> = ir
+        .steps
+        .iter()
+        .filter(|s| {
+            s.counts_as_environment_approval_gate()
+                && s.gate.as_ref().is_some_and(|g| g.approve_when.is_some())
+        })
+        .map(|s| format!("`{}`", s.id))
+        .collect();
+    (!gates.is_empty()).then(|| {
+        format!(
+            "gate {} has `gate.approve_when`, but a Step after it uses environment \
+             `{environment}`'s authority, so it is the Environment's approval gate and only \
+             its approvers decide it; remove `approve_when` from it",
+            gates.join(", ")
+        )
+    })
 }
 
 /// What the release rules of an Environment approval gate read.
@@ -578,6 +620,44 @@ steps:
             none.result.is_none(),
             "no approvers: the rule does not apply"
         );
+    }
+
+    /// ADR-0091 §2: a Run whose Environment approval gate has an
+    /// `approve_when` is refused, naming the gate, with or without
+    /// approvers. A conditioned gate with no authority-using Step after it
+    /// is a plain gate and keeps its condition.
+    #[test]
+    fn a_condition_on_an_environment_approval_gate_refuses_the_run() {
+        let conditioned = r#"
+environment: prod
+steps:
+  - { id: build, image: busybox, results: [ok] }
+  - { id: check, needs: [build], gate: { kind: manual, approve_when: "outputs.build.ok == true" } }
+  - { id: ship, image: busybox, deploy: true, needs: [check] }
+  - { id: docs, needs: [build], gate: { kind: manual, approve_when: "true" } }
+"#;
+        let ir = scarab_pipeline::compile_yaml(conditioned).unwrap();
+        for approvers in [&["amy"][..], &[]] {
+            let decided = gate_requirement(&ir, "prod", Some(&protection(approvers, false)), &[]);
+            let refusal = decided.refusal.expect("refused");
+            assert_eq!(
+                refusal,
+                "gate `check` has `gate.approve_when`, but a Step after it uses environment \
+                 `prod`'s authority, so it is the Environment's approval gate and only its \
+                 approvers decide it; remove `approve_when` from it"
+            );
+            assert!(matches!(
+                decided.result.expect("recorded").outcome,
+                PolicyOutcome::Denied { .. }
+            ));
+        }
+        let plain = conditioned.replace(
+            "  - { id: ship, image: busybox, deploy: true, needs: [check] }\n",
+            "",
+        );
+        let ir = scarab_pipeline::compile_yaml(&plain).unwrap();
+        let decided = gate_requirement(&ir, "prod", Some(&protection(&["amy"], false)), &[]);
+        assert_eq!(decided.refusal, None);
     }
 
     /// c2f97b4 (C-06): one released, fresh approval gate upstream admits

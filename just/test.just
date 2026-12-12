@@ -82,8 +82,10 @@ e2e filter="":
 # (`kill-tailer`) the replica storing a printing step's log, and checks the
 # log is whole or marked and its secret stored nowhere; rank 4
 # SIGSTOPs the scheduler leader past its lease; `pause-node` freezes the kind
-# node mid-drain for longer than the lease but shorter than the Pod's grace.
-# `all` runs those seven, in that order (about an hour); `rank1`, `rank2` and
+# node mid-drain for longer than the lease but shorter than the Pod's grace;
+# `depot-down` scales the Depot StatefulSet to zero for 240 s while a consumer
+# fetches, then back, and every Run must still succeed (GH 298).
+# `all` runs those eight, in that order (about 75 minutes); `rank1`, `rank2` and
 # `rank4` run one rank. Switches back to the mode that was active before (dev or dogfood; else dev)
 # and runs `just stack demo` there. Scenario files land in deploy/kind/.chaos
 # (or $SCARAB_CHAOS_DIR). Exit 1 means a verdict failed, 3 that a scenario was
@@ -91,6 +93,7 @@ e2e filter="":
 # Usage: `just test chaos` | `just test chaos rank2` | `just test chaos mid-feed 7` |
 # `just test chaos kill-tailer` |
 # `just test chaos pause-node` (about 8-10 minutes) |
+# `just test chaos depot-down` (about 12 minutes) |
 # `just test chaos replay <scenario.json>`.
 [doc('Fault tier (ADR-0077 ranks 1, 2, 4): one fault per scenario, then the invariant checker')]
 chaos what="all" seed="1":

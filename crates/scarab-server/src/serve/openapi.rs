@@ -49,8 +49,8 @@ use crate::api::runs::gates::{
     ApproveGateRequest, ExternalGateVerdict, GateApprovalDto, RejectGateRequest,
 };
 use crate::api::runs::read::gate_view::{
-    DelegationTrailDto, GateFailureOutcome, GateNoteDto, GateResolutionDto, GateStateDto,
-    GateVerdictDto, RunFailedGateDto,
+    DelegationTrailDto, GateConditionDto, GateFailureOutcome, GateNoteDto, GateResolutionDto,
+    GateStateDto, GateVerdictDto, RunFailedGateDto,
 };
 use crate::api::runs::read::withheld;
 use crate::api::runs::read::{
@@ -663,6 +663,7 @@ impl utoipa::Modify for StepUpResponses {
         GateResolutionDto,
         GateStateDto,
         GateNoteDto,
+        GateConditionDto,
         DelegationTrailDto,
         GateRunDto,
         GateWaitDto,

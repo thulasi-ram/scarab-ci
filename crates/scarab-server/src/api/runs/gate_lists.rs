@@ -251,7 +251,7 @@ pub struct GateFailureDto {
     /// The wait's Attempt the rejection or expiry closed.
     pub attempt: String,
     /// `rejected` (a person rejected it) or `expired` (nobody released it
-    /// within its `gate_expires_after`).
+    /// within its `gate.expires_after`).
     pub outcome: GateFailureOutcome,
     /// When it failed (Unix ms).
     pub failed_at: i64,
@@ -630,7 +630,7 @@ pub(crate) async fn list_waiting_gates(
         let spec = specs.spec(&st, &w.run, &w.step).await?;
         let kind = shown_kind(&w.gate_kind, spec, w.label.environment.is_some());
         let expires_at = spec
-            .and_then(|s| s.gate_expires_after)
+            .and_then(|s| s.gate_expires_after())
             .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
         let plugin = (w.gate_kind == "plugin")
             .then_some(w.releaser.as_deref())

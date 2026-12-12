@@ -61,7 +61,7 @@ on:
   manual: {}
 steps:
   - { id: build, image: busybox, command: ["true"] }
-  - { id: approve, gate: manual, needs: [build], gate_expires_after: 60 }
+  - { id: approve, gate: { kind: manual, expires_after: 60 }, needs: [build] }
   - { id: ship, image: busybox, command: ["true"], needs: [approve] }
 "#;
 
@@ -565,7 +565,7 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
     assert_eq!(resolution["via"]["token_name"], "ci-bot", "{resolution}");
 }
 
-/// A gate nobody released within its `gate_expires_after` is listed with
+/// A gate nobody released within its `gate.expires_after` is listed with
 /// the outcome `expired`, no `by` and the reason the expiry records, and
 /// counts in `total` and `expired_total`. A plugin failing its own gate and
 /// an external gate's token failing it are not a person's rejection and are
@@ -971,6 +971,7 @@ async fn the_failed_list_is_not_cut_by_gates_the_caller_cannot_read() {
                         deployment: None,
                         by: Some("zed".into()),
                         via: None,
+                        condition: None,
                     },
                     at: Timestamp(now),
                 })

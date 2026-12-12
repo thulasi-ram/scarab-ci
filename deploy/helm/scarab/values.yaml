@@ -145,6 +145,15 @@ scarab:
   # call (a slow Kubernetes API, a large forge status batch) takes longer.
   driverStallCutoffSecs: ""
   driverStalledAfterSecs: ""
+  # Seconds a Step waits for the Data Depot when its inputs could not be
+  # fetched because the Depot was unreachable or failing
+  # (SCARAB_DEPOT_OUTAGE_WAIT_SECS). The Step is launched again after 15 s,
+  # then after a delay that doubles up to 5 min, without using an attempt;
+  # once it has waited this long since its first such failure, the next one
+  # fails it; an attempt that gets past the fetch ends the wait. "" => the
+  # server default (1800). 0 turns the wait off, and each
+  # such failure uses an attempt. At most 86400.
+  depotOutageWaitSecs: ""
   # MiB of log redaction tables the server keeps built at once (ADR-0082). A
   # step's tables take up to 52 bytes per byte of its secret values (at most
   # 13 MiB); a log read that does not fit waits until another read ends.
@@ -609,6 +618,16 @@ workspace:
   # `kubectl scale` of the StatefulSet the server still picks homes over the
   # old count, so Caches go to the wrong replica (or to one that does not
   # exist, a miss) until the release is upgraded.
+  #
+  # At 1 the Depot is a single point of failure for every Step with `needs:`
+  # (GH 298). When its Pod moves to another node (a drain, a node replaced
+  # by an autoscaler, a spot interruption), the volume detaches from the old
+  # node and attaches to the new one, which takes minutes. Steps that start
+  # meanwhile cannot fetch their inputs: each is launched again after a
+  # growing delay, without using an attempt, for up to
+  # scarab.depotOutageWaitSecs (30 min by default), and fails after that.
+  # Steps without `needs:` do not wait. To keep the Pod where it is, see
+  # podAnnotations and podDisruptionBudget below.
   replicaCount: 1
   # One Depot replica's URL with `{ordinal}` in place of its StatefulSet
   # ordinal — where a Step Pod sends and reads its Cache. Empty = the
@@ -726,6 +745,31 @@ workspace:
       memory: 2Gi
   nodeSelector: {}
   tolerations: []
+  # Annotations on the workspace Pods only, after the shared podAnnotations
+  # (a key set in both takes this value). For example, to keep a node
+  # autoscaler from moving the Depot by choice:
+  #   podAnnotations:
+  #     karpenter.sh/do-not-disrupt: "true"
+  #     cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  podAnnotations: {}
+  # Merged over the shared podSecurityContext for the workspace Pods. With
+  # fsGroupChangePolicy OnRootMismatch the kubelet changes the owner of the
+  # warm tier's files only when the volume's root does not already have the
+  # fsGroup. With the Kubernetes default (Always) it walks every file on each
+  # start, which on a warm tier of hundreds of thousands of files adds about
+  # a minute to every restart and reschedule (GH 298).
+  podSecurityContext:
+    fsGroupChangePolicy: OnRootMismatch
+  # A PodDisruptionBudget for the workspace StatefulSet. Off by default: at
+  # replicaCount 1 a budget of minAvailable 1 blocks every voluntary eviction
+  # of the Pod, so `kubectl drain` of its node waits until someone deletes
+  # the budget or the Pod. Turn it on when that is what you want, or with
+  # replicaCount above 1 to keep one replica up during node drains. Set one
+  # of minAvailable or maxUnavailable.
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
   # The same four knobs as the server's top-level command / args /
   # extraVolumes / extraVolumeMounts, for the workspace container and Pod.
   # They change only the Pod template, never volumeClaimTemplates, so an

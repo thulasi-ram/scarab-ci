@@ -379,7 +379,7 @@ pub(crate) fn validate_results(step: &StepSpec, diagnostics: &mut Vec<String>) {
     }
     // `gate: deployment` reports once, from the gate-kind check; a stray
     // `deployment:` on any other step reports here.
-    if step.deployment.is_some() && step.gate.as_deref() != Some("deployment") {
+    if step.deployment.is_some() && step.gate_kind() != Some("deployment") {
         diagnostics.push(format!(
             "step `{}`: `deployment`: {RETIRED_DEPLOYMENTS}",
             step.id
@@ -387,27 +387,49 @@ pub(crate) fn validate_results(step: &StepSpec, diagnostics: &mut Vec<String>) {
     }
 }
 
-/// One template a compiled Step renders when it launches.
+/// One template a compiled Step renders when it launches, or one condition
+/// it decides when it is reached (a gate's `approve_when`, ADR-0091 §2): the
+/// same names, read the same way.
 pub(crate) struct Template<'a> {
     /// The Step a message names: the Step itself, or for a caller's `with:`
     /// template the invoke Step that wrote it.
     pub(crate) by: &'a str,
-    /// Where it was written: `image`, `command[0]`, `env[0][1]`, `with.<name>`.
+    /// Where it was written: `image`, `command[0]`, `env[0][1]`, `with.<name>`,
+    /// `gate.approve_when`.
     pub(crate) field: String,
     pub(crate) text: &'a str,
     /// The scope its names resolve in; `None` for a Step written in the
     /// Pipeline file with no scope.
     pub(crate) scope: Option<&'a Scope>,
+    /// `text` is one CEL expression, not text with `${{ … }}` in it.
+    pub(crate) bare: bool,
+}
+
+impl<'a> Template<'a> {
+    /// The CEL expressions it evaluates: each `${{ … }}` of a template, or
+    /// the whole of a condition.
+    pub(crate) fn exprs(&self) -> Vec<&'a str> {
+        if self.bare {
+            return vec![self.text.trim()];
+        }
+        let text = self.text;
+        cel::scan_interpolations(text)
+            .0
+            .into_iter()
+            .map(|i| text[i.inner].trim())
+            .collect()
+    }
 }
 
 /// The templates written on `t` itself: its image, command, env and
-/// `with:` values, in its own scope.
+/// `with:` values, and a `manual` gate's `approve_when`, in its own scope.
 pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
     let own = |field: String, text| Template {
         by: t.id.as_str(),
         field,
         text,
         scope: t.scope.as_ref(),
+        bare: false,
     };
     let mut out = vec![own("image".to_string(), t.image.as_str())];
     out.extend(
@@ -427,6 +449,13 @@ pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
             .iter()
             .map(|(k, v)| own(format!("with.{k}"), v.as_str())),
     );
+    // On any other kind it is refused (`validate_approve_when`), not read.
+    if let Some(expr) = crate::validate::approve_when::condition_of(t) {
+        out.push(Template {
+            bare: true,
+            ..own("gate.approve_when".to_string(), expr)
+        });
+    }
     out
 }
 
@@ -454,6 +483,7 @@ pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
                     field: format!("with.{name}"),
                     text,
                     scope: Some(caller),
+                    bare: false,
                 });
             }
         }
@@ -491,10 +521,10 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
         let written = templates_of(t)
             .into_iter()
             .filter(|w| seen.insert((w.by, w.field.clone(), w.text)))
-            .map(|w| (w.text, w.scope.map(|s| &s.outputs), w.by));
-        for (text, view, reader) in written {
-            for i in cel::scan_interpolations(text).0 {
-                let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+            .map(|w| (w.exprs(), w.scope.map(|s| &s.outputs), w.by));
+        for (exprs, view, reader) in written {
+            for expr in exprs {
+                let Ok(reads) = cel::reads(expr) else {
                     continue;
                 };
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {

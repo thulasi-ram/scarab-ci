@@ -42,6 +42,74 @@ pub struct DelegationTrail {
     pub plugin_installation: Option<String>,
 }
 
+/// A gate's `approve_when` as it was decided (ADR-0091 §2): the condition
+/// as written and the values it read, by the path it read them at
+/// (`outputs.coverage.percent`). Journaled with the decision, so a replay
+/// gives the same answer without deciding it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateCondition {
+    pub expression: String,
+    #[serde(default)]
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// The `event` of the [`EventPayload::Raw`] entry a
+/// [`GateConditionNotApproved`] is.
+pub const GATE_CONDITION_NOT_APPROVED: &str = "GateConditionNotApproved";
+
+/// A `manual` gate's `approve_when` did not approve it when it was reached
+/// (ADR-0091 §2), so its wait opened for a person: journaled in the
+/// transaction that opens the wait, right after its `AttemptStarted`, so the
+/// decision is made once per reach. `reason` says why when it was not a
+/// plain `false`: a value the condition read was missing or of the wrong
+/// type, it did not evaluate, or a `gate.resolve` Policy refused the
+/// approval.
+///
+/// An [`EventPayload::Raw`] entry, as a
+/// [`StepRetryDeferred`](crate::StepRetryDeferred) is: the events table is
+/// decoded strictly, so a server from before this record (0.18) could not
+/// read any event of a Run that carried a new variant, during a rolling
+/// update or after a rollback. It reads a Raw entry, and ignores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateConditionNotApproved {
+    pub step: StepId,
+    pub condition: GateCondition,
+    pub reason: Option<String>,
+}
+
+impl GateConditionNotApproved {
+    /// The event-log entry that records it.
+    pub fn payload(&self) -> EventPayload {
+        let mut v = serde_json::json!({
+            "event": GATE_CONDITION_NOT_APPROVED,
+            "step": self.step.0,
+            "condition": {
+                "expression": self.condition.expression,
+                "values": self.condition.values,
+            },
+        });
+        if let Some(reason) = &self.reason {
+            v["reason"] = reason.clone().into();
+        }
+        EventPayload::Raw(v)
+    }
+
+    /// The record `payload` is, or `None` for any other entry.
+    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
+        let EventPayload::Raw(v) = payload else {
+            return None;
+        };
+        if v["event"] != GATE_CONDITION_NOT_APPROVED {
+            return None;
+        }
+        Some(Self {
+            step: StepId(v["step"].as_str()?.to_string()),
+            condition: serde_json::from_value(v["condition"].clone()).ok()?,
+            reason: v["reason"].as_str().map(str::to_string),
+        })
+    }
+}
+
 /// The discriminated payload carried by an [`EventKind`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventPayload {
@@ -155,7 +223,7 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via: Option<DelegationTrail>,
     },
-    /// An unapproved gate outlived its opt-in `gate_expires_after` deadline and
+    /// An unapproved gate outlived its opt-in `gate.expires_after` deadline and
     /// failed the run (ADR-0047). Still emitted beside the
     /// [`GateResolved`](EventPayload::GateResolved) that now carries the
     /// verdict, so readers keyed on it keep working.
@@ -182,6 +250,10 @@ pub enum EventPayload {
     ///   rejected the gate (`reject_gate`), or `external:{step}` for an
     ///   external gate failed by its token. `None` for a release, a timer and
     ///   an expiry; absent on the wire when `None`.
+    /// - `condition` — set when the gate was **approved by condition**
+    ///   (ADR-0091 §2): its `approve_when` and the values it read. The
+    ///   condition, not a Principal, is the actor, so `by` is `None`.
+    ///   Absent on events recorded before it existed.
     ///
     /// **Forward-only**: a binary from before this variant cannot replay a
     /// log that carries it.
@@ -199,6 +271,8 @@ pub enum EventPayload {
         /// absent for a session and on events recorded before it existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via: Option<DelegationTrail>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<GateCondition>,
     },
     /// A human requested a step rerun (ADR-0056) — the **Take boundary**.
     /// Emitted before any re-arming, so a Take view is a pure replay up to
@@ -383,6 +457,70 @@ pub struct WorkspaceCollision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a 0.18.0 server's `EventPayload` reads of the two entries an
+    /// approval by condition writes (ADR-0091 §2), its variants copied as
+    /// they were: a 0.18.0 replica, during a rolling update or after a
+    /// rollback, must read every event of a Run whose gate has a condition.
+    /// It reads the decision that did not approve as a Raw entry, and an
+    /// approval's `GateResolved` without the `condition` it does not know.
+    #[test]
+    fn a_0_18_reader_reads_what_an_approval_by_condition_writes() {
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        enum Payload018 {
+            GateResolved {
+                step: StepId,
+                attempt: AttemptId,
+                passed: bool,
+                #[serde(default)]
+                reason: Option<String>,
+                #[serde(default)]
+                deployment: Option<u64>,
+                #[serde(default)]
+                by: Option<String>,
+                #[serde(default)]
+                via: Option<DelegationTrail>,
+            },
+            Raw(serde_json::Value),
+        }
+        let condition = GateCondition {
+            expression: "outputs.build.percent >= 80".into(),
+            values: [("outputs.build.percent".to_string(), serde_json::json!(91))].into(),
+        };
+        let not_approved = GateConditionNotApproved {
+            step: StepId("approve".into()),
+            condition: condition.clone(),
+            reason: Some("not you".into()),
+        }
+        .payload();
+        let resolved = EventPayload::GateResolved {
+            step: StepId("approve".into()),
+            attempt: AttemptId("a1".into()),
+            passed: true,
+            reason: Some("approved by its condition".into()),
+            deployment: None,
+            by: None,
+            via: None,
+            condition: Some(condition.clone()),
+        };
+        for payload in [&not_approved, &resolved] {
+            let wire = serde_json::to_value(payload).unwrap();
+            serde_json::from_value::<Payload018>(wire.clone())
+                .unwrap_or_else(|e| panic!("0.18.0 cannot read {wire}: {e}"));
+        }
+        // And this version reads the record back.
+        let back: EventPayload =
+            serde_json::from_value(serde_json::to_value(&not_approved).unwrap()).unwrap();
+        assert_eq!(
+            GateConditionNotApproved::from_payload(&back),
+            Some(GateConditionNotApproved {
+                step: StepId("approve".into()),
+                condition,
+                reason: Some("not you".into()),
+            })
+        );
+    }
 
     /// Guards the serde alias behind the restart→rerun rename (2026-07-23): an
     /// event PERSISTED under the old tag `RunRestartRequested` must still

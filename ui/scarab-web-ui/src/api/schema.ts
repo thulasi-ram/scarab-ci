@@ -3663,7 +3663,7 @@ export interface components {
              * @description Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`
              *     | `config` | `missing-inputs` (an input snapshot gone from every tier —
              *     Rerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait
-             *     resolved failed — e.g. not released within `gate_expires_after`; the
+             *     resolved failed — e.g. not released within `gate.expires_after`; the
              *     reason is in `failure_detail`).
              */
             failure?: string | null;
@@ -5031,6 +5031,33 @@ export interface components {
             needed: number;
         };
         /**
+         * @description How a `manual` gate's `gate.approve_when` decided its current reach: the
+         *     gate is **approved by condition** (`approved`), or it waits for a person.
+         */
+        GateConditionDto: {
+            /**
+             * @description `true`: the condition was true and the `gate.resolve` Policies
+             *     allowed it, so the gate passed with no one deciding. `false`: the
+             *     gate waits for a person, as any `manual` gate.
+             */
+            approved: boolean;
+            /** @description The condition as written. */
+            expression: string;
+            /**
+             * @description Why it did not approve, when that was not a plain `false`: a value it
+             *     read was missing or of the wrong type, it did not evaluate, or a
+             *     `gate.resolve` Policy refused the approval.
+             */
+            reason?: string | null;
+            /**
+             * @description The values the condition read, by the path it read them at
+             *     (`outputs.coverage.percent`). A read with no value is absent.
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /**
          * @description A gate a plugin resolves: a Pipeline waits on it with `invoke:
          *     plugin:<installation>/<name>`.
          */
@@ -5062,7 +5089,7 @@ export interface components {
             kind: string;
             /**
              * @description `rejected` (a person rejected it) or `expired` (nobody released it
-             *     within its `gate_expires_after`).
+             *     within its `gate.expires_after`).
              */
             outcome: components["schemas"]["GateFailureOutcome"];
             /** @description The reason given, or for an expiry the reason it records. */
@@ -5207,7 +5234,7 @@ export interface components {
             /**
              * @description `rejected`: a person, an agent acting for one (`via`), or an external
              *     gate's token (`by` `external:<step>`) said no. `expired`: nobody
-             *     answered within the gate's `gate_expires_after`.
+             *     answered within the gate's `gate.expires_after`.
              */
             outcome: components["schemas"]["GateFailureOutcome"];
             /** @description The rejection's reason, or the expiry's. */
@@ -6511,7 +6538,7 @@ export interface components {
         PluginGateViewDto: {
             /**
              * Format: int64
-             * @description `gate_expires_after`, seconds.
+             * @description The gate's `gate.expires_after`, seconds.
              */
             expires_after?: number | null;
             /**
@@ -8411,6 +8438,11 @@ export interface components {
              */
             approval_release_at?: number | null;
             /**
+             * @description A `manual` gate's `gate.approve_when` as written. Absent for any
+             *     other step.
+             */
+            approve_when?: string | null;
+            /**
              * @description A waiting Environment approval gate that waits on the Environment's
              *     approvers: the Environment has approvers, or its rules cannot be read
              *     now. Omitted when false; on a waiting Environment approval gate that
@@ -8447,6 +8479,7 @@ export interface components {
              *     gate holds only the steps that need it.
              */
             gate?: string | null;
+            gate_condition?: null | components["schemas"]["GateConditionDto"];
             gate_note?: null | components["schemas"]["GateNoteDto"];
             gate_resolution?: null | components["schemas"]["GateResolutionDto"];
             gate_state?: null | components["schemas"]["GateStateDto"];

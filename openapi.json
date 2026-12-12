@@ -12723,7 +12723,7 @@
               "string",
               "null"
             ],
-            "description": "Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`\n| `config` | `missing-inputs` (an input snapshot gone from every tier —\nRerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait\nresolved failed — e.g. not released within `gate_expires_after`; the\nreason is in `failure_detail`)."
+            "description": "Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`\n| `config` | `missing-inputs` (an input snapshot gone from every tier —\nRerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait\nresolved failed — e.g. not released within `gate.expires_after`; the\nreason is in `failure_detail`)."
           },
           "failure_detail": {
             "type": [
@@ -15098,6 +15098,40 @@
           }
         }
       },
+      "GateConditionDto": {
+        "type": "object",
+        "description": "How a `manual` gate's `gate.approve_when` decided its current reach: the\ngate is **approved by condition** (`approved`), or it waits for a person.",
+        "required": [
+          "approved",
+          "expression",
+          "values"
+        ],
+        "properties": {
+          "approved": {
+            "type": "boolean",
+            "description": "`true`: the condition was true and the `gate.resolve` Policies\nallowed it, so the gate passed with no one deciding. `false`: the\ngate waits for a person, as any `manual` gate."
+          },
+          "expression": {
+            "type": "string",
+            "description": "The condition as written."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it did not approve, when that was not a plain `false`: a value it\nread was missing or of the wrong type, it did not evaluate, or a\n`gate.resolve` Policy refused the approval."
+          },
+          "values": {
+            "type": "object",
+            "description": "The values the condition read, by the path it read them at\n(`outputs.coverage.percent`). A read with no value is absent.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "GateDefinitionDto": {
         "type": "object",
         "description": "A gate a plugin resolves: a Pipeline waits on it with `invoke:\nplugin:<installation>/<name>`.",
@@ -15174,7 +15208,7 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/GateFailureOutcome",
-                "description": "`rejected` (a person rejected it) or `expired` (nobody released it\nwithin its `gate_expires_after`)."
+                "description": "`rejected` (a person rejected it) or `expired` (nobody released it\nwithin its `gate.expires_after`)."
               },
               "reason": {
                 "type": [
@@ -15482,7 +15516,7 @@
           },
           "outcome": {
             "$ref": "#/components/schemas/GateFailureOutcome",
-            "description": "`rejected`: a person, an agent acting for one (`via`), or an external\ngate's token (`by` `external:<step>`) said no. `expired`: nobody\nanswered within the gate's `gate_expires_after`."
+            "description": "`rejected`: a person, an agent acting for one (`via`), or an external\ngate's token (`by` `external:<step>`) said no. `expired`: nobody\nanswered within the gate's `gate.expires_after`."
           },
           "reason": {
             "type": [
@@ -17954,7 +17988,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "`gate_expires_after`, seconds.",
+            "description": "The gate's `gate.expires_after`, seconds.",
             "minimum": 0
           },
           "expires_at": {
@@ -21423,6 +21457,13 @@
             "format": "int64",
             "description": "A waiting Environment approval gate whose approvals are in: when the\nEnvironment's wait timer runs out and the gate releases (Unix ms).\nAbsent otherwise."
           },
+          "approve_when": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `manual` gate's `gate.approve_when` as written. Absent for any\nother step."
+          },
           "approvers_needed": {
             "type": "boolean",
             "description": "A waiting Environment approval gate that waits on the Environment's\napprovers: the Environment has approvers, or its rules cannot be read\nnow. Omitted when false; on a waiting Environment approval gate that\nmeans the Environment has no approvers, and the first approval of\nanyone with write on the repository releases it."
@@ -21452,6 +21493,17 @@
               "null"
             ],
             "description": "`manual`/`timer`/`external` if this step is a gate, else\nabsent. Gates launch no pod; a waiting\ngate holds only the steps that need it."
+          },
+          "gate_condition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GateConditionDto",
+                "description": "How that condition decided the gate's current reach: approved by\ncondition, or waiting for a person and why, with the values it read.\nAbsent before the gate is reached (again, after a retry or rerun)."
+              }
+            ]
           },
           "gate_note": {
             "oneOf": [

@@ -145,10 +145,11 @@ pub enum DispatchError {
     /// A Step asks for a cloud identity the Run cannot have (ADR-0090).
     #[error("{}", Refusal::CloudIdentity(.0))]
     CloudIdentity(Vec<String>),
-    /// Steps use the Environment's authority with no `manual` gate upstream,
-    /// and the Environment refuses such a Run (ADR-0078 §3).
+    /// The Environment's approval-gate rule refuses the Run: a Step uses
+    /// its authority with no `manual` gate upstream (ADR-0078 §3), or its
+    /// approval gate has a `gate.approve_when` (ADR-0091 §2).
     #[error("{}", .0.join("; "))]
-    MissingApprovalGate(Vec<String>),
+    ApprovalGate(Vec<String>),
     #[error(transparent)]
     Db(DbError),
 }
@@ -180,7 +181,7 @@ impl From<DispatchError> for ApiError {
             | DispatchError::Sandbox(_)
             | DispatchError::RegistryCredential(_)
             | DispatchError::CloudIdentity(_)
-            | DispatchError::MissingApprovalGate(_)) => ApiError::Denied(refused.to_string()),
+            | DispatchError::ApprovalGate(_)) => ApiError::Denied(refused.to_string()),
             other => ApiError::BadRequest(other.to_string()),
         }
     }
@@ -738,8 +739,6 @@ pub async fn dispatch_run_via(
             DispatchError::RegistryCredential(messages)
         }
         AdmissionRefusal::CloudIdentity { messages } => DispatchError::CloudIdentity(messages),
-        AdmissionRefusal::MissingApprovalGate { messages } => {
-            DispatchError::MissingApprovalGate(messages)
-        }
+        AdmissionRefusal::ApprovalGate { messages } => DispatchError::ApprovalGate(messages),
     })
 }

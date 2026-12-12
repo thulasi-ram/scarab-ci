@@ -7,7 +7,9 @@
 //! A deny refuses the approval before it is recorded. An unmet requirement
 //! (approvals missing, the wait timer still running) holds the gate. When
 //! the wait timer runs out, the Policies decide each approval again before
-//! the gate releases.
+//! the gate releases. A gate's `approve_when` that is true is decided here
+//! too (ADR-0091 §2), with no actor and the condition in the input: a deny
+//! leaves the gate waiting for a person.
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::decision::{PolicyDecision, PolicyResult};
@@ -17,6 +19,17 @@ use scarab_policy::policy::Checkpoint;
 use scarab_policy::run_create::{self as rc, Org, Project, TriggerKind};
 use scarab_policy::schema::{check_string_lengths, Capped, Timestamp};
 use scarab_policy::store::{DecisionRecord, PolicyStore, StoredPolicy};
+
+/// Who approves at `gate.resolve`: a person, or the gate's condition
+/// (ADR-0091 §2).
+enum Approver<'a> {
+    Person(&'a Named),
+    Condition(&'a scarab_engine::GateCondition),
+}
+
+/// The longest value text a condition's input holds; a longer value is cut
+/// there and ends with `…`.
+const MAX_CONDITION_VALUE: usize = scarab_policy::schema::MAX_FREE_TEXT_LEN - 3;
 
 /// A Principal as a Policy input names it (ADR-0080 §4): the handle a rule's
 /// literals compare, and the id beside it. For a reference that names no
@@ -103,7 +116,33 @@ impl GateResolveFacts {
         now_ms: i64,
         builtin: Option<PolicyResult>,
     ) -> Result<PolicyDecision, DbError> {
-        let input = self.input(actor, approvals, now_ms);
+        self.decide_input(
+            self.input(Approver::Person(actor), approvals, now_ms),
+            builtin,
+        )
+        .await
+    }
+
+    /// The decision for an approval by `condition` (ADR-0091 §2): no actor,
+    /// no approvals, no built-in rule (an Environment approval gate never
+    /// has a condition).
+    pub(crate) async fn decide_condition(
+        &self,
+        condition: &scarab_engine::GateCondition,
+        now_ms: i64,
+    ) -> Result<PolicyDecision, DbError> {
+        self.decide_input(
+            self.input(Approver::Condition(condition), &[], now_ms),
+            None,
+        )
+        .await
+    }
+
+    async fn decide_input(
+        &self,
+        input: Result<serde_json::Value, String>,
+        builtin: Option<PolicyResult>,
+    ) -> Result<PolicyDecision, DbError> {
         let ctx = MatchContext {
             project: self.project.clone(),
             environment: self.run.environment.clone(),
@@ -155,7 +194,7 @@ impl GateResolveFacts {
 
     fn input(
         &self,
-        actor: &Named,
+        approver: Approver<'_>,
         approvals: &[Named],
         now_ms: i64,
     ) -> Result<serde_json::Value, String> {
@@ -177,9 +216,16 @@ impl GateResolveFacts {
             },
             gate,
             verdict: gr::Verdict::Release,
-            actor: gr::Actor {
-                principal: actor.handle.clone(),
-                principal_id: Some(actor.id.clone()),
+            actor: match approver {
+                Approver::Person(actor) => Some(gr::Actor {
+                    principal: actor.handle.clone(),
+                    principal_id: Some(actor.id.clone()),
+                }),
+                Approver::Condition(_) => None,
+            },
+            condition: match approver {
+                Approver::Condition(c) => Some(condition_input(c)?),
+                Approver::Person(_) => None,
             },
             approvals: Capped::new(approvals.iter().map(|a| a.handle.clone()).collect())
                 .ok_or_else(too_many)?,
@@ -212,7 +258,19 @@ impl GateResolveFacts {
         let Some(policies) = policies else {
             return Ok(None);
         };
-        let record = DecisionRecord {
+        let record = self.decision_record(decision, now_ms);
+        policies
+            .record_decision(&record)
+            .await
+            .map(Some)
+            .map_err(|e| other(format!("policy store: {e}")))
+    }
+
+    /// `decision`, made at `now_ms`, as the decision log records it, for a
+    /// caller that writes it itself ([`record`](Self::record) writes it
+    /// now).
+    pub(crate) fn decision_record(&self, decision: PolicyDecision, now_ms: i64) -> DecisionRecord {
+        DecisionRecord {
             id: uuid::Uuid::now_v7().to_string(),
             org: self.org.clone(),
             project: Some(self.project.clone()),
@@ -221,18 +279,47 @@ impl GateResolveFacts {
             attempt: None,
             decision,
             at: now_ms,
-        };
-        policies
-            .record_decision(&record)
-            .await
-            .map(Some)
-            .map_err(|e| other(format!("policy store: {e}")))
+        }
     }
 
     /// Whether a Policy is stored at `gate.resolve` for this Run.
     pub(crate) fn has_policies(&self) -> bool {
         !self.stored.is_empty()
     }
+}
+
+/// A condition as the `gate.resolve` input holds it: each value as JSON
+/// text, cut at [`MAX_CONDITION_VALUE`] bytes.
+fn condition_input(c: &scarab_engine::GateCondition) -> Result<gr::GateCondition, String> {
+    let values = c
+        .values
+        .iter()
+        .map(|(read, value)| {
+            let mut text = value.to_string();
+            if text.len() > MAX_CONDITION_VALUE {
+                let mut end = MAX_CONDITION_VALUE;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push('…');
+            }
+            gr::ConditionRead {
+                read: read.clone(),
+                value: text.into(),
+            }
+        })
+        .collect();
+    Ok(gr::GateCondition {
+        expression: c.expression.clone().into(),
+        values: Capped::new(values).ok_or_else(|| {
+            format!(
+                "the condition reads {} values, more than the {} a gate.resolve Policy can check",
+                c.values.len(),
+                gr::MAX_CONDITION_READS
+            )
+        })?,
+    })
 }
 
 /// The gate's part of the input. Its dependents are the Steps that need it

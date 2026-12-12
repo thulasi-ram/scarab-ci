@@ -785,6 +785,16 @@ impl Executor for RecordingExec {
         Ok(None)
     }
 
+    async fn check_condition(
+        &self,
+
+        _gate: &scarab_engine::StepRun,
+
+        _condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        Ok(Default::default())
+    }
+
     async fn infra_condition(
         &self,
         _handle: &ExecHandle,
@@ -1057,7 +1067,7 @@ on:
 environment: prod
 steps:
   - { id: build, image: busybox, command: ["true"] }
-  - { id: soak, gate: timer, gate_after: 60, needs: [build] }
+  - { id: soak, gate: { kind: timer, after: 60 }, needs: [build] }
   - { id: ship, image: busybox, command: ["true"], needs: [soak] }
 "#;
     let db = Arc::new(InMemoryDb::new());

@@ -176,6 +176,24 @@ impl TokenSource {
     }
 }
 
+/// What [`WorkspaceClient`] writes before the text of a request that got no
+/// HTTP answer (connect refused, DNS, a reset, a timeout).
+const UNREACHABLE: &str = "workspace service unreachable";
+
+/// Whether `err` says the workspace service (the Data Depot) itself was
+/// unavailable when a [`WorkspaceClient`] talked to it: the request got no
+/// HTTP answer (connect refused, DNS, a reset, a timeout), or the service
+/// answered 5xx, 429 or 408. A local fault (a full or read-only disk while
+/// writing the workspace), a hash mismatch or a malformed answer is not:
+/// waiting for the Depot to come back cannot heal those (GH 298).
+pub fn depot_unavailable(err: &StorageError) -> bool {
+    match err {
+        StorageError::Backend(m) => m.starts_with(UNREACHABLE),
+        StorageError::Status { status, .. } => matches!(status, 500..=599 | 429 | 408),
+        _ => false,
+    }
+}
+
 /// A client of one workspace service.
 pub struct WorkspaceClient {
     http: reqwest::Client,
@@ -348,7 +366,7 @@ impl WorkspaceClient {
     /// connection refused that reported `NotFound` would make an unreachable
     /// service look like an empty one.
     fn transport(e: reqwest::Error) -> StorageError {
-        StorageError::Backend(format!("workspace service unreachable: {e}"))
+        StorageError::Backend(format!("{UNREACHABLE}: {e}"))
     }
 
     async fn status_error(resp: reqwest::Response) -> StorageError {

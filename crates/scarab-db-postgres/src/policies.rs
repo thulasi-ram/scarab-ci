@@ -642,7 +642,7 @@ impl PolicyStore for PostgresDb {
 
 /// One `policy_decisions` row. [`PolicyStoreError::Conflict`] when the
 /// `step.admit` index or the primary key says it is recorded already.
-async fn insert_decision<'e, E>(
+pub(crate) async fn insert_decision<'e, E>(
     executor: E,
     record: &DecisionRecord,
 ) -> Result<(), PolicyStoreError>

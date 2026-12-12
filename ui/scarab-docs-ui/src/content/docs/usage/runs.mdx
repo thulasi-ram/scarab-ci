@@ -266,13 +266,24 @@ first 5,000 lines of a longer file, then says "Showing the first 5,000 of N line
 colours, and a note under it gives its length. Go to failure does not reach a step past line
 5,000. Copy and Download always give the whole file.
 
+## Gates approved by condition
+
+A `manual` gate with [`approve_when`](/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when)
+that its condition approved reads **approved by condition** on its graph node, in its step pane
+and on its wait tab, never a person's name. The step pane shows the condition and the values it
+read (`approve_when: outputs.coverage.percent >= 80 · read outputs.coverage.percent = 91.2`), and
+so does the node when you hover it. When the condition did not approve the gate, the gate waits
+like any `manual` gate: its row above the graph shows the condition, the values it read and the
+reason (`` `outputs.trivy.critical` has no value ``, or a Policy's message) beside **Approve** and
+**Reject**. The Activity list has a line for each decision.
+
 ## Through the API
 
 | Call | What it returns |
 |---|---|
 | `GET /v1/runs/{id}/manifest` | the saved pipeline file: `recorded` (whether a file was saved), `path`, `sha` (the commit it was read at, absent when no commit was resolved for the ref), `source` (the text), and `invoked`: each library, file and plugin gate the Run's Steps came from, once each, with its `kind`, `name`, `source`, `content_hash` and `steps`. `invoked` is read from the Run's compiled pipeline, so it is filled for a Run with no saved file too. 404 when there is no such Run |
 | `GET /v1/repos/{org}/{repo}/runs` | the runs list. Each row has `replaced_by` (the Run that took this Run's place; for a cancelled Run, the newer Run whose start cancelled it), `failed_step` and `failed_steps_count` (for a failed or dead-lettered Run), `waiting_for` (for a suspended Run, the gate whose wait opened first: its `step` and `kind`), `failed_gate` (for a failed Run a gate stopped: the gate's `step`, `outcome` (`rejected` or `expired`), `reason`, for a rejection `by` and `via`, and `other_failed_step`, the first other step that failed, when there is one) and `origin_pr_head` (a pull request Run's head branch) |
-| `GET /v1/runs/{id}` | the Run, with `origin_pr_head`, and `rejection` for a failed Run whose every failed step is a gate someone rejected: `step`, `outcome`, `by`, `via` and `reason`, as in the runs list's `failed_gate`. A gate step's `gate_resolution` has `by` (who rejected it) and, when an API token or a plugin acting for that person rejected it, `via`: `token_kind`, `token_id`, `token_name`, `oauth_client`, `plugin_installation` and `plugin_name` |
+| `GET /v1/runs/{id}` | the Run, with `origin_pr_head`, and `rejection` for a failed Run whose every failed step is a gate someone rejected: `step`, `outcome`, `by`, `via` and `reason`, as in the runs list's `failed_gate`. A gate step's `gate_resolution` has `by` (who rejected it) and, when an API token or a plugin acting for that person rejected it, `via`: `token_kind`, `token_id`, `token_name`, `oauth_client`, `plugin_installation` and `plugin_name`. A `manual` gate with a condition has `approve_when`, and once its current reach is decided, `gate_condition`: `approved`, `expression`, `values` (each value it read, by the path it read it at) and, when it did not approve for a reason other than a plain `false`, `reason` |
 | `GET /v1/gates/waiting` | the gates waiting on your approval in every Run you may read, newest first: `manual` gates, Environment approval gates (`environment_approval`) and Fork Run approval gates (`fork_approval`) whose current wait you may approve. That takes write in the repository; an Environment approval gate of an Environment with approvers also takes being one of its approvers whose approval it still needs. A gate you already approved, one you may only reject, and one held because the Run's Environment no longer exists or no longer admits the repository are not listed: they stay on their Run's page. An API token lists what waits on its owner, in the repositories it may read. Each row has the Run's `run_id`, `run_number`, `org`, `project`, `pipeline`, `run_title` and `environment`, and the gate's `step`, `key`, `kind`, `reached_at`, `expires_at`, `approvals` (`given`, `needed`) and, for a Fork Run approval gate, `fork_author`. `total` counts every page. Takes `org`, `limit` (default 50, at most 200) and `after` (the `next` of the page before) |
 | `GET /v1/gates/failed` | the gates a person rejected and the gates that expired since `since` (Unix ms; default 7 days ago, at most 30), newest first, in every Run you may read: the same Run fields, `step`, `kind`, `outcome` (`rejected` or `expired`), `failed_at`, `reason`, and for a rejection `by` and `via`, as on the Run. `total`, `expired_total` and `agent_total` (how many a token or a plugin rejected for a person) count the whole window, and `latest_agent` is the newest of those. A plugin failing its own gate and an external gate's token failing it are not listed. Takes `org`, `limit` and `after` |
 

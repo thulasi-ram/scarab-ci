@@ -14,6 +14,7 @@ use crate::compile::limits::{
     MAX_SOURCE_BYTES,
 };
 use crate::compile::matrix::resolve_matrix_inputs;
+use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
 use crate::scope::{Guard, Scope, ScopeInputs};
@@ -125,8 +126,6 @@ fn invoke_step_extra_fields(step: &StepSpec) -> Vec<&'static str> {
         ("secrets", !step.secrets.is_empty()),
         ("identities", !step.identities.is_empty()),
         ("security", step.security.is_some()),
-        ("gate", step.gate.is_some()),
-        ("gate_after", step.gate_after.is_some()),
         ("clone", step.clone.is_some()),
         ("forge_token", step.forge_token.is_some()),
         ("registry_auth", step.registry_auth.asks()),
@@ -289,6 +288,27 @@ fn inline_level(
                 step.id
             ));
         }
+        // A gate's settings moved under `gate:` (ADR-0091 §1); a Step that
+        // still writes the flat keys is told the line to write.
+        let who = match stack.last() {
+            Some(lib) => format!("step `{}` in library `{}`", step.id, lib.label),
+            None => format!("step `{}`", step.id),
+        };
+        diagnostics.extend(moved_gate_keys(
+            &who,
+            step.gate.as_ref(),
+            step.is_invoke(),
+            step.moved_gate_after.as_ref(),
+            step.moved_gate_expires_after.as_ref(),
+        ));
+        // `approve_when` beside `gate:` is the stored shape, not a key a
+        // Pipeline file writes.
+        if step.flat_approve_when.is_some() {
+            diagnostics.push(format!(
+                "{who}: `approve_when` is a gate setting, written under `gate:`: \
+                 `gate: {{ kind: manual, approve_when: <condition> }}`"
+            ));
+        }
         // A Step's scope decides what its templates read (ADR-0076); an
         // authored one would let a library read the Run's parameters.
         for (field, set) in [
@@ -392,12 +412,21 @@ fn inline_level(
             }
         };
         let written = target.written();
-        if step.gate_expires_after.is_some() && !matches!(target, InvokeTarget::Plugin(_)) {
-            diagnostics.push(format!(
-                "step `{}`: `gate_expires_after` is allowed on an invoke step only for a \
-                 `plugin:` gate",
+        // `gate:` on an invoke step holds a plugin gate's settings; its kind
+        // is the plugin's (ADR-0091 §1).
+        match (&target, &step.gate) {
+            (InvokeTarget::Plugin(_), Some(gate)) if gate.kind.is_some() => {
+                diagnostics.push(format!(
+                    "step `{}`: a plugin gate's kind is set by its plugin; remove `kind` from \
+                     `gate:`",
+                    step.id
+                ))
+            }
+            (InvokeTarget::Plugin(_), _) | (_, None) => {}
+            (_, Some(_)) => diagnostics.push(format!(
+                "step `{}`: `gate:` is allowed on an invoke step only for a `plugin:` gate",
                 step.id
-            ));
+            )),
         }
         // Installed libraries are closed (ADR-0076 §1): a repository cannot
         // replace Steps inside an approved library.

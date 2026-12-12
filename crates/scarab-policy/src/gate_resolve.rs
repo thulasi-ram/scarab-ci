@@ -1,7 +1,9 @@
 //! The `gate.resolve` PolicyCheckpoint's input (ADR-0075 §2): consulted when
 //! someone approves a `manual` gate, before the approval is recorded, and
 //! again for each approval when the wait timer of an Environment approval
-//! gate runs out, before the gate releases.
+//! gate runs out, before the gate releases. Consulted too when a gate's
+//! `approve_when` is true (ADR-0091 §2): then the input has no `actor`, and
+//! `condition` holds the condition and the values it read.
 //!
 //! Only `deny` is evaluated here for now; `require_approval` and
 //! `require_step_up` are refused when a Policy is saved. The Environment's
@@ -10,7 +12,7 @@
 //! ([`gate_release`](crate::environment_rules::gate_release)).
 
 use crate::run_create::{GateKind, Org, Origin, Project, MAX_ORIGIN, MAX_STEPS};
-use crate::schema::{Capped, Schema, Timestamp};
+use crate::schema::{Capped, FreeText, Schema, Timestamp};
 use crate::{policy_enum, policy_struct};
 
 pub const CHECKPOINT: &str = "gate.resolve";
@@ -18,6 +20,9 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// The most approvals one wait of a gate lists.
 pub const MAX_APPROVALS: usize = 64;
+
+/// The most values a gate condition's input lists.
+pub const MAX_CONDITION_READS: usize = 64;
 
 policy_enum! {
     /// What the actor asks of the gate. Only `release` is consulted today: a
@@ -52,6 +57,27 @@ policy_struct! {
 }
 
 policy_struct! {
+    /// One value a gate condition read.
+    pub struct ConditionRead {
+        /// Where it read it: `outputs.coverage.percent`,
+        /// `run.steps.trivy.status`.
+        pub read: String,
+        /// The value, as JSON text: `91.2`, `"succeeded"`.
+        pub value: FreeText,
+    }
+}
+
+policy_struct! {
+    /// A gate's `approve_when`, true when the gate was reached.
+    pub struct GateCondition {
+        /// The condition as written.
+        pub expression: FreeText,
+        /// The values it read.
+        pub values: Capped<ConditionRead, MAX_CONDITION_READS>,
+    }
+}
+
+policy_struct! {
     pub struct GateRun {
         pub id: String,
         /// The Run's symbolic ref, when it is Environment-governed.
@@ -68,7 +94,12 @@ policy_struct! {
         pub project: Project,
         pub gate: GateUnderResolve,
         pub verdict: Verdict,
-        pub actor: Actor,
+        /// Who approves. Absent when the gate's condition approves it, and
+        /// `condition` is set instead.
+        pub actor: Option<Actor>,
+        /// The gate's `approve_when` and the values it read, when the
+        /// condition approves the gate. Absent for a person's approval.
+        pub condition: Option<GateCondition>,
         /// The handles of the Principals who have approved in the gate's
         /// current wait, this approval included.
         pub approvals: Capped<String, MAX_APPROVALS>,

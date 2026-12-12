@@ -54,7 +54,7 @@ mod memo;
 mod scan;
 mod wsfetch_contract;
 
-pub use client::{shared, WorkspaceClient};
+pub use client::{depot_unavailable, shared, WorkspaceClient};
 pub use drain::{
     drain_fence_key, DrainErrorKind, DrainErrorRecord, DrainPostOutcome, DrainRecord, IngestReport,
     DRAIN_STATE_INCOMPLETE_CODE,
@@ -68,6 +68,7 @@ pub use labels::CacheSaveRoute;
 pub use limits::{put_timeout, HttpTuning, DEFAULT_TRANSFER_BYTE_BUDGET};
 pub use memo::MemoCas;
 pub use wsfetch_contract::{
-    EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS,
+    parse_step_timeout_secs, retry_window, EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED,
+    EXIT_FETCH_DEPOT_UNAVAILABLE, EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS,
     EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV, TRANSFER_BYTE_BUDGET_ENV,
 };

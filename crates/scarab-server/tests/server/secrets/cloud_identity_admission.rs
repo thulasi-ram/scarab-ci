@@ -905,6 +905,13 @@ impl Executor for DuringRefresh {
     async fn gate_refusal(&self, g: &StepRun) -> Result<Option<String>, scarab_engine::ExecError> {
         self.inner.gate_refusal(g).await
     }
+    async fn check_condition(
+        &self,
+        gate: &scarab_engine::StepRun,
+        condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        self.inner.check_condition(gate, condition).await
+    }
     async fn infra_condition(
         &self,
         h: &ExecHandle,

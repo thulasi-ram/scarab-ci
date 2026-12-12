@@ -654,6 +654,31 @@ which the chart copies from that value, so after a scale it picks homes over
 the old count until the release is upgraded.
 The StatefulSet's `serviceName` is unchanged, so upgrading needs no migration.
 
+**One replica is a single point of failure for Steps with `needs:`.** At
+`workspace.replicaCount: 1`, when the Depot Pod moves to another node (a node
+drain, a node replaced by an autoscaler, a spot interruption), its volume
+detaches from the old node and attaches to the new one, which takes minutes.
+A Step with `needs:` that starts meanwhile cannot fetch its inputs. It is
+launched again after 15 seconds, then after a delay that doubles up to 5
+minutes, and these attempts do not count against its retries. After
+`scarab.depotOutageWaitSecs` (default 1800) from its first such failure, the
+next one fails it and the Run dead-letters, with a message naming the Depot.
+An attempt that gets past the fetch, or fails for another reason, ends the
+wait.
+Steps without `needs:` do not use the Depot to start. Three settings make a
+move rarer or shorter:
+
+- `workspace.podSecurityContext.fsGroupChangePolicy: OnRootMismatch` (the
+  default) skips the kubelet's walk over every file of the warm tier on each
+  start, which takes about a minute on a large one.
+- `workspace.podAnnotations` puts annotations on the Depot Pods only, for
+  example `karpenter.sh/do-not-disrupt: "true"` to keep a node autoscaler from
+  moving it by choice. The shared `podAnnotations` also reach the server.
+- `workspace.podDisruptionBudget.enabled` renders a PodDisruptionBudget for
+  the StatefulSet. It is off by default because at one replica a budget of
+  `minAvailable: 1` blocks `kubectl drain` of the Depot's node until the
+  budget or the Pod is deleted.
+
 > **Unverified in this chart version:** per-availability-zone placement.
 
 ### Upgrading from 0.15.0: an organization's own GitHub App
@@ -1186,6 +1211,10 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
 | `workspace.blobAuthz` | `""` = `log` | blob-read authorization mode (`SCARAB_DEPOT_BLOB_AUTHZ`, ticket 52ef3aa): `off`/`log`/`enforce`; flip to `enforce` after `scarab_depot_blob_authz_would_deny_total` stays zero over a representative window. Caveat: `log` runs the real closure walk, so a roots claim holding an unwalkable root (absent from warm+packs+cold) 500s blob reads that miss the allowlist where `off` would have served them — intended fail-closed-on-availability behavior |
 | `workspace.replicaCount` | `1` | one per failure domain; above 1, one Service per replica carries each Cache to its home replica (above) |
+| `workspace.podAnnotations` | `{}` | annotations on the workspace Pods only, over the shared `podAnnotations` (above) |
+| `workspace.podSecurityContext` | `{fsGroupChangePolicy: OnRootMismatch}` | merged over the shared `podSecurityContext` for the workspace Pods (above) |
+| `workspace.podDisruptionBudget.enabled` / `.minAvailable` / `.maxUnavailable` | `false` / `1` / `""` | a PodDisruptionBudget for the workspace StatefulSet; `maxUnavailable` wins when set. At one replica, `minAvailable: 1` blocks node drains (above) |
+| `scarab.depotOutageWaitSecs` | `""` = 1800 | how long a Step waits for an unavailable Depot before it fails (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`); `0` turns the wait off |
 | `workspace.homeUrlTemplate` | `""` = `http://<fullname>-workspace-{ordinal}.<ns>.svc` | one replica's URL with `{ordinal}` (`SCARAB_WORKSPACE_HOME_URL_TEMPLATE`); set it only beside `scarab.workspaceUrl` in a split install |
 | `secrets.workspaceTokenSecret` | — | HMAC secret for the workspace token; MUST differ from `resultsTokenSecret` (above) |
 | `scarab.workspaceUrl` | — | override the in-cluster workspace Service URL (split installs) |

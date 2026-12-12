@@ -297,6 +297,16 @@ describe("Raw note", () => {
     );
     expect(eventCategory(withheld)).toBe("warning");
   });
+
+  it("renders a step waiting for the Data Depot as a warning", () => {
+    const deferred = ev(15, {
+      Raw: { event: "StepRetryDeferred", step: "test", attempt: "a2", not_before: 1_700_000_000_000 },
+    });
+    expect(describeEvent(deferred)).toBe(
+      "test — waits for the Data Depot, then is launched again without using an attempt",
+    );
+    expect(eventCategory(deferred)).toBe("warning");
+  });
 });
 
 describe("RunCreationFailed", () => {
@@ -513,5 +523,40 @@ describe("activeInfraConditions since", () => {
   it("is the onset's time, so the graph can say how long the step has waited", () => {
     const evs = [started(1, "plan", "a1"), infraCondition(5_000, "plan", "a1", "Unschedulable")];
     expect(activeInfraConditions(evs).plan?.since).toBe(5_000);
+  });
+});
+
+describe("a gate's approve_when on the rail", () => {
+  const condition = { expression: "outputs.coverage.percent >= 80", values: { "outputs.coverage.percent": 91.2 } };
+
+  it("an approval by condition names the condition and what it read", () => {
+    const e = ev(1, {
+      GateResolved: { step: "approve", attempt: "a1", passed: true, reason: "approved by its condition", condition },
+    });
+    expect(eventParts(e)).toEqual({
+      step: "approve",
+      text: "approved by condition: outputs.coverage.percent >= 80 · outputs.coverage.percent = 91.2",
+    });
+    expect(eventCategory(e)).toBe("gate");
+  });
+
+  it("a condition that did not approve says why, and that a person decides", () => {
+    // A Raw entry, so a server of an older version reads the Run's log.
+    const e = ev(1, {
+      Raw: {
+        event: "GateConditionNotApproved",
+        step: "approve",
+        condition: { expression: "outputs.trivy.critical == 0", values: {} },
+        reason: "`outputs.trivy.critical` has no value",
+      },
+    });
+    expect(describeEvent(e)).toBe(
+      "approve — not approved by its condition: `outputs.trivy.critical` has no value (outputs.trivy.critical == 0) — waits for a person",
+    );
+    expect(eventParts(e)).toEqual({
+      step: "approve",
+      text: "not approved by its condition: `outputs.trivy.critical` has no value (outputs.trivy.critical == 0) — waits for a person",
+    });
+    expect(eventCategory(e)).toBe("gate");
   });
 });

@@ -184,7 +184,7 @@ Scarab adds the header `x-scarab-frame-context` to each data call: base64url of 
 | `open` | The wait is open. Your plugin can release or fail it. |
 | `passed` | Released. |
 | `failed` | Rejected by a person, or failed by your plugin. |
-| `expired` | Failed because its `gate_expires_after` deadline passed. |
+| `expired` | Failed because its `gate.expires_after` deadline passed. |
 | `cancelled` | The Run was cancelled before the wait resolved. |
 | `skipped` | A step it needs failed, so the gate does not run in this Run. |
 

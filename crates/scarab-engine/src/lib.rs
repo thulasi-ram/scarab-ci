@@ -53,7 +53,10 @@ pub use delivery::{
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
     UNFINISHED_CREATION_BOUND_MS,
 };
-pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
+pub use event::{
+    DelegationTrail, EventKind, EventPayload, GateCondition, GateConditionNotApproved,
+    WorkspaceCollision, GATE_CONDITION_NOT_APPROVED,
+};
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
 };
@@ -72,23 +75,27 @@ pub use logstore::{
     MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS, PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    AdmittedCloudIdentity, AdmittedCredential, Clock, Db, Executor, IdentityRefresh, LogChunks,
-    LogFrom, LogSourceRef, LogSourceState, RunSettlement, SnapshotRetention, StepLaunch,
-    WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
+    AdmittedCloudIdentity, AdmittedCredential, Clock, ConditionCheck, Db, Executor,
+    IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
+    SnapshotRetention, StepLaunch, WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
+};
+pub use scheduler::depot_wait::{
+    DepotRetry, DepotWait, StepRetryDeferred, DEFAULT_DEPOT_OUTAGE_WAIT_MS, STEP_RETRY_DEFERRED,
 };
 pub use scheduler::{
     approvable_gate_wait, cancel_run_request, current_gate_wait, ending_outbox_message,
-    environment_approval_met, fail_run_creation, gate_approvers, gate_released_at, is_waiting_gate,
-    note_plugin_gate, pin_run_snapshots, plan_rerun, record_gate_approval,
-    record_gate_approval_again, reject_gate, release_gate, releases_plugin_gate, rerun_step,
-    rerun_step_widened, resolve_plugin_gate, retry_step, retry_step_widened, run_status_post_key,
-    unpin_run_snapshots, wait_began_at, waiting_gates, AttemptTeardown, AttemptWakes,
-    CurrentGateWait, EnvironmentApproval, ExpiredInput, GateWaitState, LeaderPulse, PlanReason,
-    PlannedStep, PluginGateError, PluginGateVerdict, RerunError, RerunPlan, Scheduler,
-    SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN,
-    CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
-    PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS,
-    SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
+    environment_approval_met, fail_run_creation, gate_approvers, gate_condition_decided,
+    gate_released_at, is_waiting_gate, note_plugin_gate, pin_run_snapshots, plan_rerun,
+    record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
+    releases_plugin_gate, rerun_step, rerun_step_widened, resolve_plugin_gate, retry_step,
+    retry_step_widened, run_status_post_key, unpin_run_snapshots, wait_began_at, waiting_gates,
+    AttemptTeardown, AttemptWakes, ConditionDecided, CurrentGateWait, EnvironmentApproval,
+    ExpiredInput, GateWaitState, LeaderPulse, PlanReason, PlannedStep, PluginGateError,
+    PluginGateVerdict, RerunError, RerunPlan, Scheduler, SchedulerError, Supervision,
+    TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN, CANCEL_SERVICES,
+    GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS, PROVISIONING_DEADLINE_SECS,
+    RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS, SUPERSEDE_TEARDOWN,
+    UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
@@ -380,7 +387,7 @@ pub enum FailureKind {
     /// silently reclassify, which is worse than a loud refusal).
     MissingInputs,
     /// A **gate** resolved *failed* (criterion 3 of slice b; ADR-0047 expiry,
-    /// ADR-0070 §9): nobody released it within `gate_expires_after`, a person
+    /// ADR-0070 §9): nobody released it within `gate.expires_after`, a person
     /// rejected it, or an external release said `passed: false`. The
     /// reason is on the attempt's `failure_detail` and the `GateResolved`
     /// event. A verdict, not an infra fault: the gate step goes `Failed`, its
@@ -638,7 +645,7 @@ pub struct GateResolution {
     pub passed: bool,
     /// The human line journalled on `GateResolved`.
     pub reason: String,
-    /// A `gate_expires_after` deadline — also journal the legacy `GateExpired`.
+    /// A `gate.expires_after` deadline — also journal the legacy `GateExpired`.
     pub expired: bool,
     /// Who decided (a rejecting principal, `external:{step}`); `None` for a
     /// release, a timer or an expiry.
@@ -661,6 +668,26 @@ pub struct GateResolution {
     /// dependent reads them as `${{ outputs.<gate>.<name> }}`. `None` for
     /// every other resolution.
     pub outputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// On a pass by the gate's `approve_when` (ADR-0091 §2): the condition
+    /// and the values it read, journalled on `GateResolved`. `None` for every
+    /// other resolution.
+    pub condition: Option<GateCondition>,
+}
+
+/// How a `manual` gate's reach was decided by its `approve_when` (ADR-0091
+/// §2), written by [`GateStore::decide_gate_reach`] before anything shows
+/// its wait.
+///
+/// [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateReach {
+    /// Approved by condition: the gate passes per the resolution (`fence`
+    /// `None`), its Attempt minted already closed. No wait ever opens.
+    Approved(GateResolution),
+    /// Not approved: the wait opens as usual, with this
+    /// [`GateConditionNotApproved`] record journalled after its
+    /// `AttemptStarted`.
+    Waits(EventPayload),
 }
 
 /// One open wait of a plugin gate (ADR-0076 §7), as the pending-gates query
@@ -904,7 +931,7 @@ pub struct GateFailure {
     pub reason: Option<String>,
     pub by: Option<String>,
     pub via: Option<DelegationTrail>,
-    /// The wait outlived its `gate_expires_after`: a `GateExpired` for the
+    /// The wait outlived its `gate.expires_after`: a `GateExpired` for the
     /// step was journalled with the verdict.
     pub expired: bool,
     pub label: GateRunLabel,
@@ -984,6 +1011,7 @@ pub fn gate_resolution_events(
         deployment: None,
         by: res.by.clone(),
         via: res.via.clone(),
+        condition: res.condition.clone(),
     });
     out
 }

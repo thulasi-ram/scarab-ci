@@ -167,6 +167,52 @@ fn gate_resolve_takes_denies_only() {
     assert_error(by_trigger, Level::Org, "matched at `run.create` only");
 }
 
+/// An approval by condition (ADR-0091 §2): the `gate.resolve` input has no
+/// `actor` and names the condition and the values it read. A rule can
+/// refuse approvals by condition per gate; a rule that reads `actor`
+/// without checking it is there errors, and an error denies.
+#[test]
+fn gate_resolve_decides_an_approval_by_condition() {
+    let input = json!({
+        "org": { "name": "acme" },
+        "project": { "name": "api" },
+        "gate": { "id": "approve", "kind": "manual", "origin": [],
+                  "environment_approval_gate": false, "dependents": ["deploy"] },
+        "verdict": "release",
+        "condition": {
+            "expression": "outputs.coverage.percent >= 80",
+            "values": [{ "read": "outputs.coverage.percent", "value": "91.2" }]
+        },
+        "approvals": [],
+        "run": { "id": "r1" },
+        "time": "2026-12-12T00:00:00Z"
+    });
+    let decide = |when: &str| {
+        let p = org_ir(
+            json!({ "name": "p", "checkpoint": "gate.resolve", "rules": [
+            { "when": when, "effect": "deny", "message": "a person decides" }] }),
+        );
+        evaluate(
+            Checkpoint::GateResolve,
+            scarab_policy::gate_resolve::SCHEMA_VERSION,
+            &input,
+            &ctx("api", None),
+            &[p],
+        )
+    };
+    let by_gate = decide("condition != null && gate.id == 'approve'");
+    assert!(by_gate.is_denied(), "{by_gate:?}");
+    assert_eq!(by_gate.messages(), ["a person decides"]);
+    let other_gate = decide("condition != null && gate.id == 'sign-off'");
+    assert!(!other_gate.is_denied(), "{other_gate:?}");
+    let reads_value = decide("condition != null && condition.values.exists(v, v.read == 'outputs.coverage.percent' && v.value == '91.2')");
+    assert!(reads_value.is_denied(), "{reads_value:?}");
+    let reads_actor = decide("actor.principal == 'amy'");
+    assert!(reads_actor.is_denied(), "an error denies: {reads_actor:?}");
+    let guarded = decide("actor != null && actor.principal == 'amy'");
+    assert!(!guarded.is_denied(), "{guarded:?}");
+}
+
 #[test]
 fn malformed_policies_are_refused_with_every_finding() {
     let both = Policy::from_json(

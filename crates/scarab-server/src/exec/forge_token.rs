@@ -1160,6 +1160,14 @@ impl Executor for ForgeCredentialExecutor {
         self.inner.gate_refusal(gate).await
     }
 
+    async fn check_condition(
+        &self,
+        gate: &scarab_engine::StepRun,
+        condition: &scarab_engine::GateCondition,
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        self.inner.check_condition(gate, condition).await
+    }
+
     async fn infra_condition(
         &self,
         handle: &ExecHandle,

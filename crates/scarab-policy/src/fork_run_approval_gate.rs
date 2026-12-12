@@ -9,7 +9,7 @@
 //! it does not stand in for the gate an Environment adds, and that gate does
 //! not stand in for it.
 
-use scarab_pipeline::{OriginEntry, OriginKind, PipelineIr, StepSpec};
+use scarab_pipeline::{Gate, OriginEntry, OriginKind, PipelineIr, StepSpec};
 
 /// The id the gate takes, or, when a Step of the Run already has it, this
 /// id with `-2`, `-3`, ... appended.
@@ -42,7 +42,7 @@ fn gate_id(ir: &PipelineIr) -> String {
 /// Environment approval gate the Environment added as a root is behind it
 /// too. Returns the gate's id.
 ///
-/// The gate: `gate: manual`, `gate_expires_after` 72 hours,
+/// The gate: `gate: { kind: manual, expires_after: 259200 }` (72 hours),
 /// `environment_approval_gate: false`, and one `origin` link of kind
 /// `fork_run_approval_gate` with an empty `content_hash`. Every other field
 /// is at its default, as a gate written `{ id, gate: manual }` has it.
@@ -60,7 +60,10 @@ pub fn add_fork_run_approval_gate(ir: &mut PipelineIr, setting: &str) -> String 
     let mut gate: StepSpec =
         serde_json::from_value(serde_json::json!({ "id": id, "gate": "manual" }))
             .expect("a bare manual gate decodes");
-    gate.gate_expires_after = Some(FORK_RUN_APPROVAL_GATE_EXPIRES_AFTER_S);
+    gate.gate = Some(Gate {
+        expires_after: Some(FORK_RUN_APPROVAL_GATE_EXPIRES_AFTER_S),
+        ..Gate::of_kind("manual")
+    });
     gate.origin = vec![OriginEntry {
         kind: OriginKind::ForkRunApprovalGate,
         name: setting.to_string(),
@@ -100,9 +103,9 @@ steps:
         assert_eq!(id, FORK_RUN_APPROVAL_GATE_ID);
         assert_eq!(ir.steps[0].id, FORK_RUN_APPROVAL_GATE_ID);
         let gate = step(&ir, FORK_RUN_APPROVAL_GATE_ID);
-        assert_eq!(gate.gate.as_deref(), Some("manual"));
+        assert_eq!(gate.gate_kind(), Some("manual"));
         assert!(gate.needs.0.is_empty());
-        assert_eq!(gate.gate_expires_after, Some(259_200));
+        assert_eq!(gate.gate_expires_after(), Some(259_200));
         assert_eq!(gate.environment_approval_gate, Some(false));
         assert_eq!(gate.origin.len(), 1);
         assert_eq!(gate.origin[0].kind, OriginKind::ForkRunApprovalGate);

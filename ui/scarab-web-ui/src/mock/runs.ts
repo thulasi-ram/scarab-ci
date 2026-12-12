@@ -537,6 +537,11 @@ export const eventsBody = [
 //   bump-canary ✓ → live-canary external gate PASSED (with a reason)
 //   bump-eu     ✓ → live-eu     external gate FAILED (released with passed:false)
 //   smoke       needs live (not reached)
+//   sign-off    manual gate two people approved
+//   coverage    ✓ → approve-coverage manual gate APPROVED BY CONDITION
+//   trivy       ✗ (allowed) → approve-vulns manual gate WAITING: its
+//               condition read a result trivy did not publish
+//   publish     needs both (not reached)
 const externalGate = (id: string, needs: string, status: string, a1: number, outcome: string) => ({
   id,
   status,
@@ -612,6 +617,61 @@ export const gatesRunStatus: RunStatusDto = {
       ],
       gate_resolution: { passed: true, reason: "released", at: ago(3 * min + 30_000), attempt: "a1" },
     },
+    gatesBump("coverage", 5 * min),
+    // Its approve_when was true when it was reached: approved by condition.
+    {
+      id: "approve-coverage",
+      status: "succeeded",
+      attempts: 1,
+      needs: ["coverage"],
+      gate: "manual",
+      approve_when: "outputs.coverage.percent >= 80",
+      attempt_list: [
+        { id: "a1", started_at: ago(4 * min + 9000), finished_at: ago(4 * min + 9000), failed: false, outcome: "succeeded" },
+      ],
+      gate_resolution: { passed: true, reason: "approved by its condition", at: ago(4 * min + 9000), attempt: "a1" },
+      gate_condition: {
+        approved: true,
+        expression: "outputs.coverage.percent >= 80",
+        values: { "outputs.coverage.percent": 91.2 },
+      },
+    },
+    // Trivy found something and exited 1, which the pipeline allows, so it
+    // published no result and the gate waits for a person.
+    {
+      id: "trivy",
+      status: "failed",
+      allowed_failure: true,
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        {
+          id: "a1",
+          started_at: ago(5 * min),
+          finished_at: ago(4 * min + 9000),
+          failed: true,
+          failure: "step",
+          exit_code: 1,
+          outcome: "failed",
+        },
+      ],
+    },
+    {
+      id: "approve-vulns",
+      status: "pending",
+      attempts: 1,
+      needs: ["trivy"],
+      gate: "manual",
+      approve_when: "outputs.trivy.critical == 0",
+      attempt_list: [{ id: "a1", started_at: ago(4 * min + 9000), finished_at: null, failed: false, outcome: "running" }],
+      gate_condition: {
+        approved: false,
+        expression: "outputs.trivy.critical == 0",
+        values: {},
+        reason: "`outputs.trivy.critical` has no value",
+      },
+    },
+    { id: "publish", status: "pending", attempts: 0, needs: ["approve-coverage", "approve-vulns"], attempt_list: [] },
   ],
 };
 const gev = sse(GATES_RUN_ID);
@@ -638,6 +698,33 @@ export const gatesEventsBody = [
   ...["live", "live-canary", "live-eu"].map((s) =>
     gev(ago(4 * min), { AttemptStarted: { step: s, attempt: "a1" } }),
   ),
+  gev(ago(5 * min), { AttemptStarted: { step: "coverage", attempt: "a1" } }),
+  gev(ago(4 * min + 10000), { AttemptFinished: { step: "coverage", attempt: "a1" } }),
+  gev(ago(4 * min + 9000), { StepTransitioned: { step: "coverage", from: "Running", to: "Succeeded" } }),
+  gev(ago(4 * min + 9000), { AttemptStarted: { step: "approve-coverage", attempt: "a1" } }),
+  gev(ago(4 * min + 9000), { AttemptFinished: { step: "approve-coverage", attempt: "a1" } }),
+  gev(ago(4 * min + 9000), {
+    GateResolved: {
+      step: "approve-coverage",
+      attempt: "a1",
+      passed: true,
+      reason: "approved by its condition",
+      condition: { expression: "outputs.coverage.percent >= 80", values: { "outputs.coverage.percent": 91.2 } },
+    },
+  }),
+  gev(ago(4 * min + 9000), { StepTransitioned: { step: "approve-coverage", from: "Pending", to: "Succeeded" } }),
+  gev(ago(5 * min), { AttemptStarted: { step: "trivy", attempt: "a1" } }),
+  gev(ago(4 * min + 9000), { AttemptFinished: { step: "trivy", attempt: "a1", failure: "step" } }),
+  gev(ago(4 * min + 9000), { StepTransitioned: { step: "trivy", from: "Running", to: "Failed" } }),
+  gev(ago(4 * min + 9000), { AttemptStarted: { step: "approve-vulns", attempt: "a1" } }),
+  gev(ago(4 * min + 9000), {
+    Raw: {
+      event: "GateConditionNotApproved",
+      step: "approve-vulns",
+      condition: { expression: "outputs.trivy.critical == 0", values: {} },
+      reason: "`outputs.trivy.critical` has no value",
+    },
+  }),
   gev(ago(4 * min), { AttemptStarted: { step: "sign-off", attempt: "a1" } }),
   gev(ago(3 * min + 40_000), { GateApproved: { step: "sign-off", by: "a.kim" } }),
   gev(ago(3 * min + 30_000), {

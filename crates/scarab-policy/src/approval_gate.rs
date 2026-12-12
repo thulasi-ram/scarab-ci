@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use scarab_pipeline::{OriginEntry, OriginKind, PipelineIr, StepSpec};
+use scarab_pipeline::{Gate, OriginEntry, OriginKind, PipelineIr, StepSpec};
 
 use crate::run_create::uses_environment_authority;
 
@@ -20,7 +20,7 @@ pub const ADDED_GATE_ID: &str = "environment-approval";
 /// Run-start approval gate Fork Run approval adds, which is never one and
 /// does not count as the `manual` gate upstream of a Step (ADR-0086 §9).
 fn is_manual_gate(s: &StepSpec) -> bool {
-    s.gate.as_deref() == Some("manual") && !s.is_fork_run_approval_gate()
+    s.gate_kind() == Some("manual") && !s.is_fork_run_approval_gate()
 }
 
 /// Whether a `gate: manual` is upstream of Step `step` of `ir`, through
@@ -117,7 +117,7 @@ pub fn mark_environment_approval_gates(ir: &mut PipelineIr) {
     for s in ir
         .steps
         .iter_mut()
-        .filter(|s| s.gate.as_deref() == Some("manual"))
+        .filter(|s| s.gate_kind() == Some("manual"))
     {
         s.environment_approval_gate = Some(approval.contains(&s.id));
     }
@@ -227,7 +227,10 @@ pub fn add_environment_approval_gate(
     let mut gate: StepSpec =
         serde_json::from_value(serde_json::json!({ "id": id, "gate": "manual" }))
             .expect("a bare manual gate decodes");
-    gate.gate_expires_after = expires_after;
+    gate.gate = Some(Gate {
+        expires_after,
+        ..Gate::of_kind("manual")
+    });
     gate.needs = scarab_pipeline::Needs(needs);
     gate.origin = vec![OriginEntry {
         kind: OriginKind::Environment,
@@ -268,7 +271,7 @@ steps:
   - { id: qa, gate: manual, needs: [build] }
   - { id: smoke, image: busybox, needs: [qa] }
   - { id: approve, gate: manual, needs: [build] }
-  - { id: wait, gate: timer, gate_after: 60, needs: [build] }
+  - { id: wait, gate: { kind: timer, after: 60 }, needs: [build] }
   - { id: migrate, image: busybox, needs: [approve] }
   - { id: ship, image: busybox, secrets: [TOKEN], needs: [migrate, wait] }
 "#);
@@ -306,8 +309,8 @@ steps:
         assert_eq!(added.id, ADDED_GATE_ID);
         assert_eq!(added.fronts, vec!["eu".to_string(), "us".to_string()]);
         let gate = step(&ir, ADDED_GATE_ID);
-        assert_eq!(gate.gate.as_deref(), Some("manual"));
-        assert_eq!(gate.gate_expires_after, Some(600));
+        assert_eq!(gate.gate_kind(), Some("manual"));
+        assert_eq!(gate.gate_expires_after(), Some(600));
         assert_eq!(gate.needs.0, vec!["build".to_string(), "test".to_string()]);
         assert_eq!(gate.origin.len(), 1);
         assert_eq!(gate.origin[0].kind, OriginKind::Environment);
@@ -406,7 +409,7 @@ steps:
         let ir = ir(r#"
 steps:
   - { id: approve, gate: manual }
-  - { id: wait, gate: timer, gate_after: 5 }
+  - { id: wait, gate: { kind: timer, after: 5 } }
   - { id: a, image: busybox, needs: [approve] }
   - { id: b, image: busybox, needs: [a] }
   - { id: c, image: busybox, needs: [wait] }

@@ -416,6 +416,11 @@ pub struct InMemoryDb {
     /// does anything — see [`interleave_before_next`](Self::interleave_before_next).
     /// Kept outside `state` so the hook can call back into this store.
     interleave: Mutex<Option<(&'static str, DbHook)>>,
+    /// Where a reach decided by a gate's condition records its `gate.resolve`
+    /// decision ([`record_policy_decisions_in`](Self::record_policy_decisions_in)).
+    /// The Postgres store writes it in the reach's transaction; with none
+    /// set it is dropped.
+    policy_log: Mutex<Option<Arc<dyn scarab_policy::store::PolicyStore>>>,
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.
@@ -432,7 +437,15 @@ impl InMemoryDb {
             state: Mutex::new(InMemoryState::new(epoch)),
             interleave: Mutex::new(None),
             clock: Mutex::new(None),
+            policy_log: Mutex::new(None),
         }
+    }
+
+    /// Record the `gate.resolve` decisions a gate's condition is decided
+    /// with in `policies`, as the Postgres store records them in its
+    /// `policy_decisions` table with the reach (ADR-0091 §2).
+    pub fn record_policy_decisions_in(&self, policies: Arc<dyn scarab_policy::store::PolicyStore>) {
+        *self.policy_log.lock().unwrap() = Some(policies);
     }
 
     /// Read the delivery rows' clock from `clock` (test seam, ADR-0083): a

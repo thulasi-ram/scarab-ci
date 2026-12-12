@@ -7,6 +7,7 @@ use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOU
 use crate::ir::PipelineIr;
 use crate::params::ParamSpec;
 use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
+use crate::step::Gate;
 use crate::step::{
     CoordinatePlacement, MatrixDimension, OriginEntry, OriginKind, PlacementProfiles,
     PluginGateDef, PluginGateSpec, StepSpec, When,
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// §7): one `gate: plugin` node with the invoke step's id, or one per
 /// coordinate of its `matrix`. Its releaser is the installation; its inputs
 /// are bound from `with:` like a library's ([`bind_with`]) and render in
-/// the invoke step's scope when the gate is reached; its `gate_expires_after`
+/// the invoke step's scope when the gate is reached; its `gate.expires_after`
 /// is required, since a gate otherwise waits forever.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plugin_gate_nodes(
@@ -36,9 +37,9 @@ pub(super) fn plugin_gate_nodes(
 ) -> Vec<StepSpec> {
     let (installation, gate) = target.split_once('/').unwrap_or((target, ""));
     let what = format!("plugin gate `plugin:{target}`");
-    if step.gate_expires_after.is_none() {
+    if step.gate_expires_after().is_none() {
         diagnostics.push(format!(
-            "step `{}`: a plugin gate must set `gate_expires_after` (seconds): nothing else \
+            "step `{}`: a plugin gate must set `gate.expires_after` (seconds): nothing else \
              ends the wait when the plugin does not answer",
             step.id
         ));
@@ -126,7 +127,12 @@ pub(super) fn plugin_gate_nodes(
             node.invoke = None;
             node.with = BTreeMap::new();
             node.when = None;
-            node.gate = Some("plugin".to_string());
+            // The invoke step's `gate:` holds the gate's settings; its
+            // kind is the plugin's.
+            node.gate = Some(Gate {
+                kind: Some("plugin".to_string()),
+                ..inv.gate.clone().unwrap_or_default()
+            });
             node.plugin_gate = Some(PluginGateSpec {
                 installation: installation.to_string(),
                 gate: gate.to_string(),
@@ -287,7 +293,16 @@ pub(crate) fn bind_with(
         diagnostics,
         &mut with_needs,
     );
-    let caller_run_steps = status_view(&with_templates, siblings, &who, level, diagnostics);
+    let with_exprs: Vec<&str> = with_templates
+        .iter()
+        .flat_map(|t| {
+            cel::scan_interpolations(t)
+                .0
+                .into_iter()
+                .map(|i| t[i.inner].trim())
+        })
+        .collect();
+    let caller_run_steps = status_view(&with_exprs, siblings, &who, level, diagnostics);
     BoundWith {
         bindings,
         late,
@@ -323,6 +338,9 @@ pub(crate) enum Written {
     Template,
     /// A `when:` expression, decided when the Run is created.
     Guard,
+    /// A gate's `approve_when` (ADR-0091 §2): one expression, decided when
+    /// the gate is reached, so it reads `outputs` as a template does.
+    Condition,
 }
 
 /// Check what a template (or a `when:` expression) written at `level` reads,
@@ -347,7 +365,7 @@ pub(crate) fn check_reads(
     errors: &mut Vec<String>,
 ) {
     let exprs: Vec<&str> = match written {
-        Written::Guard => vec![text],
+        Written::Guard | Written::Condition => vec![text],
         Written::Template => cel::scan_interpolations(text)
             .0
             .into_iter()
@@ -421,7 +439,7 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
     })
 }
 
-/// The `run.steps` view of templates written at a library level:
+/// The `run.steps` view of the expressions written at a library level:
 /// each Step id read as `run.steps.<id>.status`, mapped to itself as the
 /// library names it, and namespaced with the library's other ids as it is
 /// inlined ([`namespace_view`]). A library reads only its own Steps, so a
@@ -431,7 +449,7 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
 /// Pipeline is compiled. Empty at the Pipeline file's level, whose templates
 /// read Step ids as compiled. `who` begins each message.
 fn status_view(
-    texts: &[&str],
+    exprs: &[&str],
     siblings: &[StepSpec],
     who: &str,
     level: &Level<'_>,
@@ -441,41 +459,39 @@ fn status_view(
     let Some((label, _)) = level.library else {
         return view;
     };
-    for text in texts {
-        for i in cel::scan_interpolations(text).0 {
-            let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+    for expr in exprs {
+        let Ok(reads) = cel::reads(expr) else {
+            continue;
+        };
+        // A read of another form is reported with the compiled Pipeline.
+        for name in reads.iter().filter_map(status_read).filter_map(Result::ok) {
+            if view.contains_key(name) {
                 continue;
-            };
-            // A read of another form is reported with the compiled Pipeline.
-            for name in reads.iter().filter_map(status_read).filter_map(Result::ok) {
-                if view.contains_key(name) {
-                    continue;
-                }
-                let read = format!("{who} reads `run.steps.{name}.status`");
-                let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
-                if let Some(s) = siblings.iter().find(|s| s.id == name) {
-                    if !own(&s) {
-                        diagnostics.push(invoke_status_read(&read, name, true));
-                        continue;
-                    }
-                    if s.matrix.is_some() {
-                        diagnostics.push(matrix_status_read(&read, name));
-                        continue;
-                    }
-                } else if !siblings.iter().filter(own).any(|s| {
-                    s.matrix.is_some()
-                        && name
-                            .strip_prefix(s.id.as_str())
-                            .is_some_and(|r| r.starts_with('['))
-                }) {
-                    diagnostics.push(format!(
-                        "{read}, which is not a Step of library `{label}`; a library reads the \
-                         status of its own Steps only"
-                    ));
-                    continue;
-                }
-                view.insert(name.to_string(), name.to_string());
             }
+            let read = format!("{who} reads `run.steps.{name}.status`");
+            let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
+            if let Some(s) = siblings.iter().find(|s| s.id == name) {
+                if !own(&s) {
+                    diagnostics.push(invoke_status_read(&read, name, true));
+                    continue;
+                }
+                if s.matrix.is_some() {
+                    diagnostics.push(matrix_status_read(&read, name));
+                    continue;
+                }
+            } else if !siblings.iter().filter(own).any(|s| {
+                s.matrix.is_some()
+                    && name
+                        .strip_prefix(s.id.as_str())
+                        .is_some_and(|r| r.starts_with('['))
+            }) {
+                diagnostics.push(format!(
+                    "{read}, which is not a Step of library `{label}`; a library reads the \
+                     status of its own Steps only"
+                ));
+                continue;
+            }
+            view.insert(name.to_string(), name.to_string());
         }
     }
     view
@@ -609,7 +625,6 @@ pub(crate) fn library_step_scope(
     let mut reads = Vec::new();
     let mut errors = Vec::new();
     let mut fields: Vec<(String, &str)> = vec![("image".to_string(), step.image.as_str())];
-    let mut texts: Vec<&str> = Vec::new();
     fields.extend(
         step.command
             .iter()
@@ -622,6 +637,7 @@ pub(crate) fn library_step_scope(
             .enumerate()
             .map(|(i, (_, v))| (format!("env[{i}][1]"), v.as_str())),
     );
+    let mut exprs: Vec<&str> = Vec::new();
     for (field, text) in fields {
         check_reads(
             text,
@@ -631,9 +647,26 @@ pub(crate) fn library_step_scope(
             &mut reads,
             &mut errors,
         );
-        texts.push(text);
+        exprs.extend(
+            cel::scan_interpolations(text)
+                .0
+                .into_iter()
+                .map(|i| text[i.inner].trim()),
+        );
     }
-    let run_steps = status_view(&texts, siblings, &format!("{prefix}:"), level, diagnostics);
+    // A gate's condition reads the library's Steps as its templates would.
+    if let Some(expr) = crate::validate::approve_when::condition_of(step) {
+        check_reads(
+            expr,
+            Written::Condition,
+            level,
+            "gate.approve_when",
+            &mut reads,
+            &mut errors,
+        );
+        exprs.push(expr.trim());
+    }
+    let run_steps = status_view(&exprs, siblings, &format!("{prefix}:"), level, diagnostics);
     if let Some(When(w)) = &step.when {
         check_reads(
             w,
@@ -787,30 +820,28 @@ pub(crate) fn invoke_output_scope(
 ) {
     let mut view = BTreeMap::new();
     let mut backing = Vec::new();
-    for text in own_templates(step).into_iter().map(|w| w.text) {
-        for i in cel::scan_interpolations(text).0 {
-            let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+    for expr in own_templates(step).iter().flat_map(|w| w.exprs()) {
+        let Ok(reads) = cel::reads(expr) else {
+            continue;
+        };
+        for r in reads.into_iter().filter(|r| r.var == "outputs") {
+            let Some(name) = r.first else { continue };
+            let Some(Some(outs)) = exposed.get(&name) else {
                 continue;
             };
-            for r in reads.into_iter().filter(|r| r.var == "outputs") {
-                let Some(name) = r.first else { continue };
-                let Some(Some(outs)) = exposed.get(&name) else {
-                    continue;
-                };
-                for out in outs {
-                    if r.second.as_ref().is_none_or(|f| f == out) {
-                        backing.push(format!("{name}/{out}"));
-                    }
+            for out in outs {
+                if r.second.as_ref().is_none_or(|f| f == out) {
+                    backing.push(format!("{name}/{out}"));
                 }
-                view.insert(
-                    name.clone(),
-                    OutputSource::Invoke(
-                        outs.iter()
-                            .map(|o| (o.clone(), format!("{name}/{o}")))
-                            .collect(),
-                    ),
-                );
             }
+            view.insert(
+                name.clone(),
+                OutputSource::Invoke(
+                    outs.iter()
+                        .map(|o| (o.clone(), format!("{name}/{o}")))
+                        .collect(),
+                ),
+            );
         }
     }
     if view.is_empty() {

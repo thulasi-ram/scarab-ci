@@ -533,6 +533,15 @@ pub struct StepStatusDto {
     /// plugin posted no note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_note: Option<GateNoteDto>,
+    /// A `manual` gate's `gate.approve_when` as written. Absent for any
+    /// other step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approve_when: Option<String>,
+    /// How that condition decided the gate's current reach: approved by
+    /// condition, or waiting for a person and why, with the values it read.
+    /// Absent before the gate is reached (again, after a retry or rerun).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_condition: Option<gate_view::GateConditionDto>,
     /// This Step declares `secrets:` and gets none of them, because the Run
     /// is treated as code from a fork. Omitted when false. The same as a
     /// `withheld` entry of kind `secrets` and cause `fork_code`.
@@ -583,7 +592,7 @@ pub struct AttemptDto {
     /// Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`
     /// | `config` | `missing-inputs` (an input snapshot gone from every tier —
     /// Rerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait
-    /// resolved failed — e.g. not released within `gate_expires_after`; the
+    /// resolved failed — e.g. not released within `gate.expires_after`; the
     /// reason is in `failure_detail`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
@@ -1055,6 +1064,8 @@ pub(crate) async fn get_run(
             approval_release_at: view.approval_release_at,
             approvers_needed: waits_on_approvers,
             gate_note: view.gate_note,
+            approve_when: origin_view.approve_when,
+            gate_condition: view.gate_condition,
             secrets_withheld,
             withheld,
         });

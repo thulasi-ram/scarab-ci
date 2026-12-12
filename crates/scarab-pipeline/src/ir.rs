@@ -6,7 +6,9 @@
 
 use crate::cel::shown;
 use crate::params::Interface;
-use crate::step::{is_false, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec};
+use crate::step::{
+    is_false, Gate, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec,
+};
 use serde::{Deserialize, Serialize};
 
 /// Current schema version emitted by the compiler. Runs are self-describing
@@ -316,6 +318,178 @@ pub fn retired_build(step: &RetiredBuild<'_>) -> String {
          sandbox, and with the registry credential to push: see {BUILD_LIBRARY_DOCS}"
     );
     out
+}
+
+/// How a Step of a stored IR, as JSON, holds its gate, whichever version
+/// stored it (ADR-0091 §1 moved its settings under `gate:`); `None` for a
+/// Step that is not a gate. For a reader that does not decode the whole
+/// [`StepSpec`].
+pub fn stored_gate(step: &serde_json::Value) -> Option<Gate> {
+    StoredGateKeys::deserialize(step).ok()?.gate()
+}
+
+/// The keys a Step of a stored IR holds its gate in: `gate`, and the
+/// settings flat beside it (see `StepSpec`'s `Serialize`). For a reader
+/// that decodes a Step into a type of its own: `#[serde(flatten)]` it
+/// there, and ask [`gate`](Self::gate).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StoredGateKeys {
+    #[serde(default)]
+    gate: Option<Gate>,
+    #[serde(default)]
+    gate_after: Option<serde_json::Value>,
+    #[serde(default)]
+    gate_expires_after: Option<serde_json::Value>,
+    #[serde(default)]
+    approve_when: Option<serde_json::Value>,
+}
+
+impl StoredGateKeys {
+    /// The Step's gate with its settings, wherever they were stored; `None`
+    /// for a Step that is not a gate.
+    pub fn gate(&self) -> Option<Gate> {
+        let mut gate = self.gate.clone()?;
+        read_flat_gate_keys(
+            &mut gate,
+            self.gate_after.as_ref(),
+            self.gate_expires_after.as_ref(),
+            self.approve_when.as_ref(),
+        );
+        Some(gate)
+    }
+}
+
+/// Fill a setting `gate` leaves unset from the flat key a stored IR holds
+/// it in; a value of the wrong type is left out.
+fn read_flat_gate_keys(
+    gate: &mut Gate,
+    after: Option<&serde_json::Value>,
+    expires_after: Option<&serde_json::Value>,
+    approve_when: Option<&serde_json::Value>,
+) {
+    let secs = |v: Option<&serde_json::Value>| -> Option<u32> { v?.as_u64()?.try_into().ok() };
+    gate.after = gate.after.or(secs(after));
+    gate.expires_after = gate.expires_after.or(secs(expires_after));
+    gate.approve_when = gate
+        .approve_when
+        .take()
+        .or_else(|| approve_when?.as_str().map(str::to_string));
+}
+
+/// [`StepSpec`]'s serde is derived with `remote = "Self"`, so these impls
+/// can add to it what a stored IR needs.
+impl Serialize for StepSpec {
+    /// The shape a server from before ADR-0091 (0.18) reads, during a
+    /// rolling update or after a rollback: `gate` as its kind alone, and its
+    /// settings as the flat keys beside it (`gate_after`,
+    /// `gate_expires_after`). A Run with no `approve_when` stores what 0.18
+    /// stored. `approve_when` is a flat key too, which such a server refuses
+    /// as unknown; the CHANGELOG says to finish the upgrade before a
+    /// pipeline uses it. A gate with no kind yet (an `invoke: plugin:` Step
+    /// before it compiles) keeps its map.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(gate) = self
+            .gate
+            .as_ref()
+            .filter(|g| g.kind().is_some_and(|kind| **g != Gate::of_kind(kind)))
+        else {
+            return StepSpec::serialize(self, serializer);
+        };
+        let mut flat = self.clone();
+        flat.gate = gate.kind().map(Gate::of_kind);
+        flat.moved_gate_after = gate.after.map(Into::into).or(flat.moved_gate_after);
+        flat.moved_gate_expires_after = gate
+            .expires_after
+            .map(Into::into)
+            .or(flat.moved_gate_expires_after);
+        flat.flat_approve_when = gate
+            .approve_when
+            .clone()
+            .map(Into::into)
+            .or(flat.flat_approve_when);
+        StepSpec::serialize(&flat, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StepSpec {
+    /// The derived decoding, then the flat gate keys (of a stored IR, or a
+    /// Pipeline file from before ADR-0091) copied under `gate:`, where every
+    /// reader looks; a setting the `gate:` map sets wins. They stay set, for
+    /// the Pipeline check to refuse in a Pipeline file.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut step = StepSpec::deserialize(deserializer)?;
+        if let Some(gate) = &mut step.gate {
+            read_flat_gate_keys(
+                gate,
+                step.moved_gate_after.as_ref(),
+                step.moved_gate_expires_after.as_ref(),
+                step.flat_approve_when.as_ref(),
+            );
+        }
+        Ok(step)
+    }
+}
+
+/// The Pipeline check's answer to a Step written with `gate_after` or
+/// `gate_expires_after`, which ADR-0091 §1 moved under `gate:`: the `gate:`
+/// line to write instead, built from what the Step was written with. `who`
+/// names the Step in the message (``step `id` in library `l` ``); `gate`
+/// is its `gate:` (if any), `invoke` whether it is an `invoke:` Step
+/// (a plugin gate, whose kind its plugin sets). The line is indented four
+/// spaces, so a reader that splits a compile error's list (`\n  - `, see
+/// [`diagnostic::diagnostics`](crate::diagnostic::diagnostics)) keeps it in
+/// one diagnostic.
+pub(crate) fn moved_gate_keys(
+    who: &str,
+    gate: Option<&Gate>,
+    invoke: bool,
+    after: Option<&serde_json::Value>,
+    expires_after: Option<&serde_json::Value>,
+) -> Option<String> {
+    let written: Vec<&str> = [("gate_after", after), ("gate_expires_after", expires_after)]
+        .into_iter()
+        .filter_map(|(key, v)| v.map(|_| key))
+        .collect();
+    if written.is_empty() {
+        return None;
+    }
+    let kind = match gate.and_then(Gate::kind) {
+        Some(kind) => Some(kind.to_string()),
+        None if invoke => None,
+        None if after.is_some() => Some("timer".to_string()),
+        None => Some("manual".to_string()),
+    };
+    // A value as written: a number stays a number, anything else is a JSON
+    // string, which YAML reads as a double-quoted scalar.
+    let scalar = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+        other => other.to_string(),
+    };
+    let setting = |set: Option<u32>, written: Option<&serde_json::Value>| {
+        set.map(|n| n.to_string()).or(written.map(scalar))
+    };
+    let fields: Vec<String> = [
+        ("kind", kind),
+        ("after", setting(gate.and_then(|g| g.after), after)),
+        (
+            "expires_after",
+            setting(gate.and_then(|g| g.expires_after), expires_after),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.map(|v| format!("{k}: {v}")))
+    .collect();
+    let keys = written
+        .iter()
+        .map(|k| format!("`{k}`"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let verb = if written.len() == 1 { "was" } else { "were" };
+    Some(format!(
+        "{who}: {keys} {verb} removed; a gate's settings are written under `gate:`. \
+         Write:\n    gate: {{ {} }}",
+        fields.join(", ")
+    ))
 }
 
 /// The Pipeline check's answer to `deployment_requests` and `gate: deployment`,

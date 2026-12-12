@@ -18,6 +18,51 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A gate's settings are written under `gate:`.** The step keys `gate_after` and
+  `gate_expires_after` are gone: a pipeline or library that uses them no longer compiles, and the
+  error shows the line to write. `gate: manual` alone still works. Move the settings into a
+  `gate:` map, with the gate's kind as `kind`:
+
+  ```yaml
+  # before
+  - { id: cool-off, gate: timer, gate_after: 600 }
+  - { id: sign-off, gate: manual, gate_expires_after: 86400 }
+  - id: live
+    invoke: plugin:argocd-prod/wait-live
+    gate_expires_after: 1800
+
+  # after
+  - { id: cool-off, gate: { kind: timer, after: 600 } }
+  - { id: sign-off, gate: { kind: manual, expires_after: 86400 } }
+  - id: live
+    invoke: plugin:argocd-prod/wait-live
+    gate: { expires_after: 1800 }   # a plugin gate: no `kind`, the plugin sets it
+  ```
+
+  Runs created before the upgrade keep their gates' waits and expiry. A Run stores its gates as
+  0.18 stored them, so during a rolling upgrade or after a rollback a 0.18 server reads every Run
+  whose gates have no `approve_when`. See
+  [Environments & gates](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#environments--gates).
+- **Finish the upgrade before a pipeline uses `gate.approve_when`.** A server from before this
+  release cannot read the stored pipeline of a Run whose gate has `approve_when`: during a rolling
+  upgrade, or after a rollback, an old replica refuses that Run's steps. It reads every other Run,
+  and the events an approval by condition writes. The chart's default `strategy: Recreate` stops
+  every old replica first; with `RollingUpdate`, scale to one replica before you upgrade.
+
+### Features
+
+- **A `manual` gate can approve itself when a step's result allows it.** `gate.approve_when` is a
+  CEL condition decided once when the gate is reached, from the results and statuses of the steps
+  before it (`outputs.coverage.percent >= 80`, `run.steps.trivy.status == 'succeeded'`). When it
+  is true, the gate passes with no one deciding, and the steps after it run; anything else (false,
+  a result the step did not publish, an error) leaves the gate waiting for a person, with the
+  reason on the Run page. An approval by condition goes through `gate.resolve` Policies, whose
+  input then has no `actor` and a `condition` with the values read, so an org can refuse it. A
+  Run whose Environment approval gate has `approve_when` is refused. See
+  [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
+
 ### Bug Fixes
 
 - **A step's log could be left out of a Run's log after a server restart.** When a server stopped
@@ -26,6 +71,25 @@ release.yml uses that version's section as the GitHub Release text. See
   no live lease, said the log was stored, and ended without that step's output; reloading showed
   it. A stream now waits until the step's log is complete or closed, whoever holds the lease, for
   at most the 10 minutes it already waits for a log still being stored.
+- **A Data Depot outage of a few minutes dead-lettered Runs** (GH 298). A Step with `needs:`
+  whose inputs could not be fetched because the Depot was unreachable failed 3 attempts about a
+  minute apart, then the Run dead-lettered. Moving a single-replica Depot to another node (a
+  drain, a node replaced by an autoscaler) takes longer than that while its volume detaches and
+  attaches. Such a Step now goes back to waiting and is launched again after 15 seconds, then
+  after a delay that doubles up to 5 minutes, without using an attempt. After 30 minutes from its
+  first such failure (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`, chart value `scarab.depotOutageWaitSecs`;
+  `0` turns the wait off) the next one fails it. An attempt that gets past the fetch, or fails for
+  another reason, ends the wait: a later outage starts a new one. Only a fetch whose requests to
+  the Depot got no answer, or a 5xx, 429 or 408, for its whole retry window waits this way: the
+  fetcher exits with a new code, 6, for it. Any other fetch failure, such as a full or read-only
+  disk, still exits 1 and uses an attempt. The failure now reads `workspace service (Data Depot)
+  unreachable or failing for <window>s; the step's inputs were not fetched (transient)` instead
+  of saying the inputs were never provisioned. The chart sets `fsGroupChangePolicy:
+  OnRootMismatch` on the Depot Pods, so a restart no longer walks every file of the warm tier,
+  and adds `workspace.podAnnotations` and an optional `workspace.podDisruptionBudget` (off by
+  default: at one replica it blocks node drains). During a rolling upgrade, a server from before
+  this change counts these attempts as before, and so does a server with a `scarab-wsfetch`
+  image from before it, which exits 1 for a Depot outage too.
 
 ## [0.18.0] - 2026-12-11
 
