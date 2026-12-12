@@ -483,8 +483,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // objects, answer a definitive NotFound for packed content, and launder an
     // outage into "expired" — widening a rerun back to `clone` because of a
     // restart. Propagated, the error reaches `CasSnapshots`' "a transient error
-    // is not proof of expiry" guard, which assumes present. Browse/GC keep the
-    // fall-through handle below: for them a stale-but-served answer beats a 404.
+    // is not proof of expiry" guard, which assumes present. The CAS GC reads
+    // through this handle too: its mark walk forgets a root it reads as
+    // NotFound, so a fall-through read during a Depot outage erased the
+    // snapshot of every recorded Step (chaos `depot-down`, 2026-12-12).
+    // Propagated, the error aborts the pass instead. Browse keeps the
+    // fall-through handle below: for it a stale-but-served answer beats a 404.
     let widening_cas: Option<Arc<dyn scarab_storage::Cas>> = depot_client.as_ref().map(|client| {
         Arc::new(scarab_storage::tiered::TieredCas::new(
             Arc::new(client.cache_only_cas()),
@@ -616,7 +620,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let step_pod_sweep_on = step_pods.is_some();
         scarab_server::retention::spawn_sweeper(
             db.clone(),
-            workspace_cas.clone(),
+            // The strict handle: a Depot outage aborts a GC pass rather than
+            // reading as "every root is missing".
+            widening_cas
+                .clone()
+                .unwrap_or_else(|| workspace_cas.clone()),
             Arc::clone(&store),
             clock.clone(),
             replica_id.clone(),

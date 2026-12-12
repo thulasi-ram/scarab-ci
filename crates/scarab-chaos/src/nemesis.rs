@@ -321,6 +321,10 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
         needles.extend(f.lease.as_ref().map(|l| l.owner_before.clone()));
         needles.extend(f.tail.as_ref().and_then(|l| l.owner.clone()));
     }
+    // The CAS GC's lines name no Pod, and a GC pass that forgets a root
+    // erases a Step's snapshot from under the scenario: a `depot-down` run
+    // once failed that way with nothing in this log to show it.
+    needles.push("cas gc:".to_string());
     needles.sort();
     needles.dedup();
     let needles: Vec<&str> = needles

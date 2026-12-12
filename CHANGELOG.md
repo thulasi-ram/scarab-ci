@@ -76,6 +76,14 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A Data Depot outage erased the record of every Step's workspace snapshot.** The storage
+  clean-up (CAS GC) read the Depot through a handle that, when the Depot did not answer, looked
+  only at loose objects in the object store, where packed snapshots are not. Each snapshot then
+  read as missing, and the clean-up cleared it from every Step that recorded it. A Step started
+  after that ran with an empty `/workspace`, and a Rerun could not reuse earlier Steps. The
+  clean-up now reads through the handle that reports a Depot error as an error, so a pass during
+  an outage stops and clears nothing. Found by the `depot-down` chaos scenario.
+
 - **A step's log could be left out of a Run's log after a server restart.** When a server stopped
   while reading a step's log (killed, or its node lost), the next server reads it only once the
   first one's tail lease has expired, up to 45 seconds later. A log stream opened in between saw
