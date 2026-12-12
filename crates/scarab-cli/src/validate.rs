@@ -310,9 +310,9 @@ pub async fn run(args: ValidateArgs) -> i32 {
         return match compile(&sources) {
             Ok(ir) => {
                 println!("ok: {} step(s), ir v{}", ir.steps.len(), ir.ir_version);
-                print_approval_gates(&ir);
+                let refused = print_approval_gates(&ir);
                 print_warnings(&ir);
-                0
+                i32::from(refused)
             }
             Err(()) => 1,
         };
@@ -405,7 +405,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
     // The gates and warnings come from the local compile, so they print
     // before the request: an unreachable server or a refused token still
     // leaves the author with them.
-    print_approval_gates(&ir);
+    let refused = print_approval_gates(&ir);
     print_warnings(&ir);
     let api = crate::security::Api::new(&server, &args.token);
     let path = format!("/v1/orgs/{org}/policy-test");
@@ -414,22 +414,38 @@ pub async fn run(args: ValidateArgs) -> i32 {
         Err(code) => return code,
     };
     print_compiled(&answer, &ir, &sources, &org);
-    print_answer(&answer, &args.event, &git_ref)
+    let code = print_answer(&answer, &args.event, &git_ref);
+    if refused {
+        code.max(1)
+    } else {
+        code
+    }
 }
 
 /// Say, for a Pipeline that names an Environment, which `manual` gates would
 /// be Environment approval gates and where the Environment would add one
 /// (ADR-0078 §1-2). Both depend on the Environment having approvers, which
-/// is server state this check does not read.
-fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) {
+/// is server state this check does not read. An Environment approval gate
+/// with a `gate.approve_when` refuses every Run whatever the rules say
+/// (ADR-0091 §2): that prints as an error, and the result is `true`.
+fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) -> bool {
     use scarab_policy::approval_gate as ag;
     let s = crate::security::sanitize;
-    let Some(env) = &ir.environment else {
-        return;
+    let Some(raw_env) = &ir.environment else {
+        return false;
     };
-    let env = s(env);
+    let env = s(raw_env);
+    let refusals =
+        scarab_policy::environment_rules::conditioned_approval_gate_refusals(ir, raw_env);
+    for r in &refusals {
+        println!("error: every Run is refused: {}", s(r));
+    }
     let approval: Vec<String> = ag::environment_approval_gates(ir);
     for gate in ir.steps.iter().filter(|g| g.gate_kind() == Some("manual")) {
+        let conditioned = gate.gate.as_ref().is_some_and(|g| g.approve_when.is_some());
+        if conditioned && approval.contains(&gate.id) {
+            continue; // printed above as a refusal
+        }
         if approval.contains(&gate.id) {
             println!(
                 "gate `{}`: an Environment approval gate (a Step after it uses `{env}`'s \
@@ -472,6 +488,7 @@ fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) {
         "note: whether `{env}` has approvers, and its missing-gate mode, are server settings \
          this check does not read"
     );
+    !refusals.is_empty()
 }
 
 /// Whether a rule reading input field `f` gets an answer that depends on

@@ -1432,9 +1432,19 @@ When it is decided:
   an earlier wait do not carry over.
 - Once per combination for a gate in a `matrix`, from that combination's values.
 
+A condition approves whoever started the Run, an API token or an MCP agent included. Whoever
+starts a Run chooses its `inputs` and the commit whose code writes the results, so on a Run
+started by a token a gate with `approve_when` can pass with no person deciding. Leave
+`approve_when` off a gate that must always have a person, or refuse every approval by condition
+with a `gate.resolve` Policy (see [Rules over approvals by condition](/scarab-ci/usage/policies/#rules-over-approvals-by-condition)).
+
 A Run whose Environment approval gate has `approve_when` is refused at creation, with an error
-that names the gate. A step's results are written by the commit's own code, so anyone who can
-push could otherwise approve the gate and get the Environment's authority without its approvers.
+that names the gate and the step after it that uses the Environment's authority. A step's results
+are written by the commit's own code, so anyone who can push could otherwise approve the gate and
+get the Environment's authority without its approvers. A step counts even when its `when:` leaves
+it out of a given Run, so a gate in front of a deploy that runs only on `main` makes every Run
+refused, pull request Runs included. When the gate comes from a library, put a `gate: manual` of
+the pipeline's own before that step. `scarab validate` reports the refusal and fails.
 
 ### Releasing an external gate
 

@@ -82,6 +82,7 @@ Name the audit, its date and its findings in the release pull request.
 | 2026-12-05 | 0.13.2 (first run, after the release) | 2 high, 17 medium, 22 low; git-bug a1bc9e9, bc5bfbb, 3558d96, 062187a, 976a8e9, 75ecb50, 0364456, 8d1b97b |
 | 2026-12-06 | 0.14.0 | 0 high, 10 medium, 52 low, and 14 findings of 2026-12-05 not or only partly fixed; fixed in the release pull request #284, two left for an owner decision |
 | 2026-12-11 | 0.18.0 | 0 high, 3 medium, 17 low; fixed in the release pull request #294 except L17d, an owner decision built with plugin-aws (git-bug b4f62b0); a review of the fixes found 1 medium and 7 low, fixed there too |
+| 2026-12-12 | 0.19.0 | 0 high, 0 medium, 5 low; L2–L5 fixed in the release pull request; L1 (a condition approves a gate on a Run started by a token) documented by the owner's decision. The `depot-down` run before it found the CAS GC forgetting every snapshot root during a Depot outage, fixed there too; git-bug 12831fc and 10502a1 filed |
 
 ## 3. Tag
 

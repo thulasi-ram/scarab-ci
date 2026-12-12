@@ -16120,7 +16120,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created */
+            /** @description the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
             403: {
                 headers: {
                     [name: string]: unknown;

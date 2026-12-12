@@ -147,17 +147,18 @@ pub fn gate_requirement(
         ));
     }
     ag::mark_environment_approval_gates(&mut ir);
-    if let Some(refusal) = conditioned_approval_gates(&ir, environment) {
+    let conditioned = conditioned_approval_gates(&ir, environment);
+    if !conditioned.is_empty() {
         return GateRequirement {
-            ir,
+            refusal: Some(conditioned.join("; ")),
             result: Some(builtin(
                 GATE_REQUIREMENT_ID,
                 "environment-approval-gate",
                 PolicyOutcome::Denied {
-                    messages: vec![refusal.clone()],
+                    messages: conditioned,
                 },
             )),
-            refusal: Some(refusal),
+            ir,
         };
     }
     GateRequirement {
@@ -167,26 +168,56 @@ pub fn gate_requirement(
     }
 }
 
-/// Why `ir`, its gates marked, is refused for an Environment approval gate
-/// with a `gate.approve_when`, naming each; `None` when it has none.
-fn conditioned_approval_gates(ir: &PipelineIr, environment: &str) -> Option<String> {
-    let gates: Vec<String> = ir
-        .steps
+/// Why every Run of `ir` in `environment` is refused for a `gate.approve_when`
+/// on an Environment approval gate, one message per gate; empty when none.
+/// It does not depend on the Environment's rules, so `scarab validate` reports
+/// it without asking the server.
+pub fn conditioned_approval_gate_refusals(ir: &PipelineIr, environment: &str) -> Vec<String> {
+    let mut ir = ir.clone();
+    ag::mark_environment_approval_gates(&mut ir);
+    conditioned_approval_gates(&ir, environment)
+}
+
+/// Why `ir`, its gates marked, is refused: one message for each Environment
+/// approval gate with a `gate.approve_when`, naming the Step after it that
+/// uses the Environment's authority. A gate an installed library or a
+/// library file brings cannot be edited in the Pipeline, so its message says
+/// to put a gate of the Pipeline's own before that Step instead.
+fn conditioned_approval_gates(ir: &PipelineIr, environment: &str) -> Vec<String> {
+    ir.steps
         .iter()
         .filter(|s| {
             s.counts_as_environment_approval_gate()
                 && s.gate.as_ref().is_some_and(|g| g.approve_when.is_some())
         })
-        .map(|s| format!("`{}`", s.id))
-        .collect();
-    (!gates.is_empty()).then(|| {
-        format!(
-            "gate {} has `gate.approve_when`, but a Step after it uses environment \
-             `{environment}`'s authority, so it is the Environment's approval gate and only \
-             its approvers decide it; remove `approve_when` from it",
-            gates.join(", ")
-        )
-    })
+        .map(|gate| {
+            let steps = ag::authority_steps_after(ir, &gate.id);
+            let step = steps.first().copied().unwrap_or("");
+            let library = gate.origin.iter().find(|o| {
+                matches!(
+                    o.kind,
+                    scarab_pipeline::OriginKind::Library | scarab_pipeline::OriginKind::File
+                )
+            });
+            let (from, fix) = match library {
+                Some(lib) => (
+                    format!(" (from library `{}`)", lib.name),
+                    format!(
+                        "put a `gate: manual` of the Pipeline's own before Step `{step}`, or \
+                         leave the Environment out of the Run"
+                    ),
+                ),
+                None => (String::new(), "remove `approve_when` from it".to_string()),
+            };
+            format!(
+                "gate `{}`{from} has `gate.approve_when`, but Step `{step}` after it uses \
+                 environment `{environment}`'s authority (a Step counts even when its `when:` \
+                 leaves it out of the Run), so it is the Environment's approval gate and only \
+                 its approvers decide it; {fix}",
+                gate.id
+            )
+        })
+        .collect()
 }
 
 /// What the release rules of an Environment approval gate read.
@@ -642,9 +673,10 @@ steps:
             let refusal = decided.refusal.expect("refused");
             assert_eq!(
                 refusal,
-                "gate `check` has `gate.approve_when`, but a Step after it uses environment \
-                 `prod`'s authority, so it is the Environment's approval gate and only its \
-                 approvers decide it; remove `approve_when` from it"
+                "gate `check` has `gate.approve_when`, but Step `ship` after it uses environment \
+                 `prod`'s authority (a Step counts even when its `when:` leaves it out of the \
+                 Run), so it is the Environment's approval gate and only its approvers decide \
+                 it; remove `approve_when` from it"
             );
             assert!(matches!(
                 decided.result.expect("recorded").outcome,
@@ -658,6 +690,30 @@ steps:
         let ir = scarab_pipeline::compile_yaml(&plain).unwrap();
         let decided = gate_requirement(&ir, "prod", Some(&protection(&["amy"], false)), &[]);
         assert_eq!(decided.refusal, None);
+
+        // A library's gate cannot be edited in the Pipeline: the refusal
+        // says to put a gate of the Pipeline's own before the Step.
+        let mut ir = scarab_pipeline::compile_yaml(conditioned).unwrap();
+        let check = ir.steps.iter_mut().find(|s| s.id == "check").unwrap();
+        check.origin = vec![scarab_pipeline::OriginEntry {
+            kind: scarab_pipeline::OriginKind::Library,
+            name: "acme/release".into(),
+            source: None,
+            content_hash: String::new(),
+        }];
+        let decided = gate_requirement(&ir, "prod", Some(&protection(&["amy"], false)), &[]);
+        let refusal = decided.refusal.expect("refused");
+        assert!(
+            refusal.starts_with("gate `check` (from library `acme/release`) has"),
+            "{refusal}"
+        );
+        assert!(
+            refusal.ends_with(
+                "put a `gate: manual` of the Pipeline's own before Step `ship`, or leave the \
+                 Environment out of the Run"
+            ),
+            "{refusal}"
+        );
     }
 
     /// c2f97b4 (C-06): one released, fresh approval gate upstream admits

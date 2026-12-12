@@ -471,9 +471,10 @@ async fn a_condition_on_the_approval_gate_refuses_the_run() {
     assert_eq!(
         messages,
         &[
-            "gate `approve` has `gate.approve_when`, but a Step after it uses environment \
-           `prod`'s authority, so it is the Environment's approval gate and only its \
-           approvers decide it; remove `approve_when` from it"
+            "gate `approve` has `gate.approve_when`, but Step `ship` after it uses environment \
+           `prod`'s authority (a Step counts even when its `when:` leaves it out of the \
+           Run), so it is the Environment's approval gate and only its approvers decide it; \
+           remove `approve_when` from it"
                 .to_string()
         ]
     );

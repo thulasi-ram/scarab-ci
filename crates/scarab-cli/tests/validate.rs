@@ -364,3 +364,38 @@ steps:
     let out = output(scarab(&dir, &["validate", ".scarab/plain.yaml"])).await;
     assert!(!text(&out.stdout).contains("gate"), "{}", text(&out.stdout));
 }
+
+/// ADR-0091 §2: a `gate.approve_when` on an Environment approval gate
+/// refuses every Run, so offline validate fails on it with the server's
+/// message, naming the Step that makes the gate the Environment's.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_validate_fails_on_a_condition_on_the_environment_approval_gate() {
+    let dir = repo();
+    std::fs::write(
+        dir.join(".scarab/deploy.yaml"),
+        r#"
+on:
+  push: {}
+environment: prod
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: approve, needs: [build], gate: { kind: manual, approve_when: "true" } }
+  - { id: ship, image: busybox, command: ["true"], deploy: true, needs: [approve] }
+"#,
+    )
+    .unwrap();
+    let out = output(scarab(&dir, &["validate", ".scarab/deploy.yaml"])).await;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains(
+            "error: every Run is refused: gate `approve` has `gate.approve_when`, but Step \
+             `ship` after it uses environment `prod`'s authority"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("gate `approve`: an Environment approval gate"),
+        "{stdout}"
+    );
+}
