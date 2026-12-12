@@ -124,9 +124,9 @@ run. When it is anything else, the gate waits for a person, as today.
    already count per wait). A gate in a matrix decides once per combination,
    from that combination's values.
 8. **`manual` gates only.** `approve_when` on any other kind is a compile error.
-9. **Where it shows.** A gate approved by condition is not listed in the
-   approvals inbox and posts no "waiting for approval" to the forge. The Run
-   page shows it as approved, with the condition and the values it read.
+9. **Where it shows.** A gate approved by condition opens no wait, so it is
+   not listed in the approvals inbox and the Run does not suspend on it. The
+   Run page shows it as approved, with the condition and the values it read.
 
 ## Considered options
 
