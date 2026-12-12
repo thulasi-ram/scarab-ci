@@ -379,7 +379,7 @@ pub(crate) fn validate_results(step: &StepSpec, diagnostics: &mut Vec<String>) {
     }
     // `gate: deployment` reports once, from the gate-kind check; a stray
     // `deployment:` on any other step reports here.
-    if step.deployment.is_some() && step.gate.as_deref() != Some("deployment") {
+    if step.deployment.is_some() && step.gate_kind() != Some("deployment") {
         diagnostics.push(format!(
             "step `{}`: `deployment`: {RETIRED_DEPLOYMENTS}",
             step.id

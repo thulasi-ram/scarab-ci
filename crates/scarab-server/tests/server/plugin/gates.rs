@@ -52,12 +52,12 @@ steps:
     needs: [bump]
     invoke: plugin:argocd-prod/wait-live
     with: { app: web, image: "${{ outputs.bump.image }}" }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
   - id: stage
     needs: [bump]
     invoke: plugin:argocd-stage/wait-live
     with: { app: web, image: x }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
   - { id: approve, gate: manual, needs: [bump] }
   - { id: after, image: alpine, needs: [live], env: [[REV, "${{ outputs.live.revision }}"]] }
 "#;
@@ -707,7 +707,7 @@ steps:
     invoke: plugin:argocd-prod/wait-live
     matrix: { dimensions: { app: [a, b, c, d, e] } }
     with: { app: "${{ matrix.app }}", image: x }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
 "#;
     let Some(w) = world(pipeline, None, false).await else {
         return;
@@ -734,7 +734,7 @@ steps:
     w.tdb.cleanup().await;
 }
 
-const GATED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin:argocd-prod/wait-live\n    with: { app: web, image: x }\n    gate_expires_after: 600\n";
+const GATED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin:argocd-prod/wait-live\n    with: { app: web, image: x }\n    gate: { expires_after: 600 }\n";
 
 #[tokio::test]
 async fn a_gate_from_a_yanked_library_version_does_not_release() {

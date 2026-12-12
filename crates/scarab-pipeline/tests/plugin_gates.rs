@@ -61,7 +61,7 @@ steps:
     with:
       app: payments-api
       image: ${{ outputs.bump.image }}
-    gate_expires_after: 1800
+    gate: { expires_after: 1800 }
   - { id: after, image: alpine, needs: [live], env: [[REV, "${{ outputs.live.revision }}"]] }
 "#;
 
@@ -69,13 +69,13 @@ steps:
 fn a_plugin_invoke_inlines_one_gate_its_installation_releases() {
     let ir = compile(PIPELINE).unwrap();
     let live = ir.steps.iter().find(|s| s.id == "live").unwrap();
-    assert_eq!(live.gate.as_deref(), Some("plugin"));
+    assert_eq!(live.gate_kind(), Some("plugin"));
     let pg = live.plugin_gate.as_ref().unwrap();
     assert_eq!(pg.installation, "argocd-prod");
     assert_eq!(pg.gate, "wait-live");
     assert_eq!(pg.releaser(), "plugin:argocd-prod");
     assert_eq!(pg.outputs, wait_live().interface.outputs);
-    assert_eq!(live.gate_expires_after, Some(1800));
+    assert_eq!(live.gate_expires_after(), Some(1800));
     assert_eq!(live.needs.0, vec!["bump".to_string()]);
     assert!(live.invoke.is_none() && live.with.is_empty());
     assert_eq!(live.origin.len(), 1);
@@ -92,11 +92,11 @@ fn a_plugin_invoke_inlines_one_gate_its_installation_releases() {
 
 #[test]
 fn a_plugin_gate_requires_an_expiry_at_compile() {
-    let yaml = PIPELINE.replace("    gate_expires_after: 1800\n", "");
+    let yaml = PIPELINE.replace("    gate: { expires_after: 1800 }\n", "");
     let errs = errors(&yaml);
     assert!(
         errs.iter()
-            .any(|e| e.contains("a plugin gate must set `gate_expires_after`")),
+            .any(|e| e.contains("a plugin gate must set `gate.expires_after`")),
         "{errs:?}"
     );
 }
@@ -133,7 +133,7 @@ fn with_is_checked_against_the_gate_s_inputs() {
 
 #[test]
 fn a_plugin_gate_and_its_releaser_cannot_be_written_by_hand() {
-    let errs = errors("steps: [{ id: g, gate: plugin, gate_expires_after: 60 }]");
+    let errs = errors("steps: [{ id: g, gate: { kind: plugin, expires_after: 60 } }]");
     assert!(
         errs.iter()
             .any(|e| e.contains("comes only from `invoke: plugin:")),
@@ -152,8 +152,8 @@ fn a_plugin_gate_and_its_releaser_cannot_be_written_by_hand() {
 #[test]
 fn what_runs_nothing_cannot_carry_step_fields() {
     let yaml = PIPELINE.replace(
-        "    gate_expires_after: 1800\n",
-        "    gate_expires_after: 1800\n    timeout: 60\n    deploy: true\n",
+        "    gate: { expires_after: 1800 }\n",
+        "    gate: { expires_after: 1800 }\n    timeout: 60\n    deploy: true\n",
     );
     let errs = errors(&yaml);
     for field in ["timeout", "deploy"] {
@@ -309,7 +309,7 @@ steps:
   - id: live
     invoke: plugin:argocd-prod/wait-live
     with: { app: "${{ inputs.app }}", image: fixed }
-    gate_expires_after: 60
+    gate: { expires_after: 60 }
   - { id: note, image: alpine, needs: [live], env: [[R, "${{ outputs.live.revision }}"]] }
 "#;
     let mut libraries = libraries();
@@ -327,7 +327,7 @@ steps:
     )
     .unwrap();
     let gate = ir.steps.iter().find(|s| s.id == "d/live").unwrap();
-    assert_eq!(gate.gate.as_deref(), Some("plugin"));
+    assert_eq!(gate.gate_kind(), Some("plugin"));
     let kinds: Vec<_> = gate.origin.iter().map(|o| o.kind).collect();
     assert_eq!(kinds, [OriginKind::Library, OriginKind::Plugin]);
     let inputs = render_inputs(
@@ -355,7 +355,7 @@ steps:
     invoke: plugin:argocd-prod/wait-live
     matrix: { dimensions: { app: [api, web] } }
     with: { app: "${{ matrix.app }}", image: x }
-    gate_expires_after: 60
+    gate: { expires_after: 60 }
   - { id: after, image: alpine, needs: [live] }
 "#;
     let ir = compile(yaml).unwrap();

@@ -539,6 +539,7 @@ fn survived_carry_rules() {
         "inputs: []",
         "artifacts: [a]",
         "gate_after: 1",
+        "gate: { kind: timer, after: 1 }",
         "clone: {}",
         "matrix_values: { a: b }",
         "origin: [{ kind: file, name: x, content_hash: h }]",

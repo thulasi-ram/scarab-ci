@@ -583,7 +583,7 @@ pub struct AttemptDto {
     /// Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`
     /// | `config` | `missing-inputs` (an input snapshot gone from every tier —
     /// Rerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait
-    /// resolved failed — e.g. not released within `gate_expires_after`; the
+    /// resolved failed — e.g. not released within `gate.expires_after`; the
     /// reason is in `failure_detail`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,

@@ -429,11 +429,7 @@ fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) {
     };
     let env = s(env);
     let approval: Vec<String> = ag::environment_approval_gates(ir);
-    for gate in ir
-        .steps
-        .iter()
-        .filter(|g| g.gate.as_deref() == Some("manual"))
-    {
+    for gate in ir.steps.iter().filter(|g| g.gate_kind() == Some("manual")) {
         if approval.contains(&gate.id) {
             println!(
                 "gate `{}`: an Environment approval gate (a Step after it uses `{env}`'s \

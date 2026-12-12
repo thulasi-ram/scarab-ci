@@ -55,12 +55,12 @@ steps:
     needs: [bump]
     invoke: plugin:argocd-prod/wait-live
     with: { app: web, image: "${{ outputs.bump.image }}" }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
   - id: stage
     needs: [bump]
     invoke: plugin:argocd-stage/wait-live
     with: { app: web, image: x }
-    gate_expires_after: 600
+    gate: { expires_after: 600 }
 "#;
 
 /// The Argo CD fixture manifest with `contribute_ui`, a page at each place,

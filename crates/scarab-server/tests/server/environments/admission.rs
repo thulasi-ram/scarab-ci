@@ -1057,7 +1057,7 @@ on:
 environment: prod
 steps:
   - { id: build, image: busybox, command: ["true"] }
-  - { id: soak, gate: timer, gate_after: 60, needs: [build] }
+  - { id: soak, gate: { kind: timer, after: 60 }, needs: [build] }
   - { id: ship, image: busybox, command: ["true"], needs: [soak] }
 "#;
     let db = Arc::new(InMemoryDb::new());

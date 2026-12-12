@@ -487,12 +487,12 @@ async fn write_run_from_ir(
     for step in &ir.steps {
         let needs: Vec<StepId> = step.needs.0.iter().map(|n| StepId(n.clone())).collect();
         let step_id = StepId(step.id.clone());
-        if let Some(kind) = &step.gate {
+        if let Some(kind) = step.gate_kind() {
             // A gate step launches no unit — create it spec-less, then mark it a
             // durable suspend point of this kind (ADR-0008; engine: set_step_gate).
             // A `timer` gate carries its wait so the scheduler can auto-release.
             db.create_step_run(run, &step_id, None, &needs, now).await?;
-            let timer = step.gate_after.map(|s| s as i64);
+            let timer = step.gate.as_ref().and_then(|g| g.after).map(i64::from);
             db.set_step_gate(run, &step_id, kind, timer).await?;
             // A plugin gate names the installation that releases it
             // (ADR-0076 §7); nobody else can pass it.

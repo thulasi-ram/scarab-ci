@@ -94,7 +94,7 @@ impl<'a> Scheduler<'a> {
         // Per-gate waits (slice b, criterion 3) — evaluated whether the run is
         // Running or Suspended: every reached gate gets an Attempt whose
         // `started_at` is its own clock start, and each is checked against its
-        // own timer / `gate_expires_after`. Before any promotion, so a gate
+        // own timer / `gate.expires_after`. Before any promotion, so a gate
         // that resolves now unblocks (or Skips) its dependents this same pass.
         self.evaluate_waiting_gates(leader, run).await?;
         // The Run's Fork Run approval gates (ADR-0086 §9), read from its IR

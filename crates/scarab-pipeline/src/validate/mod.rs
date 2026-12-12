@@ -451,41 +451,47 @@ pub(crate) fn validate_with(
         // Step kind: a gate launches nothing (image-less); every other step must
         // name an image. A gate with an image/command is a contradiction.
         match &step.gate {
-            Some(kind) => {
-                if kind == "deployment" {
-                    diagnostics.push(format!(
+            Some(gate) => {
+                match gate.kind() {
+                    None => diagnostics.push(format!(
+                        "step `{}`: `gate:` must name its `kind` (one of {})",
+                        step.id,
+                        GATE_KINDS.join(", ")
+                    )),
+                    Some("deployment") => diagnostics.push(format!(
                         "step `{}`: `gate: deployment`: {RETIRED_DEPLOYMENTS}",
                         step.id
-                    ));
-                } else if !GATE_KINDS.contains(&kind.as_str()) {
-                    diagnostics.push(format!(
+                    )),
+                    Some(kind) if !GATE_KINDS.contains(&kind) => diagnostics.push(format!(
                         "step `{}`: unknown gate kind `{kind}` (expected one of {})",
                         step.id,
                         GATE_KINDS.join(", ")
-                    ));
+                    )),
+                    Some(_) => {}
                 }
+                let kind = gate.kind().unwrap_or_default();
                 // A plugin gate names its releaser, which only the compiler
                 // writes (ADR-0076 §7), and must end: nothing else answers
                 // for a plugin that does not.
-                match (kind.as_str(), &step.plugin_gate) {
+                match (kind, &step.plugin_gate) {
                     ("plugin", None) => diagnostics.push(format!(
                         "step `{}`: a plugin gate comes only from `invoke: \
                          plugin:<installation>/<gate>`",
                         step.id
                     )),
-                    ("plugin", Some(_)) if step.gate_expires_after.is_none() => {
+                    ("plugin", Some(_)) if gate.expires_after.is_none() => {
                         diagnostics.push(format!(
-                            "step `{}`: a plugin gate must set `gate_expires_after` (seconds)",
+                            "step `{}`: a plugin gate must set `gate.expires_after` (seconds)",
                             step.id
                         ))
                     }
                     ("plugin", Some(_))
-                        if step
-                            .gate_expires_after
+                        if gate
+                            .expires_after
                             .is_some_and(|s| s > MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS) =>
                     {
                         diagnostics.push(format!(
-                            "step `{}`: a plugin gate's `gate_expires_after` is at most \
+                            "step `{}`: a plugin gate's `gate.expires_after` is at most \
                              {MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS} seconds (30 days)",
                             step.id
                         ))
@@ -529,8 +535,8 @@ pub(crate) fn validate_with(
                         step.id
                     ));
                 }
-                // A gate has no execution to deadline (`gate_after` covers
-                // timer gates; gate *expiry* is `gate_expires_after`).
+                // A gate has no execution to deadline (`gate.after` covers
+                // timer gates; gate *expiry* is `gate.expires_after`).
                 if step.timeout.is_some() {
                     diagnostics.push(format!(
                         "step `{}`: a gate step launches nothing — it must not set `timeout`",
@@ -538,24 +544,24 @@ pub(crate) fn validate_with(
                     ));
                 }
                 // Gate expiry (ADR-0047): opt-in, positive.
-                if step.gate_expires_after == Some(0) {
+                if gate.expires_after == Some(0) {
                     diagnostics.push(format!(
-                        "step `{}`: `gate_expires_after` must be greater than zero seconds",
+                        "step `{}`: `gate.expires_after` must be greater than zero seconds",
                         step.id
                     ));
                 }
                 // A `timer` gate needs a positive wait; other kinds must not set one.
-                match (kind.as_str(), step.gate_after) {
+                match (kind, gate.after) {
                     ("timer", None) => diagnostics.push(format!(
-                        "step `{}`: a timer gate must set `gate_after` (seconds)",
+                        "step `{}`: a timer gate must set `gate.after` (seconds)",
                         step.id
                     )),
                     ("timer", Some(0)) => diagnostics.push(format!(
-                        "step `{}`: `gate_after` must be greater than zero",
+                        "step `{}`: `gate.after` must be greater than zero",
                         step.id
                     )),
                     (other, Some(_)) if other != "timer" => diagnostics.push(format!(
-                        "step `{}`: `gate_after` is only valid on a timer gate",
+                        "step `{}`: `gate.after` is only valid on a timer gate",
                         step.id
                     )),
                     _ => {}
@@ -571,12 +577,6 @@ pub(crate) fn validate_with(
                 if step.image.is_empty() && step.clone.is_none() && step.build.is_none() {
                     diagnostics.push(format!("step `{}`: missing image", step.id));
                 }
-                if step.gate_after.is_some() {
-                    diagnostics.push(format!(
-                        "step `{}`: `gate_after` is only valid on a timer gate",
-                        step.id
-                    ));
-                }
                 // Capability names must be non-empty (ADR-0039). They are compared
                 // verbatim against the Environment whitelist at admission.
                 if let Some(sec) = &step.security {
@@ -588,13 +588,6 @@ pub(crate) fn validate_with(
                             ));
                         }
                     }
-                }
-                // Gate expiry is only meaningful on a gate.
-                if step.gate_expires_after.is_some() {
-                    diagnostics.push(format!(
-                        "step `{}`: `gate_expires_after` is only valid on a gate step",
-                        step.id
-                    ));
                 }
                 // A limit without its request, below it, or zero (GH 286).
                 for problem in step.resources.problems() {

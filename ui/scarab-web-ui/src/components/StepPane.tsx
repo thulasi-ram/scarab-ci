@@ -1541,7 +1541,7 @@ export default function StepPane(props: {
                           </div>
                           <div class="gp-line">
                             reached {absTime(g().waiting_since!)} ·{" "}
-                            <span class="mono">gate_expires_after: {g().expires_after}</span>
+                            <span class="mono">expires_after: {g().expires_after}</span>
                             {state() === "waiting" || state() === "killed"
                               ? ` · fails at ${absTime(g().expires_at!)} if not released`
                               : s().gate_resolution && state() !== "unknown"

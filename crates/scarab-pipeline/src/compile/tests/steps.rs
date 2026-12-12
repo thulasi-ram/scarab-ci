@@ -6,8 +6,10 @@ use super::{
 };
 use crate::compile::{compile_with_libraries, compile_yaml, Libraries};
 use crate::diagnostic::PipelineError;
+use crate::ir::stored_gate;
 use crate::ir::PipelineIr;
 use crate::params::Interface;
+use crate::step::Gate;
 use crate::step::{AllowFailure, ExitCodes, PluginGateDef, Retry, RetryOn, StepSpec};
 use crate::validate::validate;
 use serde_json::json;
@@ -158,7 +160,7 @@ fn gate_step_compiles_without_an_image() {
     );
     let approve = ir.steps.iter().find(|s| s.id == "approve").unwrap();
     assert!(approve.is_gate());
-    assert_eq!(approve.gate.as_deref(), Some("manual"));
+    assert_eq!(approve.gate_kind(), Some("manual"));
     assert!(approve.image.is_empty());
     // The gate keeps its DAG position between build and deploy.
     assert_eq!(approve.needs.0, vec!["build".to_string()]);
@@ -181,35 +183,136 @@ fn gate_step_rejects_unknown_kind_and_a_stray_image() {
 }
 
 #[test]
-fn timer_gate_requires_a_positive_gate_after() {
+fn timer_gate_requires_a_positive_after() {
     // A timer gate compiles with a wait.
-    let ir = compile(r#"steps: [{ id: wait, gate: timer, gate_after: 3600 }]"#);
+    let ir = compile(r#"steps: [{ id: wait, gate: { kind: timer, after: 3600 } }]"#);
     let g = ir.steps.iter().find(|s| s.id == "wait").unwrap();
-    assert_eq!(g.gate.as_deref(), Some("timer"));
-    assert_eq!(g.gate_after, Some(3600));
+    assert_eq!(g.gate_kind(), Some("timer"));
+    assert_eq!(g.gate.as_ref().unwrap().after, Some(3600));
 
     // Missing / zero wait is rejected.
     assert!(errors(r#"steps: [{ id: w, gate: timer }]"#)
         .iter()
-        .any(|d| d.contains("must set `gate_after`")));
-    assert!(errors(r#"steps: [{ id: w, gate: timer, gate_after: 0 }]"#)
-        .iter()
-        .any(|d| d.contains("greater than zero")));
+        .any(|d| d.contains("must set `gate.after`")));
+    assert!(
+        errors(r#"steps: [{ id: w, gate: { kind: timer, after: 0 } }]"#)
+            .iter()
+            .any(|d| d.contains("greater than zero"))
+    );
 }
 
 #[test]
-fn gate_after_only_valid_on_a_timer_gate() {
+fn after_only_valid_on_a_timer_gate() {
     for yaml in [
-        r#"steps: [{ id: w, gate: manual, gate_after: 60 }]"#,
-        r#"steps: [{ id: w, image: busybox, gate_after: 60 }]"#,
+        r#"steps: [{ id: w, gate: { kind: manual, after: 60 } }]"#,
+        r#"steps: [{ id: w, gate: { kind: external, after: 60 } }]"#,
     ] {
         assert!(
             errors(yaml)
                 .iter()
-                .any(|d| d.contains("only valid on a timer gate")),
+                .any(|d| d.contains("`gate.after` is only valid on a timer gate")),
             "expected rejection for {yaml}"
         );
     }
+}
+
+/// `gate:` in its map form needs a kind (only a plugin gate's invoke step
+/// leaves it to the plugin), and refuses a key it does not take.
+#[test]
+fn a_gate_map_needs_a_kind_and_refuses_unknown_keys() {
+    assert!(errors(r#"steps: [{ id: w, gate: { expires_after: 60 } }]"#)
+        .iter()
+        .any(|d| d
+            == "step `w`: `gate:` must name its `kind` (one of manual, timer, external, plugin)"),);
+    let e = parse_error(r#"steps: [{ id: w, gate: { kind: manual, expire_after: 60 } }]"#);
+    assert!(e.contains("unknown field `expire_after`"), "{e}");
+}
+
+/// The flat keys ADR-0091 moved under `gate:` are refused with the
+/// `gate:` line to write, built from the Step as written.
+#[test]
+fn the_moved_gate_keys_are_refused_with_the_gate_line_to_write() {
+    for (yaml, want) in [
+        (
+            "steps: [{ id: wait, gate: timer, gate_after: 600 }]",
+            "step `wait`: `gate_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: timer, after: 600 }",
+        ),
+        (
+            "steps: [{ id: ok, gate: manual, gate_expires_after: 86400 }]",
+            "step `ok`: `gate_expires_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: manual, expires_after: 86400 }",
+        ),
+        (
+            "steps: [{ id: t, gate: timer, gate_after: 5, gate_expires_after: 60 }]",
+            "step `t`: `gate_after` and `gate_expires_after` were removed; a gate's settings \
+             are written under `gate:`. Write:\n    gate: { kind: timer, after: 5, \
+             expires_after: 60 }",
+        ),
+        (
+            "steps: [{ id: a, image: alpine, gate_expires_after: 60 }]",
+            "step `a`: `gate_expires_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: manual, expires_after: 60 }",
+        ),
+        (
+            "steps: [{ id: live, invoke: plugin:argocd/wait, gate_expires_after: 1800 }]",
+            "step `live`: `gate_expires_after` was removed; a gate's settings are written \
+             under `gate:`. Write:\n    gate: { expires_after: 1800 }",
+        ),
+    ] {
+        let e = errors(yaml);
+        assert!(e.iter().any(|d| d == want), "{yaml}: {e:?}");
+    }
+}
+
+/// An IR stored before ADR-0091 holds a gate's settings in flat keys; it
+/// still decodes, with them under `gate:`.
+#[test]
+fn a_stored_ir_with_the_flat_gate_keys_still_decodes() {
+    let stored = serde_json::json!({
+        "steps": [
+            { "id": "wait", "gate": "timer", "gate_after": 600 },
+            { "id": "ok", "gate": "manual", "gate_expires_after": 86400, "needs": ["wait"] }
+        ]
+    });
+    let ir: PipelineIr = serde_json::from_value(stored).expect("old IR decodes");
+    assert_eq!(
+        ir.steps[0].gate,
+        Some(Gate {
+            kind: Some("timer".into()),
+            after: Some(600),
+            expires_after: None
+        })
+    );
+    assert_eq!(ir.steps[1].gate_kind(), Some("manual"));
+    assert_eq!(ir.steps[1].gate_expires_after(), Some(86400));
+    // A reader of the stored JSON finds them the same way.
+    let step = json!({ "id": "t", "gate": "timer", "gate_after": 600, "gate_expires_after": 900 });
+    let gate = stored_gate(&step).unwrap();
+    assert_eq!(
+        (gate.kind(), gate.after, gate.expires_after),
+        (Some("timer"), Some(600), Some(900))
+    );
+    assert_eq!(stored_gate(&json!({ "id": "s", "image": "x" })), None);
+}
+
+/// A gate with no settings is stored as its kind alone, as v0.18.0 stored
+/// every gate; one with settings is stored as the map.
+#[test]
+fn a_gate_is_stored_as_its_kind_alone_unless_it_has_settings() {
+    let ir = compile(
+        "steps:\n  - { id: a, gate: manual }\n  - { id: b, gate: { kind: manual } }\n  \
+         - { id: c, gate: { kind: timer, after: 60 } }\n",
+    );
+    let stored = serde_json::to_value(&ir).unwrap();
+    assert_eq!(stored["steps"][0]["gate"], json!("manual"));
+    assert_eq!(stored["steps"][1]["gate"], json!("manual"));
+    assert_eq!(
+        stored["steps"][2]["gate"],
+        json!({ "kind": "timer", "after": 60 })
+    );
+    let back: PipelineIr = serde_json::from_value(stored).unwrap();
+    assert_eq!(back, ir);
 }
 
 #[test]
@@ -695,7 +798,7 @@ fn a_plugin_gate_cannot_allow_failure() {
         )]),
         ..Default::default()
     };
-    let yaml = "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate_expires_after: 60, allow_failure: { exit_codes: any } }\n";
+    let yaml = "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 }, allow_failure: { exit_codes: any } }\n";
     let e = library_errors(yaml, &libraries);
     assert!(
         e.iter()
@@ -704,7 +807,7 @@ fn a_plugin_gate_cannot_allow_failure() {
     );
     // A stored IR is checked too: a gate node holding one is refused.
     let mut ir = compile_with_libraries(
-        "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate_expires_after: 60 }\n",
+        "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 } }\n",
         &libraries,
     )
     .unwrap();

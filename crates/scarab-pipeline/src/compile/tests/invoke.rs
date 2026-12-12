@@ -464,16 +464,19 @@ fn invoke_targets_are_refused_with_a_reason() {
             "`{target}` should be refused with `{needle}`, got {errs:?}"
         );
     }
-    // `gate_expires_after` belongs to a plugin gate only.
-    let errs = library_errors(
-        "steps: [{ id: s, invoke: file:.scarab/lib/a.yaml, gate_expires_after: 60 }]",
-        &libraries,
-    );
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("`gate_expires_after` is allowed on an invoke step only")),
-        "{errs:?}"
-    );
+    // `gate:` belongs to a plugin gate only.
+    for gate in ["gate: { expires_after: 60 }", "gate: manual"] {
+        let errs = library_errors(
+            &format!("steps: [{{ id: s, invoke: file:.scarab/lib/a.yaml, {gate} }}]"),
+            &libraries,
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e
+                    == "step `s`: `gate:` is allowed on an invoke step only for a `plugin:` gate"),
+            "{gate}: {errs:?}"
+        );
+    }
 }
 
 #[test]
@@ -485,8 +488,6 @@ fn an_invoke_step_refuses_each_field_it_cannot_carry() {
         ("env", "env: [[A, b]]"),
         ("secrets", "secrets: [TOKEN]"),
         ("security", "security: {}"),
-        ("gate", "gate: manual"),
-        ("gate_after", "gate_after: 5"),
         ("artifacts", "artifacts: ['*.tar']"),
         ("inputs", "inputs: []"),
         ("outputs", "outputs: [dist]"),

@@ -199,16 +199,12 @@ fn zero_misplaced_and_duplicate_fields_are_refused() {
             "`timeout` must be greater than zero",
         ),
         (
-            "steps: [{id: a, image: alpine, gate_expires_after: 60}]",
-            "only valid on a gate step",
-        ),
-        (
             "steps: [{id: g, gate: manual, timeout: 60}]",
             "must not set `timeout`",
         ),
         (
-            "steps: [{id: g, gate: manual, gate_expires_after: 0}]",
-            "`gate_expires_after` must be greater",
+            "steps: [{id: g, gate: {kind: manual, expires_after: 0}}]",
+            "`gate.expires_after` must be greater",
         ),
         (
             "steps: [{id: g, gate: manual, results: [r]}]",

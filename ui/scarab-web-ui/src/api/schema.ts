@@ -3663,7 +3663,7 @@ export interface components {
              * @description Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`
              *     | `config` | `missing-inputs` (an input snapshot gone from every tier —
              *     Rerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait
-             *     resolved failed — e.g. not released within `gate_expires_after`; the
+             *     resolved failed — e.g. not released within `gate.expires_after`; the
              *     reason is in `failure_detail`).
              */
             failure?: string | null;
@@ -5062,7 +5062,7 @@ export interface components {
             kind: string;
             /**
              * @description `rejected` (a person rejected it) or `expired` (nobody released it
-             *     within its `gate_expires_after`).
+             *     within its `gate.expires_after`).
              */
             outcome: components["schemas"]["GateFailureOutcome"];
             /** @description The reason given, or for an expiry the reason it records. */
@@ -5207,7 +5207,7 @@ export interface components {
             /**
              * @description `rejected`: a person, an agent acting for one (`via`), or an external
              *     gate's token (`by` `external:<step>`) said no. `expired`: nobody
-             *     answered within the gate's `gate_expires_after`.
+             *     answered within the gate's `gate.expires_after`.
              */
             outcome: components["schemas"]["GateFailureOutcome"];
             /** @description The rejection's reason, or the expiry's. */
@@ -6511,7 +6511,7 @@ export interface components {
         PluginGateViewDto: {
             /**
              * Format: int64
-             * @description `gate_expires_after`, seconds.
+             * @description The gate's `gate.expires_after`, seconds.
              */
             expires_after?: number | null;
             /**

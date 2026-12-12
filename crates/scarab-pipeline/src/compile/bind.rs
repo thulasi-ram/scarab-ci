@@ -7,6 +7,7 @@ use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOU
 use crate::ir::PipelineIr;
 use crate::params::ParamSpec;
 use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
+use crate::step::Gate;
 use crate::step::{
     CoordinatePlacement, MatrixDimension, OriginEntry, OriginKind, PlacementProfiles,
     PluginGateDef, PluginGateSpec, StepSpec, When,
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// §7): one `gate: plugin` node with the invoke step's id, or one per
 /// coordinate of its `matrix`. Its releaser is the installation; its inputs
 /// are bound from `with:` like a library's ([`bind_with`]) and render in
-/// the invoke step's scope when the gate is reached; its `gate_expires_after`
+/// the invoke step's scope when the gate is reached; its `gate.expires_after`
 /// is required, since a gate otherwise waits forever.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plugin_gate_nodes(
@@ -36,9 +37,9 @@ pub(super) fn plugin_gate_nodes(
 ) -> Vec<StepSpec> {
     let (installation, gate) = target.split_once('/').unwrap_or((target, ""));
     let what = format!("plugin gate `plugin:{target}`");
-    if step.gate_expires_after.is_none() {
+    if step.gate_expires_after().is_none() {
         diagnostics.push(format!(
-            "step `{}`: a plugin gate must set `gate_expires_after` (seconds): nothing else \
+            "step `{}`: a plugin gate must set `gate.expires_after` (seconds): nothing else \
              ends the wait when the plugin does not answer",
             step.id
         ));
@@ -126,7 +127,12 @@ pub(super) fn plugin_gate_nodes(
             node.invoke = None;
             node.with = BTreeMap::new();
             node.when = None;
-            node.gate = Some("plugin".to_string());
+            // The invoke step's `gate:` holds the gate's settings; its
+            // kind is the plugin's.
+            node.gate = Some(Gate {
+                kind: Some("plugin".to_string()),
+                ..inv.gate.clone().unwrap_or_default()
+            });
             node.plugin_gate = Some(PluginGateSpec {
                 installation: installation.to_string(),
                 gate: gate.to_string(),

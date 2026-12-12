@@ -155,7 +155,7 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via: Option<DelegationTrail>,
     },
-    /// An unapproved gate outlived its opt-in `gate_expires_after` deadline and
+    /// An unapproved gate outlived its opt-in `gate.expires_after` deadline and
     /// failed the run (ADR-0047). Still emitted beside the
     /// [`GateResolved`](EventPayload::GateResolved) that now carries the
     /// verdict, so readers keyed on it keep working.

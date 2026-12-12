@@ -301,11 +301,10 @@ steps:
       memory_mib: 2048
 
   # --- gate (ADR-0008): manual approval before deploy -----------------------
-  # + gate_expires_after (ADR-0047): fail the gate if unapproved after a day.
+  # + expires_after (ADR-0047): fail the gate if unapproved after a day.
   - id: approve
-    gate: manual
+    gate: { kind: manual, expires_after: 86400 }
     needs: [build]
-    gate_expires_after: 86400
 
   # --- deploy: when: conditional (ADR-0033) + inputs/outputs interpolation --
   # Runs only on main; consumes both launch inputs and the `version.tag` result.

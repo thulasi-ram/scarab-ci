@@ -12723,7 +12723,7 @@
               "string",
               "null"
             ],
-            "description": "Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`\n| `config` | `missing-inputs` (an input snapshot gone from every tier —\nRerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait\nresolved failed — e.g. not released within `gate_expires_after`; the\nreason is in `failure_detail`)."
+            "description": "Coarse failure kind when `failed`: `infra` | `step` | `timeout` | `lost`\n| `config` | `missing-inputs` (an input snapshot gone from every tier —\nRerun/Retry regenerates it; ticket e140121) | `gate` (a gate's wait\nresolved failed — e.g. not released within `gate.expires_after`; the\nreason is in `failure_detail`)."
           },
           "failure_detail": {
             "type": [
@@ -15174,7 +15174,7 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/GateFailureOutcome",
-                "description": "`rejected` (a person rejected it) or `expired` (nobody released it\nwithin its `gate_expires_after`)."
+                "description": "`rejected` (a person rejected it) or `expired` (nobody released it\nwithin its `gate.expires_after`)."
               },
               "reason": {
                 "type": [
@@ -15482,7 +15482,7 @@
           },
           "outcome": {
             "$ref": "#/components/schemas/GateFailureOutcome",
-            "description": "`rejected`: a person, an agent acting for one (`via`), or an external\ngate's token (`by` `external:<step>`) said no. `expired`: nobody\nanswered within the gate's `gate_expires_after`."
+            "description": "`rejected`: a person, an agent acting for one (`via`), or an external\ngate's token (`by` `external:<step>`) said no. `expired`: nobody\nanswered within the gate's `gate.expires_after`."
           },
           "reason": {
             "type": [
@@ -17954,7 +17954,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "`gate_expires_after`, seconds.",
+            "description": "The gate's `gate.expires_after`, seconds.",
             "minimum": 0
           },
           "expires_at": {

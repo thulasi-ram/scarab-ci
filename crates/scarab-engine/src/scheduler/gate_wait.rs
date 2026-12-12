@@ -23,7 +23,7 @@ pub enum GateWaitState {
     Passed,
     /// Failed: rejected, or failed by its releaser.
     Failed,
-    /// Failed because its `gate_expires_after` deadline passed.
+    /// Failed because its `gate.expires_after` deadline passed.
     Expired,
     /// The Run was cancelled (or dead-lettered) before the wait resolved.
     Cancelled,

@@ -899,7 +899,7 @@ async fn yank_refuses_a_rerun_of_a_matrix_expanded_library_step() {
 /// are refused at `gate.resolve`), in a Run created before the yank.
 #[tokio::test]
 async fn yank_holds_a_timer_gate_from_a_yanked_version() {
-    const TIMED: &str = "kind: library\nsteps:\n  - { id: soak, gate: timer, gate_after: 60 }\n  - { id: helm, image: alpine/helm@sha256:aaaa, needs: [soak] }\n";
+    const TIMED: &str = "kind: library\nsteps:\n  - { id: soak, gate: { kind: timer, after: 60 } }\n  - { id: helm, image: alpine/helm@sha256:aaaa, needs: [soak] }\n";
     const CI: &str = "on:\n  push: {}\nsteps:\n  - { id: ship, invoke: lib:acme/deploy }\n";
     let db = Arc::new(InMemoryDb::new());
     let libs = Arc::new(InMemoryLibraries::new());

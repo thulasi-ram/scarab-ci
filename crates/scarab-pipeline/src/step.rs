@@ -5,16 +5,20 @@
 use crate::params::{Interface, OutputSpec, ParamType};
 use crate::scope::{Guard, Scope};
 use crate::{cel, params};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// One step. The step contract (ADR-0008) is an OCI `image` + a `command`; the
 /// rest are DAG/placement modifiers. In authored YAML a step may carry a
 /// [`matrix`](StepSpec::matrix); after [`compile_yaml`] that field is always
 /// `None` and each concrete instance instead carries its
 /// [`matrix_values`](StepSpec::matrix_values).
+/// Its serde is derived with `remote = "Self"`: see its `Deserialize` impl
+/// in `ir.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct StepSpec {
     pub id: String,
     /// OCI image the step runs in. Empty (and defaulted) for a [`gate`](StepSpec::gate)
@@ -23,12 +27,13 @@ pub struct StepSpec {
     #[serde(default)]
     pub image: String,
     /// If set, this is a **gate** step (ADR-0008's `kind: gate`): an image-less
-    /// durable suspend point of this kind (`manual`/`timer`/`external`).
-    /// It launches no unit; when its `needs` are satisfied it
-    /// waits — holding only its dependents — until it resolves. The engine
-    /// wiring is `Db::set_step_gate`.
+    /// durable suspend point of its kind (`manual`/`timer`/`external`/`plugin`)
+    /// and that kind's settings ([`Gate`]). It launches no unit; when its
+    /// `needs` are satisfied it waits — holding only its dependents — until
+    /// it resolves. The engine wiring is `Db::set_step_gate`. On an `invoke:
+    /// plugin:` Step it holds only the plugin gate's settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate: Option<String>,
+    pub gate: Option<Gate>,
     /// Removed by ADR-0074 (a DeploymentGate's reference). Kept as raw data
     /// only so the Pipeline check can refuse it with [`RETIRED_DEPLOYMENTS`]
     /// instead of an unknown-field error, and so an IR stored before then
@@ -87,19 +92,22 @@ pub struct StepSpec {
     /// inlining — no compiled step retains it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub with: BTreeMap<String, String>,
-    /// For a `timer` gate, how long (seconds) to wait — measured from when its
-    /// `needs` finished — before the gate auto-releases (ADR-0008). Required
-    /// for `timer`; forbidden on any other kind.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_after: Option<u32>,
-    /// Opt-in gate **expiry** (ADR-0047), in seconds: fail the gate (and hence
-    /// the run) if it is still unapproved this long after its `needs`
-    /// finished (each gate keeps its own clock, whether or not the run is
-    /// suspended).
-    /// Distinct from [`gate_after`](StepSpec::gate_after) (a timer's
-    /// auto-release). Default = indefinite — gates may wait forever.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_expires_after: Option<u32>,
+    /// `gate_after` and `gate_expires_after` (below), moved under `gate:` by
+    /// ADR-0091 §1. Kept raw only so the Pipeline check can refuse them with
+    /// the `gate:` line to write, and so an IR stored before then reads back:
+    /// decoding copies them into [`gate`](Self::gate). Nothing else reads them.
+    #[serde(
+        default,
+        rename = "gate_after",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub moved_gate_after: Option<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "gate_expires_after",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub moved_gate_expires_after: Option<serde_json::Value>,
     /// Artifact publication globs (ADR-0052): which files under
     /// `/scarab/artifacts/` this step publishes as artifacts of record.
     /// Default (empty) = everything the step wrote there. `*` matches within
@@ -339,7 +347,105 @@ pub struct PluginGateDef {
     pub manifest_sha256: String,
 }
 
-/// The longest `gate_expires_after` a plugin gate may set: 30 days, in
+/// A gate Step's `gate:` (ADR-0091 §1): the gate's kind, and the settings
+/// that kind takes. Written as the kind alone (`gate: manual`) or as a map
+/// (`gate: { kind: timer, after: 600 }`), whose unknown keys are refused.
+/// Stored the same way: the kind alone when no setting is set. Which setting
+/// a kind takes is [`validate`](crate::validate)'s to check. The map form's
+/// serde is `GateMap`'s; the impls below add the short form.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gate {
+    /// `manual`, `timer`, `external` or `plugin`. Unset only on an `invoke:
+    /// plugin:…` Step: its plugin sets it, and it compiles to `plugin`.
+    pub kind: Option<String>,
+    /// `timer` only, required there: seconds to wait, from when its `needs`
+    /// finished, before the gate releases itself (ADR-0008).
+    pub after: Option<u32>,
+    /// Opt-in expiry (ADR-0047), in seconds: the gate (and the Run) fails if
+    /// still unreleased this long after its `needs` finished, on its own
+    /// clock. Unset, it may wait forever; a plugin gate must set it.
+    pub expires_after: Option<u32>,
+}
+
+impl Gate {
+    /// A gate of `kind` with no settings, as `gate: <kind>` is written.
+    pub fn of_kind(kind: &str) -> Self {
+        Gate {
+            kind: Some(kind.to_string()),
+            ..Gate::default()
+        }
+    }
+
+    /// The gate's kind; `None` on an `invoke: plugin:` Step before it
+    /// compiles.
+    pub fn kind(&self) -> Option<&str> {
+        self.kind.as_deref()
+    }
+}
+
+/// `gate:` as a map: the keys it takes.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateMap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_after: Option<u32>,
+}
+
+impl Serialize for Gate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Gate {
+            kind,
+            after,
+            expires_after,
+        } = self.clone();
+        match (kind, after, expires_after) {
+            (Some(kind), None, None) => serializer.serialize_str(&kind),
+            (kind, after, expires_after) => GateMap {
+                kind,
+                after,
+                expires_after,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Gate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct GateVisitor;
+        impl<'de> Visitor<'de> for GateVisitor {
+            type Value = Gate;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a gate kind, or a map of `kind` and the gate's settings")
+            }
+
+            fn visit_str<E: de::Error>(self, kind: &str) -> Result<Gate, E> {
+                Ok(Gate::of_kind(kind))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Gate, A::Error> {
+                let GateMap {
+                    kind,
+                    after,
+                    expires_after,
+                } = GateMap::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(Gate {
+                    kind,
+                    after,
+                    expires_after,
+                })
+            }
+        }
+        deserializer.deserialize_any(GateVisitor)
+    }
+}
+
+/// The longest `gate.expires_after` a plugin gate may set: 30 days, in
 /// seconds. A plugin gate must end (ADR-0076 §7); without a cap, the largest
 /// value (about 136 years) would make its expiry optional in practice.
 pub const MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS: u32 = 30 * 24 * 60 * 60;
@@ -550,6 +656,16 @@ impl StepSpec {
         self.gate.is_some()
     }
 
+    /// The kind of a gate Step (`manual`, `timer`, `external`, `plugin`).
+    pub fn gate_kind(&self) -> Option<&str> {
+        self.gate.as_ref().and_then(Gate::kind)
+    }
+
+    /// A gate's opt-in expiry, in seconds ([`Gate::expires_after`]).
+    pub fn gate_expires_after(&self) -> Option<u32> {
+        self.gate.as_ref().and_then(|g| g.expires_after)
+    }
+
     /// In a Run an Environment governs, whether this Step is an
     /// **Environment approval gate** (ADR-0078 §1): a `manual` gate that Run
     /// creation marked one, or left unmarked. A gate is unmarked only in a
@@ -557,7 +673,7 @@ impl StepSpec {
     /// governed Run needed the approvers, so it counts as one. A Fork Run
     /// approval gate never counts, whatever its mark.
     pub fn counts_as_environment_approval_gate(&self) -> bool {
-        self.gate.as_deref() == Some("manual")
+        self.gate_kind() == Some("manual")
             && self.environment_approval_gate != Some(false)
             && !self.is_fork_run_approval_gate()
     }

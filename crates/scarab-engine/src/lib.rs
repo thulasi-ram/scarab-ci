@@ -380,7 +380,7 @@ pub enum FailureKind {
     /// silently reclassify, which is worse than a loud refusal).
     MissingInputs,
     /// A **gate** resolved *failed* (criterion 3 of slice b; ADR-0047 expiry,
-    /// ADR-0070 §9): nobody released it within `gate_expires_after`, a person
+    /// ADR-0070 §9): nobody released it within `gate.expires_after`, a person
     /// rejected it, or an external release said `passed: false`. The
     /// reason is on the attempt's `failure_detail` and the `GateResolved`
     /// event. A verdict, not an infra fault: the gate step goes `Failed`, its
@@ -638,7 +638,7 @@ pub struct GateResolution {
     pub passed: bool,
     /// The human line journalled on `GateResolved`.
     pub reason: String,
-    /// A `gate_expires_after` deadline — also journal the legacy `GateExpired`.
+    /// A `gate.expires_after` deadline — also journal the legacy `GateExpired`.
     pub expired: bool,
     /// Who decided (a rejecting principal, `external:{step}`); `None` for a
     /// release, a timer or an expiry.
@@ -904,7 +904,7 @@ pub struct GateFailure {
     pub reason: Option<String>,
     pub by: Option<String>,
     pub via: Option<DelegationTrail>,
-    /// The wait outlived its `gate_expires_after`: a `GateExpired` for the
+    /// The wait outlived its `gate.expires_after`: a `GateExpired` for the
     /// step was journalled with the verdict.
     pub expired: bool,
     pub label: GateRunLabel,

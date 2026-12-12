@@ -615,7 +615,7 @@ impl InMemoryState {
                 .into_iter()
                 .flatten()
                 .filter(|s| {
-                    s["gate"] == "manual"
+                    scarab_pipeline::stored_gate(s).is_some_and(|g| g.kind() == Some("manual"))
                         && s["environment_approval_gate"] != serde_json::Value::Bool(false)
                         && !s["origin"]
                             .as_array()

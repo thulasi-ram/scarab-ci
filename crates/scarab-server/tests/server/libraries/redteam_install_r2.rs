@@ -42,7 +42,7 @@ const C1: &str = "1111111111111111111111111111111111111111";
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const DEPLOY: &str = "kind: library\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:aaaa\n";
 const REASON: &str = "pins an image with CVE-2026-1234";
-const TIMED: &str = "kind: library\nsteps:\n  - { id: soak, gate: timer, gate_after: 60 }\n  - { id: helm, image: alpine/helm@sha256:aaaa, needs: [soak] }\n";
+const TIMED: &str = "kind: library\nsteps:\n  - { id: soak, gate: { kind: timer, after: 60 } }\n  - { id: helm, image: alpine/helm@sha256:aaaa, needs: [soak] }\n";
 
 // ===========================================================================
 // Shared helpers

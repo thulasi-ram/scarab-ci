@@ -293,8 +293,8 @@ async fn the_setting_decides_which_runs_of_fork_code_get_the_gate() {
             assert_eq!(gates.len(), 1, "{case}: {ir}");
             let g = &gates[0];
             assert_eq!(g["id"], GATE, "{case}");
-            assert_eq!(g["gate"], "manual", "{case}");
-            assert_eq!(g["gate_expires_after"], 259_200, "{case}");
+            assert_eq!(g["gate"]["kind"], "manual", "{case}");
+            assert_eq!(g["gate"]["expires_after"], 259_200, "{case}");
             assert_eq!(g["environment_approval_gate"], false, "{case}");
             assert_eq!(g["origin"][0]["name"], "fork_run_approval", "{case}");
             for root in ["build", "docs"] {

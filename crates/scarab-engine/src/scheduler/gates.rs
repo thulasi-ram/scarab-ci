@@ -181,7 +181,7 @@ pub enum PluginGateError {
     /// resolved, or `attempt` is not its open wait (superseded or retried).
     #[error("the gate is not waiting on this answer: {0}")]
     NotWaiting(String),
-    /// The wait passed its `gate_expires_after`; the scheduler fails it.
+    /// The wait passed its `gate.expires_after`; the scheduler fails it.
     #[error("the gate expired {0}s after its needs finished; it can no longer be released")]
     Expired(i64),
     /// The outputs do not match what the gate declares.
@@ -262,8 +262,9 @@ pub async fn resolve_plugin_gate(
         .await?
         .as_ref()
         .and_then(|ir| crate::render::ir_step(ir, step))
-        .and_then(|s| s.get("gate_expires_after"))
-        .and_then(|t| t.as_i64());
+        .and_then(scarab_pipeline::stored_gate)
+        .and_then(|g| g.expires_after)
+        .map(i64::from);
     if let Some(secs) = expiry {
         if now.0 >= open.started_at.0.saturating_add(secs.saturating_mul(1000)) {
             return Err(PluginGateError::Expired(secs));
@@ -379,7 +380,7 @@ struct GateVerdict {
     /// The human line journalled on `GateResolved` (and, on a failure, the
     /// Attempt's `failure_detail`).
     reason: String,
-    /// The failure is a `gate_expires_after` deadline — also emit the legacy
+    /// The failure is a `gate.expires_after` deadline — also emit the legacy
     /// `GateExpired` fact.
     expired: bool,
 }
@@ -712,7 +713,7 @@ impl<'a> GateHolds<'a> {
 /// `Scheduler::gate_settings`).
 #[derive(Debug, Clone, Default)]
 struct GateSettings {
-    /// `gate_expires_after`, seconds.
+    /// `gate.expires_after`, seconds.
     expires_after_secs: Option<i64>,
     /// A `manual` gate that may be an Environment approval gate (ADR-0078):
     /// marked one, or of a Run created before the mark existed, and never a
@@ -1491,15 +1492,15 @@ impl<'a> Scheduler<'a> {
     ///
     /// 1. The kind's own verdict first (so a timer that elapses at the same
     ///    instant as its deadline passes): `timer` passes at
-    ///    `started_at + gate_after`. `manual` and `external` pass only by an
+    ///    `started_at + gate.after`. `manual` and `external` pass only by an
     ///    explicit [`release_gate`] — except an Environment approval gate
     ///    whose approvals already met the rules, which passes at
     ///    `approval_release_at`, when its wait timer runs out (ADR-0078 §4).
     ///    A `deployment` gate — possible only in a
     ///    Run created before ADR-0074 removed the Deployment record — fails
     ///    at once, its reason saying why: nothing can pass it any more.
-    /// 2. Then **expiry**, for any kind with `gate_expires_after`: failed at
-    ///    `started_at + gate_expires_after`.
+    /// 2. Then **expiry**, for any kind with `gate.expires_after`: failed at
+    ///    `started_at + gate.expires_after`.
     async fn gate_verdict(
         &self,
         run: &RunId,
@@ -1556,7 +1557,7 @@ impl<'a> Scheduler<'a> {
         Ok(None)
     }
 
-    /// Every gate's opt-in `gate_expires_after` (seconds) from the stored IR,
+    /// Every gate's opt-in `gate.expires_after` (seconds) from the stored IR,
     /// keyed by step id — one IR read for all of a pass's gates.
     async fn gate_settings(
         &self,
@@ -1572,12 +1573,10 @@ impl<'a> Scheduler<'a> {
             .flatten()
             .filter_map(|s| {
                 let id = s.get("id").and_then(|i| i.as_str())?;
+                let gate = scarab_pipeline::stored_gate(s);
                 let settings = GateSettings {
-                    expires_after_secs: s
-                        .get("gate_expires_after")
-                        .and_then(|t| t.as_u64())
-                        .map(|secs| secs as i64),
-                    environment_approval: s.get("gate").and_then(|g| g.as_str()) == Some("manual")
+                    expires_after_secs: gate.as_ref().and_then(|g| g.expires_after).map(i64::from),
+                    environment_approval: gate.as_ref().and_then(|g| g.kind()) == Some("manual")
                         && s.get("environment_approval_gate").and_then(|m| m.as_bool())
                             != Some(false)
                         && !is_fork_run_approval_gate(s),

@@ -222,7 +222,7 @@ pub struct GateVerdictDto {
     pub step: String,
     /// `rejected`: a person, an agent acting for one (`via`), or an external
     /// gate's token (`by` `external:<step>`) said no. `expired`: nobody
-    /// answered within the gate's `gate_expires_after`.
+    /// answered within the gate's `gate.expires_after`.
     pub outcome: GateFailureOutcome,
     /// Who rejected it, by handle; `external:<step>` for an external gate's
     /// token. Absent for an expiry.
@@ -319,7 +319,7 @@ pub enum GateStateDto {
     Passed,
     /// Rejected, or failed by its releaser.
     Failed,
-    /// Failed because its `gate_expires_after` deadline passed.
+    /// Failed because its `gate.expires_after` deadline passed.
     Expired,
     /// The Run was cancelled before the wait resolved.
     Cancelled,
