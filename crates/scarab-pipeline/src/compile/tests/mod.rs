@@ -2,6 +2,8 @@
 //! the topic modules share are here.
 
 #[cfg(test)]
+mod approve_when;
+#[cfg(test)]
 mod build_library;
 #[cfg(test)]
 mod clone_and_events;

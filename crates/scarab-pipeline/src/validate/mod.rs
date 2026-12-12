@@ -1,6 +1,7 @@
 //! Validating a compiled IR: the checks a Pipeline must pass before it is
 //! stored ([`validate`], [`validate_with`]).
 
+pub(crate) mod approve_when;
 pub(crate) mod checks;
 pub(crate) mod interface;
 pub(crate) mod lint;
@@ -860,6 +861,7 @@ pub(crate) fn validate_with(
     // `${{ run.steps.<id>.status }}` reads an upstream Step, and no `when:`
     // reads `run`.
     validate_status_reads(ir, &mut diagnostics);
+    approve_when::validate_approve_when(ir, &mut diagnostics);
     refuse_status_in_guards(ir, &mut diagnostics);
 
     // A `${{ … }}` in a shell script whose value the check refuses there.

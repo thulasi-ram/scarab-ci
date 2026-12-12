@@ -82,8 +82,8 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 continue;
             }
             let at = format!("step `{}`: `{}`", w.by, w.field);
-            for i in cel::scan_interpolations(w.text).0 {
-                let Ok(reads) = cel::reads(w.text[i.inner].trim()) else {
+            for expr in w.exprs() {
+                let Ok(reads) = cel::reads(expr) else {
                     continue;
                 };
                 for r in reads.iter().filter_map(status_read) {

@@ -101,6 +101,23 @@ fn a_plugin_gate_requires_an_expiry_at_compile() {
     );
 }
 
+/// ADR-0091 §2: a plugin gate is released by its plugin, never by a
+/// condition.
+#[test]
+fn a_plugin_gate_takes_no_approve_when() {
+    let yaml = PIPELINE.replace(
+        "gate: { expires_after: 1800 }",
+        "gate: { expires_after: 1800, approve_when: 'true' }",
+    );
+    let errs = errors(&yaml);
+    assert!(
+        errs.iter().any(|e| e
+            == "step `live`: `gate.approve_when` is allowed only on a `manual` gate; a plugin \
+                gate is released by its plugin"),
+        "{errs:?}"
+    );
+}
+
 #[test]
 fn only_a_gate_the_org_installed_resolves() {
     for target in [

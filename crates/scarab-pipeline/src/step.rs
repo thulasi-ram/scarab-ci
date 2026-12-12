@@ -2,13 +2,12 @@
 //! services, secrets, cache, retry, matrix, gates), and the placement and
 //! retention profiles a step names.
 
+pub use crate::gate::Gate;
 use crate::params::{Interface, OutputSpec, ParamType};
 use crate::scope::{Guard, Scope};
 use crate::{cel, params};
-use serde::de::{self, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 /// One step. The step contract (ADR-0008) is an OCI `image` + a `command`; the
 /// rest are DAG/placement modifiers. In authored YAML a step may carry a
@@ -345,104 +344,6 @@ pub struct PluginGateDef {
     /// SHA-256 of the installation's approved manifest, recorded as the
     /// gate's `origin` content hash.
     pub manifest_sha256: String,
-}
-
-/// A gate Step's `gate:` (ADR-0091 §1): the gate's kind, and the settings
-/// that kind takes. Written as the kind alone (`gate: manual`) or as a map
-/// (`gate: { kind: timer, after: 600 }`), whose unknown keys are refused.
-/// Stored the same way: the kind alone when no setting is set. Which setting
-/// a kind takes is [`validate`](crate::validate)'s to check. The map form's
-/// serde is `GateMap`'s; the impls below add the short form.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Gate {
-    /// `manual`, `timer`, `external` or `plugin`. Unset only on an `invoke:
-    /// plugin:…` Step: its plugin sets it, and it compiles to `plugin`.
-    pub kind: Option<String>,
-    /// `timer` only, required there: seconds to wait, from when its `needs`
-    /// finished, before the gate releases itself (ADR-0008).
-    pub after: Option<u32>,
-    /// Opt-in expiry (ADR-0047), in seconds: the gate (and the Run) fails if
-    /// still unreleased this long after its `needs` finished, on its own
-    /// clock. Unset, it may wait forever; a plugin gate must set it.
-    pub expires_after: Option<u32>,
-}
-
-impl Gate {
-    /// A gate of `kind` with no settings, as `gate: <kind>` is written.
-    pub fn of_kind(kind: &str) -> Self {
-        Gate {
-            kind: Some(kind.to_string()),
-            ..Gate::default()
-        }
-    }
-
-    /// The gate's kind; `None` on an `invoke: plugin:` Step before it
-    /// compiles.
-    pub fn kind(&self) -> Option<&str> {
-        self.kind.as_deref()
-    }
-}
-
-/// `gate:` as a map: the keys it takes.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GateMap {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    after: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    expires_after: Option<u32>,
-}
-
-impl Serialize for Gate {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Gate {
-            kind,
-            after,
-            expires_after,
-        } = self.clone();
-        match (kind, after, expires_after) {
-            (Some(kind), None, None) => serializer.serialize_str(&kind),
-            (kind, after, expires_after) => GateMap {
-                kind,
-                after,
-                expires_after,
-            }
-            .serialize(serializer),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Gate {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct GateVisitor;
-        impl<'de> Visitor<'de> for GateVisitor {
-            type Value = Gate;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a gate kind, or a map of `kind` and the gate's settings")
-            }
-
-            fn visit_str<E: de::Error>(self, kind: &str) -> Result<Gate, E> {
-                Ok(Gate::of_kind(kind))
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Gate, A::Error> {
-                let GateMap {
-                    kind,
-                    after,
-                    expires_after,
-                } = GateMap::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(Gate {
-                    kind,
-                    after,
-                    expires_after,
-                })
-            }
-        }
-        deserializer.deserialize_any(GateVisitor)
-    }
 }
 
 /// The longest `gate.expires_after` a plugin gate may set: 30 days, in

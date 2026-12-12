@@ -281,7 +281,8 @@ fn a_stored_ir_with_the_flat_gate_keys_still_decodes() {
         Some(Gate {
             kind: Some("timer".into()),
             after: Some(600),
-            expires_after: None
+            expires_after: None,
+            approve_when: None,
         })
     );
     assert_eq!(ir.steps[1].gate_kind(), Some("manual"));

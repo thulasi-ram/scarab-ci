@@ -34,6 +34,7 @@ pub mod cron;
 pub mod diagnostic;
 pub mod event;
 pub mod event_reads;
+mod gate;
 mod ir;
 pub mod oci;
 pub mod params;
@@ -44,8 +45,8 @@ mod validate;
 mod when;
 
 pub use render::{
-    decide_registry_auth, preview_image, render, render_inputs, Facts, Rendered, Results,
-    StepStatuses, Templates,
+    decide_condition, decide_registry_auth, preview_image, render, render_inputs,
+    ConditionDecision, Facts, Rendered, Results, StepStatuses, Templates,
 };
 pub use scope::{Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs};
 
