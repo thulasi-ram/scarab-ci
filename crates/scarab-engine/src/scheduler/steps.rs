@@ -17,7 +17,7 @@ pub(super) struct AttemptFailure {
     pub(super) allowed: bool,
     /// The step's inputs were not fetched because the Data Depot was
     /// unavailable (GH 298): the step waits for it instead of using an
-    /// attempt ([`crate::depot_wait`]). `kind` is never-started infra.
+    /// attempt ([`depot_wait`](crate::scheduler::depot_wait)). `kind` is never-started infra.
     pub(super) depot_unavailable: bool,
 }
 

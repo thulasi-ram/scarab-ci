@@ -486,10 +486,10 @@ pub trait Executor: Send + Sync {
     /// no actor and `condition` (the condition and the values it read) in
     /// the input, the checkpoint a person's approval passes. The scheduler
     /// asks it, after [`gate_refusal`](Self::gate_refusal), when the
-    /// condition is true; a [`refusal`](crate::ConditionCheck::refusal)
+    /// condition is true; a [`refusal`](ConditionCheck::refusal)
     /// leaves the gate waiting for a person, with this reason. The
     /// implementation must not record the decision itself: it returns it in
-    /// [`decision`](crate::ConditionCheck::decision), which is written with
+    /// [`decision`](ConditionCheck::decision), which is written with
     /// the reach or not at all. An `Err` holds the gate for the next pass,
     /// with nothing journalled.
     ///
@@ -500,7 +500,7 @@ pub trait Executor: Send + Sync {
         &self,
         gate: &StepRun,
         condition: &crate::GateCondition,
-    ) -> Result<crate::ConditionCheck, ExecError>;
+    ) -> Result<ConditionCheck, ExecError>;
 
     /// The backend's current **infra condition** for a launched unit, or
     /// `Ok(None)` when it has nothing noteworthy to say — the unit is running,
@@ -911,4 +911,21 @@ mod mounted_tests {
         );
         assert!(document_strings(b"not json").is_empty());
     }
+}
+
+/// What [`Executor::check_condition`] says of an approval by condition
+/// (ADR-0091 §2).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConditionCheck {
+    /// Why the approval is refused; `None` lets the condition approve.
+    pub refusal: Option<String>,
+    /// The `gate.resolve` decision as the server's decision log records it,
+    /// when Policies were consulted. Opaque to the engine:
+    /// [`GateStore::decide_gate_reach`] writes it in the transaction that
+    /// writes the reach, so it is recorded exactly when the reach is, and
+    /// never for one that a crash, a lost lease or an intervention cut
+    /// short (the next pass decides again and brings its own).
+    ///
+    /// [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
+    pub decision: Option<serde_json::Value>,
 }

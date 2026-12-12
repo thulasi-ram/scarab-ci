@@ -21,7 +21,6 @@
 //! Everything below is a compiling skeleton — method bodies are stubs.
 
 pub mod delivery;
-pub mod depot_wait;
 mod event;
 mod executor;
 mod gate_stop;
@@ -54,9 +53,6 @@ pub use delivery::{
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
     UNFINISHED_CREATION_BOUND_MS,
 };
-pub use depot_wait::{
-    DepotRetry, DepotWait, StepRetryDeferred, DEFAULT_DEPOT_OUTAGE_WAIT_MS, STEP_RETRY_DEFERRED,
-};
 pub use event::{
     DelegationTrail, EventKind, EventPayload, GateCondition, GateConditionNotApproved,
     WorkspaceCollision, GATE_CONDITION_NOT_APPROVED,
@@ -79,9 +75,12 @@ pub use logstore::{
     MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS, PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    AdmittedCloudIdentity, AdmittedCredential, Clock, Db, Executor, IdentityRefresh, LogChunks,
-    LogFrom, LogSourceRef, LogSourceState, RunSettlement, SnapshotRetention, StepLaunch,
-    WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
+    AdmittedCloudIdentity, AdmittedCredential, Clock, ConditionCheck, Db, Executor,
+    IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
+    SnapshotRetention, StepLaunch, WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
+};
+pub use scheduler::depot_wait::{
+    DepotRetry, DepotWait, StepRetryDeferred, DEFAULT_DEPOT_OUTAGE_WAIT_MS, STEP_RETRY_DEFERRED,
 };
 pub use scheduler::{
     approvable_gate_wait, cancel_run_request, current_gate_wait, ending_outbox_message,
@@ -689,23 +688,6 @@ pub enum GateReach {
     /// [`GateConditionNotApproved`] record journalled after its
     /// `AttemptStarted`.
     Waits(EventPayload),
-}
-
-/// What [`Executor::check_condition`](crate::ports::Executor::check_condition)
-/// says of an approval by condition (ADR-0091 §2).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ConditionCheck {
-    /// Why the approval is refused; `None` lets the condition approve.
-    pub refusal: Option<String>,
-    /// The `gate.resolve` decision as the server's decision log records it,
-    /// when Policies were consulted. Opaque to the engine:
-    /// [`GateStore::decide_gate_reach`] writes it in the transaction that
-    /// writes the reach, so it is recorded exactly when the reach is, and
-    /// never for one that a crash, a lost lease or an intervention cut
-    /// short (the next pass decides again and brings its own).
-    ///
-    /// [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
-    pub decision: Option<serde_json::Value>,
 }
 
 /// One open wait of a plugin gate (ADR-0076 §7), as the pending-gates query

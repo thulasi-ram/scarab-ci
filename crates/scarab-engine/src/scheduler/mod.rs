@@ -22,6 +22,7 @@
 mod admit;
 mod advance;
 mod cancel;
+pub mod depot_wait;
 mod gate_condition;
 mod gate_wait;
 mod gates;
@@ -368,7 +369,7 @@ struct Config {
     unfinished_creation_bound_ms: i64,
     /// How long a step may wait for an unavailable Data Depot, from its
     /// first failure on it, before the next one fails it (GH 298,
-    /// [`crate::depot_wait`]). `0` turns the wait off. Default 30 min
+    /// [`depot_wait`](crate::scheduler::depot_wait)). `0` turns the wait off. Default 30 min
     /// (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`).
     depot_outage_wait_ms: i64,
 }
