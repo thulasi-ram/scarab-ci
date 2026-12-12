@@ -378,7 +378,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::Sandbox { messages } => ("sandbox", messages),
         AdmissionRefusal::RegistryCredential { messages } => ("registry_credential", messages),
         AdmissionRefusal::CloudIdentity { messages } => ("cloud_identity", messages),
-        AdmissionRefusal::MissingApprovalGate { messages } => ("approval_gate", messages),
+        AdmissionRefusal::ApprovalGate { messages } => ("approval_gate", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
     let errors: Vec<CompileErrorDto> = if messages.is_empty() {
@@ -499,7 +499,7 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::Sandbox { .. }
         | AdmissionRefusal::RegistryCredential { .. }
         | AdmissionRefusal::CloudIdentity { .. }
-        | AdmissionRefusal::MissingApprovalGate { .. } => Some((
+        | AdmissionRefusal::ApprovalGate { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
         )),
@@ -542,13 +542,14 @@ async fn admit_unrecorded(
         Ok(decided) => decided,
         Err((refusal, result)) => {
             // The engine's decision records the refusal in the org's decision
-            // log; the Run is refused as missing-gate mode `refuse` says,
-            // whatever else the decision holds.
+            // log; the Run is refused as the rule says (missing-gate mode
+            // `refuse`, or a condition on an approval gate), whatever else the
+            // decision holds.
             if let Some(policies) = ports.policies {
                 let run = run_id_for(event, path);
                 let now = clock.now().await;
                 // Denied by the rule's own result: the refusal stays
-                // `MissingApprovalGate`, not a Policy refusal.
+                // `ApprovalGate`, not a Policy refusal.
                 let _denied = consult_run_create(
                     policies,
                     &ports.links,
@@ -826,8 +827,9 @@ pub(crate) async fn library_admission(
 /// `manual` gate upstream, the Environment adds one gate in front of the
 /// earliest such Steps — or, in missing-gate mode `refuse`, the Run is
 /// refused with the YAML to add. Then every `manual` gate is marked with
-/// whether it is an Environment approval gate. An ungoverned Run is
-/// returned as it is.
+/// whether it is an Environment approval gate, and a Run whose Environment
+/// approval gate has a `gate.approve_when` is refused, naming the gate
+/// (ADR-0091 §2). An ungoverned Run is returned as it is.
 ///
 /// The rule's result, when it applies, goes into the Run's `run.create`
 /// decision; a refusal carries it, so the refused Run's decision records it.
@@ -854,7 +856,7 @@ pub(crate) fn environment_approval_ir(
     );
     match (decided.refusal, decided.result) {
         (Some(message), Some(result)) => Err((
-            AdmissionRefusal::MissingApprovalGate {
+            AdmissionRefusal::ApprovalGate {
                 messages: vec![message],
             },
             result,

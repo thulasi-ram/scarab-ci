@@ -330,10 +330,7 @@ async fn run_create_records_the_refusal_in_the_org_log() {
     };
     let s = Stack::new(protection).await;
     let err = s.dispatch(UNGATED).await.expect_err("refused");
-    assert!(
-        matches!(err, DispatchError::MissingApprovalGate(_)),
-        "{err:?}"
-    );
+    assert!(matches!(err, DispatchError::ApprovalGate(_)), "{err:?}");
     let log = s.policies.org_decisions("acme", 0, None).await.unwrap();
     assert_eq!(log.len(), 1, "{log:?}");
     assert_eq!(log[0].run_id, None);

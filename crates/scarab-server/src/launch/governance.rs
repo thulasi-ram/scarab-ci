@@ -226,10 +226,12 @@ pub(crate) enum AdmissionRefusal {
     /// one whose plugin is not installed, or any on a server that has no
     /// cloud identity signer. Each message names the Step.
     CloudIdentity { messages: Vec<String> },
-    /// Steps use the Environment's authority with no `manual` gate upstream,
-    /// and the Environment, which has approvers, refuses such a Run instead
-    /// of adding a gate (missing-gate mode `refuse`, ADR-0078 §3).
-    MissingApprovalGate { messages: Vec<String> },
+    /// The Environment's approval-gate rule refuses the Run: Steps use the
+    /// Environment's authority with no `manual` gate upstream, and the
+    /// Environment, which has approvers, refuses such a Run instead of adding
+    /// a gate (missing-gate mode `refuse`, ADR-0078 §3); or an Environment
+    /// approval gate has a `gate.approve_when` (ADR-0091 §2).
+    ApprovalGate { messages: Vec<String> },
 }
 
 /// What admission fixed for a Run besides its governance (ADR-0076 §9),
@@ -545,7 +547,7 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::CloudIdentity { messages } => {
             Refusal::CloudIdentity(messages).to_string()
         }
-        AdmissionRefusal::MissingApprovalGate { messages } => messages.join("; "),
+        AdmissionRefusal::ApprovalGate { messages } => messages.join("; "),
     }
 }
 
