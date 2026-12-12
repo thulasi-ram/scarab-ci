@@ -33,7 +33,7 @@ mod steps;
 mod teardown;
 
 pub use self::cancel::cancel_run_request;
-pub use self::gate_condition::APPROVED_BY_CONDITION;
+pub use self::gate_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::gate_wait::{
     current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
 };

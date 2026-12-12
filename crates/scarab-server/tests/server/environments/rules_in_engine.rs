@@ -832,3 +832,102 @@ async fn a_step_admit_policy_applies_to_a_run_no_environment_governs() {
         .get("environment")
         .is_none_or(Value::is_null));
 }
+
+/// A gate with a condition in a Run no Environment governs (ADR-0091 §2).
+const CONDITIONED: &str = r#"
+on:
+  manual: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - id: qa
+    needs: [build]
+    gate: { kind: manual, approve_when: "run.steps.build.status == 'succeeded'" }
+  - { id: test, image: alpine, command: ["true"], needs: [qa] }
+"#;
+
+impl Stack {
+    /// `step`'s entry of `GET /v1/runs/{id}`.
+    async fn step_json(&self, run: &RunId, step: &str) -> Value {
+        let resp = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/runs/{}", run.0))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        body["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == step)
+            .cloned()
+            .unwrap_or_else(|| panic!("no step `{step}` in {body}"))
+    }
+}
+
+/// `gate.resolve` decides an approval by condition: with no Policy stored
+/// the condition approves the gate, which the Run page shows as approved
+/// by its condition with the values it read.
+#[tokio::test]
+async fn a_true_condition_approves_its_gate_and_the_run_page_says_so() {
+    let s = Stack::new(rules(&[ME])).await;
+    let run = s.dispatch(CONDITIONED).await.expect("admitted");
+    s.tick(&run, 6).await;
+
+    assert_eq!(s.status(&run, "qa").await, StepStatus::Succeeded);
+    assert_eq!(s.status(&run, "test").await, StepStatus::Succeeded);
+    let qa = s.step_json(&run, "qa").await;
+    assert_eq!(qa["gate_state"], "passed", "{qa}");
+    assert_eq!(qa["approve_when"], "run.steps.build.status == 'succeeded'");
+    assert_eq!(
+        qa["gate_condition"],
+        json!({
+            "approved": true,
+            "expression": "run.steps.build.status == 'succeeded'",
+            "values": { "run.steps.build.status": "succeeded" },
+        }),
+        "{qa}"
+    );
+    assert!(qa["gate_resolution"].get("by").is_none(), "{qa}");
+    assert!(s.decisions(&run, Checkpoint::GateResolve).await.is_empty());
+}
+
+/// A `gate.resolve` Policy that refuses approvals by condition leaves the
+/// gate waiting for a person, with the Policy's reason on it; a person's
+/// approval is not an approval by condition, so the same rule allows it.
+#[tokio::test]
+async fn a_gate_resolve_policy_can_refuse_approvals_by_condition() {
+    let s = Stack::new(rules(&[ME])).await;
+    s.deny_policy("gate.resolve", "condition != null && gate.id == 'qa'")
+        .await;
+    let run = s.dispatch(CONDITIONED).await.expect("admitted");
+    s.tick(&run, 6).await;
+
+    assert_eq!(s.status(&run, "qa").await, StepStatus::Pending);
+    let qa = s.step_json(&run, "qa").await;
+    assert_eq!(qa["gate_state"], "open", "{qa}");
+    assert_eq!(qa["gate_condition"]["approved"], false, "{qa}");
+    assert!(
+        qa["gate_condition"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("not you")),
+        "{qa}"
+    );
+    let decisions = s.decisions(&run, Checkpoint::GateResolve).await;
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert!(decisions[0].decision.is_denied());
+
+    let (status, body) = s.approve(&run, "qa").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "test").await, StepStatus::Succeeded);
+}

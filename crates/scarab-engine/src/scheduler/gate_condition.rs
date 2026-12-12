@@ -108,3 +108,48 @@ impl Scheduler<'_> {
         Ok(attempt.filter(|a| a.outcome == AttemptOutcome::Running))
     }
 }
+
+/// How a gate's `approve_when` decided its current reach
+/// ([`gate_condition_decided`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionDecided {
+    /// The condition and the values it read.
+    pub condition: GateCondition,
+    /// `true`: it approved the gate. `false`: the gate waited for a person.
+    pub approved: bool,
+    /// Why it did not approve, when that was not a plain `false`.
+    pub reason: Option<String>,
+}
+
+/// How gate `step`'s `approve_when` decided its reach since its latest
+/// re-arm, by event position like [`gate_approvers`](super::gate_approvers):
+/// the approval's `GateResolved`, or the `GateConditionNotApproved` its wait
+/// opened with. `None` before the gate is reached again, and for a gate
+/// with no condition.
+pub fn gate_condition_decided(events: &[EventKind], step: &StepId) -> Option<ConditionDecided> {
+    let from = events
+        .iter()
+        .rposition(|e| super::gates::is_gate_rearm(&e.kind, step))
+        .map_or(0, |i| i + 1);
+    events[from..].iter().rev().find_map(|e| match &e.kind {
+        EventPayload::GateResolved {
+            step: s,
+            condition: Some(condition),
+            ..
+        } if s == step => Some(ConditionDecided {
+            condition: condition.clone(),
+            approved: true,
+            reason: None,
+        }),
+        EventPayload::GateConditionNotApproved {
+            step: s,
+            condition,
+            reason,
+        } if s == step => Some(ConditionDecided {
+            condition: condition.clone(),
+            approved: false,
+            reason: reason.clone(),
+        }),
+        _ => None,
+    })
+}

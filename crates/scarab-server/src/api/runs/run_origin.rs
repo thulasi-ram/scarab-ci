@@ -251,6 +251,8 @@ pub(crate) struct StepOriginView {
     /// The gate is an Environment approval gate (ADR-0078 §1), as Run
     /// creation decided and stored it.
     pub environment_approval_gate: bool,
+    /// A `manual` gate's `gate.approve_when` (ADR-0091 §2).
+    pub approve_when: Option<String>,
 }
 
 /// One input in the scope of a Step's invocation.
@@ -422,13 +424,23 @@ pub(crate) async fn step_views(
             None => None,
         };
         let environment_approval_gate = ir.is_environment_approval_gate(s);
-        if !origin.is_empty() || plugin_gate.is_some() || environment_approval_gate {
+        let approve_when = s
+            .gate
+            .as_ref()
+            .filter(|g| g.kind() == Some("manual"))
+            .and_then(|g| g.approve_when.clone());
+        if !origin.is_empty()
+            || plugin_gate.is_some()
+            || environment_approval_gate
+            || approve_when.is_some()
+        {
             views.insert(
                 s.id.clone(),
                 StepOriginView {
                     origin,
                     plugin_gate,
                     environment_approval_gate,
+                    approve_when,
                 },
             );
         }

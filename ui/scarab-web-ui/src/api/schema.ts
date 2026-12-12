@@ -5031,6 +5031,33 @@ export interface components {
             needed: number;
         };
         /**
+         * @description How a `manual` gate's `gate.approve_when` decided its current reach: the
+         *     gate is **approved by condition** (`approved`), or it waits for a person.
+         */
+        GateConditionDto: {
+            /**
+             * @description `true`: the condition was true and the `gate.resolve` Policies
+             *     allowed it, so the gate passed with no one deciding. `false`: the
+             *     gate waits for a person, as any `manual` gate.
+             */
+            approved: boolean;
+            /** @description The condition as written. */
+            expression: string;
+            /**
+             * @description Why it did not approve, when that was not a plain `false`: a value it
+             *     read was missing or of the wrong type, it did not evaluate, or a
+             *     `gate.resolve` Policy refused the approval.
+             */
+            reason?: string | null;
+            /**
+             * @description The values the condition read, by the path it read them at
+             *     (`outputs.coverage.percent`). A read with no value is absent.
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /**
          * @description A gate a plugin resolves: a Pipeline waits on it with `invoke:
          *     plugin:<installation>/<name>`.
          */
@@ -8411,6 +8438,11 @@ export interface components {
              */
             approval_release_at?: number | null;
             /**
+             * @description A `manual` gate's `gate.approve_when` as written. Absent for any
+             *     other step.
+             */
+            approve_when?: string | null;
+            /**
              * @description A waiting Environment approval gate that waits on the Environment's
              *     approvers: the Environment has approvers, or its rules cannot be read
              *     now. Omitted when false; on a waiting Environment approval gate that
@@ -8447,6 +8479,7 @@ export interface components {
              *     gate holds only the steps that need it.
              */
             gate?: string | null;
+            gate_condition?: null | components["schemas"]["GateConditionDto"];
             gate_note?: null | components["schemas"]["GateNoteDto"];
             gate_resolution?: null | components["schemas"]["GateResolutionDto"];
             gate_state?: null | components["schemas"]["GateStateDto"];
