@@ -44,6 +44,18 @@ release.yml uses that version's section as the GitHub Release text. See
   Runs created before the upgrade keep their gates' waits and expiry. See
   [Environments & gates](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#environments--gates).
 
+### Features
+
+- **A `manual` gate can approve itself when a step's result allows it.** `gate.approve_when` is a
+  CEL condition decided once when the gate is reached, from the results and statuses of the steps
+  before it (`outputs.coverage.percent >= 80`, `run.steps.trivy.status == 'succeeded'`). When it
+  is true, the gate passes with no one deciding, and the steps after it run; anything else (false,
+  a result the step did not publish, an error) leaves the gate waiting for a person, with the
+  reason on the Run page. An approval by condition goes through `gate.resolve` Policies, whose
+  input then has no `actor` and a `condition` with the values read, so an org can refuse it. A
+  Run whose Environment approval gate has `approve_when` is refused. See
+  [Environments & gates](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#environments--gates).
+
 ### Bug Fixes
 
 - **A step's log could be left out of a Run's log after a server restart.** When a server stopped
