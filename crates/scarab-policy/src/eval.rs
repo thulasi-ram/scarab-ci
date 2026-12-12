@@ -1,4 +1,4 @@
-//! Evaluating a checked rule with `cel` 0.15, failing closed.
+//! Evaluating a checked rule with `cel` 0.16, failing closed.
 //!
 //! The input is the checkpoint's Rust value, serialised and converted to CEL
 //! values under the same schema the rule was checked against: structs become

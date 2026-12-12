@@ -1,6 +1,6 @@
 # 0091. Gate settings under `gate:`, and `approve_when`
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0008](0008-step-contract.md) (gates are a built-in Step kind), [0033](0033-transitive-skip.md)
