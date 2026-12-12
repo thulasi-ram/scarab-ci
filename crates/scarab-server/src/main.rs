@@ -1162,6 +1162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 visibility_ms,
                 (config.step_timeout_secs as i64).saturating_mul(1000),
                 config.project_run_cap,
+                (config.depot_outage_wait_secs as i64).saturating_mul(1000),
                 config.public_url.clone(),
                 // A k8s server with no results egress takes no results.
                 matches!(config.executor, ExecutorKind::Local) || results_egress.is_some(),

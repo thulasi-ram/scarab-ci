@@ -114,7 +114,11 @@ pub fn pod_state(pod: &Pod) -> ExecState {
             // run Failed, Rerun/Retry named) and env/skew is `Config`.
             if let Some((fetch_exit, fetch_message)) = workspace_fetch_failed(pod) {
                 if exit_code.is_none() {
-                    let (class, cause) = classify_fetch_exit(fetch_exit, fetch_message.as_deref());
+                    let (class, cause) = classify_fetch_exit(
+                        fetch_exit,
+                        fetch_message.as_deref(),
+                        fetch_retry_window(pod),
+                    );
                     return ExecState::Failed {
                         exit_code: None,
                         class,
@@ -173,7 +177,11 @@ pub fn pod_state(pod: &Pod) -> ExecState {
             // under `restartPolicy: Never` is never retried by the kubelet, so
             // there is nothing to wait for even before the phase flips to Failed.
             if let Some((fetch_exit, fetch_message)) = workspace_fetch_failed(pod) {
-                let (class, cause) = classify_fetch_exit(fetch_exit, fetch_message.as_deref());
+                let (class, cause) = classify_fetch_exit(
+                    fetch_exit,
+                    fetch_message.as_deref(),
+                    fetch_retry_window(pod),
+                );
                 ExecState::Failed {
                     exit_code: None,
                     class,
@@ -519,9 +527,27 @@ pub(crate) fn step_container_started(pod: &Pod) -> bool {
 /// (ticket e140121) — the executor's half of the exit-code table pinned on
 /// [`scarab_workspace_client::EXIT_FETCH_TRANSIENT`] and siblings. Runs only
 /// after [`workspace_fetch_failed`] said the FETCHER failed, so `exit` is that
-/// container's own code, never the step's.
-fn classify_fetch_exit(exit: i32, message: Option<&str>) -> (FailureClass, String) {
+/// container's own code, never the step's. `retry_window` is how long the
+/// fetcher retried before it gave up ([`fetch_retry_window`]).
+fn classify_fetch_exit(
+    exit: i32,
+    message: Option<&str>,
+    retry_window: std::time::Duration,
+) -> (FailureClass, String) {
     match exit {
+        // Transient for the whole retry window (GH 298): the Depot was
+        // unreachable or answered 5xx/429/408 until the fetcher gave up.
+        // Its own class, so the engine waits for the Depot instead of
+        // spending the step's attempts, and a cause that points at the
+        // Depot, not at the inputs.
+        code if code == scarab_workspace_client::EXIT_FETCH_TRANSIENT => (
+            FailureClass::DepotUnavailable,
+            format!(
+                "workspace service (Data Depot) unreachable or failing for {}s; the step's \
+                 inputs were not fetched (transient)",
+                retry_window.as_secs()
+            ),
+        ),
         // NotFound-only: a LIVE Depot answered 404, so warm, the pack index
         // and the cold archive all miss the snapshot (a cold-tier outage is a
         // 5xx → exit 1). Retrying the identical spec burns pods on content
@@ -598,8 +624,7 @@ fn classify_fetch_exit(exit: i32, message: Option<&str>) -> (FailureClass, Strin
                     .to_string(),
             },
         ),
-        // PINNED default (binding amendment 1): exit 1 (transient after the
-        // in-Pod retry window) and EVERY unlisted code — 137 (OOM/SIGKILL),
+        // PINNED default (binding amendment 1): EVERY unlisted code — 137 (OOM/SIGKILL),
         // signal deaths, codes a newer image might add — stay
         // `Infra { never_started: true }`. This arm PREEMPTS
         // `classify_failed_pod` (the caller returns before reaching it), so
@@ -616,6 +641,27 @@ fn classify_fetch_exit(exit: i32, message: Option<&str>) -> (FailureClass, Strin
             ),
         ),
     }
+}
+
+/// How long the workspace fetcher of `pod` retried a transient failure
+/// before it exited 1: [`scarab_workspace_client::retry_window`] of the step
+/// timeout the executor stamped on that container
+/// ([`scarab_workspace_client::STEP_TIMEOUT_ENV`]). The fetcher reads the same
+/// env var through the same parse, so the two cannot disagree; a Pod without
+/// it gets the fetcher's own default.
+fn fetch_retry_window(pod: &Pod) -> std::time::Duration {
+    let stamped = pod
+        .spec
+        .as_ref()
+        .and_then(|s| s.init_containers.as_ref())
+        .and_then(|cs| cs.iter().find(|c| c.name == WORKSPACE_INIT_CONTAINER))
+        .and_then(|c| c.env.as_ref())
+        .and_then(|env| {
+            env.iter()
+                .find(|e| e.name == scarab_workspace_client::STEP_TIMEOUT_ENV)
+        })
+        .and_then(|e| e.value.clone());
+    scarab_workspace_client::retry_window(scarab_workspace_client::parse_step_timeout_secs(stamped))
 }
 
 /// The workspace fetch init container's terminated state (current or

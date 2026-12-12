@@ -297,6 +297,16 @@ describe("Raw note", () => {
     );
     expect(eventCategory(withheld)).toBe("warning");
   });
+
+  it("renders a step waiting for the Data Depot as a warning", () => {
+    const deferred = ev(15, {
+      Raw: { event: "StepRetryDeferred", step: "test", attempt: "a2", not_before: 1_700_000_000_000 },
+    });
+    expect(describeEvent(deferred)).toBe(
+      "test — waits for the Data Depot, then is launched again without using an attempt",
+    );
+    expect(eventCategory(deferred)).toBe("warning");
+  });
 });
 
 describe("RunCreationFailed", () => {

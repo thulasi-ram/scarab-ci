@@ -62,9 +62,10 @@ fn pod_state_maps_phases_and_exit_code() {
 
 /// The fetcher can FAIL where the doorstop it replaced structurally could not,
 /// so a Pod whose workspace was never provisioned must get a verdict instead
-/// of sitting `Pending` until the step timeout. Transient fetch failures are
-/// `Infra { never_started: true }` — the step's process never ran, so no
-/// side effect is possible — while exit 2 is `MissingInputs` since ticket
+/// of sitting `Pending` until the step timeout. A transient fetch failure is
+/// `DepotUnavailable` (GH 298) and a killed fetcher `Infra { never_started:
+/// true }` — the step's process never ran, so no side effect is possible —
+/// while exit 2 is `MissingInputs` since ticket
 /// e140121 (the full table lives in
 /// [`fetch_exit_codes_map_to_the_e140121_table`]; this test pins the two
 /// PHASES — Failed and still-Pending — sharing the classification).
@@ -116,12 +117,43 @@ fn a_failed_workspace_fetch_is_never_started_infra_not_a_hang() {
              the step's inputs were never provisioned (ADR-0061 s3-feed)"
         )),
     };
-    // Transient (1) is never-started infra: bounded auto-retry, and a
-    // short Depot outage is absorbed INSIDE attempt 1's in-Pod window.
-    assert_eq!(pod_state(&pod("Failed", 1)), never_started(1));
+    // A killed fetcher (137) is never-started infra: bounded auto-retry.
+    assert_eq!(pod_state(&pod("Failed", 137)), never_started(137));
     // And before the phase flips: an init container that exited non-zero under
     // `restartPolicy: Never` is never retried, so there is nothing to wait for.
-    assert_eq!(pod_state(&pod("Pending", 1)), never_started(1));
+    assert_eq!(pod_state(&pod("Pending", 137)), never_started(137));
+    // Transient (1) is the Depot's class (GH 298), in both phases. With no
+    // step timeout stamped the window is the fetcher's own default, 30s.
+    let depot_unavailable = |window_secs: u64| ExecState::Failed {
+        exit_code: None,
+        class: FailureClass::DepotUnavailable,
+        cause: Some(format!(
+            "workspace service (Data Depot) unreachable or failing for {window_secs}s; the \
+             step's inputs were not fetched (transient)"
+        )),
+    };
+    assert_eq!(pod_state(&pod("Failed", 1)), depot_unavailable(30));
+    assert_eq!(pod_state(&pod("Pending", 1)), depot_unavailable(30));
+    // The window named is the one the fetcher waited: a tenth of the step
+    // timeout the executor stamped on the fetch container.
+    let stamped = |timeout_secs: &str| {
+        let mut p = pod("Pending", 1);
+        p.spec = Some(k8s_openapi::api::core::v1::PodSpec {
+            init_containers: Some(vec![k8s_openapi::api::core::v1::Container {
+                name: WORKSPACE_INIT_CONTAINER.into(),
+                env: Some(vec![k8s_openapi::api::core::v1::EnvVar {
+                    name: scarab_workspace_client::STEP_TIMEOUT_ENV.into(),
+                    value: Some(timeout_secs.into()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        p
+    };
+    assert_eq!(pod_state(&stamped("120")), depot_unavailable(12));
+    assert_eq!(pod_state(&stamped("7200")), depot_unavailable(60));
     // A fetcher that SUCCEEDED is not a failure signal.
     assert_eq!(pod_state(&pod("Pending", 0)), ExecState::Pending);
     // Exit 2 stopped being infra (ticket e140121): NotFound-only means the
@@ -155,22 +187,30 @@ fn fetch_exit_codes_map_to_the_e140121_table() {
     let infra = FailureClass::Infra {
         never_started: true,
     };
-    // 1: transient after the in-Pod window.
-    assert_eq!(classify_fetch_exit(wc::EXIT_FETCH_TRANSIENT, None).0, infra);
+    let window = std::time::Duration::from_secs(60);
+    // 1: transient for the whole in-Pod window — the Depot's own class
+    // (GH 298), and a cause naming the Depot and the window, not the inputs.
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_TRANSIENT, None, window);
+    assert_eq!(class, FailureClass::DepotUnavailable);
+    assert!(
+        cause.contains("Data Depot") && cause.contains("60s") && cause.contains("transient"),
+        "{cause}"
+    );
+    assert!(!cause.contains("never provisioned"), "{cause}");
     // 2: gone from every tier.
-    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_MISSING_INPUTS, None);
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_MISSING_INPUTS, None, window);
     assert_eq!(class, FailureClass::MissingInputs);
     assert!(cause.contains("Rerun/Retry"), "{cause}");
     // 3: denied — infra (a fresh attempt mints a fresh token), cause
     // names the token's exp story so persistent skew is diagnosable.
-    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_DENIED, None);
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_DENIED, None, window);
     assert_eq!(class, infra);
     assert!(
         cause.contains("token") && cause.contains("24h"),
         "the auth cause must name the credential and its exp: {cause}"
     );
     // 4: env/skew permanents — Config, fail fast.
-    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_CONFIG, None);
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_CONFIG, None, window);
     assert_eq!(class, FailureClass::Config);
     assert!(cause.contains("skew"), "{cause}");
     // 5 (ticket 2e1a458): a fan-in type conflict — Config, fail fast,
@@ -179,13 +219,14 @@ fn fetch_exit_codes_map_to_the_e140121_table() {
     let (class, cause) = classify_fetch_exit(
         wc::EXIT_FETCH_INPUT_CONFLICT,
         Some("workspace input conflict: type conflict at \"dist\": root[0] … root[1] …"),
+        window,
     );
     assert_eq!(class, FailureClass::Config);
     assert!(
         cause.contains("dist") && cause.contains("root[0]") && cause.contains("root[1]"),
         "the exit-5 cause must carry the message naming path + both roots: {cause}"
     );
-    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_INPUT_CONFLICT, None);
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_INPUT_CONFLICT, None, window);
     assert_eq!(
         class,
         FailureClass::Config,
@@ -195,7 +236,11 @@ fn fetch_exit_codes_map_to_the_e140121_table() {
     // PINNED default: 137 (OOM/SIGKILL of the fetcher) and unknown codes
     // stay never-started infra.
     for code in [137, 42, 255] {
-        assert_eq!(classify_fetch_exit(code, None).0, infra, "exit {code}");
+        assert_eq!(
+            classify_fetch_exit(code, None, window).0,
+            infra,
+            "exit {code}"
+        );
     }
 }
 

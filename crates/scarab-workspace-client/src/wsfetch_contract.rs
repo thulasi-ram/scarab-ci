@@ -26,6 +26,28 @@ pub const TRANSFER_BYTE_BUDGET_ENV: &str = "SCARAB_WORKSPACE_TRANSFER_BUDGET_BYT
 /// small next to any real deadline.
 pub const STEP_TIMEOUT_ENV: &str = "SCARAB_WORKSPACE_STEP_TIMEOUT_SECS";
 
+/// The step timeout `scarab-wsfetch` assumes when [`STEP_TIMEOUT_ENV`] is
+/// absent or garbled: a 30s window.
+const UNSTAMPED_STEP_TIMEOUT_SECS: u64 = 300;
+
+/// Parse the executor-stamped step timeout ([`STEP_TIMEOUT_ENV`]). Absent or
+/// garbage (image/CP skew: an OLD executor stamps nothing) → 300s, i.e. a
+/// 30s window. Never an error: the timeout only sizes the window.
+pub fn parse_step_timeout_secs(raw: Option<String>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(UNSTAMPED_STEP_TIMEOUT_SECS)
+}
+
+/// The transient-retry window for one whole leg (fetch OR drain):
+/// `clamp(step_timeout / 10, 5s, 60s)`, proportional cost (ADR-0066: a Depot
+/// outage delays a boundary; the delay must stay a fraction of the budget it
+/// bills). One function, read by the binary that waits and by the executor
+/// that reports how long it waited ([`EXIT_FETCH_TRANSIENT`]'s cause).
+pub fn retry_window(step_timeout_secs: u64) -> std::time::Duration {
+    std::time::Duration::from_secs((step_timeout_secs / 10).clamp(5, 60))
+}
+
 /// `scarab-wsfetch fetch` exit codes — the wire contract the executor's
 /// classification maps from (ticket e140121). Defined here (not in the
 /// binary) so the executor and the binary read the SAME constants: the
@@ -36,7 +58,9 @@ pub const STEP_TIMEOUT_ENV: &str = "SCARAB_WORKSPACE_STEP_TIMEOUT_SECS";
 /// |---|---|---|
 /// | 0 | workspace provisioned | — |
 /// | 1 | transient, retry window exhausted (unreachable Depot, 5xx/429/408,
-///       idle timeout, local I/O, torn read) | `Infra { never_started: true }` |
+///       idle timeout, local I/O, torn read) | `DepotUnavailable`: re-launched
+///       after a growing backoff without using an attempt, for a bounded
+///       time (GH 298) |
 /// | 2 | an input snapshot is GONE — a live Depot answered 404, meaning warm,
 ///       the pack index and the cold archive all miss it (`NotFound` ONLY;
 ///       a cold-tier outage is a 5xx → exit 1) | `MissingInputs` |

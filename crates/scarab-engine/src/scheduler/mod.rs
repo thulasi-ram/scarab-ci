@@ -366,6 +366,11 @@ struct Config {
     /// creation is a handful of db writes, so a run this old is not being
     /// written by any live request — the server that began it stopped.
     unfinished_creation_bound_ms: i64,
+    /// How long a step may wait for an unavailable Data Depot, from its
+    /// first failure on it, before the next one fails it (GH 298,
+    /// [`crate::depot_wait`]). `0` turns the wait off. Default 30 min
+    /// (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`).
+    depot_outage_wait_ms: i64,
 }
 
 /// The most launch keys an [`AttemptWakes`] holds between two reconciles.
@@ -624,6 +629,7 @@ impl<'a> Scheduler<'a> {
                 service_ready_timeout_ms: 300_000,
                 tick_failure_deadline_ms: 300_000,
                 unfinished_creation_bound_ms: crate::UNFINISHED_CREATION_BOUND_MS,
+                depot_outage_wait_ms: crate::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
             },
         }
     }
@@ -633,6 +639,13 @@ impl<'a> Scheduler<'a> {
     /// correct degradation for deployments with no workspace CAS.
     pub fn with_snapshots(mut self, snapshots: Option<&'a dyn WorkspaceSnapshots>) -> Self {
         self.snapshots = snapshots;
+        self
+    }
+
+    /// Override how long a step may wait for an unavailable Data Depot
+    /// before it fails (GH 298); `0` turns the wait off.
+    pub fn with_depot_outage_wait_ms(mut self, ms: i64) -> Self {
+        self.cfg.depot_outage_wait_ms = ms;
         self
     }
 

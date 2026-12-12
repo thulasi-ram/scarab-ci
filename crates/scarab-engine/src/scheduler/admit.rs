@@ -213,6 +213,11 @@ impl<'a> Scheduler<'a> {
         // The allowed failures' pass-through, read on the first
         // promotion only.
         let mut through: Option<crate::PassThrough> = None;
+        // The journal, for steps waiting for the Data Depot (GH 298): read
+        // the first time a step whose last attempt never started comes up,
+        // and at most once per pass.
+        let mut journal: Option<Vec<EventKind>> = None;
+        let pass_at = self.clock.now().await;
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -232,6 +237,25 @@ impl<'a> Scheduler<'a> {
             }
             let gate_waits = hold == ForkHold::Waits;
             if deps_satisfied(step) && !gate_waits {
+                // A step waiting for the Data Depot stays Pending until its
+                // not-before time (GH 298). The time is in the journal, so
+                // a restarted server keeps it; each pass checks it, as a
+                // gate's timer is checked.
+                let never_started = step.attempts.last().is_some_and(|a| {
+                    a.failure
+                        == Some(FailureKind::Infra {
+                            never_started: true,
+                        })
+                });
+                if never_started {
+                    if journal.is_none() {
+                        journal = Some(self.db.events(run).await?);
+                    }
+                    let events = journal.as_deref().unwrap_or_default();
+                    if crate::DepotWait::of_step(events, &step.step).holds_at(pass_at) {
+                        continue;
+                    }
+                }
                 // Shared-service readiness gate (ADR-0058): a step that `uses:` a
                 // service waits until that service is ready — a durable suspend,
                 // per-step (never a whole-run suspend like a gate). A step with no

@@ -21,6 +21,7 @@
 //! Everything below is a compiling skeleton — method bodies are stubs.
 
 pub mod delivery;
+pub mod depot_wait;
 mod event;
 mod executor;
 mod gate_stop;
@@ -52,6 +53,9 @@ pub use delivery::{
     DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, DeliveryRunClaim,
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
     UNFINISHED_CREATION_BOUND_MS,
+};
+pub use depot_wait::{
+    DepotRetry, DepotWait, StepRetryDeferred, DEFAULT_DEPOT_OUTAGE_WAIT_MS, STEP_RETRY_DEFERRED,
 };
 pub use event::{DelegationTrail, EventKind, EventPayload, GateCondition, WorkspaceCollision};
 pub use gate_stop::{

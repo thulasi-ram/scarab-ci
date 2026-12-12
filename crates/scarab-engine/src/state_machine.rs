@@ -183,6 +183,11 @@ impl StepRun {
     ///   dead-letters the run).
     /// - post-start `Infra` → `Failed` (a side effect may exist; assertion-gated
     ///   retry lands with the ADR-0047 retry-loop slice).
+    ///
+    /// A never-started failure on an unavailable Data Depot (GH 298) is not
+    /// modelled here: whether it waits depends on the Run's event log and the
+    /// time, so the scheduler's settle path decides it with the pure
+    /// [`DepotWait`](crate::DepotWait).
     pub fn finish_attempt(
         &mut self,
         failure: Option<FailureKind>,

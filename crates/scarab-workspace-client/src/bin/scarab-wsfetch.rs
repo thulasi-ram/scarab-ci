@@ -108,6 +108,9 @@ use scarab_workspace_client::{
     EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS,
     EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
 };
+// The window and the timeout parse are the executor's too: it names the
+// window in the cause it reports for exit 1 (GH 298).
+use scarab_workspace_client::{parse_step_timeout_secs, retry_window};
 
 /// The env var naming the tmpfs file holding the workspace token. Must agree
 /// with `scarab_executor_k8s::workspace_token::WORKSPACE_TOKEN_FILE_ENV`;
@@ -342,24 +345,6 @@ fn retry_verdict(e: &StorageError) -> RetryVerdict {
         StorageError::Denied(_) => RetryVerdict::Denied,
         StorageError::UnknownAlgorithm(_) | StorageError::Unsupported(_) => RetryVerdict::Config,
     }
-}
-
-/// The transient-retry window for one whole leg (fetch OR drain):
-/// `clamp(step_timeout / 10, 5s, 60s)` — proportional cost (ADR-0066: a Depot
-/// outage delays a boundary; the delay must stay a fraction of the budget it
-/// bills).
-fn retry_window(step_timeout_secs: u64) -> std::time::Duration {
-    std::time::Duration::from_secs((step_timeout_secs / 10).clamp(5, 60))
-}
-
-/// Parse the executor-stamped step timeout ([`STEP_TIMEOUT_ENV`]). Absent or
-/// garbage (image/CP skew — an OLD executor stamps nothing) → 300s, i.e. a
-/// 30s window: patient enough to ride out a Depot rollout, small next to any
-/// real deadline. Never an error — the timeout only sizes the window.
-fn parse_step_timeout_secs(raw: Option<String>) -> u64 {
-    raw.and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|s| *s > 0)
-        .unwrap_or(300)
 }
 
 fn step_timeout_secs() -> u64 {

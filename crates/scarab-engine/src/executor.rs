@@ -159,6 +159,15 @@ pub enum FailureClass {
     /// oracle (ADR-0061 s5). One attempt, run `Failed` (never
     /// `DeadLettered`), cause names that recovery.
     MissingInputs,
+    /// The step's inputs could not be fetched because the **Data Depot**
+    /// (the workspace service) was unreachable or failing for the whole of
+    /// the fetcher's retry window (GH 298). Like never-started `Infra` the
+    /// process never ran, so no side effect is possible; unlike it the cause
+    /// is one service that is expected back (a Pod rescheduling, a volume
+    /// re-attaching). So the engine does not spend the step's attempts on
+    /// it: the step is launched again after a growing backoff, for a bounded
+    /// time, and is recorded as `Infra { never_started: true }`.
+    DepotUnavailable,
 }
 
 /// Observed state of a launched execution when polled.

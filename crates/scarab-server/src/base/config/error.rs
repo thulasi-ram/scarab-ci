@@ -181,6 +181,13 @@ pub enum ConfigError {
     InvalidProjectRunCap(String),
 
     #[error(
+        "SCARAB_DEPOT_OUTAGE_WAIT_SECS is set but invalid (got {0:?}) — want a whole number \
+         of seconds from 0 to 86400: how long a Step waits for an unavailable Data Depot \
+         before it fails (default 1800); 0 turns the wait off."
+    )]
+    InvalidDepotOutageWait(String),
+
+    #[error(
         "SCARAB_CLIENT_IP_HEADER is set but is not an HTTP header name (got {0:?}). Want \
          the header your proxy writes the client's address into, e.g. `X-Real-IP` or \
          `X-Forwarded-For`, or leave it unset to count requests by the connection's address."

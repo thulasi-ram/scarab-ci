@@ -76,6 +76,10 @@ export function describeEvent(e: RunEvent): string {
       if (v.event === "SharedServiceFailed") return `shared service \`${s(v.service)}\` failed: ${s(v.reason)}`;
       // A launch gave the step less than the pipeline declares, and why.
       if (v.event === "StepWithheld") return `${s(v.step)} — ${s(v.reason)}`;
+      // The step's inputs could not be fetched because the Data Depot was
+      // unavailable: it waits, and its next launch uses no attempt.
+      if (v.event === "StepRetryDeferred")
+        return `${s(v.step)} — waits for the Data Depot, then is launched again without using an attempt`;
       return typeof v.note === "string" ? v.note : tag;
     default:
       return tag;
@@ -236,6 +240,7 @@ export function eventCategory(e: RunEvent): EventCat {
     case "Raw":
       if (v.event === "SharedServiceFailed") return "err";
       if (v.event === "StepWithheld") return "warning";
+      if (v.event === "StepRetryDeferred") return "warning";
       return typeof v.note === "string" ? "warning" : "info";
     // Everything else — including the snapshot pin/unpin — is `info`.
     // Those two used to have their own arms returning `info`, which was dead code
