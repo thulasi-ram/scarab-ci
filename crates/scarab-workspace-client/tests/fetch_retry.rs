@@ -272,13 +272,14 @@ async fn a_depot_restart_mid_init_delays_the_fetch_instead_of_failing_it() {
     );
 }
 
-/// The window's other edge: an outage LONGER than the window exits 1
-/// (transient) — never 2 — so the engine's bounded re-launch takes over while
+/// The window's other edge: an outage LONGER than the window exits 6 (the
+/// Depot unavailable) — never 2, and not the generic transient 1 — so the
+/// engine waits for the Depot without using attempts (GH 298) while
 /// "missing inputs" stays reserved for true absence. The front here drops
 /// every connection; the step timeout is floored so the window is its 5s
 /// minimum and the test stays fast.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_outage_longer_than_the_window_exits_transient_not_missing_inputs() {
+async fn an_outage_longer_than_the_window_exits_depot_unavailable_not_missing_inputs() {
     let Some(h) = Harness::start().await else {
         return;
     };
@@ -312,8 +313,57 @@ async fn an_outage_longer_than_the_window_exits_transient_not_missing_inputs() {
     // Deliberately NOT the missing-inputs exit: the Depot never answered 404.
     assert_eq!(
         out.status.code(),
+        Some(scarab_workspace_client::EXIT_FETCH_DEPOT_UNAVAILABLE),
+        "a window spent on an unreachable Depot is the Depot's exit, stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// GH 298 review: a local fault is not the Depot. A workspace the fetcher
+/// cannot write (EACCES here; ENOSPC the same way) retries in the window and
+/// then exits 1, as before, which uses an attempt. Before the split it was
+/// blamed on the Depot and relaunched for 30 minutes without using one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_it_cannot_write_exits_transient_not_depot_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    let source = tempfile::tempdir().unwrap();
+    std::fs::write(source.path().join("f.txt"), b"x").unwrap();
+    let snapshot = h
+        .browse_client()
+        .ingest(source.path().to_str().unwrap())
+        .await
+        .expect("seed ingest");
+    let root = snapshot.root.0.clone();
+
+    let token_dir = tempfile::tempdir().unwrap();
+    let token_file = token_dir.path().join("token");
+    std::fs::write(&token_file, h.step_token(&[&root])).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(target.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(target.path().join("probe"), b"").is_ok() {
+        // Root ignores the mode bits: nothing to show here.
+        return;
+    }
+
+    let out = tokio::task::spawn_blocking({
+        let base = h.base.clone();
+        let token_file = token_file.clone();
+        let target = target.path().to_path_buf();
+        let root = root.clone();
+        // timeout 10s → window floors at 5s.
+        move || run_wsfetch_fetch(&base, &token_file, &root, &target, "10")
+    })
+    .await
+    .expect("join");
+    std::fs::set_permissions(target.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(
+        out.status.code(),
         Some(scarab_workspace_client::EXIT_FETCH_TRANSIENT),
-        "an exhausted window is transient (bounded re-launch), stderr:\n{}",
+        "a local fault keeps exit 1, stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

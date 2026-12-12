@@ -86,7 +86,8 @@
 //! with the executor so the two sides cannot drift. In short: 0 provisioned,
 //! 1 transient-after-retry-window, 2 missing inputs (`NotFound` ONLY — a live
 //! Depot said warm + packs + cold all miss), 3 denied (401/403), 4 config
-//! (env/skew permanents). Before this ticket, 2 lumped every "permanent"
+//! (env/skew permanents), 6 the Depot itself unavailable for the whole
+//! window (GH 298: the engine waits for it instead of using an attempt). Before this ticket, 2 lumped every "permanent"
 //! together and every non-zero exit burned the full infra auto-retry budget.
 //!
 //! # A Depot outage DELAYS a boundary, it never fails it (ADR-0066)
@@ -105,8 +106,8 @@ use scarab_storage::{published_root, PruneError, StorageError, TreeHash};
 use scarab_workspace_client::{
     fold_manifests, termination_summary, CacheSaveRoute, DrainErrorKind, DrainErrorRecord,
     DrainPostOutcome, DrainRecord, FanInReport, IngestReport, MemoCas, WorkspaceClient,
-    EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS,
-    EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
+    EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_DEPOT_UNAVAILABLE, EXIT_FETCH_INPUT_CONFLICT,
+    EXIT_FETCH_MISSING_INPUTS, EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
 };
 // The window and the timeout parse are the executor's too: it names the
 // window in the cause it reports for exit 1 (GH 298).
@@ -201,6 +202,10 @@ fn main() {
                     eprintln!("scarab-wsfetch: {msg}");
                     EXIT_FETCH_TRANSIENT
                 }
+                Err(FetchError::DepotUnavailable(msg)) => {
+                    eprintln!("scarab-wsfetch: DEPOT UNAVAILABLE: {msg}");
+                    EXIT_FETCH_DEPOT_UNAVAILABLE
+                }
                 Err(FetchError::InputConflict(msg)) => {
                     eprintln!("scarab-wsfetch: INPUT CONFLICT: {msg}");
                     // The cause rides the termination log (ticket 2e1a458):
@@ -284,8 +289,14 @@ enum FetchError {
     /// this binary cannot parse — env/image skew, operator-fixable. Exit
     /// [`EXIT_FETCH_CONFIG`].
     Config(String),
-    /// Anything else: unreachable service, 5xx, local I/O — exit
-    /// [`EXIT_FETCH_TRANSIENT`] (after the retry window, where applicable).
+    /// The retry window ran out on an error talking to the Depot: no HTTP
+    /// answer, or 5xx/429/408 ([`scarab_workspace_client::depot_unavailable`]).
+    /// Exit [`EXIT_FETCH_DEPOT_UNAVAILABLE`]: the engine waits for the Depot
+    /// without using an attempt (GH 298).
+    DepotUnavailable(String),
+    /// Anything else: local I/O, a torn read that stayed torn, a runtime
+    /// that would not start — exit [`EXIT_FETCH_TRANSIENT`] (after the retry
+    /// window, where applicable), which uses an attempt.
     Transient(String),
     /// A fan-in **type conflict** (ticket 2e1a458): two input snapshots carry
     /// the same path as incompatible kinds (directory vs file/symlink).
@@ -344,6 +355,24 @@ fn retry_verdict(e: &StorageError) -> RetryVerdict {
         StorageError::NotFound => RetryVerdict::MissingInputs,
         StorageError::Denied(_) => RetryVerdict::Denied,
         StorageError::UnknownAlgorithm(_) | StorageError::Unsupported(_) => RetryVerdict::Config,
+    }
+}
+
+/// The verdict when the leg's retry window ran out on `err` while doing
+/// `what`. Only an error talking to the Depot is
+/// [`FetchError::DepotUnavailable`]: a local fault (a full or read-only
+/// disk) or a torn read that stayed torn keeps exit 1, so waiting for the
+/// Depot is never blamed for it (GH 298).
+fn window_spent(what: String, err: &StorageError, win: &LegWindow) -> FetchError {
+    if scarab_workspace_client::depot_unavailable(err) {
+        FetchError::DepotUnavailable(format!(
+            "{what}: {err} — the workspace service was unavailable for the whole {win} \
+             retry window; the step is launched again once it may be back"
+        ))
+    } else {
+        FetchError::Transient(format!(
+            "{what}: {err} — still failing after the {win} retry window"
+        ))
     }
 }
 
@@ -646,11 +675,7 @@ async fn fetch(
             match retry_verdict(&err) {
                 RetryVerdict::Retry => {
                     let Some(sleep) = win.next_delay(std::time::Instant::now(), pause) else {
-                        return Err(FetchError::Transient(format!(
-                            "materialize {root}: {err} — still failing after the \
-                             {win} retry window (a Depot outage longer than this \
-                             delays the attempt into a bounded re-launch)"
-                        )));
+                        return Err(window_spent(format!("materialize {root}"), &err, &win));
                     };
                     eprintln!(
                         "scarab-wsfetch: materialize {root}: {err} — transient, \
@@ -792,11 +817,7 @@ async fn flat_with_retry(
         match retry_verdict(&err) {
             RetryVerdict::Retry => {
                 let Some(sleep) = win.next_delay(std::time::Instant::now(), pause) else {
-                    return Err(FetchError::Transient(format!(
-                        "flat manifest {root}: {err} — still failing after the {win} retry \
-                         window (a Depot outage longer than this delays the attempt into \
-                         a bounded re-launch)"
-                    )));
+                    return Err(window_spent(format!("flat manifest {root}"), &err, &win));
                 };
                 eprintln!(
                     "scarab-wsfetch: flat manifest {root}: {err} — transient, retrying \
@@ -1388,6 +1409,40 @@ mod tests {
             ),
         ] {
             assert_eq!(retry_verdict(&err), want, "{err:?}");
+        }
+    }
+
+    /// GH 298: only a spent window on the Depot itself is exit 6, which the
+    /// engine waits out without using attempts. A local fault while writing
+    /// the workspace (ENOSPC, EPERM), a torn read that stayed torn or a
+    /// malformed answer keeps exit 1 and uses an attempt, as before.
+    #[test]
+    fn only_a_window_spent_on_the_depot_is_depot_unavailable() {
+        let win = LegWindow::new(std::time::Duration::from_secs(5));
+        let status = |status: u16| StorageError::Status {
+            status,
+            body: "x".into(),
+        };
+        let depot = |e: StorageError| {
+            matches!(
+                window_spent("materialize r".into(), &e, &win),
+                FetchError::DepotUnavailable(_)
+            )
+        };
+        assert!(depot(StorageError::Backend(
+            "workspace service unreachable: error sending request: connection refused".into()
+        )));
+        for code in [500, 503, 429, 408] {
+            assert!(depot(status(code)), "{code}");
+        }
+        for local in [
+            StorageError::Backend("No space left on device (os error 28)".into()),
+            StorageError::Backend("Permission denied (os error 13)".into()),
+            StorageError::Backend("malformed flat manifest: eof".into()),
+            StorageError::HashMismatch,
+        ] {
+            let shown = format!("{local:?}");
+            assert!(!depot(local), "{shown}");
         }
     }
 

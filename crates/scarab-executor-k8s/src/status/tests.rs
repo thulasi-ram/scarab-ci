@@ -62,9 +62,9 @@ fn pod_state_maps_phases_and_exit_code() {
 
 /// The fetcher can FAIL where the doorstop it replaced structurally could not,
 /// so a Pod whose workspace was never provisioned must get a verdict instead
-/// of sitting `Pending` until the step timeout. A transient fetch failure is
-/// `DepotUnavailable` (GH 298) and a killed fetcher `Infra { never_started:
-/// true }` — the step's process never ran, so no side effect is possible —
+/// of sitting `Pending` until the step timeout. A fetch that spent its window
+/// on the Depot (exit 6) is `DepotUnavailable` (GH 298); any other transient
+/// (exit 1) and a killed fetcher are `Infra { never_started: true }` — the step's process never ran, so no side effect is possible —
 /// while exit 2 is `MissingInputs` since ticket
 /// e140121 (the full table lives in
 /// [`fetch_exit_codes_map_to_the_e140121_table`]; this test pins the two
@@ -122,7 +122,12 @@ fn a_failed_workspace_fetch_is_never_started_infra_not_a_hang() {
     // And before the phase flips: an init container that exited non-zero under
     // `restartPolicy: Never` is never retried, so there is nothing to wait for.
     assert_eq!(pod_state(&pod("Pending", 137)), never_started(137));
-    // Transient (1) is the Depot's class (GH 298), in both phases. With no
+    // Exit 1 (a local fault, a torn read) is never-started infra as before:
+    // it uses an attempt, and is not blamed on the Depot.
+    assert_eq!(pod_state(&pod("Failed", 1)), never_started(1));
+    assert_eq!(pod_state(&pod("Pending", 1)), never_started(1));
+    let depot = scarab_workspace_client::EXIT_FETCH_DEPOT_UNAVAILABLE;
+    // The Depot's own exit is its class (GH 298), in both phases. With no
     // step timeout stamped the window is the fetcher's own default, 30s.
     let depot_unavailable = |window_secs: u64| ExecState::Failed {
         exit_code: None,
@@ -132,12 +137,12 @@ fn a_failed_workspace_fetch_is_never_started_infra_not_a_hang() {
              step's inputs were not fetched (transient)"
         )),
     };
-    assert_eq!(pod_state(&pod("Failed", 1)), depot_unavailable(30));
-    assert_eq!(pod_state(&pod("Pending", 1)), depot_unavailable(30));
+    assert_eq!(pod_state(&pod("Failed", depot)), depot_unavailable(30));
+    assert_eq!(pod_state(&pod("Pending", depot)), depot_unavailable(30));
     // The window named is the one the fetcher waited: a tenth of the step
     // timeout the executor stamped on the fetch container.
     let stamped = |timeout_secs: &str| {
-        let mut p = pod("Pending", 1);
+        let mut p = pod("Pending", depot);
         p.spec = Some(k8s_openapi::api::core::v1::PodSpec {
             init_containers: Some(vec![k8s_openapi::api::core::v1::Container {
                 name: WORKSPACE_INIT_CONTAINER.into(),
@@ -188,9 +193,14 @@ fn fetch_exit_codes_map_to_the_e140121_table() {
         never_started: true,
     };
     let window = std::time::Duration::from_secs(60);
-    // 1: transient for the whole in-Pod window — the Depot's own class
-    // (GH 298), and a cause naming the Depot and the window, not the inputs.
+    // 1: transient for the whole in-Pod window on anything but the Depot
+    // (a full disk, a torn read): never-started infra, uses an attempt.
     let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_TRANSIENT, None, window);
+    assert_eq!(class, infra);
+    assert!(cause.contains("exit 1"), "{cause}");
+    // 6: the Depot itself unavailable for the whole window — its own class
+    // (GH 298), and a cause naming the Depot and the window, not the inputs.
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_DEPOT_UNAVAILABLE, None, window);
     assert_eq!(class, FailureClass::DepotUnavailable);
     assert!(
         cause.contains("Data Depot") && cause.contains("60s") && cause.contains("transient"),

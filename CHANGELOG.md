@@ -72,13 +72,17 @@ release.yml uses that version's section as the GitHub Release text. See
   after a delay that doubles up to 5 minutes, without using an attempt. After 30 minutes from its
   first such failure (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`, chart value `scarab.depotOutageWaitSecs`;
   `0` turns the wait off) the next one fails it. An attempt that gets past the fetch, or fails for
-  another reason, ends the wait: a later outage starts a new one. The failure now reads `workspace service (Data
-  Depot) unreachable or failing for <window>s; the step's inputs were not fetched (transient)`
-  instead of saying the inputs were never provisioned. The chart sets `fsGroupChangePolicy:
+  another reason, ends the wait: a later outage starts a new one. Only a fetch whose requests to
+  the Depot got no answer, or a 5xx, 429 or 408, for its whole retry window waits this way: the
+  fetcher exits with a new code, 6, for it. Any other fetch failure, such as a full or read-only
+  disk, still exits 1 and uses an attempt. The failure now reads `workspace service (Data Depot)
+  unreachable or failing for <window>s; the step's inputs were not fetched (transient)` instead
+  of saying the inputs were never provisioned. The chart sets `fsGroupChangePolicy:
   OnRootMismatch` on the Depot Pods, so a restart no longer walks every file of the warm tier,
   and adds `workspace.podAnnotations` and an optional `workspace.podDisruptionBudget` (off by
   default: at one replica it blocks node drains). During a rolling upgrade, a server from before
-  this change counts these attempts as before.
+  this change counts these attempts as before, and so does a server with a `scarab-wsfetch`
+  image from before it, which exits 1 for a Depot outage too.
 
 ## [0.18.0] - 2026-12-11
 

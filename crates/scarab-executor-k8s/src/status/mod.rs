@@ -535,12 +535,15 @@ fn classify_fetch_exit(
     retry_window: std::time::Duration,
 ) -> (FailureClass, String) {
     match exit {
-        // Transient for the whole retry window (GH 298): the Depot was
-        // unreachable or answered 5xx/429/408 until the fetcher gave up.
+        // The Depot itself was unavailable for the whole retry window
+        // (GH 298): its last request got no HTTP answer or a 5xx/429/408.
         // Its own class, so the engine waits for the Depot instead of
         // spending the step's attempts, and a cause that points at the
-        // Depot, not at the inputs.
-        code if code == scarab_workspace_client::EXIT_FETCH_TRANSIENT => (
+        // Depot, not at the inputs. Exit 1 (any other transient, a local
+        // fault among them) stays in the pinned default arm below: only
+        // this code is blamed on the Depot, and a fetcher image from before
+        // it, which exits 1 for both, keeps its old verdict.
+        code if code == scarab_workspace_client::EXIT_FETCH_DEPOT_UNAVAILABLE => (
             FailureClass::DepotUnavailable,
             format!(
                 "workspace service (Data Depot) unreachable or failing for {}s; the step's \
@@ -624,7 +627,9 @@ fn classify_fetch_exit(
                     .to_string(),
             },
         ),
-        // PINNED default (binding amendment 1): EVERY unlisted code — 137 (OOM/SIGKILL),
+        // PINNED default (binding amendment 1): exit 1 (transient after the
+        // in-Pod retry window, on anything but the Depot itself) and EVERY
+        // unlisted code — 137 (OOM/SIGKILL),
         // signal deaths, codes a newer image might add — stay
         // `Infra { never_started: true }`. This arm PREEMPTS
         // `classify_failed_pod` (the caller returns before reaching it), so
@@ -644,7 +649,7 @@ fn classify_fetch_exit(
 }
 
 /// How long the workspace fetcher of `pod` retried a transient failure
-/// before it exited 1: [`scarab_workspace_client::retry_window`] of the step
+/// before it gave up: [`scarab_workspace_client::retry_window`] of the step
 /// timeout the executor stamped on that container
 /// ([`scarab_workspace_client::STEP_TIMEOUT_ENV`]). The fetcher reads the same
 /// env var through the same parse, so the two cannot disagree; a Pod without
