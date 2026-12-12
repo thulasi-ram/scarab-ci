@@ -472,6 +472,24 @@ pub trait Executor: Send + Sync {
     /// wraps refuses, and nothing would fail. Decorators forward it.
     async fn gate_refusal(&self, gate: &StepRun) -> Result<Option<String>, ExecError>;
 
+    /// Why `manual` gate `gate` may not be **approved by its condition**
+    /// now (ADR-0091 §2), or `Ok(None)`: the `gate.resolve` Policies'
+    /// deny, decided with no actor and `condition` (the condition and the
+    /// values it read) in the input, the checkpoint a person's approval
+    /// passes. The scheduler asks it, after [`gate_refusal`](Self::gate_refusal),
+    /// when the condition is true; a refusal leaves the gate waiting for a
+    /// person, with this reason. An `Err` holds the gate for the next pass,
+    /// with nothing journalled.
+    ///
+    /// **Deliberately REQUIRED — no default**, as for `gate_refusal`: a
+    /// decorator that inherited a `None` default would let a condition
+    /// approve a gate the Policies of the executor it wraps refuse.
+    async fn condition_refusal(
+        &self,
+        gate: &StepRun,
+        condition: &crate::GateCondition,
+    ) -> Result<Option<String>, ExecError>;
+
     /// The backend's current **infra condition** for a launched unit, or
     /// `Ok(None)` when it has nothing noteworthy to say — the unit is running,
     /// or is merely early in a normal start (ADR-0068).

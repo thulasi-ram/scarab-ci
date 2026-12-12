@@ -63,6 +63,7 @@ async fn verdict(
             deployment: None,
             by: by.map(str::to_string),
             via,
+            condition: None,
         },
         at: Timestamp(at),
     })

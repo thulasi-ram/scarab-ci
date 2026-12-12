@@ -42,6 +42,17 @@ pub struct DelegationTrail {
     pub plugin_installation: Option<String>,
 }
 
+/// A gate's `approve_when` as it was decided (ADR-0091 §2): the condition
+/// as written and the values it read, by the path it read them at
+/// (`outputs.coverage.percent`). Journaled with the decision, so a replay
+/// gives the same answer without deciding it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateCondition {
+    pub expression: String,
+    #[serde(default)]
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
 /// The discriminated payload carried by an [`EventKind`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventPayload {
@@ -182,6 +193,10 @@ pub enum EventPayload {
     ///   rejected the gate (`reject_gate`), or `external:{step}` for an
     ///   external gate failed by its token. `None` for a release, a timer and
     ///   an expiry; absent on the wire when `None`.
+    /// - `condition` — set when the gate was **approved by condition**
+    ///   (ADR-0091 §2): its `approve_when` and the values it read. The
+    ///   condition, not a Principal, is the actor, so `by` is `None`.
+    ///   Absent on events recorded before it existed.
     ///
     /// **Forward-only**: a binary from before this variant cannot replay a
     /// log that carries it.
@@ -199,6 +214,21 @@ pub enum EventPayload {
         /// absent for a session and on events recorded before it existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via: Option<DelegationTrail>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<GateCondition>,
+    },
+    /// A `manual` gate's `approve_when` did not approve it when it was
+    /// reached (ADR-0091 §2), so its wait opened for a person: journaled in
+    /// the transaction that opens the wait, right after its `AttemptStarted`,
+    /// so the decision is made once per reach. `reason` says why when it was
+    /// not a plain `false`: a value the condition read was missing or of the
+    /// wrong type, it did not evaluate, or a `gate.resolve` Policy refused
+    /// the approval.
+    GateConditionNotApproved {
+        step: StepId,
+        condition: GateCondition,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// A human requested a step rerun (ADR-0056) — the **Take boundary**.
     /// Emitted before any re-arming, so a Take view is a pure replay up to

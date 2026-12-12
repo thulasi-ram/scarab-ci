@@ -625,5 +625,6 @@ pub(super) fn released_at(at: Timestamp) -> scarab_engine::GateResolution {
         legacy_started_at: at,
         at,
         outputs: None,
+        condition: None,
     }
 }

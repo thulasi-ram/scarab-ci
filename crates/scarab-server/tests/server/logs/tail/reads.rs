@@ -471,6 +471,13 @@ impl Executor for GoneSource {
     async fn gate_refusal(&self, g: &StepRun) -> Result<Option<String>, ExecError> {
         self.0.gate_refusal(g).await
     }
+    async fn condition_refusal(
+        &self,
+        gate: &scarab_engine::StepRun,
+        condition: &scarab_engine::GateCondition,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        self.0.condition_refusal(gate, condition).await
+    }
     async fn infra_condition(
         &self,
         h: &ExecHandle,

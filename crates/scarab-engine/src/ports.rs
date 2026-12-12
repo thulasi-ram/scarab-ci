@@ -1313,6 +1313,37 @@ pub trait GateStore: Send + Sync {
         step: &StepId,
         res: &crate::GateResolution,
     ) -> Result<Option<AttemptId>, DbError>;
+
+    /// Write how `manual` gate `step`'s `approve_when` decided its reach
+    /// (ADR-0091 §2), in ONE transaction, before anything shows its wait:
+    /// `None`, and nothing written, unless the Run's intervention count is
+    /// still `rearm_seq` (a Rerun, Retry or cancel committed since the
+    /// decision's reads wins), the step is `Pending`, and its last Attempt
+    /// is not `Running` (an open wait: its reach was decided). Then
+    ///
+    /// - [`GateReach::Approved`]: as [`resolve_gate_wait`](Self::resolve_gate_wait)
+    ///   with no fence, its Attempt minted already closed;
+    /// - [`GateReach::Waits`]: as [`open_gate_wait`](Self::open_gate_wait),
+    ///   with the decision journalled after the `AttemptStarted`.
+    ///
+    /// Returns the Attempt: closed `Succeeded` for an approval, `Running`
+    /// for a wait.
+    ///
+    /// Leader-only: fenced on `leader` in its own transaction.
+    ///
+    /// [`GateReach::Approved`]: crate::GateReach::Approved
+    /// [`GateReach::Waits`]: crate::GateReach::Waits
+    #[allow(clippy::too_many_arguments)] // the wait's open arguments plus the decision and its guard
+    async fn decide_gate_reach(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        started_at: Timestamp,
+        at: Timestamp,
+        reach: &crate::GateReach,
+    ) -> Result<Option<Attempt>, DbError>;
 }
 
 /// The journal: each Run's append-only event log, and the transactional

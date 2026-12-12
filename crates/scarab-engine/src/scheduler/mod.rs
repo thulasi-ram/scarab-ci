@@ -22,6 +22,7 @@
 mod admit;
 mod advance;
 mod cancel;
+mod gate_condition;
 mod gate_wait;
 mod gates;
 mod launch;
@@ -32,6 +33,7 @@ mod steps;
 mod teardown;
 
 pub use self::cancel::cancel_run_request;
+pub use self::gate_condition::APPROVED_BY_CONDITION;
 pub use self::gate_wait::{
     current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
 };
@@ -58,9 +60,9 @@ use crate::ports::{ExecHandle, ExecState, FailureClass, StepLaunch, SCHEDULER_LE
 use crate::{
     ports::WorkspaceSnapshots, Attempt, AttemptFrontier, AttemptId, AttemptOutcome, AttemptStamp,
     Clock, ConcurrencyPolicy, Db, DbError, DelegationTrail, EventKind, EventPayload, ExecError,
-    Executor, FailureKind, GateResolution, InterventionWrite, OutboxMessage, RunGuard, RunId,
-    RunIntervention, RunStatus, StepChange, StepId, StepRun, StepSpec, StepStatus, Timestamp,
-    TransitionError, EVENT_VERSION,
+    Executor, FailureKind, GateCondition, GateReach, GateResolution, InterventionWrite,
+    OutboxMessage, RunGuard, RunId, RunIntervention, RunStatus, StepChange, StepId, StepRun,
+    StepSpec, StepStatus, Timestamp, TransitionError, EVENT_VERSION,
 };
 
 /// The allowed failures among `steps` with what each consumed,

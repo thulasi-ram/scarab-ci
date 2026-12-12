@@ -814,6 +814,16 @@ impl Executor for K8sExecutor {
         Ok(None)
     }
 
+    /// The Policies an approval by condition passes are the server's, which
+    /// wraps this backend; the backend itself refuses none.
+    async fn condition_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+        _condition: &scarab_engine::GateCondition,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
     /// Delete the per-Pod Secrets of `handle`'s unit by name, never reading
     /// them: the names this version writes and the names an earlier version
     /// wrote. The forge tokens to revoke come from the value ledger. A

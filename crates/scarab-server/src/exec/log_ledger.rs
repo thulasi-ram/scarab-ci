@@ -249,6 +249,14 @@ impl Executor for RedactionLedgerExecutor {
         self.inner.gate_refusal(gate).await
     }
 
+    async fn condition_refusal(
+        &self,
+        gate: &StepRun,
+        condition: &scarab_engine::GateCondition,
+    ) -> Result<Option<String>, ExecError> {
+        self.inner.condition_refusal(gate, condition).await
+    }
+
     async fn infra_condition(
         &self,
         handle: &ExecHandle,

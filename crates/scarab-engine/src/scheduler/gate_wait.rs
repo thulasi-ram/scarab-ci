@@ -243,6 +243,7 @@ mod tests {
             deployment: None,
             by: None,
             via: None,
+            condition: None,
         }
     }
 

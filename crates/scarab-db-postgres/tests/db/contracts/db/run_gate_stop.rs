@@ -50,6 +50,7 @@ async fn fail_wait(
         legacy_started_at: Timestamp(at),
         at: Timestamp(at),
         outputs: None,
+        condition: None,
     };
     db.resolve_gate_wait(run, step, &res)
         .await
@@ -270,6 +271,7 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
             deployment: None,
             by: None,
             via: None,
+            condition: None,
         },
         at: Timestamp(20),
     })

@@ -971,6 +971,7 @@ async fn the_failed_list_is_not_cut_by_gates_the_caller_cannot_read() {
                         deployment: None,
                         by: Some("zed".into()),
                         via: None,
+                        condition: None,
                     },
                     at: Timestamp(now),
                 })

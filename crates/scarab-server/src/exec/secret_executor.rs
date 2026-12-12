@@ -1288,6 +1288,51 @@ impl Executor for SecretInjectingExecutor {
         }
     }
 
+    async fn condition_refusal(
+        &self,
+        gate: &scarab_engine::StepRun,
+        condition: &scarab_engine::GateCondition,
+    ) -> Result<Option<String>, ExecError> {
+        // ADR-0091 §2: an approval by condition passes the `gate.resolve`
+        // Policies as a person's approval does, with no actor. The decision
+        // is recorded like an approval's. Then whatever the wrapped
+        // executor says.
+        if let Some(policies) = self.policies.as_deref() {
+            let other = |e: &dyn std::fmt::Display| ExecError::Other(e.to_string());
+            let ctx = self
+                .db
+                .run_deploy_context(&gate.run)
+                .await
+                .map_err(|e| other(&e))?;
+            let facts = crate::base::policy_checkpoints::GateResolveFacts::load(
+                self.db.as_ref(),
+                Some(policies),
+                &gate.run,
+                &gate.step,
+                ctx.as_ref(),
+                false,
+            )
+            .await
+            .map_err(|e| other(&e))?;
+            if let Some(facts) = facts.filter(|f| f.has_policies()) {
+                let now = self.clock.now().await.0;
+                let decision = facts
+                    .decide_condition(condition, now)
+                    .await
+                    .map_err(|e| other(&e))?;
+                let denied = decision.is_denied().then(|| decision.attributed_messages());
+                facts
+                    .record(Some(policies), decision, now)
+                    .await
+                    .map_err(|e| other(&e))?;
+                if let Some(messages) = denied {
+                    return Ok(Some(messages.join("; ")));
+                }
+            }
+        }
+        self.inner.condition_refusal(gate, condition).await
+    }
+
     async fn infra_condition(
         &self,
         handle: &ExecHandle,

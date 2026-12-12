@@ -294,6 +294,7 @@ pub async fn resolve_plugin_gate(
         legacy_started_at: now,
         at: now,
         outputs,
+        condition: None,
     };
     let resolved = db.resolve_gate_wait(run, step, &res).await?.is_some();
     if resolved {
@@ -720,6 +721,11 @@ struct GateSettings {
     /// Fork Run approval gate. Its approvals may have met the rules with a
     /// wait timer still running.
     environment_approval: bool,
+    /// A `manual` gate's `gate.approve_when` (ADR-0091 §2), decided when it
+    /// is reached ([`decide_gate_condition`](Scheduler::decide_gate_condition)),
+    /// and whether the gate may be an Environment approval gate of a Run an
+    /// Environment governs, which a condition never approves.
+    approve_when: Option<(String, bool)>,
 }
 
 /// The gate's open wait: its last Attempt while that Attempt is still
@@ -952,6 +958,7 @@ async fn resolve_gate(
         legacy_started_at,
         at: now,
         outputs: None,
+        condition: None,
     };
     Ok(db.resolve_gate_wait(run, &gate.step, &res).await?.is_some())
 }
@@ -1240,8 +1247,34 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
+            // A `manual` gate's condition is decided when it is reached,
+            // before its wait opens (ADR-0091 §2).
+            let condition = match (open_gate_attempt(gate), gate.gate_kind.as_deref()) {
+                (None, Some("manual")) => {
+                    if settings.is_none() {
+                        settings = Some(self.gate_settings(run).await?);
+                    }
+                    settings
+                        .as_ref()
+                        .and_then(|m| m.get(gate.step.0.as_str()))
+                        .and_then(|s| s.approve_when.clone())
+                }
+                _ => None,
+            };
             let attempt = match open_gate_attempt(gate) {
                 Some(a) => a.clone(),
+                None if condition.is_some() => {
+                    let (expr, environment_approval) = condition.unwrap_or_default();
+                    // `None`: approved by condition, or nothing written;
+                    // either way there is no wait to evaluate now.
+                    match self
+                        .decide_gate_condition(leader, run, &gate.step, &expr, environment_approval)
+                        .await?
+                    {
+                        Some(a) => a,
+                        None => continue,
+                    }
+                }
                 None => {
                     if events.is_none() {
                         events = Some(self.db.events(run).await?);
@@ -1557,8 +1590,10 @@ impl<'a> Scheduler<'a> {
         Ok(None)
     }
 
-    /// Every gate's opt-in `gate.expires_after` (seconds) from the stored IR,
-    /// keyed by step id — one IR read for all of a pass's gates.
+    /// Every gate's settings that live only in the stored IR (`gate.expires_after`
+    /// in seconds, whether it may be an Environment approval gate, its
+    /// `approve_when`), keyed by step id — one IR read for all of a pass's
+    /// gates.
     async fn gate_settings(
         &self,
         run: &RunId,
@@ -1566,6 +1601,7 @@ impl<'a> Scheduler<'a> {
         let Some(ir) = self.db.run_ir(run).await? else {
             return Ok(HashMap::new());
         };
+        let governed = ir.get("environment").is_some_and(|e| !e.is_null());
         Ok(ir
             .get("steps")
             .and_then(|s| s.as_array())
@@ -1574,12 +1610,17 @@ impl<'a> Scheduler<'a> {
             .filter_map(|s| {
                 let id = s.get("id").and_then(|i| i.as_str())?;
                 let gate = scarab_pipeline::stored_gate(s);
+                let manual = gate.as_ref().and_then(|g| g.kind()) == Some("manual");
+                let environment_approval = manual
+                    && s.get("environment_approval_gate").and_then(|m| m.as_bool()) != Some(false)
+                    && !is_fork_run_approval_gate(s);
                 let settings = GateSettings {
                     expires_after_secs: gate.as_ref().and_then(|g| g.expires_after).map(i64::from),
-                    environment_approval: gate.as_ref().and_then(|g| g.kind()) == Some("manual")
-                        && s.get("environment_approval_gate").and_then(|m| m.as_bool())
-                            != Some(false)
-                        && !is_fork_run_approval_gate(s),
+                    environment_approval,
+                    approve_when: gate
+                        .and_then(|g| g.approve_when)
+                        .filter(|_| manual)
+                        .map(|c| (c, governed && environment_approval)),
                 };
                 Some((id.to_string(), settings))
             })

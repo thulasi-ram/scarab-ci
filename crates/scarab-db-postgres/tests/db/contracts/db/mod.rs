@@ -63,6 +63,7 @@ macro_rules! contract_test {
 }
 
 mod gate_lists;
+mod gate_reach;
 mod intervention;
 mod logs;
 mod outbox;

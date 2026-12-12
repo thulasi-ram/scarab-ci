@@ -53,7 +53,7 @@ pub use delivery::{
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
     UNFINISHED_CREATION_BOUND_MS,
 };
-pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
+pub use event::{DelegationTrail, EventKind, EventPayload, GateCondition, WorkspaceCollision};
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
 };
@@ -661,6 +661,26 @@ pub struct GateResolution {
     /// dependent reads them as `${{ outputs.<gate>.<name> }}`. `None` for
     /// every other resolution.
     pub outputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// On a pass by the gate's `approve_when` (ADR-0091 §2): the condition
+    /// and the values it read, journalled on `GateResolved`. `None` for every
+    /// other resolution.
+    pub condition: Option<GateCondition>,
+}
+
+/// How a `manual` gate's reach was decided by its `approve_when` (ADR-0091
+/// §2), written by [`GateStore::decide_gate_reach`] before anything shows
+/// its wait.
+///
+/// [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateReach {
+    /// Approved by condition: the gate passes per the resolution (`fence`
+    /// `None`), its Attempt minted already closed. No wait ever opens.
+    Approved(GateResolution),
+    /// Not approved: the wait opens as usual, with this
+    /// [`EventPayload::GateConditionNotApproved`] journalled after its
+    /// `AttemptStarted`.
+    Waits(EventPayload),
 }
 
 /// One open wait of a plugin gate (ADR-0076 §7), as the pending-gates query
@@ -984,6 +1004,7 @@ pub fn gate_resolution_events(
         deployment: None,
         by: res.by.clone(),
         via: res.via.clone(),
+        condition: res.condition.clone(),
     });
     out
 }

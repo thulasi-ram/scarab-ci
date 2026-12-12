@@ -786,6 +786,7 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
                 .into_iter()
                 .collect(),
         ),
+        condition: None,
     };
     let took =
         w.pg.resolve_gate_wait(&w.run, &StepId("live".into()), &late)
