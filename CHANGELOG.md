@@ -18,6 +18,32 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A gate's settings are written under `gate:`.** The step keys `gate_after` and
+  `gate_expires_after` are gone: a pipeline or library that uses them no longer compiles, and the
+  error shows the line to write. `gate: manual` alone still works. Move the settings into a
+  `gate:` map, with the gate's kind as `kind`:
+
+  ```yaml
+  # before
+  - { id: cool-off, gate: timer, gate_after: 600 }
+  - { id: sign-off, gate: manual, gate_expires_after: 86400 }
+  - id: live
+    invoke: plugin:argocd-prod/wait-live
+    gate_expires_after: 1800
+
+  # after
+  - { id: cool-off, gate: { kind: timer, after: 600 } }
+  - { id: sign-off, gate: { kind: manual, expires_after: 86400 } }
+  - id: live
+    invoke: plugin:argocd-prod/wait-live
+    gate: { expires_after: 1800 }   # a plugin gate: no `kind`, the plugin sets it
+  ```
+
+  Runs created before the upgrade keep their gates' waits and expiry. See
+  [Environments & gates](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#environments--gates).
+
 ### Bug Fixes
 
 - **A step's log could be left out of a Run's log after a server restart.** When a server stopped
