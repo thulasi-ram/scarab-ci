@@ -11,7 +11,9 @@
 //! **not-before** time, and admission does not promote it before then. The
 //! delay starts at 15 s and doubles to 5 min. Once the Step has waited for
 //! the server's limit (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`, default 30 min) since
-//! its first such failure, the next one fails it.
+//! its first such failure, the next one fails it. An attempt that finishes
+//! without being deferred ends the wait: a later outage starts a new one,
+//! with its own limit and a delay of 15 s again.
 //!
 //! The not-before time is journalled as a [`StepRetryDeferred`] record, in
 //! the same commit as the `Running → Pending` transition, so it survives a
@@ -87,10 +89,14 @@ pub enum DepotRetry {
 }
 
 /// One Step's wait for the Data Depot, read from its Run's event log.
+///
+/// A wait is one unbroken run of deferred attempts. It ends, and the next
+/// Depot failure starts a new one, when an attempt of the Step finishes
+/// without being deferred (it got past the fetch, or failed for another
+/// reason), or at a Rerun or a Retry that names the Step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DepotWait {
-    /// When the first failure of the current wait was recorded. A Rerun or
-    /// a Retry that names the Step starts a new wait.
+    /// When the first failure of the current wait was recorded.
     since: Option<Timestamp>,
     /// How many failures the current wait has had.
     deferrals: u32,
@@ -106,6 +112,14 @@ pub struct DepotWait {
 impl DepotWait {
     /// Fold `events` (a Run's log, in order) for `step`.
     pub fn of_step(events: &[EventKind], step: &StepId) -> Self {
+        // The attempts that were deferred. Their `AttemptFinished` lands in
+        // the commit of their deferral, just before it.
+        let deferred: Vec<AttemptId> = events
+            .iter()
+            .filter_map(|e| StepRetryDeferred::from_payload(&e.kind))
+            .filter(|d| &d.step == step)
+            .map(|d| d.attempt)
+            .collect();
         let mut wait = Self::default();
         for e in events {
             match &e.kind {
@@ -124,6 +138,12 @@ impl DepotWait {
                 }
                 EventPayload::AttemptStarted { step: s, .. } if s == step => {
                     wait.not_before = None;
+                }
+                EventPayload::AttemptFinished {
+                    step: s, attempt, ..
+                } if s == step && !deferred.contains(attempt) => {
+                    wait.since = None;
+                    wait.deferrals = 0;
                 }
                 other => {
                     if let Some(d) =
@@ -339,6 +359,69 @@ mod tests {
                 not_before: Timestamp(18_000)
             }
         );
+    }
+
+    fn finished(ms: i64, n: u32) -> EventKind {
+        at(
+            ms,
+            EventPayload::AttemptFinished {
+                step: s(),
+                attempt: AttemptId(format!("a{n}")),
+                failure: Some(crate::FailureKind::Infra {
+                    never_started: true,
+                }),
+                cause: None,
+                exit_code: None,
+                allowed_failure: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_deferred_attempt_continues_the_wait() {
+        let log = [
+            started(0, 1),
+            finished(60_000, 1),
+            deferred(60_000, 1, 75_000),
+            started(75_000, 2),
+            finished(135_000, 2),
+            deferred(135_000, 2, 165_000),
+            started(165_000, 3),
+        ];
+        let wait = DepotWait::of_step(&log, &s());
+        assert_eq!(
+            wait.next(Timestamp(200_000), DEFAULT_DEPOT_OUTAGE_WAIT_MS),
+            DepotRetry::Defer {
+                not_before: Timestamp(260_000)
+            },
+            "the third failure of one wait: 60 s"
+        );
+    }
+
+    /// A blip defers a1; a2 gets past the fetch, runs 40 min and fails; the
+    /// author's `retry:` launches a3, which meets a new outage. That outage
+    /// is a new wait: it starts at 15 s with the whole limit, and is not
+    /// failed for the time since a1's blip.
+    #[test]
+    fn an_attempt_finished_without_a_deferral_ends_the_wait() {
+        let min = 60_000;
+        let log = [
+            started(0, 1),
+            finished(1_000, 1),
+            deferred(1_000, 1, 16_000),
+            started(16_000, 2),
+            finished(16_000 + 40 * min, 2),
+            started(16_000 + 40 * min, 3),
+        ];
+        let wait = DepotWait::of_step(&log, &s());
+        let now = Timestamp(41 * min);
+        assert_eq!(
+            wait.next(now, DEFAULT_DEPOT_OUTAGE_WAIT_MS),
+            DepotRetry::Defer {
+                not_before: Timestamp(now.0 + 15_000)
+            }
+        );
+        assert_eq!(wait.deferred_in_take(), 1, "a1 still used no attempt");
     }
 
     #[test]

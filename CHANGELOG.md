@@ -71,7 +71,8 @@ release.yml uses that version's section as the GitHub Release text. See
   attaches. Such a Step now goes back to waiting and is launched again after 15 seconds, then
   after a delay that doubles up to 5 minutes, without using an attempt. After 30 minutes from its
   first such failure (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`, chart value `scarab.depotOutageWaitSecs`;
-  `0` turns the wait off) the next one fails it. The failure now reads `workspace service (Data
+  `0` turns the wait off) the next one fails it. An attempt that gets past the fetch, or fails for
+  another reason, ends the wait: a later outage starts a new one. The failure now reads `workspace service (Data
   Depot) unreachable or failing for <window>s; the step's inputs were not fetched (transient)`
   instead of saying the inputs were never provisioned. The chart sets `fsGroupChangePolicy:
   OnRootMismatch` on the Depot Pods, so a restart no longer walks every file of the warm tier,

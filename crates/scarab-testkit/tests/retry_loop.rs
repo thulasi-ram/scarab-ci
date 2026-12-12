@@ -840,3 +840,57 @@ async fn with_the_wait_off_a_depot_failure_uses_an_attempt() {
     );
     assert_eq!(attempts(&db).await.len(), 3);
 }
+
+/// A wait for the Depot ends when an attempt finishes without being
+/// deferred. A blip defers a1; a2 gets past the fetch, runs 40 minutes and
+/// exits non-zero; the author's `retry:` launches a3, which meets a new
+/// outage. a3 starts a new wait (15 s, the whole limit): it was failed at
+/// once for the 40 minutes since a1's blip, skipping its `retry:` budget.
+#[tokio::test]
+async fn a_new_outage_after_an_attempt_that_ran_starts_a_new_wait() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed(&db, Some(1)).await;
+
+    exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 1, "a1 failed on the Depot");
+
+    // a2 fetches its inputs and runs for 40 minutes.
+    clock.advance(15_000);
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 2, "a2 launched");
+    clock.advance(40 * 60 * 1000);
+    exec.script_outcome(ExecState::Failed {
+        exit_code: Some(1),
+        class: FailureClass::Step,
+        cause: None,
+    });
+    tick(&db, &clock, &exec).await;
+    tick(&db, &clock, &exec).await;
+    assert_eq!(attempts(&db).await.len(), 3, "retry: launched a3");
+
+    // a3 meets a new outage: deferred 15 s, not failed.
+    exec.script_outcome(failed(FailureClass::DepotUnavailable));
+    tick(&db, &clock, &exec).await;
+    assert_eq!(step_status(&db).await, scarab_engine::StepStatus::Pending);
+    let a = attempts(&db).await;
+    let detail = a[2].failure_detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("launched again in 15s"), "{detail}");
+
+    clock.advance(15_000);
+    exec.script_outcome(ExecState::Succeeded);
+    for _ in 0..3 {
+        tick(&db, &clock, &exec).await;
+    }
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+    assert_eq!(attempts(&db).await.len(), 4);
+}

@@ -150,7 +150,8 @@ scarab:
   # (SCARAB_DEPOT_OUTAGE_WAIT_SECS). The Step is launched again after 15 s,
   # then after a delay that doubles up to 5 min, without using an attempt;
   # once it has waited this long since its first such failure, the next one
-  # fails it. "" => the server default (1800). 0 turns the wait off, and each
+  # fails it; an attempt that gets past the fetch ends the wait. "" => the
+  # server default (1800). 0 turns the wait off, and each
   # such failure uses an attempt. At most 86400.
   depotOutageWaitSecs: ""
   # MiB of log redaction tables the server keeps built at once (ADR-0082). A

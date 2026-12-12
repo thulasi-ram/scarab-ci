@@ -1867,7 +1867,8 @@ A step whose inputs could not be fetched because the Data Depot was unreachable 
 waits for the Depot instead of using up its attempts. It is launched again after 15 seconds,
 then after a delay that doubles up to 5 minutes, and these attempts do not count against its
 retries. After 30 minutes from its first such failure the next one fails it, with a message
-naming the Depot. An operator sets that limit with
+naming the Depot. An attempt that gets past the fetch, or fails for another reason, ends the
+wait: a later outage starts a new one. An operator sets that limit with
 [`SCARAB_DEPOT_OUTAGE_WAIT_SECS`](/scarab-ci/usage/environment-variables/).
 
 Re-execution that a person starts is modelled as **Takes**: a *rerun* re-executes a run from

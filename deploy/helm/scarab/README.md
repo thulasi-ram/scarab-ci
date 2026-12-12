@@ -663,6 +663,8 @@ launched again after 15 seconds, then after a delay that doubles up to 5
 minutes, and these attempts do not count against its retries. After
 `scarab.depotOutageWaitSecs` (default 1800) from its first such failure, the
 next one fails it and the Run dead-letters, with a message naming the Depot.
+An attempt that gets past the fetch, or fails for another reason, ends the
+wait.
 Steps without `needs:` do not use the Depot to start. Three settings make a
 move rarer or shorter:
 
