@@ -1326,6 +1326,7 @@ gate kind, and the other keys are its settings.
 | `kind` | all | `manual`, `timer` or `external`. Required in the map form. |
 | `after` | `timer` only, required there | Seconds to wait, from when the gate's `needs` finished, before it releases itself. Greater than zero. |
 | `expires_after` | all | Seconds from when the gate's `needs` finished until the gate fails if it is still waiting. Greater than zero. Unset, the gate has no deadline. |
+| `approve_when` | `manual` only | A CEL condition decided once when the gate is reached. True approves the gate; anything else leaves it waiting for a person. See [Approving by condition](#approving-by-condition-approve_when). |
 
 Any other key in the map is a compile error. These settings used to be the step keys `gate_after`
 and `gate_expires_after`; a pipeline that still uses them does not compile, and the error shows
@@ -1342,6 +1343,77 @@ An approve or a reject (`POST /v1/runs/<run>/gates/<step>/approve`, `…/reject`
 decides, `{"attempt": "<id>"}`, with `"reason"` beside it for a reject. The wait is the gate's
 latest attempt while it runs. A decision for a wait that has closed (a rerun or a retry opened
 another) is refused with 409, and the open wait is unchanged.
+
+### Approving by condition: `approve_when`
+
+A `manual` gate can approve itself when the steps before it allow it: when test coverage is at
+least 80%, or when a scan found nothing. `gate.approve_when` is a CEL condition, decided once when
+the gate is reached. When it is true, the gate is approved by condition and the steps after it
+run. When it is anything else, the gate waits for a person, as any `manual` gate does.
+
+```yaml
+- id: coverage
+  image: tester                  # writes /scarab/results/percent.json
+  results: [percent]
+- id: trivy
+  image: aquasec/trivy
+  command: [trivy, image, --exit-code, "1", app]
+  allow_failure: { exit_codes: [1] }
+
+- id: approve-coverage
+  needs: [coverage]
+  gate:
+    kind: manual
+    approve_when: "outputs.coverage.percent >= 80"
+
+- id: approve-vulns
+  needs: [trivy]
+  gate:
+    kind: manual
+    approve_when: "run.steps.trivy.status == 'succeeded'"
+
+- id: deploy
+  image: deployer
+  needs: [approve-coverage, approve-vulns]
+```
+
+The condition reads:
+
+- `outputs.<id>.<name>` of the gate's direct `needs`, for a result that step lists in
+  `results:`, the same rule as every other template;
+- `run.steps.<id>.status` of any step upstream of the gate through `needs`
+  (see [Reading a step's status](#reading-a-steps-status-runsteps));
+- `event`, `inputs` and `matrix`.
+
+Reading any other step is a compile error, and so is reading `secrets` or `env`.
+`approve_when` on a `timer`, `external` or plugin gate is a compile error too.
+
+Only `true` approves. When the condition is false, reads a result its step did not publish (an
+allowed failure publishes none), reads a value of the wrong type, or does not evaluate, the gate
+waits for a person, and the Run page shows the reason on the gate. A step that breaks never lets a
+Run through without a person deciding.
+
+An approval by condition is an approval: the gate passes as it does when a person approves. It is
+recorded as approved by condition, with the expression and the values it read
+(`outputs.coverage.percent = 91.2`), never with a person's name, and it is never shown as skipped.
+It never opens a wait, so it is not listed in the approvals inbox. Your org's `gate.resolve` [Policies](/scarab-ci/usage/policies/) decide it as they decide a
+person's approval: their input has no `actor` and has a `condition` instead. When a Policy refuses
+it, the gate waits for a person, with the Policy's reason.
+
+When it is decided:
+
+- Once per reach. The gate is reached when every need has succeeded or is an allowed failure. A
+  need that failed skips the gate, as before, and the condition is not decided. The decision is
+  written to the Run's events with the values it read, so it is not evaluated again. When the
+  condition does not approve, the wait opens then, and its `expires_after` clock starts as it
+  does for any gate.
+- Again after a Rerun or a Retry that arms the gate again, from the new results. Approvals from
+  an earlier wait do not carry over.
+- Once per combination for a gate in a `matrix`, from that combination's values.
+
+A Run whose Environment approval gate has `approve_when` is refused at creation, with an error
+that names the gate. A step's results are written by the commit's own code, so anyone who can
+push could otherwise approve the gate and get the Environment's authority without its approvers.
 
 ### Releasing an external gate
 

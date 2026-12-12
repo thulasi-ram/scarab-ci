@@ -54,7 +54,7 @@ release.yml uses that version's section as the GitHub Release text. See
   reason on the Run page. An approval by condition goes through `gate.resolve` Policies, whose
   input then has no `actor` and a `condition` with the values read, so an org can refuse it. A
   Run whose Environment approval gate has `approve_when` is refused. See
-  [Environments & gates](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#environments--gates).
+  [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
 
 ### Bug Fixes
 
