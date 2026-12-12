@@ -341,12 +341,17 @@ async fn dispatch_rejects_a_pipeline_that_does_not_opt_into_manual() {
 #[tokio::test]
 async fn dispatch_rejects_an_oversized_when_and_runs_one_at_the_limit() {
     let limit = scarab_pipeline::cel::MAX_EXPRESSION_BYTES;
+    // An `&&` chain: the parser takes one of any length, where a chain of
+    // another operator stops at 96 links.
     let chain = |len: usize| {
-        let mut s = "1".to_string();
-        while s.len() + 2 <= len - 4 {
-            s.push_str("+1");
+        let mut s = "true".to_string();
+        while s.len() + 6 <= len {
+            s.push_str("&&true");
         }
-        format!("{s} > 0")
+        while s.len() < len {
+            s.push(' ');
+        }
+        s
     };
     let pipeline = |when: &str| {
         format!("on: {{ manual: {{}} }}\nsteps:\n  - id: build\n    image: busybox\n    when: \"{when}\"\n")
