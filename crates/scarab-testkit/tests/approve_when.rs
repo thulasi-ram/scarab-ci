@@ -14,8 +14,8 @@ use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
     release_gate, rerun_step, waiting_gates, AttemptOutcome, Clock, Db, EventKind, EventPayload,
-    Executor, GateCondition, GateReach, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec,
-    StepStatus, Timestamp,
+    Executor, GateCondition, GateConditionNotApproved, GateReach, RunId, RunStatus, Scheduler,
+    StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -165,12 +165,9 @@ impl World {
                     by: None,
                     ..
                 } if step.0 == gate => Some(Ok(c)),
-                EventPayload::GateConditionNotApproved {
-                    step,
-                    condition,
-                    reason,
-                } if step.0 == gate => Some(Err((condition, reason))),
-                _ => None,
+                other => GateConditionNotApproved::from_payload(&other)
+                    .filter(|d| d.step.0 == gate)
+                    .map(|d| Err((d.condition, d.reason))),
             })
             .collect()
     }
@@ -368,14 +365,17 @@ async fn a_decision_older_than_a_rerun_writes_nothing() {
             before.rearm_seq,
             Timestamp(1_000),
             Timestamp(1_000),
-            &GateReach::Waits(EventPayload::GateConditionNotApproved {
-                step: id("approve"),
-                condition: GateCondition {
-                    expression: COVERAGE.into(),
-                    values: Default::default(),
-                },
-                reason: None,
-            }),
+            &GateReach::Waits(
+                GateConditionNotApproved {
+                    step: id("approve"),
+                    condition: GateCondition {
+                        expression: COVERAGE.into(),
+                        values: Default::default(),
+                    },
+                    reason: None,
+                }
+                .payload(),
+            ),
             None,
         )
         .await

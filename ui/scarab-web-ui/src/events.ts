@@ -44,8 +44,6 @@ export function describeEvent(e: RunEvent): string {
       return `${s(v.step)} — gate released`;
     case "GateResolved":
       return `${s(v.step)} — ${gateResolvedSummary(v)}`;
-    case "GateConditionNotApproved":
-      return `${s(v.step)} — ${conditionNotApprovedSummary(v)}`;
     case "StepSkipped":
       return `${s(v.step)} — skipped (${s(v.reason)})`;
     case "RunRerunRequested":
@@ -88,6 +86,8 @@ export function describeEvent(e: RunEvent): string {
       // unavailable: it waits, and its next launch uses no attempt.
       if (v.event === "StepRetryDeferred")
         return `${s(v.step)} — waits for the Data Depot, then is launched again without using an attempt`;
+      // A gate's condition did not approve it when it was reached.
+      if (v.event === "GateConditionNotApproved") return `${s(v.step)} — ${conditionNotApprovedSummary(v)}`;
       return typeof v.note === "string" ? v.note : tag;
     default:
       return tag;
@@ -192,8 +192,9 @@ export function eventParts(e: RunEvent): { step: string | null; text: string } {
       return { step, text: "gate released" };
     case "GateResolved":
       return { step, text: gateResolvedSummary(v) };
-    case "GateConditionNotApproved":
-      return { step, text: conditionNotApprovedSummary(v) };
+    case "Raw":
+      if (v.event === "GateConditionNotApproved") return { step, text: conditionNotApprovedSummary(v) };
+      return { step, text: describeEvent(e) };
     case "StepSkipped":
       return { step, text: `skipped (${s(v.reason)})` };
     case "AttemptReadopted":
@@ -238,9 +239,6 @@ export function eventCategory(e: RunEvent): EventCat {
       return "gate";
     case "GateResolved":
       return v.passed ? "gate" : "err";
-    // The wait opened for a person: a gate mark, as any wait.
-    case "GateConditionNotApproved":
-      return "gate";
     case "RunRerunRequested":
       return "take";
     case "StepRetryRequested":
@@ -274,6 +272,8 @@ export function eventCategory(e: RunEvent): EventCat {
       if (v.event === "SharedServiceFailed") return "err";
       if (v.event === "StepWithheld") return "warning";
       if (v.event === "StepRetryDeferred") return "warning";
+      // The wait opened for a person: a gate mark, as any wait.
+      if (v.event === "GateConditionNotApproved") return "gate";
       return typeof v.note === "string" ? "warning" : "info";
     // Everything else — including the snapshot pin/unpin — is `info`.
     // Those two used to have their own arms returning `info`, which was dead code

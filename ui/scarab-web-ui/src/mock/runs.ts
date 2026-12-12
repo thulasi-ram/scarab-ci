@@ -718,7 +718,8 @@ export const gatesEventsBody = [
   gev(ago(4 * min + 9000), { StepTransitioned: { step: "trivy", from: "Running", to: "Failed" } }),
   gev(ago(4 * min + 9000), { AttemptStarted: { step: "approve-vulns", attempt: "a1" } }),
   gev(ago(4 * min + 9000), {
-    GateConditionNotApproved: {
+    Raw: {
+      event: "GateConditionNotApproved",
       step: "approve-vulns",
       condition: { expression: "outputs.trivy.critical == 0", values: {} },
       reason: "`outputs.trivy.critical` has no value",

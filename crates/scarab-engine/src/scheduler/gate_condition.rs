@@ -98,11 +98,14 @@ impl Scheduler<'_> {
                 outputs: None,
                 condition: Some(condition),
             }),
-            Some(reason) => GateReach::Waits(EventPayload::GateConditionNotApproved {
-                step: step.clone(),
-                condition,
-                reason,
-            }),
+            Some(reason) => GateReach::Waits(
+                crate::GateConditionNotApproved {
+                    step: step.clone(),
+                    condition,
+                    reason,
+                }
+                .payload(),
+            ),
         };
         let attempt = self
             .db
@@ -153,15 +156,12 @@ pub fn gate_condition_decided(events: &[EventKind], step: &StepId) -> Option<Con
             approved: true,
             reason: None,
         }),
-        EventPayload::GateConditionNotApproved {
-            step: s,
-            condition,
-            reason,
-        } if s == step => Some(ConditionDecided {
-            condition: condition.clone(),
-            approved: false,
-            reason: reason.clone(),
-        }),
-        _ => None,
+        other => crate::GateConditionNotApproved::from_payload(other)
+            .filter(|d| &d.step == step)
+            .map(|d| ConditionDecided {
+                condition: d.condition,
+                approved: false,
+                reason: d.reason,
+            }),
     })
 }

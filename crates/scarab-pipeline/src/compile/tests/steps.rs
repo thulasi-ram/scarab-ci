@@ -298,23 +298,104 @@ fn a_stored_ir_with_the_flat_gate_keys_still_decodes() {
     assert_eq!(stored_gate(&json!({ "id": "s", "image": "x" })), None);
 }
 
-/// A gate with no settings is stored as its kind alone, as v0.18.0 stored
-/// every gate; one with settings is stored as the map.
+/// A gate is stored as v0.18.0 stored it, so a server of that version reads
+/// a Run during a rolling update or after a rollback: its kind alone, its
+/// settings in the flat keys beside it. That server refuses unknown keys,
+/// so a gate step stores no key it did not know.
 #[test]
-fn a_gate_is_stored_as_its_kind_alone_unless_it_has_settings() {
+fn a_gate_is_stored_in_the_shape_0_18_reads() {
     let ir = compile(
         "steps:\n  - { id: a, gate: manual }\n  - { id: b, gate: { kind: manual } }\n  \
-         - { id: c, gate: { kind: timer, after: 60 } }\n",
+         - { id: c, gate: { kind: timer, after: 60, expires_after: 600 } }\n",
     );
     let stored = serde_json::to_value(&ir).unwrap();
     assert_eq!(stored["steps"][0]["gate"], json!("manual"));
     assert_eq!(stored["steps"][1]["gate"], json!("manual"));
+    let c = &stored["steps"][2];
+    assert_eq!(c["gate"], json!("timer"));
+    assert_eq!(c["gate_after"], json!(60));
+    assert_eq!(c["gate_expires_after"], json!(600));
+    // Every key of 0.18.0's `StepSpec` (`deny_unknown_fields`).
+    let known = [
+        "id",
+        "image",
+        "gate",
+        "deployment",
+        "clone",
+        "forge_token",
+        "registry_auth",
+        "build",
+        "invoke",
+        "with",
+        "gate_after",
+        "gate_expires_after",
+        "artifacts",
+        "deploy",
+        "command",
+        "env",
+        "secrets",
+        "identities",
+        "security",
+        "needs",
+        "inputs",
+        "outputs",
+        "cache",
+        "timeout",
+        "retry",
+        "allow_failure",
+        "matrix",
+        "when",
+        "placement_profiles",
+        "resources",
+        "matrix_values",
+        "services",
+        "uses",
+        "results",
+        "deployment_requests",
+        "origin",
+        "scope",
+        "guards",
+        "plugin_gate",
+        "environment_approval_gate",
+    ];
+    for step in stored["steps"].as_array().unwrap() {
+        for key in step.as_object().unwrap().keys() {
+            assert!(known.contains(&key.as_str()), "`{key}` in {step}");
+        }
+    }
+    // It reads back the same, and stores the same again.
+    let back: PipelineIr = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(
-        stored["steps"][2]["gate"],
-        json!({ "kind": "timer", "after": 60 })
+        back.steps
+            .iter()
+            .map(|s| s.gate.clone())
+            .collect::<Vec<_>>(),
+        ir.steps.iter().map(|s| s.gate.clone()).collect::<Vec<_>>()
     );
-    let back: PipelineIr = serde_json::from_value(stored).unwrap();
-    assert_eq!(back, ir);
+    assert_eq!(serde_json::to_value(&back).unwrap(), stored);
+    // A gate stored as the map (before this shape) reads too.
+    let map = json!({ "id": "c", "gate": { "kind": "timer", "after": 60 } });
+    assert_eq!(
+        serde_json::from_value::<StepSpec>(map).unwrap().gate,
+        Some(Gate {
+            kind: Some("timer".into()),
+            after: Some(60),
+            expires_after: None,
+            approve_when: None,
+        })
+    );
+}
+
+/// `approve_when` is written under `gate:`; beside it is the stored shape,
+/// which a Pipeline file does not write.
+#[test]
+fn a_flat_approve_when_in_a_pipeline_file_is_refused() {
+    let e = errors("steps:\n  - { id: a, gate: manual, approve_when: \"true\" }\n");
+    assert!(
+        e.iter()
+            .any(|d| d.contains("`approve_when` is a gate setting, written under `gate:`")),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -975,12 +1056,12 @@ steps:
 "#;
 
 #[test]
-fn a_condition_compiles_is_stored_under_gate_and_decides_from_upstream_values() {
+fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_values() {
     let ir = compile(COVERAGE);
     let gate = step_by_id(&ir, "approve");
     let stored = serde_json::to_value(gate).unwrap();
-    assert_eq!(stored["gate"]["kind"], "manual");
-    assert!(stored["gate"]["approve_when"]
+    assert_eq!(stored["gate"], "manual");
+    assert!(stored["approve_when"]
         .as_str()
         .is_some_and(|c| c.starts_with("outputs.coverage.percent")));
     // A stored IR decodes it again, and `stored_gate` reads it.

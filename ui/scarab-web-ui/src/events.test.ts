@@ -541,8 +541,10 @@ describe("a gate's approve_when on the rail", () => {
   });
 
   it("a condition that did not approve says why, and that a person decides", () => {
+    // A Raw entry, so a server of an older version reads the Run's log.
     const e = ev(1, {
-      GateConditionNotApproved: {
+      Raw: {
+        event: "GateConditionNotApproved",
         step: "approve",
         condition: { expression: "outputs.trivy.critical == 0", values: {} },
         reason: "`outputs.trivy.critical` has no value",
@@ -551,6 +553,10 @@ describe("a gate's approve_when on the rail", () => {
     expect(describeEvent(e)).toBe(
       "approve — not approved by its condition: `outputs.trivy.critical` has no value (outputs.trivy.critical == 0) — waits for a person",
     );
+    expect(eventParts(e)).toEqual({
+      step: "approve",
+      text: "not approved by its condition: `outputs.trivy.critical` has no value (outputs.trivy.critical == 0) — waits for a person",
+    });
     expect(eventCategory(e)).toBe("gate");
   });
 });

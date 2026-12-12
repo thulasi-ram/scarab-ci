@@ -79,14 +79,18 @@ struct IrStep {
     origin: Vec<IrOrigin>,
     #[serde(default)]
     plugin_gate: Option<IrPluginGate>,
-    /// Where an IR stored before ADR-0091 holds a gate's expiry; a later
-    /// one holds it under [`gate`](Self::gate).
-    #[serde(default)]
-    gate_expires_after: Option<u64>,
     #[serde(default)]
     scope: Option<serde_json::Value>,
-    #[serde(default)]
+    /// The gate with its settings, read from the keys a stored IR holds
+    /// them in ([`scarab_pipeline::StoredGateKeys`]).
+    #[serde(flatten, deserialize_with = "stored_gate")]
     gate: Option<scarab_pipeline::Gate>,
+}
+
+fn stored_gate<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<scarab_pipeline::Gate>, D::Error> {
+    Ok(scarab_pipeline::StoredGateKeys::deserialize(d)?.gate())
 }
 
 #[derive(Deserialize, Clone)]
@@ -497,13 +501,7 @@ async fn plugin_gate_view(
         None => None,
     };
     let released = st.db.step_results(run, &step_id).await?;
-    // Under `gate:`, or in the flat key of an IR stored before ADR-0091.
-    let expires_after = s
-        .gate
-        .as_ref()
-        .and_then(|g| g.expires_after)
-        .map(u64::from)
-        .or(s.gate_expires_after);
+    let expires_after = s.gate.as_ref().and_then(|g| g.expires_after).map(u64::from);
     let installation = match (st.plugins.as_deref(), st.db.run_tenant(run).await?) {
         (Some(p), Some((org, _))) => p.installation(&org, &g.installation).await.ok().flatten(),
         _ => None,

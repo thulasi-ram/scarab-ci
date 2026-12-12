@@ -57,7 +57,10 @@ pub use delivery::{
 pub use depot_wait::{
     DepotRetry, DepotWait, StepRetryDeferred, DEFAULT_DEPOT_OUTAGE_WAIT_MS, STEP_RETRY_DEFERRED,
 };
-pub use event::{DelegationTrail, EventKind, EventPayload, GateCondition, WorkspaceCollision};
+pub use event::{
+    DelegationTrail, EventKind, EventPayload, GateCondition, GateConditionNotApproved,
+    WorkspaceCollision, GATE_CONDITION_NOT_APPROVED,
+};
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
 };
@@ -683,7 +686,7 @@ pub enum GateReach {
     /// `None`), its Attempt minted already closed. No wait ever opens.
     Approved(GateResolution),
     /// Not approved: the wait opens as usual, with this
-    /// [`EventPayload::GateConditionNotApproved`] journalled after its
+    /// [`GateConditionNotApproved`] record journalled after its
     /// `AttemptStarted`.
     Waits(EventPayload),
 }

@@ -301,6 +301,14 @@ fn inline_level(
             step.moved_gate_after.as_ref(),
             step.moved_gate_expires_after.as_ref(),
         ));
+        // `approve_when` beside `gate:` is the stored shape, not a key a
+        // Pipeline file writes.
+        if step.flat_approve_when.is_some() {
+            diagnostics.push(format!(
+                "{who}: `approve_when` is a gate setting, written under `gate:`: \
+                 `gate: {{ kind: manual, approve_when: <condition> }}`"
+            ));
+        }
         // A Step's scope decides what its templates read (ADR-0076); an
         // authored one would let a library read the Run's parameters.
         for (field, set) in [

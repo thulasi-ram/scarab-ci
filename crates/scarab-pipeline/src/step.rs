@@ -93,9 +93,11 @@ pub struct StepSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub with: BTreeMap<String, String>,
     /// `gate_after` and `gate_expires_after` (below), moved under `gate:` by
-    /// ADR-0091 §1. Kept raw only so the Pipeline check can refuse them with
-    /// the `gate:` line to write, and so an IR stored before then reads back:
-    /// decoding copies them into [`gate`](Self::gate). Nothing else reads them.
+    /// ADR-0091 §1. A Pipeline file writes them under `gate:`, and the
+    /// Pipeline check refuses them here with the `gate:` line to write. A
+    /// stored IR keeps them here, the shape a server from before ADR-0091
+    /// reads (see `StepSpec`'s `Serialize` in `ir.rs`): decoding copies them
+    /// into [`gate`](Self::gate). Nothing else reads them.
     #[serde(
         default,
         rename = "gate_after",
@@ -108,6 +110,16 @@ pub struct StepSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub moved_gate_expires_after: Option<serde_json::Value>,
+    /// A stored `gate:`'s `approve_when` (ADR-0091 §2), beside the flat keys
+    /// above for the same reason. Decoding copies it into
+    /// [`gate`](Self::gate); the Pipeline check refuses it in a Pipeline
+    /// file, where it is written under `gate:`. Nothing else reads it.
+    #[serde(
+        default,
+        rename = "approve_when",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub flat_approve_when: Option<serde_json::Value>,
     /// Artifact publication globs (ADR-0052): which files under
     /// `/scarab/artifacts/` this step publishes as artifacts of record.
     /// Default (empty) = everything the step wrote there. `*` matches within
@@ -350,7 +362,8 @@ pub struct PluginGateDef {
 /// A gate Step's `gate:` (ADR-0091 §1): the gate's kind, and the settings
 /// that kind takes. Written as the kind alone (`gate: manual`) or as a map
 /// (`gate: { kind: timer, after: 600 }`), whose unknown keys are refused.
-/// Stored the same way: the kind alone when no setting is set. Which setting
+/// A stored IR holds the kind alone, its settings flat beside it (see
+/// `StepSpec`'s `Serialize` in `ir.rs`), and reads either. Which setting
 /// a kind takes is [`validate`](crate::validate)'s to check. The map form's
 /// serde is derived with `remote = "Self"`; the impls below add the short
 /// form.

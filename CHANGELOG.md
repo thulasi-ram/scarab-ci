@@ -41,8 +41,15 @@ release.yml uses that version's section as the GitHub Release text. See
     gate: { expires_after: 1800 }   # a plugin gate: no `kind`, the plugin sets it
   ```
 
-  Runs created before the upgrade keep their gates' waits and expiry. See
+  Runs created before the upgrade keep their gates' waits and expiry. A Run stores its gates as
+  0.18 stored them, so during a rolling upgrade or after a rollback a 0.18 server reads every Run
+  whose gates have no `approve_when`. See
   [Environments & gates](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#environments--gates).
+- **Finish the upgrade before a pipeline uses `gate.approve_when`.** A server from before this
+  release cannot read the stored pipeline of a Run whose gate has `approve_when`: during a rolling
+  upgrade, or after a rollback, an old replica refuses that Run's steps. It reads every other Run,
+  and the events an approval by condition writes. The chart's default `strategy: Recreate` stops
+  every old replica first; with `RollingUpdate`, scale to one replica before you upgrade.
 
 ### Features
 

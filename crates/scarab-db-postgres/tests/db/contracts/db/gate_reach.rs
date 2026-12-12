@@ -8,7 +8,9 @@
 
 use super::*;
 use scarab_engine::ports::SCHEDULER_LEASE;
-use scarab_engine::{EventPayload, GateCondition, GateReach, GateResolution, LeaderTerm};
+use scarab_engine::{
+    EventPayload, GateCondition, GateConditionNotApproved, GateReach, GateResolution, LeaderTerm,
+};
 
 async fn leader(db: &dyn Db) -> LeaderTerm {
     db.lease(SCHEDULER_LEASE, "sched", 60_000)
@@ -113,11 +115,12 @@ async fn decide_gate_reach_writes_once_and_only_on_its_reads(db: &dyn Db) {
     // Waits: the wait opens, the decision right after its AttemptStarted.
     let run = RunId("waits".into());
     let step = gate(db, &run).await;
-    let decided = EventPayload::GateConditionNotApproved {
+    let decided = GateConditionNotApproved {
         step: step.clone(),
         condition: condition(),
         reason: Some("`outputs.build.percent` has no value".into()),
-    };
+    }
+    .payload();
     let wait = GateReach::Waits(decided.clone());
     let a = db
         .decide_gate_reach(
@@ -227,11 +230,14 @@ async fn a_reach_records_its_policy_decision_only_when_written(
 ) {
     let leader = leader(db).await;
     let wait = |step: &StepId| {
-        GateReach::Waits(EventPayload::GateConditionNotApproved {
-            step: step.clone(),
-            condition: condition(),
-            reason: Some("not you".into()),
-        })
+        GateReach::Waits(
+            GateConditionNotApproved {
+                step: step.clone(),
+                condition: condition(),
+                reason: Some("not you".into()),
+            }
+            .payload(),
+        )
     };
 
     // An intervention since the reads: no reach, no decision.

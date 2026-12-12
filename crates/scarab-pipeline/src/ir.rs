@@ -325,46 +325,105 @@ pub fn retired_build(step: &RetiredBuild<'_>) -> String {
 /// Step that is not a gate. For a reader that does not decode the whole
 /// [`StepSpec`].
 pub fn stored_gate(step: &serde_json::Value) -> Option<Gate> {
-    let mut gate = <Gate as Deserialize>::deserialize(step.get("gate")?).ok()?;
-    read_moved_gate_keys(
-        &mut gate,
-        step.get("gate_after"),
-        step.get("gate_expires_after"),
-    );
-    Some(gate)
+    StoredGateKeys::deserialize(step).ok()?.gate()
 }
 
-/// Fill a setting `gate` leaves unset from the flat key an IR stored before
-/// ADR-0091 holds it in; a value that is not seconds is left out.
-fn read_moved_gate_keys(
+/// The keys a Step of a stored IR holds its gate in: `gate`, and the
+/// settings flat beside it (see `StepSpec`'s `Serialize`). For a reader
+/// that decodes a Step into a type of its own: `#[serde(flatten)]` it
+/// there, and ask [`gate`](Self::gate).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StoredGateKeys {
+    #[serde(default)]
+    gate: Option<Gate>,
+    #[serde(default)]
+    gate_after: Option<serde_json::Value>,
+    #[serde(default)]
+    gate_expires_after: Option<serde_json::Value>,
+    #[serde(default)]
+    approve_when: Option<serde_json::Value>,
+}
+
+impl StoredGateKeys {
+    /// The Step's gate with its settings, wherever they were stored; `None`
+    /// for a Step that is not a gate.
+    pub fn gate(&self) -> Option<Gate> {
+        let mut gate = self.gate.clone()?;
+        read_flat_gate_keys(
+            &mut gate,
+            self.gate_after.as_ref(),
+            self.gate_expires_after.as_ref(),
+            self.approve_when.as_ref(),
+        );
+        Some(gate)
+    }
+}
+
+/// Fill a setting `gate` leaves unset from the flat key a stored IR holds
+/// it in; a value of the wrong type is left out.
+fn read_flat_gate_keys(
     gate: &mut Gate,
     after: Option<&serde_json::Value>,
     expires_after: Option<&serde_json::Value>,
+    approve_when: Option<&serde_json::Value>,
 ) {
     let secs = |v: Option<&serde_json::Value>| -> Option<u32> { v?.as_u64()?.try_into().ok() };
     gate.after = gate.after.or(secs(after));
     gate.expires_after = gate.expires_after.or(secs(expires_after));
+    gate.approve_when = gate
+        .approve_when
+        .take()
+        .or_else(|| approve_when?.as_str().map(str::to_string));
 }
 
 /// [`StepSpec`]'s serde is derived with `remote = "Self"`, so these impls
-/// can add to it what reading a stored IR needs.
+/// can add to it what a stored IR needs.
 impl Serialize for StepSpec {
+    /// The shape a server from before ADR-0091 (0.18) reads, during a
+    /// rolling update or after a rollback: `gate` as its kind alone, and its
+    /// settings as the flat keys beside it (`gate_after`,
+    /// `gate_expires_after`). A Run with no `approve_when` stores what 0.18
+    /// stored. `approve_when` is a flat key too, which such a server refuses
+    /// as unknown; the CHANGELOG says to finish the upgrade before a
+    /// pipeline uses it. A gate with no kind yet (an `invoke: plugin:` Step
+    /// before it compiles) keeps its map.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        StepSpec::serialize(self, serializer)
+        let Some(gate) = self
+            .gate
+            .as_ref()
+            .filter(|g| g.kind().is_some_and(|kind| **g != Gate::of_kind(kind)))
+        else {
+            return StepSpec::serialize(self, serializer);
+        };
+        let mut flat = self.clone();
+        flat.gate = gate.kind().map(Gate::of_kind);
+        flat.moved_gate_after = gate.after.map(Into::into).or(flat.moved_gate_after);
+        flat.moved_gate_expires_after = gate
+            .expires_after
+            .map(Into::into)
+            .or(flat.moved_gate_expires_after);
+        flat.flat_approve_when = gate
+            .approve_when
+            .clone()
+            .map(Into::into)
+            .or(flat.flat_approve_when);
+        StepSpec::serialize(&flat, serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for StepSpec {
-    /// The derived decoding, then the flat gate keys of an IR stored before
-    /// ADR-0091 copied under `gate:`, where every reader looks. They stay
-    /// set, for the Pipeline check to refuse in a Pipeline file.
+    /// The derived decoding, then the flat gate keys (of a stored IR, or a
+    /// Pipeline file from before ADR-0091) copied under `gate:`, where every
+    /// reader looks; a setting the `gate:` map sets wins. They stay set, for
+    /// the Pipeline check to refuse in a Pipeline file.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut step = StepSpec::deserialize(deserializer)?;
         if let Some(gate) = &mut step.gate {
-            read_moved_gate_keys(
+            read_flat_gate_keys(
                 gate,
                 step.moved_gate_after.as_ref(),
                 step.moved_gate_expires_after.as_ref(),
+                step.flat_approve_when.as_ref(),
             );
         }
         Ok(step)
