@@ -585,8 +585,21 @@ impl GateStore for InMemoryDb {
         started_at: Timestamp,
         at: Timestamp,
         reach: &scarab_engine::GateReach,
+        policy_decision: Option<&serde_json::Value>,
     ) -> Result<Option<Attempt>, DbError> {
-        self.state()
-            .decide_gate_reach(leader, run, step, rearm_seq, started_at, at, reach)
+        let attempt = self
+            .state()
+            .decide_gate_reach(leader, run, step, rearm_seq, started_at, at, reach)?;
+        // Only a written reach records its decision, as in the Postgres
+        // store's one transaction.
+        let log = self.policy_log.lock().unwrap().clone();
+        if let (Some(_), Some(decision), Some(log)) = (&attempt, policy_decision, log) {
+            let record = serde_json::from_value(decision.clone())
+                .map_err(|e| DbError::Other(format!("a gate.resolve decision: {e}")))?;
+            log.record_decision(&record)
+                .await
+                .map_err(|e| DbError::Other(format!("policy store: {e}")))?;
+        }
+        Ok(attempt)
     }
 }

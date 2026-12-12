@@ -492,6 +492,7 @@ impl GateStore for PostgresDb {
         started_at: Timestamp,
         at: Timestamp,
         reach: &scarab_engine::GateReach,
+        policy_decision: Option<&serde_json::Value>,
     ) -> Result<Option<Attempt>, DbError> {
         let mut tx = self.begin_fenced(leader).await?;
         // FOR SHARE: an intervention's FOR NO KEY UPDATE waits for this
@@ -529,6 +530,15 @@ impl GateStore for PostgresDb {
                 mint_gate_wait(&mut tx, run, step, &attempts, started_at, at, Some(decided)).await?
             }
         };
+        // The `gate.resolve` decision the reach was decided with, in the
+        // reach's transaction: recorded exactly when the reach is.
+        if let Some(decision) = policy_decision {
+            let record = serde_json::from_value(decision.clone())
+                .map_err(|e| DbError::Other(format!("a gate.resolve decision: {e}")))?;
+            crate::policies::insert_decision(&mut *tx, &record)
+                .await
+                .map_err(|e| DbError::Other(format!("policy store: {e}")))?;
+        }
         tx.commit().await.map_err(db_err)?;
         Ok(Some(attempt))
     }

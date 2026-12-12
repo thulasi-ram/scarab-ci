@@ -52,14 +52,14 @@ impl Executor for TwoChunkExec {
         Ok(None)
     }
 
-    async fn condition_refusal(
+    async fn check_condition(
         &self,
 
         _gate: &scarab_engine::StepRun,
 
         _condition: &scarab_engine::GateCondition,
-    ) -> Result<Option<String>, scarab_engine::ExecError> {
-        Ok(None)
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        Ok(Default::default())
     }
 
     async fn infra_condition(

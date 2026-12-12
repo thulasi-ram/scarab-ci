@@ -190,12 +190,12 @@ impl Executor for LocalExecutor {
 
     /// The Policies an approval by condition passes are the server's, which
     /// wraps this backend; the backend itself refuses none.
-    async fn condition_refusal(
+    async fn check_condition(
         &self,
         _gate: &scarab_engine::StepRun,
         _condition: &scarab_engine::GateCondition,
-    ) -> Result<Option<String>, scarab_engine::ExecError> {
-        Ok(None)
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        Ok(Default::default())
     }
 
     async fn infra_condition(

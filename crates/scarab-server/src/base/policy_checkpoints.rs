@@ -258,7 +258,19 @@ impl GateResolveFacts {
         let Some(policies) = policies else {
             return Ok(None);
         };
-        let record = DecisionRecord {
+        let record = self.decision_record(decision, now_ms);
+        policies
+            .record_decision(&record)
+            .await
+            .map(Some)
+            .map_err(|e| other(format!("policy store: {e}")))
+    }
+
+    /// `decision`, made at `now_ms`, as the decision log records it, for a
+    /// caller that writes it itself ([`record`](Self::record) writes it
+    /// now).
+    pub(crate) fn decision_record(&self, decision: PolicyDecision, now_ms: i64) -> DecisionRecord {
+        DecisionRecord {
             id: uuid::Uuid::now_v7().to_string(),
             org: self.org.clone(),
             project: Some(self.project.clone()),
@@ -267,12 +279,7 @@ impl GateResolveFacts {
             attempt: None,
             decision,
             at: now_ms,
-        };
-        policies
-            .record_decision(&record)
-            .await
-            .map(Some)
-            .map_err(|e| other(format!("policy store: {e}")))
+        }
     }
 
     /// Whether a Policy is stored at `gate.resolve` for this Run.

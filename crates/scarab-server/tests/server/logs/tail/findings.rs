@@ -73,12 +73,12 @@ impl Executor for TwoSources {
     async fn gate_refusal(&self, g: &StepRun) -> Result<Option<String>, ExecError> {
         self.main.gate_refusal(g).await
     }
-    async fn condition_refusal(
+    async fn check_condition(
         &self,
         gate: &scarab_engine::StepRun,
         condition: &scarab_engine::GateCondition,
-    ) -> Result<Option<String>, scarab_engine::ExecError> {
-        self.main.condition_refusal(gate, condition).await
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        self.main.check_condition(gate, condition).await
     }
     async fn infra_condition(
         &self,

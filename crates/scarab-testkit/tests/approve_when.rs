@@ -6,7 +6,7 @@
 //! gate, with the reason journalled beside it.
 //!
 //! Classical: the real scheduler over the in-memory Db, a fake clock, and a
-//! fake executor whose `condition_refusal` plays the Policies.
+//! fake executor whose `check_condition` plays the Policies.
 
 use std::collections::BTreeMap;
 
@@ -376,6 +376,7 @@ async fn a_decision_older_than_a_rerun_writes_nothing() {
                 },
                 reason: None,
             }),
+            None,
         )
         .await
         .unwrap();

@@ -5,7 +5,8 @@
 //!
 //! The decision and what it wrote commit together
 //! ([`GateStore::decide_gate_reach`]): the approval's `GateResolved`, or the
-//! wait's `AttemptStarted` followed by `GateConditionNotApproved`. A pass
+//! wait's `AttemptStarted` followed by `GateConditionNotApproved`, and the
+//! `gate.resolve` Policies' decision when they were asked. A pass
 //! that finds the wait open does not decide again, so a crash or a new
 //! leader never evaluates it twice for one reach. A Rerun or Retry that
 //! re-arms the gate starts a new reach, decided from the new Results.
@@ -67,15 +68,17 @@ impl Scheduler<'_> {
             values: decided.values,
         };
         // A true condition is an approval: the executor's refusal of any
-        // pass (a yanked library), then the `gate.resolve` Policies.
+        // pass (a yanked library), then the `gate.resolve` Policies. Their
+        // decision is written with the reach below, or not at all.
+        let mut policy_decision = None;
         let refused = if decided.approved {
             match self.executor.gate_refusal(gate).await? {
                 Some(r) => Some(Some(r)),
-                None => self
-                    .executor
-                    .condition_refusal(gate, &condition)
-                    .await?
-                    .map(Some),
+                None => {
+                    let check = self.executor.check_condition(gate, &condition).await?;
+                    policy_decision = check.decision;
+                    check.refusal.map(Some)
+                }
             }
         } else {
             Some(decided.reason)
@@ -103,7 +106,16 @@ impl Scheduler<'_> {
         };
         let attempt = self
             .db
-            .decide_gate_reach(leader, run, step, guard.rearm_seq, started, now, &reach)
+            .decide_gate_reach(
+                leader,
+                run,
+                step,
+                guard.rearm_seq,
+                started,
+                now,
+                &reach,
+                policy_decision.as_ref(),
+            )
             .await?;
         Ok(attempt.filter(|a| a.outcome == AttemptOutcome::Running))
     }

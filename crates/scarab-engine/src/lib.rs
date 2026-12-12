@@ -688,6 +688,23 @@ pub enum GateReach {
     Waits(EventPayload),
 }
 
+/// What [`Executor::check_condition`](crate::ports::Executor::check_condition)
+/// says of an approval by condition (ADR-0091 §2).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConditionCheck {
+    /// Why the approval is refused; `None` lets the condition approve.
+    pub refusal: Option<String>,
+    /// The `gate.resolve` decision as the server's decision log records it,
+    /// when Policies were consulted. Opaque to the engine:
+    /// [`GateStore::decide_gate_reach`] writes it in the transaction that
+    /// writes the reach, so it is recorded exactly when the reach is, and
+    /// never for one that a crash, a lost lease or an intervention cut
+    /// short (the next pass decides again and brings its own).
+    ///
+    /// [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
+    pub decision: Option<serde_json::Value>,
+}
+
 /// One open wait of a plugin gate (ADR-0076 §7), as the pending-gates query
 /// lists it: the gate, its wait's Attempt (the fence a release names), when
 /// the wait began, and the inputs rendered when the gate was reached.

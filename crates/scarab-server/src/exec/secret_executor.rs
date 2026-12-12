@@ -1288,15 +1288,18 @@ impl Executor for SecretInjectingExecutor {
         }
     }
 
-    async fn condition_refusal(
+    async fn check_condition(
         &self,
         gate: &scarab_engine::StepRun,
         condition: &scarab_engine::GateCondition,
-    ) -> Result<Option<String>, ExecError> {
+    ) -> Result<scarab_engine::ConditionCheck, ExecError> {
         // ADR-0091 §2: an approval by condition passes the `gate.resolve`
         // Policies as a person's approval does, with no actor. The decision
-        // is recorded like an approval's. Then whatever the wrapped
-        // executor says.
+        // goes back to the scheduler, which records it with the reach it
+        // decides, in one transaction: recorded here, a reach that a crash
+        // or an intervention cut short would leave a decision for a gate
+        // that never moved, and the next pass would record another. Then
+        // whatever the wrapped executor says.
         if let Some(policies) = self.policies.as_deref() {
             let other = |e: &dyn std::fmt::Display| ExecError::Other(e.to_string());
             let ctx = self
@@ -1320,17 +1323,25 @@ impl Executor for SecretInjectingExecutor {
                     .decide_condition(condition, now)
                     .await
                     .map_err(|e| other(&e))?;
-                let denied = decision.is_denied().then(|| decision.attributed_messages());
-                facts
-                    .record(Some(policies), decision, now)
-                    .await
+                let refusal = decision
+                    .is_denied()
+                    .then(|| decision.attributed_messages().join("; "));
+                let record = serde_json::to_value(facts.decision_record(decision, now))
                     .map_err(|e| other(&e))?;
-                if let Some(messages) = denied {
-                    return Ok(Some(messages.join("; ")));
-                }
+                let check = match refusal {
+                    Some(r) => scarab_engine::ConditionCheck {
+                        refusal: Some(r),
+                        decision: None,
+                    },
+                    None => self.inner.check_condition(gate, condition).await?,
+                };
+                return Ok(scarab_engine::ConditionCheck {
+                    decision: Some(record),
+                    ..check
+                });
             }
         }
-        self.inner.condition_refusal(gate, condition).await
+        self.inner.check_condition(gate, condition).await
     }
 
     async fn infra_condition(

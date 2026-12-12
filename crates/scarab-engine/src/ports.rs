@@ -1326,6 +1326,11 @@ pub trait GateStore: Send + Sync {
     /// - [`GateReach::Waits`]: as [`open_gate_wait`](Self::open_gate_wait),
     ///   with the decision journalled after the `AttemptStarted`.
     ///
+    /// `policy_decision`, the `gate.resolve` decision the reach was decided
+    /// with ([`ConditionCheck::decision`](crate::ConditionCheck::decision)),
+    /// is recorded in the Policies' decision log in the same transaction,
+    /// and only when the reach is written.
+    ///
     /// Returns the Attempt: closed `Succeeded` for an approval, `Running`
     /// for a wait.
     ///
@@ -1343,6 +1348,7 @@ pub trait GateStore: Send + Sync {
         started_at: Timestamp,
         at: Timestamp,
         reach: &crate::GateReach,
+        policy_decision: Option<&serde_json::Value>,
     ) -> Result<Option<Attempt>, DbError>;
 }
 

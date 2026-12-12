@@ -3,7 +3,8 @@
 //! closed and `GateResolved` carrying the condition; a wait opens with the
 //! decision journalled right after its `AttemptStarted`; and nothing is
 //! written once an intervention landed since the decision's reads, or once
-//! the wait is open.
+//! the wait is open. The `gate.resolve` decision a reach was decided with is
+//! recorded with the reach, and only when the reach is written.
 
 use super::*;
 use scarab_engine::ports::SCHEDULER_LEASE;
@@ -67,6 +68,7 @@ async fn decide_gate_reach_writes_once_and_only_on_its_reads(db: &dyn Db) {
             Timestamp(5),
             Timestamp(7),
             &approval,
+            None,
         )
         .await
         .unwrap()
@@ -100,7 +102,8 @@ async fn decide_gate_reach_writes_once_and_only_on_its_reads(db: &dyn Db) {
             seq(db, &run).await,
             Timestamp(5),
             Timestamp(7),
-            &approval
+            &approval,
+            None,
         )
         .await
         .unwrap(),
@@ -125,6 +128,7 @@ async fn decide_gate_reach_writes_once_and_only_on_its_reads(db: &dyn Db) {
             Timestamp(5),
             Timestamp(7),
             &wait,
+            None,
         )
         .await
         .unwrap()
@@ -151,7 +155,8 @@ async fn decide_gate_reach_writes_once_and_only_on_its_reads(db: &dyn Db) {
             seq(db, &run).await,
             Timestamp(5),
             Timestamp(7),
-            &wait
+            &wait,
+            None,
         )
         .await
         .unwrap(),
@@ -170,7 +175,8 @@ async fn decide_gate_reach_writes_once_and_only_on_its_reads(db: &dyn Db) {
             stale,
             Timestamp(5),
             Timestamp(7),
-            &approval
+            &approval,
+            None,
         )
         .await
         .unwrap(),
@@ -187,3 +193,116 @@ contract_test!(
     decide_gate_reach,
     decide_gate_reach_writes_once_and_only_on_its_reads
 );
+
+/// A `gate.resolve` decision for the gate `approve` of `run`, as the server
+/// hands it to the store: its decision-log record as JSON.
+fn policy_decision(id: &str, run: &RunId) -> serde_json::Value {
+    let decision = scarab_policy::decision::PolicyDecision {
+        checkpoint: scarab_policy::policy::Checkpoint::GateResolve,
+        schema_version: scarab_policy::gate_resolve::SCHEMA_VERSION,
+        input: serde_json::json!({ "condition": { "expression": "true" } }),
+        policy_set_digest: "digest".into(),
+        results: Vec::new(),
+        outcome: scarab_policy::decision::DecisionOutcome::Allow,
+    };
+    serde_json::to_value(scarab_policy::store::DecisionRecord {
+        id: id.into(),
+        org: "acme".into(),
+        project: Some("web".into()),
+        run_id: Some(run.0.clone()),
+        step_id: Some("approve".into()),
+        attempt: None,
+        decision,
+        at: 7,
+    })
+    .unwrap()
+}
+
+/// The decision is recorded exactly when the reach is: a reach that writes
+/// nothing (an intervention since its reads, a wait already open) records
+/// no decision, so a recorded approval by condition always happened.
+async fn a_reach_records_its_policy_decision_only_when_written(
+    db: &dyn Db,
+    log: &dyn scarab_policy::store::PolicyStore,
+) {
+    let leader = leader(db).await;
+    let wait = |step: &StepId| {
+        GateReach::Waits(EventPayload::GateConditionNotApproved {
+            step: step.clone(),
+            condition: condition(),
+            reason: Some("not you".into()),
+        })
+    };
+
+    // An intervention since the reads: no reach, no decision.
+    let run = RunId("stale-decision".into());
+    let step = gate(db, &run).await;
+    let stale = seq(db, &run).await + 1;
+    let decision = policy_decision("d-stale", &run);
+    let wrote = db
+        .decide_gate_reach(
+            &leader,
+            &run,
+            &step,
+            stale,
+            Timestamp(5),
+            Timestamp(7),
+            &wait(&step),
+            Some(&decision),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrote, None);
+    assert!(log.decisions_for_run(&run.0).await.unwrap().is_empty());
+
+    // Written: the decision with it. Decided again while the wait is open:
+    // nothing more.
+    let run = RunId("decision".into());
+    let step = gate(db, &run).await;
+    for id in ["d-1", "d-2"] {
+        db.decide_gate_reach(
+            &leader,
+            &run,
+            &step,
+            seq(db, &run).await,
+            Timestamp(5),
+            Timestamp(7),
+            &wait(&step),
+            Some(&policy_decision(id, &run)),
+        )
+        .await
+        .unwrap();
+    }
+    let recorded: Vec<String> = log
+        .decisions_for_run(&run.0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(recorded, ["d-1"]);
+}
+
+mod decide_gate_reach_records_its_policy_decision {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_memory() {
+        let db = InMemoryDb::new();
+        let log = std::sync::Arc::new(scarab_testkit::InMemoryPolicies::new());
+        db.record_policy_decisions_in(log.clone());
+        a_reach_records_its_policy_decision_only_when_written(&db, log.as_ref()).await;
+    }
+
+    #[tokio::test]
+    async fn postgres() {
+        let Some(tdb) = fresh_db().await else {
+            eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+            return;
+        };
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        db.migrate().await.unwrap();
+        a_reach_records_its_policy_decision_only_when_written(&db, &db).await;
+        tdb.cleanup().await;
+    }
+}

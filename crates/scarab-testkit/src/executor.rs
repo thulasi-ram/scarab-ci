@@ -47,10 +47,10 @@ struct FakeExecState {
     cache_saves: HashMap<String, scarab_engine::CacheSaves>,
     /// Why an approval by condition of each gate (by step id) is refused,
     /// as a `gate.resolve` Policy's deny — what
-    /// `Executor::condition_refusal` answers. Absent = allowed. Each call
+    /// `Executor::check_condition` answers. Absent = allowed. Each call
     /// is recorded in `condition_asks`.
     condition_refusals: HashMap<String, String>,
-    /// Each condition `Executor::condition_refusal` was asked about, with
+    /// Each condition `Executor::check_condition` was asked about, with
     /// its gate's step id, in order.
     condition_asks: Vec<(String, scarab_engine::GateCondition)>,
     /// Cache dir → saved root each *step* reports on success, saved under
@@ -272,7 +272,7 @@ impl FakeExecutor {
             .insert(step.to_string(), reason.to_string());
     }
 
-    /// The conditions `Executor::condition_refusal` was asked about, with
+    /// The conditions `Executor::check_condition` was asked about, with
     /// their gate's step id, in order.
     pub fn condition_asks(&self) -> Vec<(String, scarab_engine::GateCondition)> {
         self.inner.lock().unwrap().condition_asks.clone()
@@ -738,15 +738,18 @@ impl Executor for FakeExecutor {
         Ok(None)
     }
 
-    async fn condition_refusal(
+    async fn check_condition(
         &self,
         gate: &scarab_engine::StepRun,
         condition: &scarab_engine::GateCondition,
-    ) -> Result<Option<String>, scarab_engine::ExecError> {
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
         let mut st = self.inner.lock().unwrap();
         st.condition_asks
             .push((gate.step.0.clone(), condition.clone()));
-        Ok(st.condition_refusals.get(&gate.step.0).cloned())
+        Ok(scarab_engine::ConditionCheck {
+            refusal: st.condition_refusals.get(&gate.step.0).cloned(),
+            decision: None,
+        })
     }
 
     async fn delete_unit_secrets(&self, handle: &ExecHandle) -> Result<(), ExecError> {

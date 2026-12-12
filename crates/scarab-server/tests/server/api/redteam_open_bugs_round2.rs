@@ -136,12 +136,12 @@ impl Executor for HookExec {
     ) -> Result<Option<String>, scarab_engine::ExecError> {
         self.inner.gate_refusal(gate).await
     }
-    async fn condition_refusal(
+    async fn check_condition(
         &self,
         gate: &scarab_engine::StepRun,
         condition: &scarab_engine::GateCondition,
-    ) -> Result<Option<String>, scarab_engine::ExecError> {
-        self.inner.condition_refusal(gate, condition).await
+    ) -> Result<scarab_engine::ConditionCheck, scarab_engine::ExecError> {
+        self.inner.check_condition(gate, condition).await
     }
 
     async fn infra_condition(

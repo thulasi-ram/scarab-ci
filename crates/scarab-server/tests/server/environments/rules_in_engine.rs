@@ -108,6 +108,9 @@ impl Stack {
         let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
         let clock = Arc::new(FakeClock::new(1_000));
         let policies = Arc::new(InMemoryPolicies::new());
+        // A gate's condition records its decision with the reach, as the
+        // Postgres store does in one transaction.
+        db.record_policy_decisions_in(policies.clone());
         let logs = Arc::new(LogService::new(
             Arc::new(InMemoryObjectStore::new()),
             db.clone(),
