@@ -46,6 +46,13 @@ A Run past its commit point is never cancelled: the newer Run waits for it, as u
 - **Both Runs opt in.** An older Run is replaced only when its own stored policy is also
   `replace-waiting`. A Pipeline changed on a branch cannot cancel Runs whose Pipeline never
   asked for this.
+- **Both Runs carry the same Environment** (the same name and id), or neither has one. A
+  newer Run that the Environment did not admit, so did not pass its eligibility and
+  `allowed_refs`, never replaces a Run it governs: a pipeline that drops `environment:` and
+  names the same group replaces nothing of it.
+- **Fork code never holds the policy.** A Run of fork code (a fork pull request, or a
+  dispatch at a commit no branch or tag names) stores `replace-waiting` as `queue`: its
+  Pipeline file is an outsider's, so it neither replaces nor is replaced.
 - **The group is the scope.** The supersede key (repo, ref, pipeline) is not used and stays
   limited to push, pull request and upstream Runs. A tag, manual or api Run of the group
   replaces like any other. A group shared by several branches replaces across them; the
@@ -54,6 +61,11 @@ A Run past its commit point is never cancelled: the newer Run waits for it, as u
   deploy replaces it, though its commit is older.
 - **Every older replaceable Run goes**, not only the one holding the slot: B goes when C
   arrives, so nobody is asked to approve it later.
+- **A Run a person reopened is never replaced.** A Rerun or Retry of an ended Run, a
+  replaced one included, is that person's choice.
+- An older Run still being created is waited for: the newer Run stays queued for a pass, and
+  the creation sweep ends a creation that never finishes. So does an older Run that keeps
+  changing under each plan.
 - In a Run that is neither governed nor a Deploy Run, no Step is a commit point, so
   `replace-waiting` cancels every older Run of the group, as `cancel-in-progress` does.
 - `cancel-in-progress` keeps its 0074 §2 treatment: a governed or deploy Run holds it as
@@ -63,12 +75,16 @@ A Run past its commit point is never cancelled: the newer Run waits for it, as u
 
 A Run stops being replaceable when the first of these happens:
 
-1. one of its **Environment approval gates** is released;
-2. a **commit-point Step** gets its first Attempt. In a Run an Environment governs, the
+1. a **commit-point Step** gets its first Attempt. In a Run an Environment governs, the
    commit-point Steps are those that use the Environment's authority (0078 §1), which
    include every Deploy Step and, when the Pipeline is marked `deploy: true`, every
    non-gate Step. In a Run with no Environment they are its Deploy Steps, or every
-   non-gate Step when the Pipeline is marked.
+   non-gate Step when the Pipeline is marked;
+2. a `manual` gate with a commit-point Step after it, through `needs`, is released. In a
+   governed Run these are its **Environment approval gates**. A Fork Run approval gate never
+   counts;
+3. such a gate's approvals are met while the Environment's wait timer still holds it: the
+   Run is approved, though the gate releases later.
 
 A released approval counts because it is a person's decision to ship that commit: a Run
 someone approved is never cancelled in the second before its deploy Step launches. Which
@@ -83,8 +99,9 @@ default) or `refuse`. It is read when the newer Run is admitted. When the newer 
 Environment or the older Run's refuses, the newer Run waits as under `queue`. Changing it
 to `allow` loosens governance and needs a step-up. A Project overlay has no such setting.
 
-The default is `allow`: fork pull requests cannot reach an Environment, `allowed_refs`
-already limits who can create a governed Run, and a replaced Run can be rerun.
+The default is `allow`: only a Run the same Environment admitted can replace a Run it
+governs (§1), so a newer Run has already passed the Environment's eligibility and
+`allowed_refs`; fork code never replaces; and a replaced Run can be rerun.
 
 ### 4. A race has one winner
 
@@ -97,6 +114,9 @@ if it still has the status and latest Attempt it was read with:
   released and the Run is past its commit point;
 - a cancel that commits first leaves the gate `Cancelled`, and the approval finds no
   waiting gate (409: the gate is no longer pending);
+- approvals met under a wait timer (§2, rule 3) are read from the Run's journal, not from
+  the gate's status, so the guard does not cover them: one met in the same moment as the
+  cancel can lose, and the approver then finds the Run replaced;
 - a commit-point Step claimed first is `Running` with an Attempt, and the cancel writes
   nothing. A cancel first leaves the Step `Cancelled`, and it is never claimed.
 
@@ -130,9 +150,9 @@ leaves the approvers' inbox, because a cancelled gate waits for nobody.
 ## Consequences
 
 - The rule "an Environment-governed or Deploy Run is never cancelled by another Run" now
-  reads "… unless both opted in with `replace-waiting` and the older one has not reached
-  its commit point".
+  reads "… unless both opted in with `replace-waiting`, both carry the same Environment,
+  and the older one has not reached its commit point".
 - A server older than this ADR reads `replace-waiting` as `queue` and the new columns are
   unused, so an older and a newer server can run side by side.
-- A Rerun of a replaced Run reopens it; it competes for the slot again and never replaces a
-  newer Run, because only older Runs are replaced.
+- A Rerun of a replaced Run reopens it, and it is never replaced again (§1). Like any
+  Rerun in a concurrency group, it does not wait for the slot.

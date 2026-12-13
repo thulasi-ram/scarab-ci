@@ -653,8 +653,10 @@ pub trait AdmissionStore: Send + Sync {
 
     /// The non-terminal Runs `run` may replace (ADR-0092 §1), oldest first:
     /// Runs of its concurrency group created before it whose stored policy,
-    /// like `run`'s, is `replace-waiting`, and whose Environment, like
-    /// `run`'s, does not refuse it. Empty unless `run` holds the policy.
+    /// like `run`'s, is `replace-waiting`, that carry the same Environment
+    /// as `run` (name and id, or none), that no person reopened, and whose
+    /// Environment does not refuse it. Empty unless `run` holds the policy.
+    /// A Run still being created is included, for the caller to wait for.
     /// Whether each has reached its commit point is the caller's to check,
     /// on the read it plans the cancel from.
     async fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError>;

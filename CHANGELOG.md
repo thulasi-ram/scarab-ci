@@ -22,9 +22,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A newer deploy Run can replace older ones that have not started deploying.** With
   `concurrency: { group: ..., policy: replace-waiting }`, a newer Run of the group cancels every
-  older Run of it that also set the policy and has not reached its commit point: its Environment
-  approval gate released, or a Step that uses the Environment's authority (or a `deploy: true`
-  Step) started. Runs queued or waiting for approval are replaced; a Run past its commit point is
+  older Run of it that also set the policy, names the same Environment, and has not reached its
+  commit point: its approval gate released, or a Step that uses the Environment's authority (or
+  a `deploy: true` Step) started. A Run of fork code never replaces another. Runs queued or waiting for approval are replaced; a Run past its commit point is
   never cancelled, and the newer Run waits for it. This holds for Runs an Environment governs and
   for deploy Runs, which `cancel-in-progress` never cancels. An Environment can refuse it
   (`approval_gate.replace_waiting_runs: refuse`; allowing it again needs a step-up). The Runs list

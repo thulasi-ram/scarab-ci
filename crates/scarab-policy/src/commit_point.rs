@@ -3,28 +3,43 @@
 //! longer replaces it. Run creation decides them once and stores them with
 //! the Run.
 
+use std::collections::BTreeSet;
+
 use scarab_pipeline::PipelineIr;
 
+use crate::approval_gate::{downstream, is_manual_gate};
 use crate::run_create::uses_environment_authority;
 
 /// The ids, in Pipeline order, of the gates and Steps of `ir` that are its
 /// commit point: a gate counts once released, a Step once it has an Attempt.
 ///
-/// In a Run an Environment governs (`governed`), its Environment approval
-/// gates and every Step that uses the Environment's authority, which
-/// includes every Deploy Step and, when the Pipeline is marked
-/// `deploy: true`, every non-gate Step. In any other Run, its Deploy Steps,
-/// or every non-gate Step when the Pipeline is marked. Empty for a Run that
-/// is neither governed nor a Deploy Run: nothing in it is a commit point.
+/// The commit-point Steps: in a Run an Environment governs (`governed`),
+/// every Step that uses the Environment's authority, which includes every
+/// Deploy Step and, when the Pipeline is marked `deploy: true`, every
+/// non-gate Step; in any other Run, its Deploy Steps, or every non-gate Step
+/// when the Pipeline is marked. With them, every `manual` gate with one of
+/// them after it, through `needs`: a person's release of it is the decision
+/// to ship (in a governed Run these are its Environment approval gates). A
+/// Fork Run approval gate never counts. Empty for a Run that is neither
+/// governed nor a Deploy Run: nothing in it is a commit point.
 pub fn commit_points(ir: &PipelineIr, governed: bool) -> Vec<String> {
-    ir.steps
+    let steps: BTreeSet<&str> = ir
+        .steps
         .iter()
         .filter(|s| {
             if governed {
-                s.counts_as_environment_approval_gate() || uses_environment_authority(ir, s)
+                uses_environment_authority(ir, s)
             } else {
                 !s.is_gate() && (s.deploy || ir.deploy)
             }
+        })
+        .map(|s| s.id.as_str())
+        .collect();
+    ir.steps
+        .iter()
+        .filter(|s| {
+            steps.contains(s.id.as_str())
+                || (is_manual_gate(s) && downstream(ir, &s.id).iter().any(|d| steps.contains(d)))
         })
         .map(|s| s.id.clone())
         .collect()
@@ -46,9 +61,9 @@ mod tests {
     }
 
     #[test]
-    fn an_ungoverned_run_counts_its_deploy_steps_only() {
+    fn an_ungoverned_run_counts_its_deploy_steps_and_the_gates_before_them() {
         let ir = ir("steps:\n  - { id: plan, image: a }\n  - { id: approve, gate: manual, needs: [plan] }\n  - { id: apply, image: a, needs: [approve], deploy: true }\n");
-        assert_eq!(commit_points(&ir, false), ["apply"]);
+        assert_eq!(commit_points(&ir, false), ["approve", "apply"]);
     }
 
     #[test]

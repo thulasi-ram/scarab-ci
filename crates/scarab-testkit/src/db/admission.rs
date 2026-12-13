@@ -88,13 +88,15 @@ impl InMemoryState {
         Ok(self.run_commit_points.get(run).cloned())
     }
 
-    /// As Postgres, but no Environment refuses: this store keeps no
-    /// Environments.
+    /// As Postgres, by Environment name alone, and no Environment refuses:
+    /// this store keeps no Environments.
     fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
         let Some((group, ConcurrencyPolicy::ReplaceWaiting)) = self.concurrency.get(run) else {
             return Ok(Vec::new());
         };
         let created = |r: &RunId| self.run_created.get(r).copied().unwrap_or(Timestamp(0));
+        let environment = |r: &RunId| self.run_deploy.get(r).map(|d| d.environment.clone());
+        let reopened = |r: &RunId| self.run_reopen_generations.get(r).is_some_and(|g| *g > 0);
         let mut older: Vec<RunId> = self
             .concurrency
             .iter()
@@ -103,6 +105,7 @@ impl InMemoryState {
             })
             .filter(|(r, _)| created(r) < created(run))
             .filter(|(r, _)| self.runs.get(*r).is_some_and(|s| !s.is_terminal()))
+            .filter(|(r, _)| !reopened(r) && environment(r) == environment(run))
             .map(|(r, _)| r.clone())
             .collect();
         older.sort_by(|a, b| created(a).cmp(&created(b)).then_with(|| a.0.cmp(&b.0)));

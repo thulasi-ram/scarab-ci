@@ -197,10 +197,12 @@ impl AdmissionStore for PostgresDb {
     }
 
     async fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
-        // Both Runs hold the policy (ADR-0092 §1), and neither Run's
-        // Environment refuses it (§3): an Environment found by the id the Run
-        // recorded at creation; a Run that recorded none, or whose
-        // Environment is gone, is refused by nothing.
+        // Both Runs hold the policy (ADR-0092 §1), and they carry the same
+        // Environment, name and id, or none: a newer Run that an Environment
+        // did not admit never replaces a Run it governs. Neither Run's
+        // Environment refuses it (§3). A Run a person reopened (a Rerun or a
+        // Retry of an ended Run) is never replaced: they chose it. A Run still being created
+        // is returned, for the caller to wait for.
         let rows = sqlx::query(
             "SELECT o.id FROM runs n
              JOIN runs o ON o.concurrency_group = n.concurrency_group
@@ -210,6 +212,9 @@ impl AdmissionStore for PostgresDb {
                AND o.id <> n.id
                AND o.created_at < n.created_at
                AND o.status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
+               AND o.reopen_generation = 0
+               AND o.deploy_environment IS NOT DISTINCT FROM n.deploy_environment
+               AND o.deploy_environment_id IS NOT DISTINCT FROM n.deploy_environment_id
                AND NOT EXISTS (
                    SELECT 1 FROM org_environments e
                    WHERE e.id IN (n.deploy_environment_id, o.deploy_environment_id)

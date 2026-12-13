@@ -65,7 +65,9 @@ impl<'a> Scheduler<'a> {
             // of its group that also holds the policy and has not reached its
             // commit point; the rest it waits for, at the slot below.
             for older in self.db.replaceable_by(run).await? {
-                self.replace(&older, run).await?;
+                if self.replace(&older, run).await? == super::replace::ReplaceOutcome::Wait {
+                    return Ok(()); // decided on a later pass
+                }
             }
             // Backpressure + fairness (ADR-0011, 0032): hold the run Pending if
             // the global or its project's in-flight cap is reached. tick_all

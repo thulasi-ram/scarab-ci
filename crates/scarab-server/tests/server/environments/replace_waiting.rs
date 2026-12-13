@@ -26,6 +26,27 @@ const PIPELINE: &str = "on: { push: {} }\nenvironment: prod\n\
     steps:\n  - { id: plan, image: tofu }\n  \
     - { id: apply, image: tofu, needs: [plan], deploy: true }";
 
+const UNGOVERNED: &str = "on: { push: {}, pull_request: {} }\n\
+    concurrency: { group: deploy, policy: replace-waiting }\n\
+    steps:\n  - { id: apply, image: tofu, deploy: true }";
+
+fn fork_pull_request() -> Event {
+    Event::PullRequest {
+        actor: "mallory".into(),
+        actor_id: String::new(),
+        repo: RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        },
+        number: 7,
+        head: "sha456".into(),
+        title: "a change".into(),
+        base: "main".into(),
+        head_branch: "feature".into(),
+        fork: true,
+    }
+}
+
 fn push() -> Event {
     Event::Push {
         actor: "octocat".into(),
@@ -140,6 +161,37 @@ async fn a_governed_deploy_run_is_replaceable_until_its_environment_refuses() {
     assert_eq!(
         pg.replaceable_by(&newer).await.unwrap(),
         vec![older.clone()]
+    );
+
+    // A newer Run in the group that `prod` did not admit replaces nothing
+    // of it: here a pipeline with no `environment:`, then a fork pull
+    // request, whose `replace-waiting` is held as `queue`.
+    let ungoverned = FakeForge::new().with_file(".scarab/deploy.yaml", UNGOVERNED);
+    let outsider = trigger(&pg, &ungoverned, &clock).await;
+    assert_eq!(
+        pg.run_concurrency(&outsider).await.unwrap().unwrap().1,
+        ConcurrencyPolicy::ReplaceWaiting
+    );
+    assert!(
+        pg.replaceable_by(&outsider).await.unwrap().is_empty(),
+        "a Run with no Environment never replaces one prod governs"
+    );
+    clock.advance(1_000);
+    let fork = trigger_run_from_event(
+        &ungoverned,
+        &pg,
+        &clock,
+        AdmissionPorts::governance(Some(&pg)),
+        &fork_pull_request(),
+    )
+    .await
+    .expect("trigger")
+    .pop()
+    .expect("one run");
+    assert_eq!(
+        pg.run_concurrency(&fork).await.unwrap().unwrap().1,
+        ConcurrencyPolicy::Queue,
+        "fork code never holds replace-waiting"
     );
 
     set_prod(&pg, ReplaceWaitingRuns::Refuse, 4).await;

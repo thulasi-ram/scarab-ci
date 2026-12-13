@@ -438,8 +438,8 @@ async fn write_run_from_ir(
         // run takes the queue-and-wait policy in place of a declared
         // `cancel-in-progress`; only ungoverned CI runs keep it. A deploy Run
         // (ADR-0074 §2) queues the same way. (Mirrors the supersede opt-out
-        // below.) `replace-waiting` is kept for every Run: it never cancels a
-        // Run past its commit point (ADR-0092).
+        // below.) `replace-waiting` is kept for every Run but one of fork
+        // code: it never cancels a Run past its commit point (ADR-0092).
         let policy = match declared {
             ConcurrencyPolicy::CancelInProgress if !cancellable => {
                 // Said on the Run page and here (git-bug 869e9e3, X1).
@@ -452,11 +452,23 @@ async fn write_run_from_ir(
                 );
                 ConcurrencyPolicy::Queue
             }
+            // Fork code never replaces another Run, and is never replaced
+            // (ADR-0092 §1): its Pipeline file is an outsider's.
+            ConcurrencyPolicy::ReplaceWaiting if event.is_fork_code() || gov.locked_out() => {
+                tracing::warn!(
+                    run = %run.0,
+                    group = %group,
+                    "the pipeline's `replace-waiting` does not apply: a run of fork code waits \
+                     its turn and never replaces another"
+                );
+                ConcurrencyPolicy::Queue
+            }
             declared => declared,
         };
-        db.set_run_concurrency(run, group, policy).await?;
         // What a newer Run of the group may replace this one before
-        // (ADR-0092 §2), decided once, here, from the IR as created.
+        // (ADR-0092 §2), decided once, here, from the IR as created, and
+        // stored before the Run joins the group, so a Run of the group never
+        // reads it in the group without it.
         if policy == ConcurrencyPolicy::ReplaceWaiting {
             let governed = matches!(gov, RunGovernance::Governed { .. });
             let points: Vec<StepId> = scarab_policy::commit_point::commit_points(ir, governed)
@@ -465,6 +477,7 @@ async fn write_run_from_ir(
                 .collect();
             db.set_run_commit_points(run, &points).await?;
         }
+        db.set_run_concurrency(run, group, policy).await?;
     }
     // Newest-wins auto-cancel (ADR-0032): key non-deploy runs by (repo, ref,
     // pipeline) so a newer run supersedes older in-flight ones. A pipeline that

@@ -2,13 +2,34 @@
 //! of it that have not reached their commit point (ADR-0092).
 
 use super::gate_wait::open_gate_attempt;
+use super::gates::environment_approval_met;
 use super::*;
 use crate::ReplacedWhile;
+
+/// What a [`replace`](Scheduler::replace) leaves admission to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReplaceOutcome {
+    /// Nothing more about this older Run: it was replaced, or it may not
+    /// be (it ended, it has reached its commit point, it has none stored).
+    Settled,
+    /// The newer Run waits and tries again on a later pass: the older Run
+    /// is still being created, or kept changing under each plan.
+    Wait,
+}
+
+/// How one round of plans ended.
+enum Planned {
+    Ended,
+    NotReplaceable,
+    Contended,
+}
 
 impl<'a> Scheduler<'a> {
     /// Cancel `run` because `by`, a newer Run of its `replace-waiting`
     /// group, was admitted, unless `run` has reached its commit point
-    /// (ADR-0092 §2). A Run stored without a commit point is never replaced.
+    /// (ADR-0092 §2). A Run stored without a commit point is never replaced;
+    /// one still being created is waited for (the creation sweep ends one
+    /// that never finishes).
     ///
     /// The commit point is checked on the read the cancel is planned from,
     /// and the cancel commits only while every Step it moves still has the
@@ -18,26 +39,56 @@ impl<'a> Scheduler<'a> {
     ///
     /// Like [`supersede`](Self::supersede), the Run is marked replaced by
     /// `by`, with where it was stopped, before the commit; the mark is
-    /// removed again when this call does not end it.
-    pub(super) async fn replace(&self, run: &RunId, by: &RunId) -> Result<(), SchedulerError> {
+    /// removed again whenever this call does not end it, an error included.
+    pub(super) async fn replace(
+        &self,
+        run: &RunId,
+        by: &RunId,
+    ) -> Result<ReplaceOutcome, SchedulerError> {
+        if self.db.run_creation_unfinished(run).await? {
+            return Ok(ReplaceOutcome::Wait);
+        }
         let Some(points) = self.db.run_commit_points(run).await? else {
-            return Ok(());
+            return Ok(ReplaceOutcome::Settled);
         };
         let mut marked = false;
+        let planned = self.plan_replace(run, by, &points, &mut marked).await;
+        if marked && !matches!(planned, Ok(Planned::Ended)) {
+            let cleared = self.db.clear_run_superseded_by(run, by).await;
+            if planned.is_ok() {
+                cleared?;
+            }
+        }
+        Ok(match planned? {
+            Planned::Ended | Planned::NotReplaceable => ReplaceOutcome::Settled,
+            Planned::Contended => ReplaceOutcome::Wait,
+        })
+    }
+
+    async fn plan_replace(
+        &self,
+        run: &RunId,
+        by: &RunId,
+        points: &[StepId],
+        marked: &mut bool,
+    ) -> Result<Planned, SchedulerError> {
         for _ in 0..REPLAN_LIMIT {
             let Some(guard) = self.db.run_guard(run).await? else {
-                break;
+                return Ok(Planned::NotReplaceable);
             };
             if guard.status.is_terminal() {
-                break;
+                return Ok(Planned::NotReplaceable);
             }
             let steps = self.db.steps_of_run(run).await?;
-            let Some(stage) = replaceable_stage(guard.status, &steps, &points) else {
-                break;
+            let Some(stage) = replaceable_stage(guard.status, &steps, points) else {
+                return Ok(Planned::NotReplaceable);
             };
-            if !marked {
+            if self.approval_met(run, &steps, points).await? {
+                return Ok(Planned::NotReplaceable);
+            }
+            if !*marked {
                 self.db.set_run_superseded_by(run, by).await?;
-                marked = true;
+                *marked = true;
             }
             self.db.set_run_replaced_while(run, by, stage).await?;
             let services = self.db.run_services(run).await?;
@@ -60,13 +111,38 @@ impl<'a> Scheduler<'a> {
                     stage = stage.as_str(),
                     "replaced by a newer Run of its `replace-waiting` concurrency group"
                 );
-                return Ok(());
+                return Ok(Planned::Ended);
             }
         }
-        if marked {
-            self.db.clear_run_superseded_by(run, by).await?;
+        Ok(Planned::Contended)
+    }
+
+    /// Whether a waiting gate among `points` has its approvals met while an
+    /// Environment's wait timer holds it (ADR-0092 §2): approved, so past
+    /// the commit point, though the gate is not released yet. Read from the
+    /// journal only when such a gate waits.
+    async fn approval_met(
+        &self,
+        run: &RunId,
+        steps: &[StepRun],
+        points: &[StepId],
+    ) -> Result<bool, SchedulerError> {
+        let waiting: Vec<&StepId> = steps
+            .iter()
+            .filter(|s| {
+                points.contains(&s.step)
+                    && s.status == StepStatus::Pending
+                    && open_gate_attempt(s).is_some()
+            })
+            .map(|s| &s.step)
+            .collect();
+        if waiting.is_empty() {
+            return Ok(false);
         }
-        Ok(())
+        let events = self.db.events(run).await?;
+        Ok(waiting
+            .iter()
+            .any(|g| environment_approval_met(&events, g).is_some()))
     }
 }
 

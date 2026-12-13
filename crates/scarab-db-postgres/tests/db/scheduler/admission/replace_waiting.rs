@@ -13,8 +13,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    release_gate, ConcurrencyPolicy, Db, ReplacedWhile, RunId, RunStatus, RunSummary, Scheduler,
-    StepId, StepSpec, Timestamp,
+    release_gate, rerun_step, ConcurrencyPolicy, Db, EventKind, EventPayload, ReplacedWhile, RunId,
+    RunStatus, RunSummary, Scheduler, StepId, StepSpec, Timestamp, EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -242,4 +242,81 @@ async fn an_approval_that_commits_first_wins() {
     assert_eq!(a_row.replaced_by, None);
     assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
     tick_until(&*db, &clock, &exec, &a, RunStatus::Succeeded).await;
+}
+
+/// A's approvals are met while an Environment's wait timer still holds its
+/// gate: A is approved, so past its commit point, and C waits for it.
+#[tokio::test]
+async fn an_approval_met_under_a_wait_timer_protects_the_run() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded); // A's plan
+
+    let a = seed(&db, "run-a", 1, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&db, &clock, &exec, &a, RunStatus::Suspended).await;
+    db.append_event(&EventKind {
+        version: EVENT_VERSION,
+        run: a.clone(),
+        kind: EventPayload::EnvironmentApprovalMet {
+            step: id("approve"),
+            approvers: vec!["amy".into()],
+            required: None,
+            release_at: 1_000_000,
+        },
+        at: Timestamp(2_000),
+    })
+    .await
+    .unwrap();
+    let c = seed(&db, "run-c", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+    let sched = Scheduler::new(&db, &clock, &exec, "sched");
+    sched.tick(&c).await.unwrap();
+
+    assert_eq!(db.run_status(&a).await.unwrap(), Some(RunStatus::Suspended));
+    assert_eq!(summary(&db, &a).await.replaced_by, None);
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
+    tdb.cleanup().await;
+}
+
+/// H was approved (it holds the group), A queued behind it and C replaced A.
+/// A person reruns A: C, still queued behind H, does not cancel it again.
+#[tokio::test]
+async fn a_rerun_of_a_replaced_run_is_not_replaced_again() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded); // H's plan
+
+    let h = seed(&db, "run-h", 1, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&db, &clock, &exec, &h, RunStatus::Suspended).await;
+    release_gate(&db, &clock, &h, &id("approve"), None)
+        .await
+        .unwrap();
+    let a = seed(&db, "run-a", 2, ConcurrencyPolicy::ReplaceWaiting).await;
+    let c = seed(&db, "run-c", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+    let sched = Scheduler::new(&db, &clock, &exec, "sched");
+    sched.tick(&c).await.unwrap();
+    assert_eq!(db.run_status(&a).await.unwrap(), Some(RunStatus::Cancelled));
+
+    rerun_step(&db, &clock, &a, &id("plan"), Some("amy".into()))
+        .await
+        .unwrap();
+    sched.tick(&c).await.unwrap();
+    assert_ne!(
+        db.run_status(&a).await.unwrap(),
+        Some(RunStatus::Cancelled),
+        "a Run a person reran is theirs"
+    );
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
+    tdb.cleanup().await;
 }
