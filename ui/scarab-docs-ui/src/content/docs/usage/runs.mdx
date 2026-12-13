@@ -118,8 +118,11 @@ with **Try again**.
 ### Replaced Runs
 
 A newer Run can cancel an older one when it starts: a Run of the same pipeline on the same ref or
-pull request replaces the older one (newest wins), and a Run in a `cancel-in-progress`
-concurrency group replaces the one that holds the group. Scarab records which Run did it.
+pull request replaces the older one (newest wins), a Run in a `cancel-in-progress`
+concurrency group replaces the one that holds the group, and a Run in a `replace-waiting` group
+replaces every older Run of it that has not started deploying. Scarab records which Run did it,
+and for `replace-waiting` where the older Run was stopped: its card says `replaced by #130 while
+waiting for approval`, `while queued` or `before it started deploying`.
 
 The older Run then reads Replaced, and sits indented under the Run that replaced it. A Run replaced
 more than once sits under the newest. When the replacing Run is not in the list (not loaded, or
