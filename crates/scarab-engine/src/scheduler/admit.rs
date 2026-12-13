@@ -61,6 +61,12 @@ impl<'a> Scheduler<'a> {
             for older in self.db.superseded_by(run).await? {
                 self.supersede(&older, run).await?;
             }
+            // `replace-waiting` (ADR-0092): this run cancels every older run
+            // of its group that also holds the policy and has not reached its
+            // commit point; the rest it waits for, at the slot below.
+            for older in self.db.replaceable_by(run).await? {
+                self.replace(&older, run).await?;
+            }
             // Backpressure + fairness (ADR-0011, 0032): hold the run Pending if
             // the global or its project's in-flight cap is reached. tick_all
             // admits in priority order, so scarce capacity goes to higher-

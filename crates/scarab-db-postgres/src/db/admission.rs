@@ -161,9 +161,81 @@ impl AdmissionStore for PostgresDb {
     }
 
     async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError> {
-        sqlx::query("UPDATE runs SET superseded_by = NULL WHERE id = $1 AND superseded_by = $2")
+        sqlx::query(
+            "UPDATE runs SET superseded_by = NULL, replaced_while = NULL
+             WHERE id = $1 AND superseded_by = $2",
+        )
+        .bind(&run.0)
+        .bind(&by.0)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_run_commit_points(&self, run: &RunId, points: &[StepId]) -> Result<(), DbError> {
+        let ids: Vec<&str> = points.iter().map(|p| p.0.as_str()).collect();
+        sqlx::query("UPDATE runs SET commit_points = $2 WHERE id = $1")
+            .bind(&run.0)
+            .bind(&ids)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn run_commit_points(&self, run: &RunId) -> Result<Option<Vec<StepId>>, DbError> {
+        let points: Option<Option<Vec<String>>> =
+            sqlx::query_scalar("SELECT commit_points FROM runs WHERE id = $1")
+                .bind(&run.0)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(db_err)?;
+        Ok(points
+            .flatten()
+            .map(|ids| ids.into_iter().map(StepId).collect()))
+    }
+
+    async fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
+        // Both Runs hold the policy (ADR-0092 §1), and neither Run's
+        // Environment refuses it (§3): an Environment found by the id the Run
+        // recorded at creation; a Run that recorded none, or whose
+        // Environment is gone, is refused by nothing.
+        let rows = sqlx::query(
+            "SELECT o.id FROM runs n
+             JOIN runs o ON o.concurrency_group = n.concurrency_group
+                        AND o.concurrency_policy = 'replace-waiting'
+             WHERE n.id = $1
+               AND n.concurrency_policy = 'replace-waiting'
+               AND o.id <> n.id
+               AND o.created_at < n.created_at
+               AND o.status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
+               AND NOT EXISTS (
+                   SELECT 1 FROM org_environments e
+                   WHERE e.id IN (n.deploy_environment_id, o.deploy_environment_id)
+                     AND e.replace_waiting_runs = 'refuse')
+             ORDER BY o.created_at, o.id",
+        )
+        .bind(&run.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RunId(r.get::<String, _>("id")))
+            .collect())
+    }
+
+    async fn set_run_replaced_while(
+        &self,
+        run: &RunId,
+        by: &RunId,
+        stage: ReplacedWhile,
+    ) -> Result<(), DbError> {
+        sqlx::query("UPDATE runs SET replaced_while = $3 WHERE id = $1 AND superseded_by = $2")
             .bind(&run.0)
             .bind(&by.0)
+            .bind(stage.as_str())
             .execute(self.pool())
             .await
             .map_err(db_err)?;

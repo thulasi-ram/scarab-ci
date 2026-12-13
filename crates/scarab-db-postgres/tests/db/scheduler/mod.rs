@@ -7,6 +7,7 @@ mod fairness;
 mod interpolation_inmemory;
 mod leader_term;
 mod rerun_one_commit_pg;
+mod replace_waiting;
 mod rerun_supersede_inmemory;
 mod restart;
 mod slice2_acceptance;

@@ -431,28 +431,40 @@ async fn write_run_from_ir(
     // same group under its policy; the key was rendered before the Run was
     // created ([`concurrency_group_key`]).
     if let (Some(c), Some(group)) = (&ir.concurrency, concurrency_group) {
+        let declared = ConcurrencyPolicy::from_wire(&c.policy);
         // ADR-0032: a governed (environment-targeting) deploy still SERIALIZES
         // against its group, but must never silently cancel the current slot
         // holder — an in-flight production deploy is not disposable. So a governed
-        // run always takes the queue-and-wait policy regardless of the pipeline's
-        // declared `cancel-in-progress`; only ungoverned CI runs keep newest-wins
-        // cancel. A deploy Run (ADR-0074 §2) queues the same way. (Mirrors the
-        // supersede opt-out below.)
-        let policy = if cancellable {
-            ConcurrencyPolicy::from_wire(&c.policy)
-        } else {
-            // Said on the Run page and here (git-bug 869e9e3, X1).
-            if ConcurrencyPolicy::from_wire(&c.policy) == ConcurrencyPolicy::CancelInProgress {
+        // run takes the queue-and-wait policy in place of a declared
+        // `cancel-in-progress`; only ungoverned CI runs keep it. A deploy Run
+        // (ADR-0074 §2) queues the same way. (Mirrors the supersede opt-out
+        // below.) `replace-waiting` is kept for every Run: it never cancels a
+        // Run past its commit point (ADR-0092).
+        let policy = match declared {
+            ConcurrencyPolicy::CancelInProgress if !cancellable => {
+                // Said on the Run page and here (git-bug 869e9e3, X1).
                 tracing::warn!(
                     run = %run.0,
                     group = %group,
                     "the pipeline's `cancel-in-progress` does not apply: a run an Environment \
-                     governs, or a deploy run, waits its turn and never cancels another"
+                     governs, or a deploy run, waits its turn and never cancels another \
+                     (`replace-waiting` replaces only Runs that have not started deploying)"
                 );
+                ConcurrencyPolicy::Queue
             }
-            ConcurrencyPolicy::Queue
+            declared => declared,
         };
         db.set_run_concurrency(run, group, policy).await?;
+        // What a newer Run of the group may replace this one before
+        // (ADR-0092 §2), decided once, here, from the IR as created.
+        if policy == ConcurrencyPolicy::ReplaceWaiting {
+            let governed = matches!(gov, RunGovernance::Governed { .. });
+            let points: Vec<StepId> = scarab_policy::commit_point::commit_points(ir, governed)
+                .into_iter()
+                .map(StepId)
+                .collect();
+            db.set_run_commit_points(run, &points).await?;
+        }
     }
     // Newest-wins auto-cancel (ADR-0032): key non-deploy runs by (repo, ref,
     // pipeline) so a newer run supersedes older in-flight ones. A pipeline that

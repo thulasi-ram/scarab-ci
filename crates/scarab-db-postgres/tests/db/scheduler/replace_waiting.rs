@@ -1,0 +1,242 @@
+//! `replace-waiting` acceptance (ADR-0092): a newer Run of the group replaces
+//! older Runs of it that have not reached their commit point, and leaves the
+//! rest alone. Each Run is `plan` → `approve` (a `manual` gate) → `apply`,
+//! with `approve` and `apply` its commit point. Against real Postgres with a
+//! fake executor, skipping when `SCARAB_TEST_DATABASE_URL` is unset; the race
+//! with an approval runs on the in-memory store, whose hook runs code between
+//! a read and the commit planned from it.
+
+use std::sync::Arc;
+
+use crate::common::fresh_db;
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
+use scarab_engine::{
+    release_gate, ConcurrencyPolicy, Db, ReplacedWhile, RunId, RunStatus, RunSummary, Scheduler,
+    StepId, StepSpec, Timestamp,
+};
+use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
+
+const GROUP: &str = "acme/app:deploy-prod";
+
+fn spec() -> StepSpec {
+    StepSpec {
+        image: "busybox:latest".into(),
+        command: vec!["true".into()],
+        env: vec![],
+        secrets: vec![],
+        run_as_root: false,
+        run_as_user: None,
+        add_capabilities: vec![],
+        privileged: false,
+        timeout_seconds: None,
+        workspace_inputs: vec![],
+        workspace_outputs: vec![],
+        cache: None,
+        forge_token: None,
+        sandbox: None,
+        registry_auth: None,
+        build: None,
+        artifacts: vec![],
+        placement_profiles: vec![],
+        resources: Default::default(),
+        k8s_overlay: None,
+        service_take: None,
+        registry_auth_decided_off: false,
+        identities: Vec::new(),
+        admitted_identities: Vec::new(),
+        credential_server_token: None,
+        resolved_secrets: Default::default(),
+        services: Vec::new(),
+        uses: Vec::new(),
+        matrix_values: Default::default(),
+        scope: None,
+        allow_failure: None,
+    }
+}
+
+fn id(s: &str) -> StepId {
+    StepId(s.into())
+}
+
+/// A `plan` → `approve` → `apply` Run in [`GROUP`] under `policy`, created
+/// at `created`; its commit point is stored as Run creation stores it for
+/// `replace-waiting`.
+async fn seed(db: &dyn Db, run: &str, created: i64, policy: ConcurrencyPolicy) -> RunId {
+    let run = RunId(run.into());
+    let at = Timestamp(created);
+    db.create_run(&run, 1, 1, at).await.unwrap();
+    db.set_run_concurrency(&run, GROUP, policy).await.unwrap();
+    if policy == ConcurrencyPolicy::ReplaceWaiting {
+        db.set_run_commit_points(&run, &[id("approve"), id("apply")])
+            .await
+            .unwrap();
+    }
+    db.create_step_run(&run, &id("plan"), Some(&spec()), &[], at)
+        .await
+        .unwrap();
+    db.create_step_run(&run, &id("approve"), None, &[id("plan")], at)
+        .await
+        .unwrap();
+    db.set_step_gate(&run, &id("approve"), "manual", None)
+        .await
+        .unwrap();
+    db.create_step_run(&run, &id("apply"), Some(&spec()), &[id("approve")], at)
+        .await
+        .unwrap();
+    run
+}
+
+async fn tick_until(
+    db: &dyn Db,
+    clock: &FakeClock,
+    exec: &FakeExecutor,
+    run: &RunId,
+    want: RunStatus,
+) {
+    let sched = Scheduler::new(db, clock, exec, "sched");
+    for _ in 0..10 {
+        if db.run_status(run).await.unwrap() == Some(want) {
+            return;
+        }
+        sched.tick(run).await.unwrap();
+    }
+    assert_eq!(db.run_status(run).await.unwrap(), Some(want), "{}", run.0);
+}
+
+async fn summary(db: &dyn Db, run: &RunId) -> RunSummary {
+    db.list_runs(50)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| &s.run == run)
+        .expect("listed")
+}
+
+/// A at its gate, then C: A is cancelled, replaced by C while waiting for
+/// approval, and C takes the slot and waits at its own gate.
+#[tokio::test]
+async fn a_newer_run_replaces_a_run_waiting_for_approval() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded); // A's plan
+    exec.script_outcome(ExecState::Succeeded); // C's plan
+
+    let a = seed(&db, "run-a", 1, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&db, &clock, &exec, &a, RunStatus::Suspended).await;
+    let c = seed(&db, "run-c", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&db, &clock, &exec, &c, RunStatus::Suspended).await;
+
+    let a_row = summary(&db, &a).await;
+    assert_eq!(a_row.status, RunStatus::Cancelled);
+    assert_eq!(a_row.replaced_by, Some(c.clone()));
+    assert_eq!(a_row.replaced_while, Some(ReplacedWhile::AwaitingApproval));
+    tdb.cleanup().await;
+}
+
+/// A was approved (past its commit point), B queued behind it, then C: B is
+/// replaced while queued, A is not touched, and C waits for A.
+#[tokio::test]
+async fn a_queued_run_is_replaced_and_an_approved_run_is_not() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded); // A's plan
+
+    let a = seed(&db, "run-a", 1, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&db, &clock, &exec, &a, RunStatus::Suspended).await;
+    release_gate(&db, &clock, &a, &id("approve"), None)
+        .await
+        .unwrap();
+    let b = seed(&db, "run-b", 2, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&db, &clock, &exec, &b, RunStatus::Pending).await;
+    let c = seed(&db, "run-c", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+    let sched = Scheduler::new(&db, &clock, &exec, "sched");
+    sched.tick(&c).await.unwrap();
+
+    let b_row = summary(&db, &b).await;
+    assert_eq!(b_row.status, RunStatus::Cancelled);
+    assert_eq!(b_row.replaced_by, Some(c.clone()));
+    assert_eq!(b_row.replaced_while, Some(ReplacedWhile::Queued));
+    assert_ne!(
+        db.run_status(&a).await.unwrap(),
+        Some(RunStatus::Cancelled),
+        "an approved Run is past its commit point"
+    );
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
+    tdb.cleanup().await;
+}
+
+/// An older Run whose own policy is `queue` is never replaced, whatever the
+/// newer Run asks for.
+#[tokio::test]
+async fn an_older_run_that_did_not_opt_in_is_never_replaced() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded); // A's plan
+
+    let a = seed(&db, "run-a", 1, ConcurrencyPolicy::Queue).await;
+    tick_until(&db, &clock, &exec, &a, RunStatus::Suspended).await;
+    let c = seed(&db, "run-c", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+    let sched = Scheduler::new(&db, &clock, &exec, "sched");
+    sched.tick(&c).await.unwrap();
+
+    assert_eq!(db.run_status(&a).await.unwrap(), Some(RunStatus::Suspended));
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
+    tdb.cleanup().await;
+}
+
+/// The approval commits between the replace's read of A and its cancel: the
+/// cancel misses, the next plan finds A past its commit point, and A is not
+/// cancelled, carries no replaced mark, and deploys.
+#[tokio::test]
+async fn an_approval_that_commits_first_wins() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded); // A's plan
+    exec.script_outcome(ExecState::Succeeded); // A's apply
+
+    let a = seed(&*db, "run-a", 1, ConcurrencyPolicy::ReplaceWaiting).await;
+    tick_until(&*db, &clock, &exec, &a, RunStatus::Suspended).await;
+    let c = seed(&*db, "run-c", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+
+    let (d, k, r) = (db.clone(), clock.clone(), a.clone());
+    db.interleave_before_next(
+        "commit_intervention",
+        Box::new(move || {
+            Box::pin(async move {
+                release_gate(&*d, &*k, &r, &id("approve"), None)
+                    .await
+                    .unwrap();
+            })
+        }),
+    );
+    let sched = Scheduler::new(&*db, &*clock, &exec, "sched");
+    sched.tick(&c).await.unwrap();
+    assert!(!db.interleave_armed(), "the approval ran inside the replace");
+
+    let a_row = summary(&*db, &a).await;
+    assert_ne!(a_row.status, RunStatus::Cancelled);
+    assert_eq!(a_row.replaced_by, None);
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
+    tick_until(&*db, &clock, &exec, &a, RunStatus::Succeeded).await;
+}

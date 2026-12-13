@@ -664,6 +664,9 @@ impl InMemoryState {
             replaced_by: (status == RunStatus::Cancelled)
                 .then(|| self.run_superseded_by.get(run).cloned())
                 .flatten(),
+            replaced_while: (status == RunStatus::Cancelled)
+                .then(|| self.run_replaced_while.get(run).copied())
+                .flatten(),
             failed_step: failed.first().map(|(_, step)| step.clone()),
             failed_steps: failed.len() as u32,
             allowed_failures: self

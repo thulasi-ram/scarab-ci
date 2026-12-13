@@ -27,6 +27,7 @@ mod gate_condition;
 mod gate_wait;
 mod gates;
 mod launch;
+mod replace;
 mod rerun;
 mod run_status;
 mod services;
