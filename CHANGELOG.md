@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-13
+
 ### Security
 
 - **A run of another pipeline naming a deploy's concurrency group could cancel the deploy.** A
@@ -4419,7 +4421,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.16.0...v0.17.0
