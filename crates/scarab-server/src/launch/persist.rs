@@ -158,9 +158,13 @@ pub(crate) async fn persist_run_from_ir(
             }
         }
     }
+    // When the trigger arrived: a delivery's row time; else the database's
+    // now, written by the store, so every arrival is on one clock (ADR-0092).
+    let arrived_at = claim.map(|c| c.arrived_at);
     let written = write_run_from_ir(
         db,
         run,
+        arrived_at,
         ir,
         event,
         pipeline,
@@ -238,8 +242,14 @@ pub(crate) fn concurrency_group_key(
             // tenant's run would cancel the other's. Untenanted runs (no repo —
             // inline dev submissions) take an `inline:` namespace instead; it can
             // never collide with a repo-scoped key because a repo prefix always
-            // carries a `/` before its first `:`.
+            // carries a `/` before its first `:`. A Run of fork code takes a
+            // `fork:` namespace of the repo (ADR-0092 §1): an outsider's
+            // Pipeline file names the group, so its Runs serialize among
+            // themselves and never hold, or wait on, the repository's own slot.
             Some(match event.repo() {
+                Some(repo) if event.is_fork_code() => {
+                    format!("fork:{}/{}:{group}", repo.owner, repo.name)
+                }
                 Some(repo) => format!("{}/{}:{group}", repo.owner, repo.name),
                 None => format!("inline:{group}"),
             })
@@ -293,6 +303,7 @@ where
 async fn write_run_from_ir(
     db: &dyn Db,
     run: &RunId,
+    arrived_at: Option<Timestamp>,
     ir: &scarab_pipeline::PipelineIr,
     event: &scarab_forge::Event,
     pipeline: &str,
@@ -431,27 +442,63 @@ async fn write_run_from_ir(
     // same group under its policy; the key was rendered before the Run was
     // created ([`concurrency_group_key`]).
     if let (Some(c), Some(group)) = (&ir.concurrency, concurrency_group) {
+        let declared = ConcurrencyPolicy::from_wire(&c.policy);
+        // Read only for a policy that can cancel another Run.
+        let builds_own_code = declared == ConcurrencyPolicy::Queue
+            || (!gov.locked_out()
+                && crate::base::run_facts::builds_repository_code(db, &event.context()["event"])
+                    .await?);
         // ADR-0032: a governed (environment-targeting) deploy still SERIALIZES
         // against its group, but must never silently cancel the current slot
         // holder — an in-flight production deploy is not disposable. So a governed
-        // run always takes the queue-and-wait policy regardless of the pipeline's
-        // declared `cancel-in-progress`; only ungoverned CI runs keep newest-wins
-        // cancel. A deploy Run (ADR-0074 §2) queues the same way. (Mirrors the
-        // supersede opt-out below.)
-        let policy = if cancellable {
-            ConcurrencyPolicy::from_wire(&c.policy)
-        } else {
-            // Said on the Run page and here (git-bug 869e9e3, X1).
-            if ConcurrencyPolicy::from_wire(&c.policy) == ConcurrencyPolicy::CancelInProgress {
+        // run takes the queue-and-wait policy in place of a declared
+        // `cancel-in-progress`; only ungoverned CI runs keep it. A deploy Run
+        // (ADR-0074 §2) queues the same way. (Mirrors the supersede opt-out
+        // below.) `replace-waiting` is kept for every Run that builds the
+        // repository's own code: it never cancels a Run past its commit point
+        // (ADR-0092).
+        let policy = match declared {
+            ConcurrencyPolicy::CancelInProgress if !cancellable => {
+                // Said on the Run page and here (git-bug 869e9e3, X1).
                 tracing::warn!(
                     run = %run.0,
                     group = %group,
                     "the pipeline's `cancel-in-progress` does not apply: a run an Environment \
-                     governs, or a deploy run, waits its turn and never cancels another"
+                     governs, or a deploy run, waits its turn and never cancels another \
+                     (`replace-waiting` replaces only Runs that have not started deploying)"
                 );
+                ConcurrencyPolicy::Queue
             }
-            ConcurrencyPolicy::Queue
+            // A Run that does not build the repository's own code (fork
+            // code, a comment trigger) never cancels or replaces another Run,
+            // and is never replaced (ADR-0092 §1): whoever wrote it, or asked
+            // for it, did not have to be able to push.
+            ConcurrencyPolicy::ReplaceWaiting | ConcurrencyPolicy::CancelInProgress
+                if !builds_own_code =>
+            {
+                tracing::warn!(
+                    run = %run.0,
+                    group = %group,
+                    policy = declared.as_str(),
+                    "the pipeline's policy does not apply: a run of fork code, or one a comment \
+                     started, waits its turn and never cancels another"
+                );
+                ConcurrencyPolicy::Queue
+            }
+            declared => declared,
         };
+        // What a newer Run of the group may replace this one before
+        // (ADR-0092 §2), decided once, here, from the IR as created, and
+        // stored before the Run joins the group, so a Run of the group never
+        // reads it in the group without it.
+        if policy == ConcurrencyPolicy::ReplaceWaiting {
+            let governed = matches!(gov, RunGovernance::Governed { .. });
+            let points: Vec<StepId> = scarab_policy::commit_point::commit_points(ir, governed)
+                .into_iter()
+                .map(StepId)
+                .collect();
+            db.set_run_commit_points(run, &points, arrived_at).await?;
+        }
         db.set_run_concurrency(run, group, policy).await?;
     }
     // Newest-wins auto-cancel (ADR-0032): key non-deploy runs by (repo, ref,

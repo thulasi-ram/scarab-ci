@@ -36,6 +36,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
         missing_gate_mode: "add",
         added_gate_expiry_s: 86400,
         max_approval_age_s: 86400,
+        replace_waiting_runs: "allow",
       },
     },
     eligibility: { all_projects: true, projects: [] },
@@ -135,7 +136,11 @@ export function effectiveOf(
     allowed_ref_layers: overlay ? [b.allowed_refs, overlay.allowed_refs] : [b.allowed_refs],
     wait_timer_s: Math.max(b.wait_timer_s, overlay?.wait_timer_s ?? 0),
     require_reason: b.require_reason || (overlay?.require_reason ?? false),
-    approval_gate: b.approval_gate ?? { missing_gate_mode: "add" as const, max_approval_age_s: 86400 },
+    approval_gate: b.approval_gate ?? {
+      missing_gate_mode: "add" as const,
+      max_approval_age_s: 86400,
+      replace_waiting_runs: "allow" as const,
+    },
   };
 }
 

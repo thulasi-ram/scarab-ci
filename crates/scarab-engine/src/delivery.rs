@@ -111,6 +111,10 @@ pub struct DeliveryRunClaim {
     pub key: DeliveryPipeline,
     pub replaces: Option<RunId>,
     pub at: Timestamp,
+    /// When the delivery arrived (its row's time): what orders the Runs of
+    /// a `replace-waiting` group (ADR-0092 §1), so a delivery handled
+    /// slowly does not make its Run look newer than one that arrived after.
+    pub arrived_at: Timestamp,
 }
 
 /// A `refused` or `not_run` outcome and what it writes in its transaction.

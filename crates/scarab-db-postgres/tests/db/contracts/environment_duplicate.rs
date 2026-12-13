@@ -11,7 +11,7 @@ use scarab_project::{
     ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
     ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility, OrgEnvironment,
-    OrgEnvironmentError, OrgEnvironmentStore,
+    OrgEnvironmentError, OrgEnvironmentStore, ReplaceWaitingRuns,
 };
 use scarab_project::{
     EnvironmentGovernanceChange, NewOrgEnvironmentName, OrgEnvironmentDisplayName,
@@ -50,6 +50,7 @@ async fn seed(s: &dyn EnvironmentGovernanceStore) {
                     added_gate_expiry_s: Some(3600),
                     required_approvals: Some(1),
                     max_approval_age_s: 600,
+                    replace_waiting_runs: ReplaceWaitingRuns::Refuse,
                 },
             },
             expected: None,
@@ -167,6 +168,7 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
             added_gate_expiry_s: Some(3600),
             required_approvals: Some(1),
             max_approval_age_s: 600,
+            replace_waiting_runs: ReplaceWaitingRuns::Refuse,
         },
         "the approval gate settings are copied"
     );
@@ -422,6 +424,7 @@ async fn duplicate_knows_every_copied_column() {
                 "missing_gate_mode",
                 "name",
                 "org",
+                "replace_waiting_runs",
                 "require_reason",
                 "required_approvals",
                 "updated_at",

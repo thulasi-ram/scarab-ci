@@ -18,6 +18,36 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- **A run of another pipeline naming a deploy's concurrency group could cancel the deploy.** A
+  `cancel-in-progress` run cancelled whatever run held the group, even a deploy or a run an
+  Environment governs halfway through its steps, and a fork pull request could do it by naming
+  the group in its own pipeline file. A `cancel-in-progress` run now cancels only a run that
+  holds `cancel-in-progress` too; a run of fork code, or one a comment started, holds it as
+  `queue`; and a run of fork code waits only behind other fork runs of its group, never on the
+  repository's own slot. See
+  [Deploys](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#replacing-runs-that-have-not-started-deploying).
+
+### Features
+
+- **A newer deploy Run can replace older ones that have not started deploying.** With
+  `concurrency: { group: ..., policy: replace-waiting }`, a newer Run of the group cancels every
+  older Run of it that also set the policy, names the same Environment, and has not reached its
+  commit point: its approval gate released, or a Step that uses the Environment's authority (or
+  a `deploy: true` Step) started. A Run of fork code never replaces another. Runs queued or waiting for approval are replaced; a Run past its commit point is
+  never cancelled, and the newer Run waits for it. This holds for Runs an Environment governs and
+  for deploy Runs, which `cancel-in-progress` never cancels. An Environment can refuse it
+  (`approval_gate.replace_waiting_runs: refuse`; allowing it again needs a step-up). The Runs list
+  says where a replaced Run was stopped: `replaced by #130 while waiting for approval`. See
+  [Replacing runs that have not started deploying](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#replacing-runs-that-have-not-started-deploying).
+
+### Bug Fixes
+
+- **A rerun of a run that never started now waits for its concurrency group.** A run cancelled
+  while it was queued started at once when rerun, beside the run holding the group. It now
+  queues for the group like any other run.
+
 ## [0.19.0] - 2026-12-12
 
 ### Breaking changes
@@ -75,7 +105,6 @@ release.yml uses that version's section as the GitHub Release text. See
   input then has no `actor` and a `condition` with the values read, so an org can refuse it. A
   Run whose Environment approval gate has `approve_when` is refused. See
   [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
-
 ### Bug Fixes
 
 - **A Data Depot outage erased the record of every Step's workspace snapshot.** The storage

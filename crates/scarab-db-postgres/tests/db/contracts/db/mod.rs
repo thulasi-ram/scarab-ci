@@ -28,9 +28,10 @@ use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, Db, DbError, FailureKind, LogAppendError, LogBody,
-    LogLease, LogRowKind, LogStreamId, LogStreamState, LogWriter, NewLogRow, NotStoredReason,
-    OutboxId, OutboxMessage, RunGuard, RunId, RunStatus, StepId, StepStatus, Timestamp,
+    Attempt, AttemptId, AttemptOutcome, ConcurrencyPolicy, Db, DbError, FailureKind,
+    LogAppendError, LogBody, LogLease, LogRowKind, LogStreamId, LogStreamState, LogWriter,
+    NewLogRow, NotStoredReason, OutboxId, OutboxMessage, RunGuard, RunId, RunStatus, StepId,
+    StepStatus, Timestamp,
 };
 use scarab_testkit::InMemoryDb;
 
@@ -1393,6 +1394,32 @@ async fn migrate_builds_runs_tenant_project_key_idx_again_when_it_is_invalid() {
                     let run = RunId(id.into());
                     db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
                     db.set_run_tenant(&run, "acme", "web").await.unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "runs_replace_waiting_idx",
+        "runs",
+        "concurrency_group",
+        141,
+        |db| {
+            Box::pin(async move {
+                for id in ["r1", "r2"] {
+                    let run = RunId(id.into());
+                    db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
+                    db.set_run_concurrency(
+                        &run,
+                        "acme/web:deploy",
+                        ConcurrencyPolicy::ReplaceWaiting,
+                    )
+                    .await
+                    .unwrap();
                 }
             })
         },

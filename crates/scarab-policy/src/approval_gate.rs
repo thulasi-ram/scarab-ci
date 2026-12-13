@@ -19,7 +19,7 @@ pub const ADDED_GATE_ID: &str = "environment-approval";
 /// A `manual` gate that can be an Environment approval gate: any but the
 /// Run-start approval gate Fork Run approval adds, which is never one and
 /// does not count as the `manual` gate upstream of a Step (ADR-0086 §9).
-fn is_manual_gate(s: &StepSpec) -> bool {
+pub(crate) fn is_manual_gate(s: &StepSpec) -> bool {
     s.gate_kind() == Some("manual") && !s.is_fork_run_approval_gate()
 }
 
@@ -71,7 +71,7 @@ pub fn upstream_approval_gates<'a>(ir: &'a PipelineIr, step: &str) -> Vec<&'a St
 
 /// The ids of every Step of `ir` downstream of `step` (through `needs`,
 /// transitively), `step` excluded.
-fn downstream<'a>(ir: &'a PipelineIr, step: &str) -> BTreeSet<&'a str> {
+pub(crate) fn downstream<'a>(ir: &'a PipelineIr, step: &str) -> BTreeSet<&'a str> {
     let mut needed_by: HashMap<&str, Vec<&str>> = HashMap::new();
     for s in &ir.steps {
         for n in &s.needs.0 {

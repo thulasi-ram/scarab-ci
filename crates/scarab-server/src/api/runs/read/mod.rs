@@ -186,6 +186,29 @@ pub struct RunListResponse {
     pub runs: Vec<RunSummaryDto>,
 }
 
+/// Where a Run of a `replace-waiting` concurrency group was stopped when a
+/// newer Run of the group replaced it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacedWhileDto {
+    /// It had not started.
+    Queued,
+    /// A `manual` gate of it was waiting for a person.
+    AwaitingApproval,
+    /// Steps before its commit point were running.
+    BeforeCommitPoint,
+}
+
+impl From<scarab_engine::ReplacedWhile> for ReplacedWhileDto {
+    fn from(w: scarab_engine::ReplacedWhile) -> Self {
+        match w {
+            scarab_engine::ReplacedWhile::Queued => Self::Queued,
+            scarab_engine::ReplacedWhile::AwaitingApproval => Self::AwaitingApproval,
+            scarab_engine::ReplacedWhile::BeforeCommitPoint => Self::BeforeCommitPoint,
+        }
+    }
+}
+
 /// One run in the list view: identity, status, creation time (epoch millis),
 /// and — when the run was stamped at creation — its owning tenant.
 #[derive(Debug, Serialize, ToSchema)]
@@ -271,11 +294,16 @@ pub struct RunSummaryDto {
     pub waiting_gates: Vec<WaitingGateDto>,
     /// For a `cancelled` Run, the newer Run whose start cancelled it: a newer
     /// Run of the same pipeline on the same ref or pull request, or a newer
-    /// Run in a `cancel-in-progress` concurrency group. Absent for any other
-    /// status, for a Run a person cancelled, and for Runs cancelled before
-    /// this was recorded.
+    /// Run in a `cancel-in-progress` or `replace-waiting` concurrency group.
+    /// Absent for any other status, for a Run a person cancelled, and for
+    /// Runs cancelled before this was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
+    /// With `replaced_by` from a `replace-waiting` group, where the Run was
+    /// stopped: `queued`, `awaiting_approval` or `before_commit_point`.
+    /// Nothing had deployed in any of them. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_while: Option<ReplacedWhileDto>,
     /// For a `failed` or `dead_lettered` Run, the id of the step that failed
     /// first. Absent for any other status, and for a dead-lettered Run that
     /// failed no step (the engine gave up on the Run, not on a step).
@@ -431,6 +459,7 @@ impl From<scarab_engine::RunSummary> for RunSummaryDto {
             environment: s.environment,
             waiting_gates: Vec::new(),
             replaced_by: s.replaced_by.map(|r| r.0),
+            replaced_while: s.replaced_while.map(Into::into),
             failed_steps_count: s.failed_step.as_ref().map(|_| s.failed_steps),
             failed_step: s.failed_step.map(|f| f.0),
             allowed_failures: s.allowed_failures,
@@ -1076,20 +1105,20 @@ pub(crate) async fn get_run(
             .iter()
             .map(|s| (s.id.as_str(), s.withheld.as_slice())),
     );
-    // A `cancel-in-progress` the Run waits its turn instead of: the stored
-    // Pipeline is read only for a Run held as queue.
+    // A `cancel-in-progress` or `replace-waiting` the Run does not get: the
+    // stored Pipeline is read only for a Run held as queue, the trigger only
+    // then too, and the Environment only for a Run that holds replace-waiting.
     if let Some((_, policy)) = st.db.run_concurrency(&run).await? {
-        if policy == scarab_engine::ConcurrencyPolicy::Queue {
-            let declared = stored_pipeline
-                .get(st.db.as_ref(), &run)
-                .await?
-                .and_then(|ir| ir.concurrency.as_ref())
-                .map(|c| c.policy.clone());
-            withheld.extend(withheld_config::concurrency_overridden(
-                declared.as_deref(),
-                Some(policy),
-            ));
-        }
+        withheld.extend(
+            concurrency_withheld_of(
+                &st,
+                &run,
+                deploy_context.as_ref(),
+                &mut stored_pipeline,
+                policy,
+            )
+            .await?,
+        );
     }
     Ok(Json(RunStatusResponse {
         id: run.0,
@@ -1209,4 +1238,58 @@ pub(crate) async fn list_repo_runs(
     Ok(Json(RunListResponse {
         runs: run_summaries(&st, runs).await?,
     }))
+}
+
+/// The run-level entry for the `concurrency:` policy `run` declares and does
+/// not get, when it holds `policy` ([`withheld_config::concurrency_withheld`]).
+/// The stored Pipeline and the trigger are read only for a Run held as
+/// queue; the Environment only for one that holds `replace-waiting`.
+async fn concurrency_withheld_of(
+    st: &AppState,
+    run: &RunId,
+    deploy: Option<&scarab_engine::DeployContext>,
+    stored_pipeline: &mut withheld_config::StoredPipeline,
+    policy: scarab_engine::ConcurrencyPolicy,
+) -> Result<Option<withheld::RunWithheldDto>, ApiError> {
+    use scarab_engine::ConcurrencyPolicy::{Queue, ReplaceWaiting};
+    let db = st.db.as_ref();
+    let declared = if policy == Queue {
+        stored_pipeline
+            .get(db, run)
+            .await?
+            .and_then(|ir| ir.concurrency.as_ref())
+            .map(|c| scarab_engine::ConcurrencyPolicy::from_wire(&c.policy))
+    } else {
+        Some(policy)
+    };
+    let own_code = match (declared, policy) {
+        (Some(d), Queue) if d != Queue => match crate::base::run_facts::run_trigger(db, run).await?
+        {
+            Some((trigger, _)) => {
+                crate::base::run_facts::builds_repository_code(db, &trigger).await?
+            }
+            None => false,
+        },
+        _ => true,
+    };
+    let refused = match (policy, deploy, st.environment_governance.as_ref()) {
+        (ReplaceWaiting, Some(d), Some(store)) => store
+            .org_environment(&d.org, &d.environment)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|e| {
+                e.protection.approval_gate.replace_waiting_runs
+                    == scarab_project::ReplaceWaitingRuns::Refuse
+            }),
+        _ => false,
+    };
+    Ok(withheld_config::concurrency_withheld(
+        &withheld_config::ConcurrencyFacts {
+            declared,
+            stored: Some(policy),
+            own_code,
+            refused,
+        },
+    ))
 }

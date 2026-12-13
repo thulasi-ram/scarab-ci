@@ -161,12 +161,106 @@ impl AdmissionStore for PostgresDb {
     }
 
     async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError> {
-        sqlx::query("UPDATE runs SET superseded_by = NULL WHERE id = $1 AND superseded_by = $2")
-            .bind(&run.0)
-            .bind(&by.0)
-            .execute(self.pool())
-            .await
-            .map_err(db_err)?;
+        sqlx::query(
+            "UPDATE runs SET superseded_by = NULL, replaced_while = NULL
+             WHERE id = $1 AND superseded_by = $2",
+        )
+        .bind(&run.0)
+        .bind(&by.0)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_run_commit_points(
+        &self,
+        run: &RunId,
+        points: &[StepId],
+        arrived_at: Option<Timestamp>,
+    ) -> Result<(), DbError> {
+        let ids: Vec<&str> = points.iter().map(|p| p.0.as_str()).collect();
+        sqlx::query(
+            "UPDATE runs SET commit_points = $2,
+                 arrived_at = coalesce($3, (extract(epoch from now()) * 1000)::bigint)
+             WHERE id = $1",
+        )
+        .bind(&run.0)
+        .bind(&ids)
+        .bind(arrived_at.map(|t| t.0))
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn run_commit_points(&self, run: &RunId) -> Result<Option<Vec<StepId>>, DbError> {
+        let points: Option<Option<Vec<String>>> =
+            sqlx::query_scalar("SELECT commit_points FROM runs WHERE id = $1")
+                .bind(&run.0)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(db_err)?;
+        Ok(points
+            .flatten()
+            .map(|ids| ids.into_iter().map(StepId).collect()))
+    }
+
+    async fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
+        // Both Runs hold the policy (ADR-0092 §1), and they carry the same
+        // Environment, name and id, or none: a newer Run that an Environment
+        // did not admit never replaces a Run it governs. Both are deploy
+        // Runs or neither: a CI Run never replaces a deploy. Neither Run's
+        // Environment refuses it (§3). A Run a person reopened (a Rerun or a
+        // Retry of an ended Run) is never replaced: they chose it. A Run still being created
+        // is returned, for the caller to wait for.
+        let rows = sqlx::query(
+            "SELECT o.id FROM runs n
+             JOIN runs o ON o.concurrency_group = n.concurrency_group
+                        AND o.concurrency_policy = 'replace-waiting'
+             WHERE n.id = $1
+               AND n.concurrency_policy = 'replace-waiting'
+               AND o.id <> n.id
+               AND (coalesce(o.arrived_at, o.created_at), o.created_at)
+                 < (coalesce(n.arrived_at, n.created_at), n.created_at)
+               AND o.status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
+               AND o.reopen_generation = 0
+               AND o.is_deploy_run = n.is_deploy_run
+               AND o.deploy_environment IS NOT DISTINCT FROM n.deploy_environment
+               AND o.deploy_environment_id IS NOT DISTINCT FROM n.deploy_environment_id
+               AND NOT EXISTS (
+                   SELECT 1 FROM org_environments e
+                   WHERE e.id IN (n.deploy_environment_id, o.deploy_environment_id)
+                     AND e.replace_waiting_runs = 'refuse')
+             ORDER BY coalesce(o.arrived_at, o.created_at), o.created_at, o.id",
+        )
+        .bind(&run.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RunId(r.get::<String, _>("id")))
+            .collect())
+    }
+
+    async fn mark_run_replaced(
+        &self,
+        run: &RunId,
+        by: &RunId,
+        stage: Option<ReplacedWhile>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE runs SET superseded_by = $2, replaced_while = $3
+             WHERE id = $1
+               AND status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')",
+        )
+        .bind(&run.0)
+        .bind(&by.0)
+        .bind(stage.map(ReplacedWhile::as_str))
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
         Ok(())
     }
 

@@ -9,7 +9,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    ConcurrencyPolicy, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+    cancel_run_request, rerun_step, ConcurrencyPolicy, RunId, RunStatus, Scheduler, StepId,
+    StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor};
 
@@ -147,6 +148,71 @@ async fn cancel_in_progress_group_cancels_the_older() {
         Some(RunStatus::Running),
         "newer B proceeds"
     );
+
+    tdb.cleanup().await;
+}
+
+/// A holder that does not hold `cancel-in-progress` itself is never
+/// cancelled by a Run that does: a governed or deploy Run, or one of fork
+/// code, stores it as `queue`, and another Pipeline naming the same group
+/// must not cut it off. B waits instead.
+#[tokio::test]
+async fn cancel_in_progress_never_cancels_a_holder_that_queues() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+
+    let a = seed_run(&db, "run-a", "deploy", ConcurrencyPolicy::Queue).await;
+    let b = seed_run(&db, "run-b", "deploy", ConcurrencyPolicy::CancelInProgress).await;
+
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(&db, &clock, &exec, "sched-1");
+
+    sched.admit(&a).await.unwrap();
+    sched.admit(&b).await.unwrap();
+    assert_eq!(db.run_status(&a).await.unwrap(), Some(RunStatus::Running));
+    assert_eq!(db.run_status(&b).await.unwrap(), Some(RunStatus::Pending));
+
+    tdb.cleanup().await;
+}
+
+/// B, the older Run, was cancelled before it started; C took the slot. A
+/// person reruns B: it queues for the slot (it never started) and cancels
+/// nothing, though both hold `cancel-in-progress`.
+#[tokio::test]
+async fn a_rerun_of_a_run_that_never_started_queues_and_cancels_nothing() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+
+    let b = seed_run(&db, "run-b", "deploy", ConcurrencyPolicy::CancelInProgress).await;
+    let c = seed_run(&db, "run-c", "deploy", ConcurrencyPolicy::CancelInProgress).await;
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(&db, &clock, &exec, "sched-1");
+
+    assert!(
+        cancel_run_request(&db, &clock, &b, Some("amy".into()), None)
+            .await
+            .unwrap()
+    );
+    sched.admit(&c).await.unwrap();
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Running));
+
+    rerun_step(&db, &clock, &b, &StepId("build".into()), Some("amy".into()))
+        .await
+        .unwrap();
+    assert_eq!(db.run_status(&b).await.unwrap(), Some(RunStatus::Pending));
+    sched.admit(&b).await.unwrap();
+    assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Running));
+    assert_eq!(db.run_status(&b).await.unwrap(), Some(RunStatus::Pending));
 
     tdb.cleanup().await;
 }

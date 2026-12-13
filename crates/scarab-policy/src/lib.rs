@@ -17,6 +17,8 @@
 //!   input.
 //! - [`environment_rules`]: the Environment's approval-gate settings as
 //!   built-in rules at each checkpoint (ADR-0078 §6).
+//! - [`commit_point`]: the gates and Steps after which a newer Run of a
+//!   `replace-waiting` group no longer replaces a Run (ADR-0092 §2).
 //! - [`fork_run_approval_gate`]: the gate the org's Fork Run approval
 //!   setting adds to a Run of fork code (ADR-0086 §9). A setting, not a
 //!   Policy: no Policy adds a gate.
@@ -29,6 +31,7 @@
 
 pub mod approval_gate;
 pub mod check;
+pub mod commit_point;
 pub mod decision;
 pub mod environment_rules;
 pub mod eval;

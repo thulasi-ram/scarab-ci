@@ -8,5 +8,6 @@ mod effective_protection_cases;
 mod org_environments;
 mod project_name_case;
 mod protection_rules;
+mod replace_waiting;
 mod rules_in_engine;
 mod runs_filter;

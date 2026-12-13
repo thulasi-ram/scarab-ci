@@ -169,8 +169,10 @@ pub enum PipelineKind {
 #[serde(deny_unknown_fields)]
 pub struct Concurrency {
     pub group: String,
-    /// `queue` (wait for the slot, the safe default) or `cancel-in-progress`
-    /// (cancel the current holder). Validated at submit time.
+    /// `queue` (wait for the slot, the safe default), `cancel-in-progress`
+    /// (cancel the current holder) or `replace-waiting` (cancel every older
+    /// Run of the group that has not reached its commit point, ADR-0092).
+    /// Validated at submit time.
     #[serde(default = "default_policy")]
     pub policy: String,
 }
@@ -181,7 +183,8 @@ fn default_policy() -> String {
 
 /// The concurrency policies the engine understands (mirrors the wire tokens of
 /// `scarab_engine::ConcurrencyPolicy`; duplicated here to keep the crate pure).
-pub(crate) const CONCURRENCY_POLICIES: [&str; 2] = ["queue", "cancel-in-progress"];
+pub(crate) const CONCURRENCY_POLICIES: [&str; 3] =
+    ["queue", "cancel-in-progress", "replace-waiting"];
 
 /// The gate kinds a `gate:` step may declare (ADR-0008, 0032): `manual`
 /// (approval), `timer` (wait a duration), `external` (release via API/webhook),

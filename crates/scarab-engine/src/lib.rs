@@ -75,9 +75,10 @@ pub use logstore::{
     MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS, PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    AdmittedCloudIdentity, AdmittedCredential, Clock, ConditionCheck, Db, Executor,
-    IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
-    SnapshotRetention, StepLaunch, WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
+    AdmittedCloudIdentity, AdmittedCredential, Clock, ConcurrencyPolicy, ConditionCheck, Db,
+    Executor, IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState, ReplacedWhile,
+    RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES,
+    SCHEDULER_LEASE,
 };
 pub use scheduler::depot_wait::{
     DepotRetry, DepotWait, StepRetryDeferred, DEFAULT_DEPOT_OUTAGE_WAIT_MS, STEP_RETRY_DEFERRED,
@@ -263,6 +264,10 @@ pub struct RunSummary {
     /// in place of this one (ADR-0083 §4).
     #[serde(default)]
     pub replaced_by: Option<RunId>,
+    /// With [`replaced_by`](Self::replaced_by) from a `replace-waiting`
+    /// group, where the Run was stopped (ADR-0092 §5). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_while: Option<ReplacedWhile>,
     /// For a `Failed` or `DeadLettered` run, the Failed step that failed
     /// first, and how many steps failed. `None` for any other status, and for
     /// a dead-lettered run that failed no step.
@@ -306,34 +311,6 @@ pub enum StepStatus {
     Failed,
     Skipped,
     Cancelled,
-}
-
-/// How a concurrency group admits a new run when its single slot is already
-/// held by another active run (ADR-0011, 0032).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConcurrencyPolicy {
-    /// Wait: the new run stays Pending until the holder settles (serialize).
-    Queue,
-    /// Cancel the in-progress holder, then the new run takes the slot.
-    CancelInProgress,
-}
-
-impl ConcurrencyPolicy {
-    /// Wire token stored on the run.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ConcurrencyPolicy::Queue => "queue",
-            ConcurrencyPolicy::CancelInProgress => "cancel-in-progress",
-        }
-    }
-
-    /// Parse the wire token; anything unrecognized defaults to the safe `Queue`.
-    pub fn from_wire(s: &str) -> ConcurrencyPolicy {
-        match s {
-            "cancel-in-progress" => ConcurrencyPolicy::CancelInProgress,
-            _ => ConcurrencyPolicy::Queue,
-        }
-    }
 }
 
 /// Classifies a recorded attempt failure so the engine can decide retry vs.

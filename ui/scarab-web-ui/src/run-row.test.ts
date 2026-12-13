@@ -263,6 +263,9 @@ describe("rowStatus", () => {
     expect([r.word, r.tone, r.detail?.text]).toEqual(["Replaced", "cancelled", "replaced by #130"]);
     expect(r.detail?.parts.filter((p) => p.t === "mono").map((p) => p.text)).toEqual(["#130"]);
     expect(rowStatus({ status: "cancelled" }, { number: null }).detail?.text).toBe("replaced by a newer Run");
+    expect(rowStatus({ status: "cancelled", replaced_while: "awaiting_approval" }, { number: 130 }).detail?.text).toBe(
+      "replaced by #130 while waiting for approval",
+    );
   });
 
   it("only a cancelled Run is replaced: any other status reads as itself", () => {

@@ -178,7 +178,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
     use scarab_project::{
         ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
         EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-        ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility,
+        ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility, ReplaceWaitingRuns,
     };
 
     let Some((tdb, db)) = migrated().await else {
@@ -197,7 +197,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
 
     // Baseline protection.
     // Every approval gate setting off its default, so each column is
-    // written and read back (migration 0079).
+    // written and read back (migrations 0079, 0140).
     let strict = EnvironmentProtectionRules {
         approvers: vec!["amy".into(), "bob".into()],
         allowed_refs: vec!["refs/heads/main".into()],
@@ -208,6 +208,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             added_gate_expiry_s: Some(3600),
             required_approvals: Some(1),
             max_approval_age_s: 600,
+            replace_waiting_runs: ReplaceWaitingRuns::Refuse,
         },
     };
     let permissive = EnvironmentProtectionRules::default();

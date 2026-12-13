@@ -51,6 +51,10 @@ impl<'a> Scheduler<'a> {
         // Before the gate evaluation below: a run still queued has not begun,
         // so none of its gates may start a wait (and their clocks) yet.
         if status == RunStatus::Pending {
+            // A Run a person reopened (a Rerun of one that never started,
+            // ADR-0092) only queues: it cancels and replaces nothing, older
+            // or newer, and waits for the slot.
+            let reopened = self.db.run_reopen_generation(run).await? > 0;
             // Newest-wins (ADR-0011, 0032): this run auto-cancels older in-flight
             // runs sharing its supersede key. Deploy runs carry no key and so
             // never supersede or get superseded.
@@ -58,8 +62,24 @@ impl<'a> Scheduler<'a> {
             // tell it from a run a person cancelled.
             // A run this cancel did not end (it had ended, or a person
             // cancelled it first) loses the mark again.
-            for older in self.db.superseded_by(run).await? {
+            let (superseded, replaceable) = if reopened {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    self.db.superseded_by(run).await?,
+                    self.db.replaceable_by(run).await?,
+                )
+            };
+            for older in superseded {
                 self.supersede(&older, run).await?;
+            }
+            // `replace-waiting` (ADR-0092): this run cancels every older run
+            // of its group that also holds the policy and has not reached its
+            // commit point; the rest it waits for, at the slot below.
+            for older in replaceable {
+                if self.replace(&older, run).await? == super::replace::ReplaceOutcome::Wait {
+                    return Ok(()); // decided on a later pass
+                }
             }
             // Backpressure + fairness (ADR-0011, 0032): hold the run Pending if
             // the global or its project's in-flight cap is reached. tick_all
@@ -77,7 +97,16 @@ impl<'a> Scheduler<'a> {
             }
             if let Some((group, policy)) = self.db.run_concurrency(run).await? {
                 if let Some(holder) = self.db.acquire_slot(leader, &group, run).await? {
-                    if policy == ConcurrencyPolicy::CancelInProgress {
+                    // Only a holder that holds `cancel-in-progress` itself is
+                    // cancelled: a governed or deploy Run stores it as
+                    // `queue`, and so does a Run of fork code or one a comment
+                    // started (ADR-0074 §2, ADR-0092 §1), whatever the newer
+                    // Run's Pipeline says.
+                    if policy == ConcurrencyPolicy::CancelInProgress
+                        && !reopened
+                        && self.db.run_concurrency(&holder).await?.map(|(_, p)| p)
+                            == Some(ConcurrencyPolicy::CancelInProgress)
+                    {
                         self.supersede(&holder, run).await?;
                     }
                     return Ok(()); // slot busy — wait for it to free

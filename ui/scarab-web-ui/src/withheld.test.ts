@@ -132,7 +132,10 @@ describe("wording", () => {
     const run = { kind: "concurrency", cause: "queued", steps: [] };
     expect(withheldEntryLine(step)).toBe("results: this server collects none (build)");
     expect(withheldEntryLine(run)).toBe(
-      "cancel-in-progress: a deploy run, or one an Environment governs, waits its turn instead",
+      "cancel-in-progress: a deploy run, or one an Environment governs, waits its turn instead (replace-waiting replaces only runs that have not started deploying)",
+    );
+    expect(withheldEntryLine({ kind: "replace_waiting", cause: "environment_refuses", steps: [] })).toBe(
+      "replace-waiting: the run's Environment does not let a newer run replace its runs, so this run waits its turn",
     );
     expect(namesSteps([run])).toBe(false);
     expect(namesSteps([run, step])).toBe(true);

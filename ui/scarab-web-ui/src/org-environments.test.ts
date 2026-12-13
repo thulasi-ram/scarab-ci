@@ -254,6 +254,7 @@ describe("planSave", () => {
               added_gate_expiry_s: null,
               required_approvals: null,
               max_approval_age_s: 86400,
+              replace_waiting_runs: "allow",
             },
           },
         },
@@ -312,6 +313,7 @@ describe("planSave: approval gate settings", () => {
         added_gate_expiry_s: 3600,
         required_approvals: 1,
         max_approval_age_s: 86400,
+        replace_waiting_runs: "refuse",
       },
     },
     eligibility: { all_projects: true, projects: [] },
@@ -324,6 +326,7 @@ describe("planSave: approval gate settings", () => {
       addedGateExpiryS: "3600",
       requiredApprovals: "1",
       maxApprovalAgeS: "86400",
+      replaceWaitingRuns: "refuse",
     });
     expect(planSave(stored, form)).toEqual({ writes: [] });
   });
@@ -336,6 +339,7 @@ describe("planSave: approval gate settings", () => {
       addedGateExpiryS: "",
       requiredApprovals: "",
       maxApprovalAgeS: "86400",
+      replaceWaitingRuns: "allow",
     });
     expect(planSave(bare, form)).toEqual({ writes: [] });
   });
@@ -357,6 +361,8 @@ describe("planSave: approval gate settings", () => {
             added_gate_expiry_s: 3600,
             required_approvals: null,
             max_approval_age_s: 86400,
+            // A stored `refuse` is sent back: the PUT replaces the baseline.
+            replace_waiting_runs: "refuse",
           },
         },
       },
@@ -392,7 +398,13 @@ describe("planSave: approval gate settings", () => {
 
 describe("toBaselineBody", () => {
   const rules = { approvers: "a.kim", allowedRefs: "", waitTimerS: "60", requireReason: false };
-  const gate = { missingGateMode: "add" as const, addedGateExpiryS: "", requiredApprovals: "", maxApprovalAgeS: "" };
+  const gate = {
+    missingGateMode: "add" as const,
+    addedGateExpiryS: "",
+    requiredApprovals: "",
+    maxApprovalAgeS: "",
+    replaceWaitingRuns: "allow" as const,
+  };
 
   it("takes blank as the default: no expiry, every approver, 24 hours", () => {
     expect(toBaselineBody(rules, gate).body).toMatchObject({

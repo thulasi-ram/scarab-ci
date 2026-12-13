@@ -502,8 +502,40 @@ impl MissingGateMode {
     }
 }
 
+/// Whether a newer Run of a `replace-waiting` concurrency group may replace
+/// a Run of this Environment that has not reached its commit point
+/// (ADR-0092 §3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReplaceWaitingRuns {
+    /// It may (the default).
+    #[default]
+    Allow,
+    /// It may not: the newer Run waits, as under `queue`.
+    Refuse,
+}
+
+impl ReplaceWaitingRuns {
+    /// The wire and column name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Refuse => "refuse",
+        }
+    }
+
+    /// The setting a wire or column name names; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "allow" => Some(Self::Allow),
+            "refuse" => Some(Self::Refuse),
+            _ => None,
+        }
+    }
+}
+
 /// An Environment's settings for its **Environment approval gate**
-/// (ADR-0078 §3), set on the baseline only.
+/// (ADR-0078 §3), and for the Runs waiting at it (ADR-0092 §3), set on the
+/// baseline only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalGateRules {
     /// Add a gate, or refuse the Run, when an authority Step has no
@@ -519,6 +551,9 @@ pub struct ApprovalGateRules {
     /// The longest (seconds) an approval stays good for: a Step launched
     /// later than this after its approval gate released is refused.
     pub max_approval_age_s: u32,
+    /// Whether a newer Run of a `replace-waiting` group may replace a Run of
+    /// this Environment before its commit point (ADR-0092 §3).
+    pub replace_waiting_runs: ReplaceWaitingRuns,
 }
 
 impl Default for ApprovalGateRules {
@@ -528,6 +563,7 @@ impl Default for ApprovalGateRules {
             added_gate_expiry_s: None,
             required_approvals: None,
             max_approval_age_s: DEFAULT_MAX_APPROVAL_AGE_S,
+            replace_waiting_runs: ReplaceWaitingRuns::Allow,
         }
     }
 }

@@ -4,7 +4,9 @@
 use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::AdmissionStore;
-use scarab_engine::{ConcurrencyPolicy, DbError, RunId, RunStatus, Timestamp};
+use scarab_engine::{
+    ConcurrencyPolicy, DbError, ReplacedWhile, RunId, RunStatus, StepId, Timestamp,
+};
 
 use super::{InMemoryDb, InMemoryState};
 
@@ -72,6 +74,72 @@ impl InMemoryState {
     fn clear_run_superseded_by(&mut self, run: &RunId, by: &RunId) -> Result<(), DbError> {
         if self.run_superseded_by.get(run) == Some(by) {
             self.run_superseded_by.remove(run);
+            self.run_replaced_while.remove(run);
+        }
+        Ok(())
+    }
+
+    fn set_run_commit_points(
+        &mut self,
+        run: &RunId,
+        points: &[StepId],
+        arrived_at: Option<Timestamp>,
+    ) -> Result<(), DbError> {
+        self.run_commit_points.insert(run.clone(), points.to_vec());
+        // `None`: when the Run was created, this store's clock.
+        if let Some(at) = arrived_at {
+            self.run_arrived_at.insert(run.clone(), at);
+        }
+        Ok(())
+    }
+
+    fn run_commit_points(&self, run: &RunId) -> Result<Option<Vec<StepId>>, DbError> {
+        Ok(self.run_commit_points.get(run).cloned())
+    }
+
+    /// As Postgres, by Environment name alone, and no Environment refuses:
+    /// this store keeps no Environments.
+    fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
+        let Some((group, ConcurrencyPolicy::ReplaceWaiting)) = self.concurrency.get(run) else {
+            return Ok(Vec::new());
+        };
+        let created = |r: &RunId| self.run_created.get(r).copied().unwrap_or(Timestamp(0));
+        let order = |r: &RunId| {
+            let at = created(r);
+            (self.run_arrived_at.get(r).copied().unwrap_or(at), at)
+        };
+        let environment = |r: &RunId| self.run_deploy.get(r).map(|d| d.environment.clone());
+        let reopened = |r: &RunId| self.run_reopen_generations.get(r).is_some_and(|g| *g > 0);
+        let mut older: Vec<RunId> = self
+            .concurrency
+            .iter()
+            .filter(|(r, (g, p))| {
+                *r != run && g == group && *p == ConcurrencyPolicy::ReplaceWaiting
+            })
+            .filter(|(r, _)| order(r) < order(run))
+            .filter(|(r, _)| self.runs.get(*r).is_some_and(|s| !s.is_terminal()))
+            .filter(|(r, _)| !reopened(r) && environment(r) == environment(run))
+            .filter(|(r, _)| {
+                self.deploy_runs.contains_key(*r) == self.deploy_runs.contains_key(run)
+            })
+            .map(|(r, _)| r.clone())
+            .collect();
+        older.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.0.cmp(&b.0)));
+        Ok(older)
+    }
+
+    fn mark_run_replaced(
+        &mut self,
+        run: &RunId,
+        by: &RunId,
+        stage: Option<ReplacedWhile>,
+    ) -> Result<(), DbError> {
+        if self.runs.get(run).is_some_and(|s| !s.is_terminal()) {
+            self.run_superseded_by.insert(run.clone(), by.clone());
+            match stage {
+                Some(stage) => self.run_replaced_while.insert(run.clone(), stage),
+                None => self.run_replaced_while.remove(run),
+            };
         }
         Ok(())
     }
@@ -190,6 +258,32 @@ impl AdmissionStore for InMemoryDb {
 
     async fn superseded_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
         self.state().superseded_by(run)
+    }
+
+    async fn set_run_commit_points(
+        &self,
+        run: &RunId,
+        points: &[StepId],
+        arrived_at: Option<Timestamp>,
+    ) -> Result<(), DbError> {
+        self.state().set_run_commit_points(run, points, arrived_at)
+    }
+
+    async fn run_commit_points(&self, run: &RunId) -> Result<Option<Vec<StepId>>, DbError> {
+        self.state().run_commit_points(run)
+    }
+
+    async fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError> {
+        self.state().replaceable_by(run)
+    }
+
+    async fn mark_run_replaced(
+        &self,
+        run: &RunId,
+        by: &RunId,
+        stage: Option<ReplacedWhile>,
+    ) -> Result<(), DbError> {
+        self.state().mark_run_replaced(run, by, stage)
     }
 
     async fn set_run_scheduling(

@@ -22,8 +22,9 @@ use scarab_engine::lease::{LeaderTerm, Lease};
 use scarab_engine::ports::MintLaunch;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, AttemptStamp, ConcurrencyPolicy, DbError, EventKind,
-    EventPayload, FailureKind, LogChunkMeta, OutboxId, OutboxMessage, RunId, RunService, RunStatus,
-    RunSummary, ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    EventPayload, FailureKind, LogChunkMeta, OutboxId, OutboxMessage, ReplacedWhile, RunId,
+    RunService, RunStatus, RunSummary, ServiceStatus, StepId, StepRun, StepSpec, StepStatus,
+    Timestamp,
 };
 use scarab_forge::RegistryError;
 use scarab_project::ProjectError;
@@ -105,6 +106,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "runs_tenant_project_key_idx",
         "CREATE INDEX CONCURRENTLY runs_tenant_project_key_idx \
          ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), created_at)",
+    ),
+    (
+        "runs_replace_waiting_idx",
+        "CREATE INDEX CONCURRENTLY runs_replace_waiting_idx ON runs (concurrency_group, created_at) \
+         WHERE concurrency_policy = 'replace-waiting'",
     ),
 ];
 
@@ -641,6 +647,8 @@ const STEP_FAILED_AT_SEQ: &str = "(SELECT t.seq FROM events t
 /// - `replaced_by_run`: for a `cancelled` run the newer Run that cancelled
 ///   it ([`AdmissionStore::set_run_superseded_by`]); null for any other run. Not the Run
 ///   a redelivery created in its place (`replaced_by`, ADR-0083 §4).
+/// - `replaced_while`: beside `replaced_by_run`, where a Run of a
+///   `replace-waiting` group was stopped (ADR-0092 §5); null otherwise.
 /// - `failed_step`, `failed_steps`: for a `failed` or `dead_lettered` run,
 ///   its `failed` steps that are not allowed failures, the first by the
 ///   time its row last changed (its move to `failed`), then by id.
@@ -672,6 +680,8 @@ fn run_summaries_sql(page: &str) -> String {
                 r.trigger_title,
                 r.deploy_environment, r.is_deploy_run,
                 CASE WHEN r.status = 'cancelled' THEN r.superseded_by END AS replaced_by_run,
+                CASE WHEN r.status = 'cancelled' AND r.superseded_by IS NOT NULL
+                     THEN r.replaced_while END AS replaced_while,
                 f.failed_step, f.failed_steps, a.allowed_failures, g.failed_gates,
                 CASE WHEN r.status = 'suspended' AND r.deploy_environment IS NOT NULL
                           AND jsonb_typeof(r.ir->'steps') = 'array'
@@ -797,6 +807,10 @@ fn run_summary_from_row(r: sqlx::postgres::PgRow) -> Result<RunSummary, DbError>
         environment: r.get::<Option<String>, _>("deploy_environment"),
         deploy: r.get::<bool, _>("is_deploy_run"),
         replaced_by: r.get::<Option<String>, _>("replaced_by_run").map(RunId),
+        replaced_while: r
+            .get::<Option<String>, _>("replaced_while")
+            .as_deref()
+            .and_then(ReplacedWhile::from_wire),
         failed_step: r.get::<Option<String>, _>("failed_step").map(StepId),
         failed_steps: r
             .get::<i64, _>("failed_steps")
@@ -1004,7 +1018,8 @@ async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
         "UPDATE runs
          SET status = $3, updated_at = (extract(epoch from now()) * 1000)::bigint,
              reopen_generation = reopen_generation + CASE WHEN $4 THEN 1 ELSE 0 END,
-             superseded_by = CASE WHEN $4 THEN NULL ELSE superseded_by END
+             superseded_by = CASE WHEN $4 THEN NULL ELSE superseded_by END,
+             replaced_while = CASE WHEN $4 THEN NULL ELSE replaced_while END
          WHERE id = $1 AND status = $2
            AND ($5::BIGINT IS NULL OR reopen_generation = $5)
            AND ($6::BIGINT IS NULL OR rearm_seq = $6)",

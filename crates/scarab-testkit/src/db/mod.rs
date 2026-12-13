@@ -259,6 +259,13 @@ struct InMemoryState {
     supersede_keys: HashMap<RunId, String>,
     /// Per-run superseding Run (mirrors `runs.superseded_by`).
     run_superseded_by: HashMap<RunId, RunId>,
+    /// Per-run where it was stopped when replaced (mirrors
+    /// `runs.replaced_while`).
+    run_replaced_while: HashMap<RunId, scarab_engine::ReplacedWhile>,
+    /// Per-run commit point (mirrors `runs.commit_points`).
+    run_commit_points: HashMap<RunId, Vec<StepId>>,
+    /// Per-run arrival time (mirrors `runs.arrived_at`).
+    run_arrived_at: HashMap<RunId, Timestamp>,
     /// Per-run project (fairness) and admission priority.
     run_project: HashMap<RunId, String>,
     run_priority: HashMap<RunId, i32>,
@@ -859,6 +866,7 @@ impl InMemoryState {
         if from.is_terminal() {
             *self.run_reopen_generations.entry(run.clone()).or_default() += 1;
             self.run_superseded_by.remove(run);
+            self.run_replaced_while.remove(run);
         }
     }
 

@@ -11,7 +11,7 @@
 
 use crate::{
     glob_match, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
+    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ReplaceWaitingRuns,
 };
 
 /// One way a governance write loosens an Environment, in words a human
@@ -115,7 +115,8 @@ fn covered(old: &[String], pattern: &str) -> bool {
 ///   a longer maximum approval age, or a longer or removed expiry on the
 ///   gate the Environment adds. Switching between adding a gate and
 ///   refusing the Run is never one: both keep the authority behind an
-///   approval.
+///   approval. Letting a newer Run replace waiting Runs (ADR-0092 §3) is
+///   one.
 fn protection_loosenings(
     old: &EnvironmentProtectionRules,
     new: &EnvironmentProtectionRules,
@@ -193,6 +194,13 @@ fn approval_gate_loosenings(
             "lengthens the added gate's expiry from {a} s to {b} s"
         ))),
         _ => {}
+    }
+    if o.replace_waiting_runs == ReplaceWaitingRuns::Refuse
+        && n.replace_waiting_runs == ReplaceWaitingRuns::Allow
+    {
+        out.push(Loosening::new(
+            "lets a newer Run replace Runs that have not started deploying",
+        ));
     }
     out
 }

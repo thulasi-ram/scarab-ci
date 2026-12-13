@@ -676,7 +676,8 @@ impl Intervention<'_> {
             widened: plan.widened.clone(),
             via: self.via.cloned(),
         };
-        let mut writes = self.rearm_writes(&guard, head, &plan, &steps, now);
+        let grouped = db.run_concurrency(run).await?.is_some();
+        let mut writes = self.rearm_writes(&guard, head, &plan, &steps, grouped, now);
 
         // Fresh service instance per Take (ADR-0058): a Rerun opens a new Take, so
         // birth a new generation of every shared service keyed by the new take,
@@ -761,7 +762,8 @@ impl Intervention<'_> {
             widened: plan.widened.clone(),
             via: self.via.cloned(),
         };
-        let writes = self.rearm_writes(&guard, head, &plan, &steps, now);
+        let grouped = self.db.run_concurrency(run).await?.is_some();
+        let writes = self.rearm_writes(&guard, head, &plan, &steps, grouped, now);
         let intervention = RunIntervention {
             run: run.clone(),
             guard,
@@ -809,6 +811,7 @@ impl Intervention<'_> {
         head: EventPayload,
         plan: &RerunPlan,
         steps: &[StepRun],
+        grouped: bool,
         now: Timestamp,
     ) -> Vec<InterventionWrite> {
         let run = self.run;
@@ -817,14 +820,21 @@ impl Intervention<'_> {
         // up. Out of a terminal status it tells the forge the run is going
         // again (red team A7): left at the settled run's verdict, a required
         // check read green — or red — for the whole rerun.
+        //
+        // A Run of a concurrency group that never started (no Step of it has
+        // an Attempt: it ended queued, a newer Run of its group replaced it,
+        // ADR-0092) reopens `Pending`, so admission takes it through the
+        // group's slot like any queued Run instead of starting it beside the
+        // holder.
         if guard.status.is_terminal() {
+            let to = if grouped && steps.iter().all(|s| s.attempts.is_empty()) {
+                RunStatus::Pending
+            } else {
+                RunStatus::Running
+            };
             let (events, outbox) =
-                run_transition_writes(run, guard, RunStatus::Running, now, true, &[], Vec::new());
-            writes.push(InterventionWrite::Run {
-                to: RunStatus::Running,
-                events,
-                outbox,
-            });
+                run_transition_writes(run, guard, to, now, true, &[], Vec::new());
+            writes.push(InterventionWrite::Run { to, events, outbox });
         }
         let superseded = |s: &StepRun, a: &Attempt| {
             event(

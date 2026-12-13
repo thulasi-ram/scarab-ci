@@ -157,7 +157,9 @@ A name that is not a Project of the org is refused, so enable the repository fir
 
 A Run that names an Environment is also never cancelled by newest-wins: a newer push to the same
 branch does not cancel it, and its concurrency group queues even if the pipeline declares
-`cancel-in-progress`.
+`cancel-in-progress`. Under `policy: replace-waiting` a newer Run of the group cancels it while it
+is queued or waiting for approval, before any Step that uses the Environment's authority starts
+([Replacing runs that have not started deploying](/scarab-ci/usage/pipeline-syntax/#replacing-runs-that-have-not-started-deploying)).
 
 ## The approval gate
 
@@ -194,6 +196,13 @@ steps:
 
 To keep every wait in the YAML, set the Environment's missing-gate mode to **refuse**: a Run with
 such a Step is refused, and the refusal names the Steps and the gate to add.
+
+The setting **Newer runs in a replace-waiting group** decides whether a newer Run of a
+`replace-waiting` concurrency group may cancel a Run of this Environment that is queued or waiting
+for approval. It defaults to allowing it. Set it to **Wait their turn** and the newer Run waits
+instead, whatever the pipeline asks for, and the run page says so. Changing it back to allow
+needs a step-up. In the API it is `approval_gate.replace_waiting_runs`, `allow` or `refuse`; a
+write that leaves it out keeps what is stored.
 
 Every launch of a Step that uses the authority checks the approval again, reruns and retries
 included. The launch is refused (the Step fails `Config` with the reason) when the Run's ref is no

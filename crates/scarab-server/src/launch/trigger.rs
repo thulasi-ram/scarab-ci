@@ -850,6 +850,7 @@ pub(crate) async fn trigger_runs_from_files(
             key: d.key(path),
             replaces: replaces.clone(),
             at: now,
+            arrived_at: d.at,
         });
         let admission = match admit_and_create_run(
             forge,
