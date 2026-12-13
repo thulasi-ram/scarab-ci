@@ -96,7 +96,7 @@ if it still has the status and latest Attempt it was read with:
   changed Step, writes nothing, and plans again from a new read, where the gate is
   released and the Run is past its commit point;
 - a cancel that commits first leaves the gate `Cancelled`, and the approval finds no
-  waiting gate (409, naming the replacing Run);
+  waiting gate (409: the gate is no longer pending);
 - a commit-point Step claimed first is `Running` with an Attempt, and the cancel writes
   nothing. A cancel first leaves the Step `Cancelled`, and it is never claimed.
 
@@ -105,10 +105,11 @@ does not end it, as for every cancel by another Run today.
 
 ### 5. What the Run shows
 
-A replaced Run is `Cancelled` with *Replaced by* the newer Run, as today, plus where it
-was stopped: **while queued**, **while waiting for approval**, or **before its commit
-point** (Steps were running). Nothing was deployed in any of the three. Its gate leaves the
-approvers' inbox.
+In the Runs list a replaced Run reads *Replaced*, under the newer Run, as today, and its
+card says where it was stopped: **while queued**, **while waiting for approval**, or
+**before it started deploying** (Steps before its commit point were running). Nothing was
+deployed in any of the three. The runs list API carries it as `replaced_while`. Its gate
+leaves the approvers' inbox, because a cancelled gate waits for nobody.
 
 ## Considered options
 

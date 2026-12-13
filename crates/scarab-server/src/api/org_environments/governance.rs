@@ -373,6 +373,12 @@ pub struct PutApprovalGateRules {
     /// Seconds an approval stays good for at launch; omitted = 86400.
     #[serde(default)]
     pub max_approval_age_s: Option<u32>,
+    /// `allow` (default) or `refuse`: whether a newer Run of a
+    /// `replace-waiting` concurrency group may replace a Run of this
+    /// Environment that has not started deploying. `refuse` → `allow`
+    /// needs a step-up.
+    #[serde(default)]
+    pub replace_waiting_runs: super::ReplaceWaitingRunsDto,
 }
 
 /// A Project overlay (`…/projects/{project}/overlay`) body: the baseline's
@@ -534,6 +540,7 @@ pub(crate) async fn put_environment_protection(
                     .approval_gate
                     .max_approval_age_s
                     .unwrap_or(scarab_project::DEFAULT_MAX_APPROVAL_AGE_S),
+                replace_waiting_runs: body.approval_gate.replace_waiting_runs.into(),
             },
         },
         &[],

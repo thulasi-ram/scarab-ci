@@ -12596,7 +12596,8 @@
         "description": "An Environment's settings for its Environment approval gate: the `manual` gate that has a Step using the Environment's\nauthority after it.",
         "required": [
           "missing_gate_mode",
-          "max_approval_age_s"
+          "max_approval_age_s",
+          "replace_waiting_runs"
         ],
         "properties": {
           "added_gate_expiry_s": {
@@ -12617,6 +12618,10 @@
           "missing_gate_mode": {
             "$ref": "#/components/schemas/MissingGateModeDto",
             "description": "`add` (default) or `refuse`."
+          },
+          "replace_waiting_runs": {
+            "$ref": "#/components/schemas/ReplaceWaitingRunsDto",
+            "description": "`allow` (default) or `refuse`: whether a newer Run of a\n`replace-waiting` concurrency group may replace a Run of this\nEnvironment that has not started deploying."
           },
           "required_approvals": {
             "type": [
@@ -19471,6 +19476,10 @@
             "$ref": "#/components/schemas/MissingGateModeDto",
             "description": "`add` (default) or `refuse`."
           },
+          "replace_waiting_runs": {
+            "$ref": "#/components/schemas/ReplaceWaitingRunsDto",
+            "description": "`allow` (default) or `refuse`: whether a newer Run of a\n`replace-waiting` concurrency group may replace a Run of this\nEnvironment that has not started deploying. `refuse` → `allow`\nneeds a step-up."
+          },
           "required_approvals": {
             "type": [
               "integer",
@@ -19920,6 +19929,23 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReplaceWaitingRunsDto": {
+        "type": "string",
+        "description": "Whether a newer Run of a `replace-waiting` concurrency group may replace\na Run of the Environment that has not started deploying.",
+        "enum": [
+          "allow",
+          "refuse"
+        ]
+      },
+      "ReplacedWhileDto": {
+        "type": "string",
+        "description": "Where a Run of a `replace-waiting` concurrency group was stopped when a\nnewer Run of the group replaced it.",
+        "enum": [
+          "queued",
+          "awaiting_approval",
+          "before_commit_point"
+        ]
       },
       "ReplayChangeDto": {
         "type": "object",
@@ -20473,7 +20499,18 @@
               "string",
               "null"
             ],
-            "description": "For a `cancelled` Run, the newer Run whose start cancelled it: a newer\nRun of the same pipeline on the same ref or pull request, or a newer\nRun in a `cancel-in-progress` concurrency group. Absent for any other\nstatus, for a Run a person cancelled, and for Runs cancelled before\nthis was recorded."
+            "description": "For a `cancelled` Run, the newer Run whose start cancelled it: a newer\nRun of the same pipeline on the same ref or pull request, or a newer\nRun in a `cancel-in-progress` or `replace-waiting` concurrency group.\nAbsent for any other status, for a Run a person cancelled, and for\nRuns cancelled before this was recorded."
+          },
+          "replaced_while": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReplacedWhileDto",
+                "description": "With `replaced_by` from a `replace-waiting` group, where the Run was\nstopped: `queued`, `awaiting_approval` or `before_commit_point`.\nNothing had deployed in any of them. Absent otherwise."
+              }
+            ]
           },
           "run_number": {
             "type": [

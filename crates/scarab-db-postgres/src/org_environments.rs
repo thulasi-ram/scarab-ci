@@ -7,7 +7,8 @@ use sqlx::Row;
 
 use scarab_project::{
     ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility, EnvironmentProtectionRules,
-    MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition,
+    MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, ReplaceWaitingRuns,
+    WritePrecondition,
 };
 
 use crate::PostgresDb;
@@ -99,12 +100,16 @@ pub(crate) fn baseline_rules_from_row(
         .ok_or_else(|| unreadable("missing-gate mode"))?;
     let max_approval_age_s =
         positive(Some(row.get("max_approval_age_s")), "maximum approval age")?.unwrap_or_default();
+    let replace_waiting_runs =
+        ReplaceWaitingRuns::parse(&row.get::<String, _>("replace_waiting_runs"))
+            .ok_or_else(|| unreadable("replace-waiting setting"))?;
     Ok(EnvironmentProtectionRules {
         approval_gate: ApprovalGateRules {
             missing_gate,
             added_gate_expiry_s: positive(row.get("added_gate_expiry_s"), "added gate expiry")?,
             required_approvals: positive(row.get("required_approvals"), "required approvals")?,
             max_approval_age_s,
+            replace_waiting_runs,
         },
         ..protection_rules_from_row(row, what)?
     })
@@ -113,7 +118,8 @@ pub(crate) fn baseline_rules_from_row(
 pub(crate) const ORG_ENVIRONMENT_COLUMNS: &str =
     "id, org, name, display_name, description, created_at, updated_at, updated_by, \
      approvers, allowed_refs, wait_timer_s, require_reason, eligible_all_projects, \
-     missing_gate_mode, added_gate_expiry_s, required_approvals, max_approval_age_s";
+     missing_gate_mode, added_gate_expiry_s, required_approvals, max_approval_age_s, \
+     replace_waiting_runs";
 
 /// One Environment's eligible project patterns, sorted, read with `executor`.
 pub(crate) async fn eligible_project_patterns_of<'e, E>(

@@ -33,6 +33,7 @@ fn baseline(json: &Value) -> EnvironmentProtectionRules {
                 .approval_gate
                 .max_approval_age_s
                 .unwrap_or(DEFAULT_MAX_APPROVAL_AGE_S),
+            replace_waiting_runs: b.approval_gate.replace_waiting_runs.into(),
         },
     }
 }

@@ -137,6 +137,10 @@ export const confirmsName = (typed: string, name: string) => name.length > 0 && 
  *  Steps. */
 export type MissingGateMode = "add" | "refuse";
 
+/** Whether a newer Run of a `replace-waiting` concurrency group may replace
+ *  a Run of the Environment that has not started deploying. */
+export type ReplaceWaitingRuns = "allow" | "refuse";
+
 /** The approval gate settings as the server serialises them. */
 export type ApprovalGateLike = {
   missing_gate_mode: MissingGateMode;
@@ -145,6 +149,8 @@ export type ApprovalGateLike = {
   /** Absent: every approver must approve. */
   required_approvals?: number | null;
   max_approval_age_s: number;
+  /** Absent (an older server): `allow`. */
+  replace_waiting_runs?: ReplaceWaitingRuns;
 };
 
 /** The server's default maximum approval age: 24 hours. */
@@ -154,6 +160,7 @@ export const DEFAULT_MAX_APPROVAL_AGE_S = 24 * 60 * 60;
 export const DEFAULT_APPROVAL_GATE: ApprovalGateLike = {
   missing_gate_mode: "add",
   max_approval_age_s: DEFAULT_MAX_APPROVAL_AGE_S,
+  replace_waiting_runs: "allow",
 };
 
 /** The approval gate settings as the form holds them: strings, possibly
@@ -166,6 +173,7 @@ export type ApprovalGateForm = {
   requiredApprovals: string;
   /** Seconds; blank: 24 hours. */
   maxApprovalAgeS: string;
+  replaceWaitingRuns: ReplaceWaitingRuns;
 };
 
 /** The form for stored settings (or the defaults). */
@@ -176,6 +184,7 @@ export function approvalGateToForm(g?: ApprovalGateLike | null): ApprovalGateFor
     addedGateExpiryS: gate.added_gate_expiry_s != null ? String(gate.added_gate_expiry_s) : "",
     requiredApprovals: gate.required_approvals != null ? String(gate.required_approvals) : "",
     maxApprovalAgeS: String(gate.max_approval_age_s),
+    replaceWaitingRuns: gate.replace_waiting_runs ?? "allow",
   };
 }
 
@@ -189,6 +198,7 @@ export type BaselineBody = ProtectionBody & {
     added_gate_expiry_s: number | null;
     required_approvals: number | null;
     max_approval_age_s: number;
+    replace_waiting_runs: ReplaceWaitingRuns;
   };
 };
 
@@ -267,6 +277,7 @@ export function toBaselineBody(rules: RulesForm, gate: ApprovalGateForm): Built<
         added_gate_expiry_s: expiry,
         required_approvals: requiredN,
         max_approval_age_s: maxAge ?? DEFAULT_MAX_APPROVAL_AGE_S,
+        replace_waiting_runs: gate.replaceWaitingRuns,
       },
     },
   };
@@ -384,7 +395,8 @@ export function planSave(
     p.approval_gate.missing_gate_mode !== wasGate.missing_gate_mode ||
     p.approval_gate.added_gate_expiry_s !== (wasGate.added_gate_expiry_s ?? null) ||
     p.approval_gate.required_approvals !== (wasGate.required_approvals ?? null) ||
-    p.approval_gate.max_approval_age_s !== wasGate.max_approval_age_s
+    p.approval_gate.max_approval_age_s !== wasGate.max_approval_age_s ||
+    p.approval_gate.replace_waiting_runs !== (wasGate.replace_waiting_runs ?? "allow")
   ) {
     writes.push({ part: "baseline", body: p });
   }

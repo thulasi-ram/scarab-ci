@@ -186,6 +186,29 @@ pub struct RunListResponse {
     pub runs: Vec<RunSummaryDto>,
 }
 
+/// Where a Run of a `replace-waiting` concurrency group was stopped when a
+/// newer Run of the group replaced it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacedWhileDto {
+    /// It had not started.
+    Queued,
+    /// A `manual` gate of it was waiting for a person.
+    AwaitingApproval,
+    /// Steps before its commit point were running.
+    BeforeCommitPoint,
+}
+
+impl From<scarab_engine::ReplacedWhile> for ReplacedWhileDto {
+    fn from(w: scarab_engine::ReplacedWhile) -> Self {
+        match w {
+            scarab_engine::ReplacedWhile::Queued => Self::Queued,
+            scarab_engine::ReplacedWhile::AwaitingApproval => Self::AwaitingApproval,
+            scarab_engine::ReplacedWhile::BeforeCommitPoint => Self::BeforeCommitPoint,
+        }
+    }
+}
+
 /// One run in the list view: identity, status, creation time (epoch millis),
 /// and — when the run was stamped at creation — its owning tenant.
 #[derive(Debug, Serialize, ToSchema)]
@@ -271,11 +294,16 @@ pub struct RunSummaryDto {
     pub waiting_gates: Vec<WaitingGateDto>,
     /// For a `cancelled` Run, the newer Run whose start cancelled it: a newer
     /// Run of the same pipeline on the same ref or pull request, or a newer
-    /// Run in a `cancel-in-progress` concurrency group. Absent for any other
-    /// status, for a Run a person cancelled, and for Runs cancelled before
-    /// this was recorded.
+    /// Run in a `cancel-in-progress` or `replace-waiting` concurrency group.
+    /// Absent for any other status, for a Run a person cancelled, and for
+    /// Runs cancelled before this was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
+    /// With `replaced_by` from a `replace-waiting` group, where the Run was
+    /// stopped: `queued`, `awaiting_approval` or `before_commit_point`.
+    /// Nothing had deployed in any of them. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_while: Option<ReplacedWhileDto>,
     /// For a `failed` or `dead_lettered` Run, the id of the step that failed
     /// first. Absent for any other status, and for a dead-lettered Run that
     /// failed no step (the engine gave up on the Run, not on a step).
@@ -431,6 +459,7 @@ impl From<scarab_engine::RunSummary> for RunSummaryDto {
             environment: s.environment,
             waiting_gates: Vec::new(),
             replaced_by: s.replaced_by.map(|r| r.0),
+            replaced_while: s.replaced_while.map(Into::into),
             failed_steps_count: s.failed_step.as_ref().map(|_| s.failed_steps),
             failed_step: s.failed_step.map(|f| f.0),
             allowed_failures: s.allowed_failures,

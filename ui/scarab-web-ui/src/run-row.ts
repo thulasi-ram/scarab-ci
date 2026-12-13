@@ -210,7 +210,7 @@ export function lineTwoParts(l: {
 export type RunRowFields = Partial<
   Pick<
     components["schemas"]["RunSummaryDto"],
-    "replaced_by" | "failed_step" | "failed_steps_count" | "waiting_for" | "failed_gate"
+    "replaced_by" | "replaced_while" | "failed_step" | "failed_steps_count" | "waiting_for" | "failed_gate"
   >
 >;
 
@@ -290,6 +290,20 @@ const detail = (tone: StatusDetail["tone"], ...parts: DetailPart[]): StatusDetai
   tone,
 });
 
+/** Where a Run of a `replace-waiting` group was stopped, as the end of
+ *  `replaced by #130 …`. Nothing had deployed in any of them. */
+export function replacedWhileText(w: string): string {
+  switch (w) {
+    case "queued":
+      return "while queued";
+    case "awaiting_approval":
+      return "while waiting for approval";
+    case "before_commit_point":
+      return "before it started deploying";
+  }
+  return w.replace(/_/g, " ");
+}
+
 /** The Run that replaced this one, when it was replaced: only a cancelled
  *  Run is. A Run in any other status with `replaced_by` set reads as its own
  *  status and keeps its own place in the list. */
@@ -333,15 +347,19 @@ function gateStopStatus(g: NonNullable<RunRowFields["failed_gate"]>, failedSteps
 /** A row's status: `Failed`, with `failed at test · macos +1` in its card;
  *  `Rejected` or `Failed` for a Run a gate stopped (see `gateStopStatus`);
  *  `Waiting`, with `waiting for approval`; a cancelled Run that a newer one
- *  replaced reads `Replaced`, with `replaced by #130`; else the plain word
+ *  replaced reads `Replaced`, with `replaced by #130`, and, when a
+ *  `replace-waiting` group replaced it, where it stopped (`while waiting for
+ *  approval`); else the plain word
  *  and no card. An older server's row, without the runs list fields, reads
  *  its word. */
 export function rowStatus(r: { status: string } & RunRowFields, replaced: Replaced | null): RowStatusView {
   if (replaced && r.status === "cancelled") {
-    const d =
+    const by: DetailPart[] =
       replaced.number != null
-        ? detail("replaced", { t: "text", text: "replaced by " }, { t: "mono", text: `#${replaced.number}` })
-        : detail("replaced", { t: "text", text: "replaced by a newer Run" });
+        ? [{ t: "text", text: "replaced by " }, { t: "mono", text: `#${replaced.number}` }]
+        : [{ t: "text", text: "replaced by a newer Run" }];
+    const stage = r.replaced_while ? replacedWhileText(r.replaced_while) : null;
+    const d = detail("replaced", ...by, ...(stage ? [{ t: "text" as const, text: ` ${stage}` }] : []));
     return { word: "Replaced", tone: "cancelled", detail: d };
   }
   if (r.status === "suspended") {

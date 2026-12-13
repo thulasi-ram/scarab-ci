@@ -260,6 +260,36 @@ impl From<MissingGateModeDto> for MissingGateMode {
     }
 }
 
+/// Whether a newer Run of a `replace-waiting` concurrency group may replace
+/// a Run of the Environment that has not started deploying.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplaceWaitingRunsDto {
+    /// It may.
+    #[default]
+    Allow,
+    /// It may not: the newer Run waits its turn.
+    Refuse,
+}
+
+impl From<scarab_project::ReplaceWaitingRuns> for ReplaceWaitingRunsDto {
+    fn from(m: scarab_project::ReplaceWaitingRuns) -> Self {
+        match m {
+            scarab_project::ReplaceWaitingRuns::Allow => Self::Allow,
+            scarab_project::ReplaceWaitingRuns::Refuse => Self::Refuse,
+        }
+    }
+}
+
+impl From<ReplaceWaitingRunsDto> for scarab_project::ReplaceWaitingRuns {
+    fn from(m: ReplaceWaitingRunsDto) -> Self {
+        match m {
+            ReplaceWaitingRunsDto::Allow => Self::Allow,
+            ReplaceWaitingRunsDto::Refuse => Self::Refuse,
+        }
+    }
+}
+
 /// An Environment's settings for its Environment approval gate: the `manual` gate that has a Step using the Environment's
 /// authority after it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -278,6 +308,10 @@ pub struct ApprovalGateRulesDto {
     /// Environment's authority is refused at launch once its approval gate
     /// released longer ago than this. Default 86400 (24 hours).
     pub max_approval_age_s: u32,
+    /// `allow` (default) or `refuse`: whether a newer Run of a
+    /// `replace-waiting` concurrency group may replace a Run of this
+    /// Environment that has not started deploying.
+    pub replace_waiting_runs: ReplaceWaitingRunsDto,
 }
 
 impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
@@ -287,6 +321,7 @@ impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
             added_gate_expiry_s: r.added_gate_expiry_s,
             required_approvals: r.required_approvals,
             max_approval_age_s: r.max_approval_age_s,
+            replace_waiting_runs: r.replace_waiting_runs.into(),
         }
     }
 }

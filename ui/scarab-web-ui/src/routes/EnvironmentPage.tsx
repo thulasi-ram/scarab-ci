@@ -570,6 +570,23 @@ function EditForm(props: {
                 onValue={(v) => setGateField({ maxApprovalAgeS: v })}
               />
             </Field>
+            <Field
+              id="env-replace-waiting"
+              label="Newer runs in a replace-waiting group"
+              help={
+                gate().replaceWaitingRuns === "allow"
+                  ? "A newer run cancels older runs of its concurrency group that are queued or waiting for approval and have not started deploying, when both pipelines set policy: replace-waiting."
+                  : "Runs of this environment are never cancelled by a newer run: the newer run waits its turn."
+              }
+            >
+              <Select
+                value={gate().replaceWaitingRuns}
+                onValue={(v) => setGateField({ replaceWaitingRuns: v === "refuse" ? "refuse" : "allow" })}
+              >
+                <option value="allow">Replace runs that have not started deploying</option>
+                <option value="refuse">Wait their turn</option>
+              </Select>
+            </Field>
           </FormSection>
 
           <FormSection n={6} title={`Projects that may use ${shownName(props.env)}`}>

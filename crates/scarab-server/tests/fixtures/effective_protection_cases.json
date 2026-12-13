@@ -10,7 +10,7 @@
         "allowed_ref_layers": [[]],
         "wait_timer_s": 0,
         "require_reason": false,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -24,7 +24,8 @@
           "missing_gate_mode": "refuse",
           "added_gate_expiry_s": 3600,
           "required_approvals": 1,
-          "max_approval_age_s": 7200
+          "max_approval_age_s": 7200,
+          "replace_waiting_runs": "refuse"
         }
       },
       "overlay": null,
@@ -37,7 +38,8 @@
           "missing_gate_mode": "refuse",
           "added_gate_expiry_s": 3600,
           "required_approvals": 1,
-          "max_approval_age_s": 7200
+          "max_approval_age_s": 7200,
+          "replace_waiting_runs": "refuse"
         }
       }
     },
@@ -50,7 +52,7 @@
         "allowed_ref_layers": [[], []],
         "wait_timer_s": 0,
         "require_reason": false,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -62,7 +64,7 @@
         "allowed_ref_layers": [["refs/heads/main"], ["refs/tags/*"]],
         "wait_timer_s": 0,
         "require_reason": false,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -74,7 +76,7 @@
         "allowed_ref_layers": [["refs/heads/main", "refs/heads/release/*"], []],
         "wait_timer_s": 0,
         "require_reason": false,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -86,7 +88,7 @@
         "allowed_ref_layers": [[], []],
         "wait_timer_s": 900,
         "require_reason": false,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -98,7 +100,7 @@
         "allowed_ref_layers": [[], []],
         "wait_timer_s": 300,
         "require_reason": true,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -110,7 +112,7 @@
         "allowed_ref_layers": [[], []],
         "wait_timer_s": 0,
         "require_reason": true,
-        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "add", "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     },
     {
@@ -120,7 +122,7 @@
         "allowed_refs": [],
         "wait_timer_s": 0,
         "require_reason": false,
-        "approval_gate": { "missing_gate_mode": "refuse", "required_approvals": 2, "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "refuse", "required_approvals": 2, "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       },
       "overlay": { "approvers": ["dave"], "allowed_refs": ["refs/heads/main"], "wait_timer_s": 120, "require_reason": true },
       "effective": {
@@ -128,7 +130,7 @@
         "allowed_ref_layers": [[], ["refs/heads/main"]],
         "wait_timer_s": 120,
         "require_reason": true,
-        "approval_gate": { "missing_gate_mode": "refuse", "required_approvals": 2, "max_approval_age_s": 86400 }
+        "approval_gate": { "missing_gate_mode": "refuse", "required_approvals": 2, "max_approval_age_s": 86400, "replace_waiting_runs": "allow" }
       }
     }
   ]

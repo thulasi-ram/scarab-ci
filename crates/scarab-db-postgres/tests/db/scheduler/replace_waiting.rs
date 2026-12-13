@@ -232,7 +232,10 @@ async fn an_approval_that_commits_first_wins() {
     );
     let sched = Scheduler::new(&*db, &*clock, &exec, "sched");
     sched.tick(&c).await.unwrap();
-    assert!(!db.interleave_armed(), "the approval ran inside the replace");
+    assert!(
+        !db.interleave_armed(),
+        "the approval ran inside the replace"
+    );
 
     let a_row = summary(&*db, &a).await;
     assert_ne!(a_row.status, RunStatus::Cancelled);

@@ -482,6 +482,7 @@ export function route(pathname: string, search: string, method: string, body = "
           added_gate_expiry_s: gateNum("added_gate_expiry_s"),
           required_approvals: gateNum("required_approvals"),
           max_approval_age_s: gateNum("max_approval_age_s") ?? 86400,
+          replace_waiting_runs: gate.replace_waiting_runs === "refuse" ? "refuse" : "allow",
         },
       };
       env.updated_at = now;

@@ -3595,6 +3595,12 @@ export interface components {
             /** @description `add` (default) or `refuse`. */
             missing_gate_mode: components["schemas"]["MissingGateModeDto"];
             /**
+             * @description `allow` (default) or `refuse`: whether a newer Run of a
+             *     `replace-waiting` concurrency group may replace a Run of this
+             *     Environment that has not started deploying.
+             */
+            replace_waiting_runs: components["schemas"]["ReplaceWaitingRunsDto"];
+            /**
              * Format: int32
              * @description How many of the baseline's approvers must approve; absent = every
              *     one. A Project overlay's approvers are each required as well.
@@ -7293,6 +7299,13 @@ export interface components {
             /** @description `add` (default) or `refuse`. */
             missing_gate_mode?: components["schemas"]["MissingGateModeDto"];
             /**
+             * @description `allow` (default) or `refuse`: whether a newer Run of a
+             *     `replace-waiting` concurrency group may replace a Run of this
+             *     Environment that has not started deploying. `refuse` → `allow`
+             *     needs a step-up.
+             */
+            replace_waiting_runs?: components["schemas"]["ReplaceWaitingRunsDto"];
+            /**
              * Format: int32
              * @description How many of `approvers` must approve, 1 to their number; omitted =
              *     every one.
@@ -7543,6 +7556,18 @@ export interface components {
             /** @description A private key of the same App (PEM). Write-only. */
             private_key: string;
         };
+        /**
+         * @description Whether a newer Run of a `replace-waiting` concurrency group may replace
+         *     a Run of the Environment that has not started deploying.
+         * @enum {string}
+         */
+        ReplaceWaitingRunsDto: "allow" | "refuse";
+        /**
+         * @description Where a Run of a `replace-waiting` concurrency group was stopped when a
+         *     newer Run of the group replaced it.
+         * @enum {string}
+         */
+        ReplacedWhileDto: "queued" | "awaiting_approval" | "before_commit_point";
         ReplayChangeDto: {
             /** @description The same for the draft. */
             after: string;
@@ -7886,11 +7911,12 @@ export interface components {
             /**
              * @description For a `cancelled` Run, the newer Run whose start cancelled it: a newer
              *     Run of the same pipeline on the same ref or pull request, or a newer
-             *     Run in a `cancel-in-progress` concurrency group. Absent for any other
-             *     status, for a Run a person cancelled, and for Runs cancelled before
-             *     this was recorded.
+             *     Run in a `cancel-in-progress` or `replace-waiting` concurrency group.
+             *     Absent for any other status, for a Run a person cancelled, and for
+             *     Runs cancelled before this was recorded.
              */
             replaced_by?: string | null;
+            replaced_while?: null | components["schemas"]["ReplacedWhileDto"];
             /**
              * Format: int64
              * @description The **run number** — the per-repo sequential `#N`,
