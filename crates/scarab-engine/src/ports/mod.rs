@@ -643,32 +643,44 @@ pub trait AdmissionStore: Send + Sync {
     async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
 
     /// Store the ids of the gates and Steps that are `run`'s commit point
-    /// (ADR-0092 §2), for a Run whose policy is `replace-waiting`. Written
+    /// (ADR-0092 §2), and when its trigger arrived (what orders the Runs of
+    /// its group), for a Run whose policy is `replace-waiting`. Written
     /// once, at creation.
-    async fn set_run_commit_points(&self, run: &RunId, points: &[StepId]) -> Result<(), DbError>;
+    async fn set_run_commit_points(
+        &self,
+        run: &RunId,
+        points: &[StepId],
+        arrived_at: Timestamp,
+    ) -> Result<(), DbError>;
 
     /// `run`'s commit point as creation stored it; `None` for a Run stored
     /// without one, which is never replaceable.
     async fn run_commit_points(&self, run: &RunId) -> Result<Option<Vec<StepId>>, DbError>;
 
     /// The non-terminal Runs `run` may replace (ADR-0092 §1), oldest first:
-    /// Runs of its concurrency group created before it whose stored policy,
+    /// Runs of its concurrency group that arrived before it (then, for one
+    /// arrival time, were created before it) whose stored policy,
     /// like `run`'s, is `replace-waiting`, that carry the same Environment
-    /// as `run` (name and id, or none), that no person reopened, and whose
+    /// as `run` (name and id, or none), that are deploy Runs exactly when
+    /// `run` is, that no person reopened, and whose
     /// Environment does not refuse it. Empty unless `run` holds the policy.
     /// A Run still being created is included, for the caller to wait for.
     /// Whether each has reached its commit point is the caller's to check,
     /// on the read it plans the cancel from.
     async fn replaceable_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError>;
 
-    /// Record where `run` was stopped when `by` replaced it, beside the mark
-    /// [`set_run_superseded_by`](Self::set_run_superseded_by) wrote: only
-    /// while that mark names `by`. Cleared with the mark.
-    async fn set_run_replaced_while(
+    /// Mark `run` replaced by `by` (ADR-0092), with where it was stopped
+    /// (`None` for a Run with no commit point, which deployed nothing to be
+    /// stopped before), before the cancel commits. Unlike
+    /// [`set_run_superseded_by`](Self::set_run_superseded_by) it replaces a
+    /// mark already there, while `run` has not ended: on a Run still running
+    /// any mark is one a cancel did not follow. Cleared by
+    /// [`clear_run_superseded_by`](Self::clear_run_superseded_by).
+    async fn mark_run_replaced(
         &self,
         run: &RunId,
         by: &RunId,
-        stage: ReplacedWhile,
+        stage: Option<ReplacedWhile>,
     ) -> Result<(), DbError>;
 
     /// Set a run's `project` (for per-project fairness) and admission `priority`

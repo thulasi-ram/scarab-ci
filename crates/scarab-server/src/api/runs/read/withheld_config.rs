@@ -2,8 +2,8 @@
 //! server's config or the Run's stored settings, derived when the Run is
 //! read (git-bug 869e9e3): `resources:` an operator placement layer replaces
 //! (P3), `results:` a server without results egress never collects (RS4),
-//! and a `cancel-in-progress` a governed or deploy Run waits its turn
-//! instead of (X1). The rest of the Run page's list is in
+//! and a `cancel-in-progress` or `replace-waiting` the Run does not get (X1,
+//! ADR-0092). The rest of the Run page's list is in
 //! [`super::withheld`].
 //!
 //! A derivation from the server's config says what the config says now,
@@ -116,25 +116,47 @@ fn results_not_collected() -> Withheld {
     )
 }
 
-/// The kind of the run-level entry [`concurrency_overridden`] builds.
+/// The kinds of the run-level entry [`concurrency_withheld`] builds: a
+/// declared `cancel-in-progress`, or a declared `replace-waiting`.
 pub(crate) const CONCURRENCY: &str = "concurrency";
-/// Its cause: the Run waits its turn instead of cancelling.
+pub(crate) const REPLACE_WAITING: &str = "replace_waiting";
+/// Its causes: a Run an Environment governs, or a deploy Run, waits its
+/// turn instead of cancelling (X1); the Run does not build the repository's
+/// own code (fork code, a comment trigger); the Run's Environment refuses
+/// replacing (ADR-0092 §3).
 pub(crate) const QUEUED: &str = "queued";
+pub(crate) const NOT_REPOSITORY_CODE: &str = "not_repository_code";
+pub(crate) const ENVIRONMENT_REFUSES: &str = "environment_refuses";
 
-/// The run-level entry for a `concurrency:` whose `cancel-in-progress` the
-/// Run does not get (X1): a Run an Environment governs, or a deploy Run,
-/// waits its turn in the group instead, because an in-flight deploy is never
-/// cancelled by a newer Run. `declared` is the stored Pipeline's policy,
-/// `stored` the one the Run holds.
-pub(crate) fn concurrency_overridden(
-    declared: Option<&str>,
-    stored: Option<ConcurrencyPolicy>,
-) -> Option<RunWithheldDto> {
-    let asked =
-        declared.map(ConcurrencyPolicy::from_wire) == Some(ConcurrencyPolicy::CancelInProgress);
-    (asked && stored == Some(ConcurrencyPolicy::Queue)).then(|| RunWithheldDto {
-        kind: CONCURRENCY.to_string(),
-        cause: QUEUED.to_string(),
+/// What the Run is, for [`concurrency_withheld`].
+pub(crate) struct ConcurrencyFacts {
+    /// The stored Pipeline's policy.
+    pub(crate) declared: Option<ConcurrencyPolicy>,
+    /// The policy the Run holds.
+    pub(crate) stored: Option<ConcurrencyPolicy>,
+    /// Whether the Run builds the repository's own code.
+    pub(crate) own_code: bool,
+    /// Whether the Run's Environment refuses replacing.
+    pub(crate) refused: bool,
+}
+
+/// The run-level entry for a `concurrency:` policy the Run does not get:
+/// a `cancel-in-progress` or `replace-waiting` held as `queue` (a governed
+/// or deploy Run never cancels with the first, and a Run that does not build
+/// the repository's own code cancels with neither), or a `replace-waiting`
+/// the Run's Environment refuses.
+pub(crate) fn concurrency_withheld(f: &ConcurrencyFacts) -> Option<RunWithheldDto> {
+    use ConcurrencyPolicy::{CancelInProgress, Queue, ReplaceWaiting};
+    let (kind, cause) = match (f.declared, f.stored) {
+        (Some(CancelInProgress), Some(Queue)) if !f.own_code => (CONCURRENCY, NOT_REPOSITORY_CODE),
+        (Some(CancelInProgress), Some(Queue)) => (CONCURRENCY, QUEUED),
+        (Some(ReplaceWaiting), Some(Queue)) => (REPLACE_WAITING, NOT_REPOSITORY_CODE),
+        (_, Some(ReplaceWaiting)) if f.refused => (REPLACE_WAITING, ENVIRONMENT_REFUSES),
+        _ => return None,
+    };
+    Some(RunWithheldDto {
+        kind: kind.to_string(),
+        cause: cause.to_string(),
         steps: Vec::new(),
     })
 }
@@ -142,22 +164,45 @@ pub(crate) fn concurrency_overridden(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ConcurrencyPolicy::{CancelInProgress, Queue, ReplaceWaiting};
 
-    /// Only a `cancel-in-progress` the Run holds as queue is named.
+    fn entry(
+        declared: ConcurrencyPolicy,
+        stored: ConcurrencyPolicy,
+        own_code: bool,
+        refused: bool,
+    ) -> Option<(String, String)> {
+        concurrency_withheld(&ConcurrencyFacts {
+            declared: Some(declared),
+            stored: Some(stored),
+            own_code,
+            refused,
+        })
+        .map(|e| (e.kind, e.cause))
+    }
+
+    /// A policy the Run holds as queue is named with why; one it holds is not.
     #[test]
-    fn a_cancel_in_progress_held_as_queue_is_named() {
-        let named =
-            concurrency_overridden(Some("cancel-in-progress"), Some(ConcurrencyPolicy::Queue));
+    fn a_policy_held_as_queue_or_refused_is_named_with_why() {
+        let named = |k: &str, c: &str| Some((k.to_string(), c.to_string()));
         assert_eq!(
-            named.map(|e| (e.kind, e.cause, e.steps.len())),
-            Some(("concurrency".into(), "queued".into(), 0))
+            entry(CancelInProgress, Queue, true, false),
+            named("concurrency", "queued")
         );
-        assert!(concurrency_overridden(
-            Some("cancel-in-progress"),
-            Some(ConcurrencyPolicy::CancelInProgress)
-        )
-        .is_none());
-        assert!(concurrency_overridden(Some("queue"), Some(ConcurrencyPolicy::Queue)).is_none());
-        assert!(concurrency_overridden(None, None).is_none());
+        assert_eq!(
+            entry(CancelInProgress, Queue, false, false),
+            named("concurrency", "not_repository_code")
+        );
+        assert_eq!(
+            entry(ReplaceWaiting, Queue, false, false),
+            named("replace_waiting", "not_repository_code")
+        );
+        assert_eq!(
+            entry(ReplaceWaiting, ReplaceWaiting, true, true),
+            named("replace_waiting", "environment_refuses")
+        );
+        assert_eq!(entry(CancelInProgress, CancelInProgress, true, false), None);
+        assert_eq!(entry(ReplaceWaiting, ReplaceWaiting, true, false), None);
+        assert_eq!(entry(Queue, Queue, true, false), None);
     }
 }

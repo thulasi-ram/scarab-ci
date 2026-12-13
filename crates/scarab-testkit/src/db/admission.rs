@@ -79,8 +79,14 @@ impl InMemoryState {
         Ok(())
     }
 
-    fn set_run_commit_points(&mut self, run: &RunId, points: &[StepId]) -> Result<(), DbError> {
+    fn set_run_commit_points(
+        &mut self,
+        run: &RunId,
+        points: &[StepId],
+        arrived_at: Timestamp,
+    ) -> Result<(), DbError> {
         self.run_commit_points.insert(run.clone(), points.to_vec());
+        self.run_arrived_at.insert(run.clone(), arrived_at);
         Ok(())
     }
 
@@ -95,6 +101,10 @@ impl InMemoryState {
             return Ok(Vec::new());
         };
         let created = |r: &RunId| self.run_created.get(r).copied().unwrap_or(Timestamp(0));
+        let order = |r: &RunId| {
+            let at = created(r);
+            (self.run_arrived_at.get(r).copied().unwrap_or(at), at)
+        };
         let environment = |r: &RunId| self.run_deploy.get(r).map(|d| d.environment.clone());
         let reopened = |r: &RunId| self.run_reopen_generations.get(r).is_some_and(|g| *g > 0);
         let mut older: Vec<RunId> = self
@@ -103,23 +113,30 @@ impl InMemoryState {
             .filter(|(r, (g, p))| {
                 *r != run && g == group && *p == ConcurrencyPolicy::ReplaceWaiting
             })
-            .filter(|(r, _)| created(r) < created(run))
+            .filter(|(r, _)| order(r) < order(run))
             .filter(|(r, _)| self.runs.get(*r).is_some_and(|s| !s.is_terminal()))
             .filter(|(r, _)| !reopened(r) && environment(r) == environment(run))
+            .filter(|(r, _)| {
+                self.deploy_runs.contains_key(*r) == self.deploy_runs.contains_key(run)
+            })
             .map(|(r, _)| r.clone())
             .collect();
-        older.sort_by(|a, b| created(a).cmp(&created(b)).then_with(|| a.0.cmp(&b.0)));
+        older.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.0.cmp(&b.0)));
         Ok(older)
     }
 
-    fn set_run_replaced_while(
+    fn mark_run_replaced(
         &mut self,
         run: &RunId,
         by: &RunId,
-        stage: ReplacedWhile,
+        stage: Option<ReplacedWhile>,
     ) -> Result<(), DbError> {
-        if self.run_superseded_by.get(run) == Some(by) {
-            self.run_replaced_while.insert(run.clone(), stage);
+        if self.runs.get(run).is_some_and(|s| !s.is_terminal()) {
+            self.run_superseded_by.insert(run.clone(), by.clone());
+            match stage {
+                Some(stage) => self.run_replaced_while.insert(run.clone(), stage),
+                None => self.run_replaced_while.remove(run),
+            };
         }
         Ok(())
     }
@@ -240,8 +257,13 @@ impl AdmissionStore for InMemoryDb {
         self.state().superseded_by(run)
     }
 
-    async fn set_run_commit_points(&self, run: &RunId, points: &[StepId]) -> Result<(), DbError> {
-        self.state().set_run_commit_points(run, points)
+    async fn set_run_commit_points(
+        &self,
+        run: &RunId,
+        points: &[StepId],
+        arrived_at: Timestamp,
+    ) -> Result<(), DbError> {
+        self.state().set_run_commit_points(run, points, arrived_at)
     }
 
     async fn run_commit_points(&self, run: &RunId) -> Result<Option<Vec<StepId>>, DbError> {
@@ -252,13 +274,13 @@ impl AdmissionStore for InMemoryDb {
         self.state().replaceable_by(run)
     }
 
-    async fn set_run_replaced_while(
+    async fn mark_run_replaced(
         &self,
         run: &RunId,
         by: &RunId,
-        stage: ReplacedWhile,
+        stage: Option<ReplacedWhile>,
     ) -> Result<(), DbError> {
-        self.state().set_run_replaced_while(run, by, stage)
+        self.state().mark_run_replaced(run, by, stage)
     }
 
     async fn set_run_scheduling(

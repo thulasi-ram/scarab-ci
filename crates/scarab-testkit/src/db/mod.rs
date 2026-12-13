@@ -264,6 +264,8 @@ struct InMemoryState {
     run_replaced_while: HashMap<RunId, scarab_engine::ReplacedWhile>,
     /// Per-run commit point (mirrors `runs.commit_points`).
     run_commit_points: HashMap<RunId, Vec<StepId>>,
+    /// Per-run arrival time (mirrors `runs.arrived_at`).
+    run_arrived_at: HashMap<RunId, Timestamp>,
     /// Per-run project (fairness) and admission priority.
     run_project: HashMap<RunId, String>,
     run_priority: HashMap<RunId, i32>,

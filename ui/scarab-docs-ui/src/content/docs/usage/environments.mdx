@@ -200,8 +200,9 @@ such a Step is refused, and the refusal names the Steps and the gate to add.
 The setting **Newer runs in a replace-waiting group** decides whether a newer Run of a
 `replace-waiting` concurrency group may cancel a Run of this Environment that is queued or waiting
 for approval. It defaults to allowing it. Set it to **Wait their turn** and the newer Run waits
-instead, whatever the pipeline asks for. Changing it back to allow needs a step-up. In the API it is
-`approval_gate.replace_waiting_runs`, `allow` or `refuse`.
+instead, whatever the pipeline asks for, and the run page says so. Changing it back to allow
+needs a step-up. In the API it is `approval_gate.replace_waiting_runs`, `allow` or `refuse`; a
+write that leaves it out keeps what is stored.
 
 Every launch of a Step that uses the authority checks the approval again, reruns and retries
 included. The launch is refused (the Step fails `Config` with the reason) when the Run's ref is no

@@ -1535,7 +1535,9 @@ A deploy run differs from other runs in two ways:
 - **It is never cancelled by newest-wins.** A newer push to the same branch does not cancel it
   half-way, and its concurrency group queues even if the pipeline declares
   `concurrency: { group: ..., policy: cancel-in-progress }`. A run that names an environment
-  behaves the same way. The one exception is `policy: replace-waiting`, below.
+  behaves the same way. The one exception is `policy: replace-waiting`, below. A
+  `cancel-in-progress` run cancels only a run that holds `cancel-in-progress` too, so another
+  pipeline naming the group never cuts a deploy off.
 - **You can filter for it.** The Runs tab has a **deploys** toggle and an Environment filter, and
   the API takes the same filters:
   `GET /v1/repos/{org}/{repo}/runs?deploy=true&environment=production`. Both are applied in the
@@ -1580,14 +1582,18 @@ sees the result.
 
 - **Both runs must ask for it.** An older run is replaced only when its own pipeline also set
   `replace-waiting`.
-- **Both runs name the same environment, or neither does.** A run of a pipeline without
-  `environment:` never replaces a run the environment governs, even in the same group. A run of
-  fork code (a fork pull request) never replaces or is replaced: its `replace-waiting` is held as
-  `queue`.
-- **A run you rerun is yours.** A rerun of a replaced run is not replaced again.
+- **Both runs name the same environment, or neither does, and both deploy or neither does.** A
+  run of a pipeline without `environment:` never replaces a run the environment governs, and a
+  CI run never replaces a deploy, even in the same group.
+- **Only a run of the repository's own code replaces.** A run of fork code (a fork pull request)
+  or one a comment started holds `replace-waiting`, and `cancel-in-progress` too, as `queue`. A
+  run of fork code also waits only behind other fork runs of the group, never behind (or in
+  front of) the repository's own runs.
+- **A run you rerun is yours.** A rerun of a replaced run is not replaced again. If it never
+  started, it queues for the group again.
 - **The group is the scope.** Runs from tags, manual dispatches and other branches in the same
-  group replace each other too. "Newer" means created later, so a manual rollback dispatched after
-  a waiting deploy replaces it.
+  group replace each other too. "Newer" means arrived later (a webhook run arrives when its
+  delivery does), so a manual rollback dispatched after a waiting deploy replaces it.
 - **Every older run that has not reached its commit point goes**, not only the one holding the
   group.
 - **The environment can refuse it.** An environment set to refuse keeps its runs from being

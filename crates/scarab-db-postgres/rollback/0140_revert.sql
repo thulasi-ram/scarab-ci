@@ -22,8 +22,8 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
-DROP INDEX IF EXISTS runs_replace_waiting_idx;
 ALTER TABLE runs DROP COLUMN IF EXISTS commit_points;
+ALTER TABLE runs DROP COLUMN IF EXISTS arrived_at;
 ALTER TABLE runs DROP COLUMN IF EXISTS replaced_while;
 ALTER TABLE org_environments DROP COLUMN IF EXISTS replace_waiting_runs;
 

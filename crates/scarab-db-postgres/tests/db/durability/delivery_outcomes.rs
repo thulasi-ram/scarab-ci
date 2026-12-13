@@ -108,6 +108,7 @@ fn claim(delivery: &str, pipeline: &str, replaces: Option<&RunId>) -> DeliveryRu
         key: key(delivery, pipeline),
         replaces: replaces.cloned(),
         at: Timestamp(1_000),
+        arrived_at: Timestamp(1_000),
     }
 }
 

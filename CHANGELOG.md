@@ -18,6 +18,17 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- **A run of another pipeline naming a deploy's concurrency group could cancel the deploy.** A
+  `cancel-in-progress` run cancelled whatever run held the group, even a deploy or a run an
+  Environment governs halfway through its steps, and a fork pull request could do it by naming
+  the group in its own pipeline file. A `cancel-in-progress` run now cancels only a run that
+  holds `cancel-in-progress` too; a run of fork code, or one a comment started, holds it as
+  `queue`; and a run of fork code waits only behind other fork runs of its group, never on the
+  repository's own slot. See
+  [Deploys](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#replacing-runs-that-have-not-started-deploying).
+
 ### Features
 
 - **A newer deploy Run can replace older ones that have not started deploying.** With
@@ -30,6 +41,12 @@ release.yml uses that version's section as the GitHub Release text. See
   (`approval_gate.replace_waiting_runs: refuse`; allowing it again needs a step-up). The Runs list
   says where a replaced Run was stopped: `replaced by #130 while waiting for approval`. See
   [Replacing runs that have not started deploying](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#replacing-runs-that-have-not-started-deploying).
+
+### Bug Fixes
+
+- **A rerun of a run that never started now waits for its concurrency group.** A run cancelled
+  while it was queued started at once when rerun, beside the run holding the group. It now
+  queues for the group like any other run.
 
 ## [0.19.0] - 2026-12-12
 

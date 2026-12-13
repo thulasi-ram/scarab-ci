@@ -107,6 +107,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY runs_tenant_project_key_idx \
          ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), created_at)",
     ),
+    (
+        "runs_replace_waiting_idx",
+        "CREATE INDEX CONCURRENTLY runs_replace_waiting_idx ON runs (concurrency_group, created_at) \
+         WHERE concurrency_policy = 'replace-waiting'",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

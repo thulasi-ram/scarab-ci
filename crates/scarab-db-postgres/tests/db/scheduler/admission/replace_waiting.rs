@@ -69,7 +69,7 @@ async fn seed(db: &dyn Db, run: &str, created: i64, policy: ConcurrencyPolicy) -
     db.create_run(&run, 1, 1, at).await.unwrap();
     db.set_run_concurrency(&run, GROUP, policy).await.unwrap();
     if policy == ConcurrencyPolicy::ReplaceWaiting {
-        db.set_run_commit_points(&run, &[id("approve"), id("apply")])
+        db.set_run_commit_points(&run, &[id("approve"), id("apply")], at)
             .await
             .unwrap();
     }
@@ -284,7 +284,8 @@ async fn an_approval_met_under_a_wait_timer_protects_the_run() {
 }
 
 /// H was approved (it holds the group), A queued behind it and C replaced A.
-/// A person reruns A: C, still queued behind H, does not cancel it again.
+/// A person reruns A: it queues for the group again (it never started), and
+/// C, still queued behind H, does not cancel it again.
 #[tokio::test]
 async fn a_rerun_of_a_replaced_run_is_not_replaced_again() {
     let Some(tdb) = fresh_db().await else {
@@ -312,11 +313,52 @@ async fn a_rerun_of_a_replaced_run_is_not_replaced_again() {
         .await
         .unwrap();
     sched.tick(&c).await.unwrap();
-    assert_ne!(
+    assert_eq!(
         db.run_status(&a).await.unwrap(),
-        Some(RunStatus::Cancelled),
-        "a Run a person reran is theirs"
+        Some(RunStatus::Pending),
+        "a Run a person reran is theirs, and, never started, it queues for the group"
     );
     assert_eq!(db.run_status(&c).await.unwrap(), Some(RunStatus::Pending));
+    tdb.cleanup().await;
+}
+
+/// Newer means arrived later: a delivery handled slowly creates its Run
+/// after one that arrived after it, and still counts as the older.
+#[tokio::test]
+async fn the_run_that_arrived_later_is_the_newer() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    // `slow` arrived first (t=1) and was created last (t=3); `quick`
+    // arrived at t=2 and was created at t=2.
+    let quick = seed(&db, "run-quick", 2, ConcurrencyPolicy::ReplaceWaiting).await;
+    let slow = seed(&db, "run-slow", 3, ConcurrencyPolicy::ReplaceWaiting).await;
+    db.set_run_commit_points(&slow, &[id("approve"), id("apply")], Timestamp(1))
+        .await
+        .unwrap();
+
+    assert_eq!(db.replaceable_by(&quick).await.unwrap(), vec![slow.clone()]);
+    assert!(db.replaceable_by(&slow).await.unwrap().is_empty());
+    tdb.cleanup().await;
+}
+
+/// A Run that is not a deploy Run never replaces one that is: a pull
+/// request's CI pipeline naming the deploy group replaces nothing of it.
+#[tokio::test]
+async fn a_ci_run_never_replaces_a_deploy_run() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let deploy = seed(&db, "run-deploy", 1, ConcurrencyPolicy::ReplaceWaiting).await;
+    db.mark_deploy_run(&deploy, &[id("apply")]).await.unwrap();
+    let ci = seed(&db, "run-ci", 2, ConcurrencyPolicy::ReplaceWaiting).await;
+
+    assert!(db.replaceable_by(&ci).await.unwrap().is_empty());
     tdb.cleanup().await;
 }

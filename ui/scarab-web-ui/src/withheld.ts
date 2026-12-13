@@ -27,6 +27,7 @@ const KIND_NOUN: Record<string, string> = {
   artifacts: "artifacts",
   resources: "resources",
   concurrency: "cancel-in-progress",
+  replace_waiting: "replace-waiting",
   process_sandbox: "BuildKit's process sandbox",
 };
 
@@ -76,6 +77,11 @@ const KIND_CAUSE_WORDS: Record<string, Record<string, string>> = {
   results: { unavailable: "not delivered to the server" },
   process_sandbox: { not_collected: "this server collects no results, so the confirmation is not read" },
   cloud_identity: { not_set: "no identity of that name is defined at a scope the step reads" },
+  concurrency: { not_repository_code: "a run of fork code, or one a comment started, waits its turn and never cancels another" },
+  replace_waiting: {
+    not_repository_code: "a run of fork code, or one a comment started, waits its turn and never replaces another",
+    environment_refuses: "the run's Environment does not let a newer run replace its runs, so this run waits its turn",
+  },
 };
 
 export function withheldNoun(kind: string, cause?: string): string {

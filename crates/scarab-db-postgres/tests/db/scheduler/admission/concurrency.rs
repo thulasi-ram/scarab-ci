@@ -151,6 +151,34 @@ async fn cancel_in_progress_group_cancels_the_older() {
     tdb.cleanup().await;
 }
 
+/// A holder that does not hold `cancel-in-progress` itself is never
+/// cancelled by a Run that does: a governed or deploy Run, or one of fork
+/// code, stores it as `queue`, and another Pipeline naming the same group
+/// must not cut it off. B waits instead.
+#[tokio::test]
+async fn cancel_in_progress_never_cancels_a_holder_that_queues() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+
+    let a = seed_run(&db, "run-a", "deploy", ConcurrencyPolicy::Queue).await;
+    let b = seed_run(&db, "run-b", "deploy", ConcurrencyPolicy::CancelInProgress).await;
+
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(&db, &clock, &exec, "sched-1");
+
+    sched.admit(&a).await.unwrap();
+    sched.admit(&b).await.unwrap();
+    assert_eq!(db.run_status(&a).await.unwrap(), Some(RunStatus::Running));
+    assert_eq!(db.run_status(&b).await.unwrap(), Some(RunStatus::Pending));
+
+    tdb.cleanup().await;
+}
+
 /// A `cancel-in-progress` auto-cancel only ASKS the holder's unit to stop
 /// (best-effort, inline). It also leaves the cancel's teardown intent for
 /// that unit's attempt — the same `cancel_attempt` an operator cancel

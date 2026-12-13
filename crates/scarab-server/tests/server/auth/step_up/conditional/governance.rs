@@ -311,6 +311,22 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
         "environment.protection.put",
         "lets a newer Run replace Runs that have not started deploying",
     );
+    // A body without the setting (a client from before it) keeps it: no
+    // loosening, so no step-up, and `refuse` stays.
+    let mut omitted = strict();
+    omitted["approval_gate"]
+        .as_object_mut()
+        .unwrap()
+        .remove("replace_waiting_runs");
+    let (st, b) = put(omitted).await;
+    assert_ok(st, &b);
+    assert_eq!(
+        stored_protection(pg)
+            .await
+            .approval_gate
+            .replace_waiting_runs,
+        scarab_project::ReplaceWaitingRuns::Refuse
+    );
     assert_eq!(
         stored_protection(pg).await.approval_gate.max_approval_age_s,
         3600,

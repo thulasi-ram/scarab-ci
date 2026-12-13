@@ -179,7 +179,10 @@ fn trigger_protection_ref(trigger: &serde_json::Value) -> Option<String> {
 /// [`trigger_is_fork_code`], which counts a comment as the repository's own
 /// code for follow-ups and the forge token, only a trigger that names the
 /// code it builds counts.
-async fn builds_repository_code(db: &dyn Db, trigger: &serde_json::Value) -> Result<bool, DbError> {
+pub(crate) async fn builds_repository_code(
+    db: &dyn Db,
+    trigger: &serde_json::Value,
+) -> Result<bool, DbError> {
     Ok(match trigger_chain_root(db, trigger).await? {
         Some(root) => root["kind"].as_str() != Some("comment") && !root_trigger_is_fork_code(&root),
         None => false,

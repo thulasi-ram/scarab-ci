@@ -7,7 +7,8 @@
   superseded … OFF when the pipeline targets an Environment") and
   [0074](0074-deployments-leave-core.md) §2 ("no newest-wins cancel … its concurrency group
   always queues"), for a concurrency group whose policy is `replace-waiting`. Both stand for
-  every other policy.
+  every other policy. Also tightens 0032's `cancel-in-progress`: it cancels only a holder
+  that holds it too, and fork code has a namespace of its own in every group (§1).
 - **Builds on:** [0011](0011-durable-scheduler.md) (concurrency groups),
   [0078](0078-the-environment-adds-its-approval-gate.md) (Environment approval gates,
   Environment authority), [0087](0087-a-human-intervention-is-one-commit.md) (a cancel is
@@ -50,19 +51,30 @@ A Run past its commit point is never cancelled: the newer Run waits for it, as u
   newer Run that the Environment did not admit, so did not pass its eligibility and
   `allowed_refs`, never replaces a Run it governs: a pipeline that drops `environment:` and
   names the same group replaces nothing of it.
-- **Fork code never holds the policy.** A Run of fork code (a fork pull request, or a
-  dispatch at a commit no branch or tag names) stores `replace-waiting` as `queue`: its
-  Pipeline file is an outsider's, so it neither replaces nor is replaced.
+- **Both are deploy Runs, or neither.** A CI Run that names the deploy group replaces no
+  deploy.
+- **Only a Run that builds the repository's own code holds the policy.** A Run of fork code
+  (a fork pull request, or a dispatch at a commit no branch or tag names) and a Run a
+  comment started store `replace-waiting`, and `cancel-in-progress` too, as `queue`: whoever
+  wrote or asked for them did not have to be able to push, so they neither cancel nor are
+  replaced. A Run of fork code also takes its own namespace of the group (`fork:` before the
+  repository), so it never holds, or waits on, the repository's own slot.
+- **`cancel-in-progress` is two-sided too.** A Run that holds it cancels the Run holding the
+  slot only when that Run holds it as well; before this ADR a Run of any Pipeline naming the
+  group could cut off a governed deploy past its commit point.
 - **The group is the scope.** The supersede key (repo, ref, pipeline) is not used and stays
   limited to push, pull request and upstream Runs. A tag, manual or api Run of the group
   replaces like any other. A group shared by several branches replaces across them; the
   author chose that by naming the group.
-- **Newest means newest by creation.** A manual rollback dispatched after a waiting forward
-  deploy replaces it, though its commit is older.
+- **Newest means arrived last.** A webhook Run arrives when its delivery does (its row's
+  time); any other Run when it is created. A delivery handled slowly does not make its Run
+  look newer than one that arrived after it. A manual rollback dispatched after a waiting
+  forward deploy replaces it, though its commit is older.
 - **Every older replaceable Run goes**, not only the one holding the slot: B goes when C
   arrives, so nobody is asked to approve it later.
 - **A Run a person reopened is never replaced.** A Rerun or Retry of an ended Run, a
-  replaced one included, is that person's choice.
+  replaced one included, is that person's choice. A Run of a group that never started (no
+  Step has an Attempt) reopens queued, and waits for the slot.
 - An older Run still being created is waited for: the newer Run stays queued for a pass, and
   the creation sweep ends a creation that never finishes. So does an older Run that keeps
   changing under each plan.
@@ -97,7 +109,8 @@ every Run created before this ADR, is never replaceable.
 An Environment's baseline has a setting, *newer Runs replace waiting Runs*: `allow` (the
 default) or `refuse`. It is read when the newer Run is admitted. When the newer Run's
 Environment or the older Run's refuses, the newer Run waits as under `queue`. Changing it
-to `allow` loosens governance and needs a step-up. A Project overlay has no such setting.
+to `allow` loosens governance and needs a step-up. A write that leaves the setting out keeps
+what is stored. A Project overlay has no such setting.
 
 The default is `allow`: only a Run the same Environment admitted can replace a Run it
 governs (§1), so a newer Run has already passed the Environment's eligibility and
@@ -128,7 +141,10 @@ does not end it, as for every cancel by another Run today.
 In the Runs list a replaced Run reads *Replaced*, under the newer Run, as today, and its
 card says where it was stopped: **while queued**, **while waiting for approval**, or
 **before it started deploying** (Steps before its commit point were running). Nothing was
-deployed in any of the three. The runs list API carries it as `replaced_while`. Its gate
+deployed in any of the three. A Run with no commit point (neither governed nor a deploy Run)
+is replaced with no stage said. On the Run page, a policy the Run does not get is named with
+why: held as `queue` (a governed or deploy Run's `cancel-in-progress`; any policy of fork
+code or a comment trigger), or refused by the Run's Environment. The runs list API carries it as `replaced_while`. Its gate
 leaves the approvers' inbox, because a cancelled gate waits for nobody.
 
 ## Considered options
@@ -154,5 +170,8 @@ leaves the approvers' inbox, because a cancelled gate waits for nobody.
   and the older one has not reached its commit point".
 - A server older than this ADR reads `replace-waiting` as `queue` and the new columns are
   unused, so an older and a newer server can run side by side.
-- A Rerun of a replaced Run reopens it, and it is never replaced again (§1). Like any
-  Rerun in a concurrency group, it does not wait for the slot.
+- A Rerun of a replaced Run reopens it, and it is never replaced again (§1). One that never
+  started queues for the slot; one that started does not wait for it, as for any Rerun in a
+  concurrency group.
+- A Run of fork code no longer shares the repository's slot of its group, and a
+  `cancel-in-progress` Run no longer cancels a holder that does not hold the policy.

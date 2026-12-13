@@ -1105,20 +1105,20 @@ pub(crate) async fn get_run(
             .iter()
             .map(|s| (s.id.as_str(), s.withheld.as_slice())),
     );
-    // A `cancel-in-progress` the Run waits its turn instead of: the stored
-    // Pipeline is read only for a Run held as queue.
+    // A `cancel-in-progress` or `replace-waiting` the Run does not get: the
+    // stored Pipeline is read only for a Run held as queue, the trigger only
+    // then too, and the Environment only for a Run that holds replace-waiting.
     if let Some((_, policy)) = st.db.run_concurrency(&run).await? {
-        if policy == scarab_engine::ConcurrencyPolicy::Queue {
-            let declared = stored_pipeline
-                .get(st.db.as_ref(), &run)
-                .await?
-                .and_then(|ir| ir.concurrency.as_ref())
-                .map(|c| c.policy.clone());
-            withheld.extend(withheld_config::concurrency_overridden(
-                declared.as_deref(),
-                Some(policy),
-            ));
-        }
+        withheld.extend(
+            concurrency_withheld_of(
+                &st,
+                &run,
+                deploy_context.as_ref(),
+                &mut stored_pipeline,
+                policy,
+            )
+            .await?,
+        );
     }
     Ok(Json(RunStatusResponse {
         id: run.0,
@@ -1238,4 +1238,58 @@ pub(crate) async fn list_repo_runs(
     Ok(Json(RunListResponse {
         runs: run_summaries(&st, runs).await?,
     }))
+}
+
+/// The run-level entry for the `concurrency:` policy `run` declares and does
+/// not get, when it holds `policy` ([`withheld_config::concurrency_withheld`]).
+/// The stored Pipeline and the trigger are read only for a Run held as
+/// queue; the Environment only for one that holds `replace-waiting`.
+async fn concurrency_withheld_of(
+    st: &AppState,
+    run: &RunId,
+    deploy: Option<&scarab_engine::DeployContext>,
+    stored_pipeline: &mut withheld_config::StoredPipeline,
+    policy: scarab_engine::ConcurrencyPolicy,
+) -> Result<Option<withheld::RunWithheldDto>, ApiError> {
+    use scarab_engine::ConcurrencyPolicy::{Queue, ReplaceWaiting};
+    let db = st.db.as_ref();
+    let declared = if policy == Queue {
+        stored_pipeline
+            .get(db, run)
+            .await?
+            .and_then(|ir| ir.concurrency.as_ref())
+            .map(|c| scarab_engine::ConcurrencyPolicy::from_wire(&c.policy))
+    } else {
+        Some(policy)
+    };
+    let own_code = match (declared, policy) {
+        (Some(d), Queue) if d != Queue => match crate::base::run_facts::run_trigger(db, run).await?
+        {
+            Some((trigger, _)) => {
+                crate::base::run_facts::builds_repository_code(db, &trigger).await?
+            }
+            None => false,
+        },
+        _ => true,
+    };
+    let refused = match (policy, deploy, st.environment_governance.as_ref()) {
+        (ReplaceWaiting, Some(d), Some(store)) => store
+            .org_environment(&d.org, &d.environment)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|e| {
+                e.protection.approval_gate.replace_waiting_runs
+                    == scarab_project::ReplaceWaitingRuns::Refuse
+            }),
+        _ => false,
+    };
+    Ok(withheld_config::concurrency_withheld(
+        &withheld_config::ConcurrencyFacts {
+            declared,
+            stored: Some(policy),
+            own_code,
+            refused,
+        },
+    ))
 }

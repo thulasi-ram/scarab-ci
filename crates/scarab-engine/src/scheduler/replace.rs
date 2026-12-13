@@ -38,8 +38,10 @@ impl<'a> Scheduler<'a> {
     /// next plan reads the Run past its commit point and leaves it alone.
     ///
     /// Like [`supersede`](Self::supersede), the Run is marked replaced by
-    /// `by`, with where it was stopped, before the commit; the mark is
-    /// removed again whenever this call does not end it, an error included.
+    /// `by`, with where it was stopped, before the commit; a mark for `by`
+    /// is removed again whenever this call does not end the Run, an error
+    /// included, and so is one an earlier call left behind (a crash between
+    /// the mark and the commit).
     pub(super) async fn replace(
         &self,
         run: &RunId,
@@ -51,9 +53,8 @@ impl<'a> Scheduler<'a> {
         let Some(points) = self.db.run_commit_points(run).await? else {
             return Ok(ReplaceOutcome::Settled);
         };
-        let mut marked = false;
-        let planned = self.plan_replace(run, by, &points, &mut marked).await;
-        if marked && !matches!(planned, Ok(Planned::Ended)) {
+        let planned = self.plan_replace(run, by, &points).await;
+        if !matches!(planned, Ok(Planned::Ended)) {
             let cleared = self.db.clear_run_superseded_by(run, by).await;
             if planned.is_ok() {
                 cleared?;
@@ -70,7 +71,6 @@ impl<'a> Scheduler<'a> {
         run: &RunId,
         by: &RunId,
         points: &[StepId],
-        marked: &mut bool,
     ) -> Result<Planned, SchedulerError> {
         for _ in 0..REPLAN_LIMIT {
             let Some(guard) = self.db.run_guard(run).await? else {
@@ -86,11 +86,10 @@ impl<'a> Scheduler<'a> {
             if self.approval_met(run, &steps, points).await? {
                 return Ok(Planned::NotReplaceable);
             }
-            if !*marked {
-                self.db.set_run_superseded_by(run, by).await?;
-                *marked = true;
-            }
-            self.db.set_run_replaced_while(run, by, stage).await?;
+            // A Run with no commit point deployed nothing to be stopped
+            // before: it is replaced, but no stage is said.
+            let said = (!points.is_empty()).then_some(stage);
+            self.db.mark_run_replaced(run, by, said).await?;
             let services = self.db.run_services(run).await?;
             let now = self.clock.now().await;
             if self
@@ -108,7 +107,7 @@ impl<'a> Scheduler<'a> {
                 tracing::info!(
                     run = %run.0,
                     by = %by.0,
-                    stage = stage.as_str(),
+                    stage = said.map_or("-", ReplacedWhile::as_str),
                     "replaced by a newer Run of its `replace-waiting` concurrency group"
                 );
                 return Ok(Planned::Ended);

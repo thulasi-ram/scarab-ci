@@ -85,7 +85,15 @@ impl<'a> Scheduler<'a> {
             }
             if let Some((group, policy)) = self.db.run_concurrency(run).await? {
                 if let Some(holder) = self.db.acquire_slot(leader, &group, run).await? {
-                    if policy == ConcurrencyPolicy::CancelInProgress {
+                    // Only a holder that holds `cancel-in-progress` itself is
+                    // cancelled: a governed or deploy Run stores it as
+                    // `queue`, and so does a Run of fork code or one a comment
+                    // started (ADR-0074 §2, ADR-0092 §1), whatever the newer
+                    // Run's Pipeline says.
+                    if policy == ConcurrencyPolicy::CancelInProgress
+                        && self.db.run_concurrency(&holder).await?.map(|(_, p)| p)
+                            == Some(ConcurrencyPolicy::CancelInProgress)
+                    {
                         self.supersede(&holder, run).await?;
                     }
                     return Ok(()); // slot busy — wait for it to free
