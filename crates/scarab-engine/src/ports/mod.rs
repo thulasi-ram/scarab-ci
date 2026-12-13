@@ -8,6 +8,9 @@ pub use crate::executor::{
     MIN_DOCUMENT_STRING_BYTES,
 };
 
+mod concurrency;
+pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -15,9 +18,9 @@ use crate::delivery::RunCreationStore;
 use crate::lease::{LeaderTerm, LeaseStore};
 use crate::logstore::LogStore;
 use crate::{
-    Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, FailureKind, OutboxId,
-    OutboxMessage, ReplacedWhile, RunGuard, RunId, RunIntervention, RunListFilter, RunService,
-    RunStatus, RunSummary, ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    Attempt, AttemptId, DbError, EventKind, FailureKind, OutboxId, OutboxMessage, RunGuard, RunId,
+    RunIntervention, RunListFilter, RunService, RunStatus, RunSummary, ServiceStatus, StepId,
+    StepRun, StepSpec, StepStatus, Timestamp,
 };
 
 /// The lease resource the scheduler's leader holds (ADR-0003).
