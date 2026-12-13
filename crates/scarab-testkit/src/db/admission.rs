@@ -83,10 +83,13 @@ impl InMemoryState {
         &mut self,
         run: &RunId,
         points: &[StepId],
-        arrived_at: Timestamp,
+        arrived_at: Option<Timestamp>,
     ) -> Result<(), DbError> {
         self.run_commit_points.insert(run.clone(), points.to_vec());
-        self.run_arrived_at.insert(run.clone(), arrived_at);
+        // `None`: when the Run was created, this store's clock.
+        if let Some(at) = arrived_at {
+            self.run_arrived_at.insert(run.clone(), at);
+        }
         Ok(())
     }
 
@@ -261,7 +264,7 @@ impl AdmissionStore for InMemoryDb {
         &self,
         run: &RunId,
         points: &[StepId],
-        arrived_at: Timestamp,
+        arrived_at: Option<Timestamp>,
     ) -> Result<(), DbError> {
         self.state().set_run_commit_points(run, points, arrived_at)
     }

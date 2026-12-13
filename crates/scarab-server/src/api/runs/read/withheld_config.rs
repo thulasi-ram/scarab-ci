@@ -150,7 +150,9 @@ pub(crate) fn concurrency_withheld(f: &ConcurrencyFacts) -> Option<RunWithheldDt
     let (kind, cause) = match (f.declared, f.stored) {
         (Some(CancelInProgress), Some(Queue)) if !f.own_code => (CONCURRENCY, NOT_REPOSITORY_CODE),
         (Some(CancelInProgress), Some(Queue)) => (CONCURRENCY, QUEUED),
-        (Some(ReplaceWaiting), Some(Queue)) => (REPLACE_WAITING, NOT_REPOSITORY_CODE),
+        (Some(ReplaceWaiting), Some(Queue)) if !f.own_code => {
+            (REPLACE_WAITING, NOT_REPOSITORY_CODE)
+        }
         (_, Some(ReplaceWaiting)) if f.refused => (REPLACE_WAITING, ENVIRONMENT_REFUSES),
         _ => return None,
     };

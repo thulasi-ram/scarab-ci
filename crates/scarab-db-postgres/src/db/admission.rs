@@ -177,16 +177,20 @@ impl AdmissionStore for PostgresDb {
         &self,
         run: &RunId,
         points: &[StepId],
-        arrived_at: Timestamp,
+        arrived_at: Option<Timestamp>,
     ) -> Result<(), DbError> {
         let ids: Vec<&str> = points.iter().map(|p| p.0.as_str()).collect();
-        sqlx::query("UPDATE runs SET commit_points = $2, arrived_at = $3 WHERE id = $1")
-            .bind(&run.0)
-            .bind(&ids)
-            .bind(arrived_at.0)
-            .execute(self.pool())
-            .await
-            .map_err(db_err)?;
+        sqlx::query(
+            "UPDATE runs SET commit_points = $2,
+                 arrived_at = coalesce($3, (extract(epoch from now()) * 1000)::bigint)
+             WHERE id = $1",
+        )
+        .bind(&run.0)
+        .bind(&ids)
+        .bind(arrived_at.map(|t| t.0))
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
         Ok(())
     }
 

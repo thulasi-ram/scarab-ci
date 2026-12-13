@@ -66,8 +66,9 @@ A Run past its commit point is never cancelled: the newer Run waits for it, as u
   limited to push, pull request and upstream Runs. A tag, manual or api Run of the group
   replaces like any other. A group shared by several branches replaces across them; the
   author chose that by naming the group.
-- **Newest means arrived last.** A webhook Run arrives when its delivery does (its row's
-  time); any other Run when it is created. A delivery handled slowly does not make its Run
+- **Newest means arrived last.** A webhook Run arrives when its delivery first did (its
+  row's time, a later try included); any other Run when it is created. Both times are the
+  database's clock. A delivery handled slowly does not make its Run
   look newer than one that arrived after it. A manual rollback dispatched after a waiting
   forward deploy replaces it, though its commit is older.
 - **Every older replaceable Run goes**, not only the one holding the slot: B goes when C
@@ -174,4 +175,10 @@ leaves the approvers' inbox, because a cancelled gate waits for nobody.
   started queues for the slot; one that started does not wait for it, as for any Rerun in a
   concurrency group.
 - A Run of fork code no longer shares the repository's slot of its group, and a
-  `cancel-in-progress` Run no longer cancels a holder that does not hold the policy.
+  `cancel-in-progress` Run no longer cancels a holder that does not hold the policy. The
+  trade: a Run of fork code that an Environment admits (one whose `allowed_refs` lets
+  `refs/pull/*` in) can run beside a deploy of the repository's own code to that
+  Environment, where it used to wait for it. It gets none of the Environment's secrets or
+  cloud identities either way. Every outsider's Run of a group shares the one `fork:` slot.
+- A reopened Run (a Rerun or Retry of an ended one) cancels and replaces nothing on its way
+  back through admission: it only queues.

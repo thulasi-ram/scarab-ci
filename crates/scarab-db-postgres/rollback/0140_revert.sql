@@ -1,5 +1,5 @@
 -- Revert migration 0140 (`replace-waiting`: `runs.commit_points`,
--- `runs.replaced_while`, `org_environments.replace_waiting_runs`), so a
+-- `runs.arrived_at`, `runs.replaced_while`, `org_environments.replace_waiting_runs`), so a
 -- server built before it starts on this database again: such a server
 -- refuses to start on a database with a migration it does not know. Not a
 -- migration: the migrator never runs this file. A second run changes

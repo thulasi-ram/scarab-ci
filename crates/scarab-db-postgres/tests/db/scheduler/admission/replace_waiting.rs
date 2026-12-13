@@ -69,7 +69,7 @@ async fn seed(db: &dyn Db, run: &str, created: i64, policy: ConcurrencyPolicy) -
     db.create_run(&run, 1, 1, at).await.unwrap();
     db.set_run_concurrency(&run, GROUP, policy).await.unwrap();
     if policy == ConcurrencyPolicy::ReplaceWaiting {
-        db.set_run_commit_points(&run, &[id("approve"), id("apply")], at)
+        db.set_run_commit_points(&run, &[id("approve"), id("apply")], Some(at))
             .await
             .unwrap();
     }
@@ -336,7 +336,7 @@ async fn the_run_that_arrived_later_is_the_newer() {
     // arrived at t=2 and was created at t=2.
     let quick = seed(&db, "run-quick", 2, ConcurrencyPolicy::ReplaceWaiting).await;
     let slow = seed(&db, "run-slow", 3, ConcurrencyPolicy::ReplaceWaiting).await;
-    db.set_run_commit_points(&slow, &[id("approve"), id("apply")], Timestamp(1))
+    db.set_run_commit_points(&slow, &[id("approve"), id("apply")], Some(Timestamp(1)))
         .await
         .unwrap();
 

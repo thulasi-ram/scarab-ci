@@ -644,13 +644,14 @@ pub trait AdmissionStore: Send + Sync {
 
     /// Store the ids of the gates and Steps that are `run`'s commit point
     /// (ADR-0092 §2), and when its trigger arrived (what orders the Runs of
-    /// its group), for a Run whose policy is `replace-waiting`. Written
-    /// once, at creation.
+    /// its group; `None`: now, on the store's clock, which is the clock a
+    /// delivery's arrival is on), for a Run whose policy is
+    /// `replace-waiting`. Written once, at creation.
     async fn set_run_commit_points(
         &self,
         run: &RunId,
         points: &[StepId],
-        arrived_at: Timestamp,
+        arrived_at: Option<Timestamp>,
     ) -> Result<(), DbError>;
 
     /// `run`'s commit point as creation stored it; `None` for a Run stored

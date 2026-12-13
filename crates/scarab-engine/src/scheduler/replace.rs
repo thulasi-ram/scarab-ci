@@ -20,6 +20,9 @@ pub(super) enum ReplaceOutcome {
 /// How one round of plans ended.
 enum Planned {
     Ended,
+    /// It had ended when read: a mark on it is left as it is (an earlier
+    /// pass of the newer Run may have ended it).
+    EndedBefore,
     NotReplaceable,
     Contended,
 }
@@ -54,14 +57,16 @@ impl<'a> Scheduler<'a> {
             return Ok(ReplaceOutcome::Settled);
         };
         let planned = self.plan_replace(run, by, &points).await;
-        if !matches!(planned, Ok(Planned::Ended)) {
+        if !matches!(planned, Ok(Planned::Ended | Planned::EndedBefore)) {
             let cleared = self.db.clear_run_superseded_by(run, by).await;
             if planned.is_ok() {
                 cleared?;
             }
         }
         Ok(match planned? {
-            Planned::Ended | Planned::NotReplaceable => ReplaceOutcome::Settled,
+            Planned::Ended | Planned::EndedBefore | Planned::NotReplaceable => {
+                ReplaceOutcome::Settled
+            }
             Planned::Contended => ReplaceOutcome::Wait,
         })
     }
@@ -77,7 +82,7 @@ impl<'a> Scheduler<'a> {
                 return Ok(Planned::NotReplaceable);
             };
             if guard.status.is_terminal() {
-                return Ok(Planned::NotReplaceable);
+                return Ok(Planned::EndedBefore);
             }
             let steps = self.db.steps_of_run(run).await?;
             let Some(stage) = replaceable_stage(guard.status, &steps, points) else {

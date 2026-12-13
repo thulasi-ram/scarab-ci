@@ -158,8 +158,9 @@ pub(crate) async fn persist_run_from_ir(
             }
         }
     }
-    // When the trigger arrived: a delivery's row time, else now (ADR-0092).
-    let arrived_at = claim.map_or(now, |c| c.arrived_at);
+    // When the trigger arrived: a delivery's row time; else the database's
+    // now, written by the store, so every arrival is on one clock (ADR-0092).
+    let arrived_at = claim.map(|c| c.arrived_at);
     let written = write_run_from_ir(
         db,
         run,
@@ -302,7 +303,7 @@ where
 async fn write_run_from_ir(
     db: &dyn Db,
     run: &RunId,
-    arrived_at: Timestamp,
+    arrived_at: Option<Timestamp>,
     ir: &scarab_pipeline::PipelineIr,
     event: &scarab_forge::Event,
     pipeline: &str,
@@ -442,9 +443,11 @@ async fn write_run_from_ir(
     // created ([`concurrency_group_key`]).
     if let (Some(c), Some(group)) = (&ir.concurrency, concurrency_group) {
         let declared = ConcurrencyPolicy::from_wire(&c.policy);
-        let builds_own_code = !gov.locked_out()
-            && crate::base::run_facts::builds_repository_code(db, &event.context()["event"])
-                .await?;
+        // Read only for a policy that can cancel another Run.
+        let builds_own_code = declared == ConcurrencyPolicy::Queue
+            || (!gov.locked_out()
+                && crate::base::run_facts::builds_repository_code(db, &event.context()["event"])
+                    .await?);
         // ADR-0032: a governed (environment-targeting) deploy still SERIALIZES
         // against its group, but must never silently cancel the current slot
         // holder — an in-flight production deploy is not disposable. So a governed
