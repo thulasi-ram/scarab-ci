@@ -7298,13 +7298,7 @@ export interface components {
             max_approval_age_s?: number | null;
             /** @description `add` (default) or `refuse`. */
             missing_gate_mode?: components["schemas"]["MissingGateModeDto"];
-            /**
-             * @description `allow` (default) or `refuse`: whether a newer Run of a
-             *     `replace-waiting` concurrency group may replace a Run of this
-             *     Environment that has not started deploying. `refuse` → `allow`
-             *     needs a step-up.
-             */
-            replace_waiting_runs?: components["schemas"]["ReplaceWaitingRunsDto"];
+            replace_waiting_runs?: null | components["schemas"]["ReplaceWaitingRunsDto"];
             /**
              * Format: int32
              * @description How many of `approvers` must approve, 1 to their number; omitted =

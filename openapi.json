@@ -19477,8 +19477,15 @@
             "description": "`add` (default) or `refuse`."
           },
           "replace_waiting_runs": {
-            "$ref": "#/components/schemas/ReplaceWaitingRunsDto",
-            "description": "`allow` (default) or `refuse`: whether a newer Run of a\n`replace-waiting` concurrency group may replace a Run of this\nEnvironment that has not started deploying. `refuse` → `allow`\nneeds a step-up."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReplaceWaitingRunsDto",
+                "description": "`allow` (default) or `refuse`: whether a newer Run of a\n`replace-waiting` concurrency group may replace a Run of this\nEnvironment that has not started deploying. `refuse` → `allow`\nneeds a step-up. Omitted keeps what is stored."
+              }
+            ]
           },
           "required_approvals": {
             "type": [
