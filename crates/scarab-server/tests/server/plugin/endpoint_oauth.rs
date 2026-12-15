@@ -55,6 +55,8 @@ const NAME: &str = "secret-mcp-name";
 const ID: &str = "0000000001";
 const CLIENT: &str = "https://claude.ai/oauth/mcp-client-metadata";
 const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
+/// A native client (Claude Code's document, on the allowed `claude.ai`).
+const NATIVE_CLIENT: &str = "https://claude.ai/oauth/claude-code-client-metadata";
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
 // ---------------------------------------------------------------------------
@@ -954,18 +956,18 @@ async fn as_bearer(
     send(app, req).await.status()
 }
 
-/// amy consents to `run.read` and `step.logs.read` with `verifier`: the
-/// code. She signs in again first, since a test may have moved the clock
-/// past her earlier session.
-async fn consent(w: &World, verifier: &str) -> String {
-    let mut body = authorization(CLIENT, REDIRECT, verifier, "S256");
+/// amy consents to `run.read` and `step.logs.read` for `client` returning
+/// to `redirect`, with `verifier`: the code. She signs in again first, since
+/// a test may have moved the clock past her earlier session.
+async fn consent(w: &World, client: &str, redirect: &str, verifier: &str) -> String {
+    let mut body = authorization(client, redirect, verifier, "S256");
     body["operations"] = json!(["run.read", "step.logs.read"]);
     let amy = browser(&w.app, "amy-code").await;
     let (status, answer) = as_browser(&w.app, &amy, "/v1/oauth/consent", &body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let redirect = reqwest::Url::parse(answer["redirect_to"].as_str().unwrap()).unwrap();
-    assert!(redirect.as_str().starts_with(REDIRECT), "{redirect}");
-    let pairs: BTreeMap<String, String> = redirect.query_pairs().into_owned().collect();
+    let to = reqwest::Url::parse(answer["redirect_to"].as_str().unwrap()).unwrap();
+    assert!(to.as_str().starts_with(redirect), "{to}");
+    let pairs: BTreeMap<String, String> = to.query_pairs().into_owned().collect();
     assert_eq!(pairs.get("state").map(String::as_str), Some("s1"));
     assert_eq!(pairs.get("iss").map(String::as_str), Some(PUBLIC));
     pairs["code"].clone()
@@ -1026,7 +1028,7 @@ async fn refresh(app: &Router, secret: &str) -> (StatusCode, Value) {
 /// A connected app: (access token, refresh secret).
 async fn connect(w: &World, seed: char) -> (String, String) {
     let v = verifier(seed);
-    let code = consent(w, &v).await;
+    let code = consent(w, CLIENT, REDIRECT, &v).await;
     let (status, tokens) = exchange(&w.app, &code, CLIENT, REDIRECT, &v).await;
     assert_eq!(status, StatusCode::OK, "{tokens}");
     (
@@ -1100,7 +1102,8 @@ async fn the_metadata_documents_advertise_public_clients_and_metadata_documents(
 
 /// An authorization request is checked before anyone consents: a client
 /// whose host the org does not allow, a document that names another client,
-/// a redirect URI not listed exactly, PKCE other than `S256`. A person with
+/// a redirect URI not listed exactly (or a loopback one from a document
+/// that lists none), PKCE other than `S256`. A person with
 /// no role in the org gets the same 404 for an installation that exists and
 /// one that does not, and no document is fetched for them. A token, issued
 /// or `oauth`, never describes or consents.
@@ -1130,6 +1133,11 @@ async fn an_authorization_request_is_checked_before_consent() {
         (
             "a redirect URI not listed exactly",
             authorization(CLIENT, &format!("{REDIRECT}/"), &v, "S256"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "a loopback redirect the document does not list",
+            authorization(CLIENT, "http://localhost:5/callback", &v, "S256"),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -1219,6 +1227,57 @@ async fn an_authorization_request_is_checked_before_consent() {
     w.cleanup().await;
 }
 
+/// A native client listens on a port it picks at run time: its document
+/// lists `http://localhost/callback`, and a consent returning to
+/// `http://localhost:53682/callback` gives it a code there. The code is
+/// bound to that exact URI: another port is `invalid_grant` and spends
+/// nothing, and the URI the consent used gets a token that works at the
+/// endpoint.
+#[tokio::test]
+async fn a_native_client_connects_through_a_loopback_redirect_on_any_port() {
+    let Some(w) = world().await else {
+        return;
+    };
+    w.fetcher.serve_url(
+        NATIVE_CLIENT,
+        &json!({
+            "client_id": NATIVE_CLIENT,
+            "client_name": "Claude Code",
+            "redirect_uris": ["http://localhost/callback", "http://127.0.0.1/callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        })
+        .to_string(),
+    );
+    let redirect = "http://localhost:53682/callback";
+    let v = verifier('n');
+    let code = consent(&w, NATIVE_CLIENT, redirect, &v).await;
+
+    let (status, answer) = exchange(
+        &w.app,
+        &code,
+        NATIVE_CLIENT,
+        "http://localhost:53683/callback",
+        &v,
+    )
+    .await;
+    assert_eq!(
+        (status, error_of(&answer)),
+        (StatusCode::BAD_REQUEST, "invalid_grant"),
+        "another port: {answer}"
+    );
+    let (status, tokens) = exchange(&w.app, &code, NATIVE_CLIENT, redirect, &v).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the other port spent nothing: {tokens}"
+    );
+    let access = tokens["access_token"].as_str().unwrap();
+    assert_eq!(call_endpoint(&w.app, access, "ok").await.0, StatusCode::OK);
+    w.cleanup().await;
+}
+
 /// A code is spent once, and only by its client, redirect URI and verifier:
 /// wrong ones spend nothing. Its token works at the endpoint. Presenting the
 /// spent code again with the right verifier revokes the grant it became,
@@ -1229,7 +1288,7 @@ async fn a_code_is_spent_once_by_its_verifier_and_a_replay_revokes_its_grant() {
         return;
     };
     let v = verifier('a');
-    let code = consent(&w, &v).await;
+    let code = consent(&w, CLIENT, REDIRECT, &v).await;
     for (why, client, redirect, verifier) in [
         ("another verifier", CLIENT, REDIRECT, "b".repeat(48)),
         (
@@ -1276,7 +1335,7 @@ async fn a_code_is_spent_once_by_its_verifier_and_a_replay_revokes_its_grant() {
     assert_eq!(error_of(&answer), "invalid_grant");
 
     let late = verifier('l');
-    let code = consent(&w, &late).await;
+    let code = consent(&w, CLIENT, REDIRECT, &late).await;
     w.clock.advance(2 * 60 * 1000);
     let (status, answer) = exchange(&w.app, &code, CLIENT, REDIRECT, &late).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -1398,7 +1457,7 @@ async fn a_code_is_checked_before_it_is_spent() {
     };
     for (seed, with_resource) in [('p', false), ('q', true)] {
         let v = verifier(seed);
-        let code = consent(&w, &v).await;
+        let code = consent(&w, CLIENT, REDIRECT, &v).await;
         let resource = resource(ID);
         let mut pairs = vec![
             ("grant_type", "authorization_code"),
@@ -1430,7 +1489,7 @@ async fn a_code_is_checked_before_it_is_spent() {
     }
 
     let v = verifier('r');
-    let code = consent(&w, &v).await;
+    let code = consent(&w, CLIENT, REDIRECT, &v).await;
     assert_eq!(
         as_bearer(
             &w.app,

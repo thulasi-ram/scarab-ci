@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { authorizationParams, connectedAppState, deniedRedirect, endpointLabel } from "./connected-apps";
+import {
+  authorizationParams,
+  connectedAppState,
+  deniedRedirect,
+  endpointLabel,
+  loopbackLabel,
+} from "./connected-apps";
 
 describe("authorizationParams", () => {
   it("keeps the request's parameters and names what is missing", () => {
@@ -23,6 +29,19 @@ describe("deniedRedirect", () => {
     expect(deniedRedirect("https://claude.ai/api/mcp/auth_callback", "s1")).toBe(
       "https://claude.ai/api/mcp/auth_callback?error=access_denied&state=s1",
     );
+  });
+
+  it("keeps a native app's loopback port", () => {
+    expect(deniedRedirect("http://localhost:53682/callback", "s1")).toBe(
+      "http://localhost:53682/callback?error=access_denied&state=s1",
+    );
+  });
+});
+
+describe("loopbackLabel", () => {
+  it("names the host and port of an http redirect only", () => {
+    expect(loopbackLabel("http://localhost:53682/callback")).toBe("localhost:53682");
+    expect(loopbackLabel("https://claude.ai/api/mcp/auth_callback")).toBeNull();
   });
 });
 

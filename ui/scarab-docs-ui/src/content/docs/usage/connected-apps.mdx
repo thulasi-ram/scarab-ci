@@ -33,6 +33,12 @@ you hold at each call), and the operations it may use. Reads of Runs, Steps and 
 everything else starts unticked. Connecting asks for your passkey every time. No app can approve a
 gate.
 
+An app's redirect must be an https URL its description lists exactly, or, for a native app such
+as Claude Code, an http URL on `localhost`, `127.0.0.1` or `[::1]`. A native app listens on a port
+it picks each time, so Scarab accepts a loopback redirect its description lists on any port, with
+the same host, path and query. The consent page then says the app returns to a program on this
+computer and names the port.
+
 The app gets a token that lasts an hour and a refresh secret that changes each time it is used. A
 refresh secret used twice revokes the connection, except one retry within 30 seconds; a second
 retry in that time is refused and the connection stays. A connection ends 30 days after its last

@@ -11,8 +11,12 @@
 //!   fetcher, [`crate::base::library_fetch::HttpsFetcher`]) only from a host an
 //!   org admin listed ([`scarab_identity::OAuthClientMetadataHost`]). Its
 //!   `client_id` must equal the URL, it may not declare a shared-secret auth
-//!   method, and `redirect_uri` must be one of its `redirect_uris` exactly.
-//!   There is no client registration endpoint.
+//!   method, and an https `redirect_uri` must be one of its `redirect_uris`
+//!   exactly. A native client (Claude Code, for one) listens on a loopback
+//!   port it picks at run time, so an http `redirect_uri` on `localhost`,
+//!   `127.0.0.1` or `[::1]` matches a listed URI with the same host, path and
+//!   query on any port (RFC 8252 §7.3). There is no client registration
+//!   endpoint.
 //! - **The resource** (RFC 8707) is one endpoint's canonical URL
 //!   ([`crate::plugin::endpoint_address::canonical_endpoint_url`]); the token's
 //!   audience is that URL, and the endpoint accepts it nowhere else.
@@ -124,7 +128,15 @@ pub(crate) fn client_id_host(client_id: &str) -> Option<String> {
 
 /// Check a client metadata document against the request: its `client_id`
 /// is the URL it came from, it declares no shared-secret auth method, and
-/// it lists `redirect_uri` exactly.
+/// it lists `redirect_uri`.
+///
+/// `redirect_uri` has no fragment and no userinfo. An https one must be
+/// listed exactly, as a string (a parsed URL would drop `:443` and dot
+/// segments). An http one must be on a loopback host
+/// ([`is_loopback_host`]) and in normal form, and matches a listed http URI
+/// with the same host, path and query whatever the port on either side: a
+/// listed `http://localhost:3000/callback` admits
+/// `http://localhost:4000/callback`. Any other scheme is refused.
 pub fn check_client_metadata(
     document: &serde_json::Value,
     client_id: &str,
@@ -145,19 +157,72 @@ pub fn check_client_metadata(
             ))
         }
     }
-    let listed = document
-        .get("redirect_uris")
-        .and_then(|v| v.as_array())
-        .is_some_and(|uris| uris.iter().any(|u| u.as_str() == Some(redirect_uri)));
-    if !listed {
-        return Err("redirect_uri is not one of the client's redirect_uris".into());
-    }
     let redirect =
         reqwest::Url::parse(redirect_uri).map_err(|_| "redirect_uri is not a URL".to_string())?;
-    if redirect.scheme() != "https" || redirect.fragment().is_some() {
-        return Err("redirect_uri must be an https URL with no fragment".into());
+    if redirect.fragment().is_some()
+        || !redirect.username().is_empty()
+        || redirect.password().is_some()
+    {
+        return Err("redirect_uri must have no fragment and no userinfo".into());
+    }
+    let listed: Vec<&str> = document
+        .get("redirect_uris")
+        .and_then(|v| v.as_array())
+        .map(|uris| uris.iter().filter_map(|u| u.as_str()).collect())
+        .unwrap_or_default();
+    let found = match redirect.scheme() {
+        "https" => listed.iter().any(|u| *u == redirect_uri),
+        "http" => {
+            let host = redirect.host_str().unwrap_or_default();
+            if !is_loopback_host(host) {
+                return Err(format!(
+                    "redirect_uri may use http only on a loopback host (localhost, \
+                     127.0.0.1 or [::1]), not `{host}`"
+                ));
+            }
+            if redirect.as_str() != redirect_uri {
+                return Err(format!(
+                    "redirect_uri must be written in its normal form, `{redirect}`"
+                ));
+            }
+            listed
+                .iter()
+                .any(|u| loopback_redirect_listed(u, &redirect))
+        }
+        _ => {
+            return Err(
+                "redirect_uri must be an https URL, or an http URL on a loopback host".into(),
+            )
+        }
+    };
+    if !found {
+        return Err("redirect_uri is not one of the client's redirect_uris".into());
     }
     Ok(())
+}
+
+/// A host a native client's own listener runs on: `localhost`, `127.0.0.1`
+/// or `[::1]`, as a parsed URL's `host_str` writes them. Nothing else, not
+/// `localhost.` and not the rest of `127.0.0.0/8`.
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+/// Whether `listed`, one of a document's `redirect_uris`, admits the
+/// loopback redirect `requested`: an http URL with the same host (no
+/// aliasing between `localhost` and the addresses), path and query, and no
+/// fragment or userinfo. The port is ignored on both sides.
+fn loopback_redirect_listed(listed: &str, requested: &reqwest::Url) -> bool {
+    let Ok(listed) = reqwest::Url::parse(listed) else {
+        return false;
+    };
+    listed.scheme() == "http"
+        && listed.fragment().is_none()
+        && listed.username().is_empty()
+        && listed.password().is_none()
+        && listed.host_str() == requested.host_str()
+        && listed.path() == requested.path()
+        && listed.query() == requested.query()
 }
 
 #[cfg(test)]
@@ -219,5 +284,63 @@ mod tests {
         assert_eq!(client_id_host("http://claude.ai/x"), None);
         assert_eq!(client_id_host("https://claude.ai/"), None);
         assert_eq!(client_id_host("https://u:p@claude.ai/x"), None);
+    }
+
+    /// A native client's loopback redirect matches a listed one on any port,
+    /// and only on the same loopback host, path and query; an https redirect
+    /// still matches only as the exact listed string.
+    #[test]
+    fn a_loopback_redirect_matches_on_any_port_and_nothing_else_loosens() {
+        const ID: &str = "https://claude.ai/oauth/claude-code-client-metadata";
+        fn doc(uris: &[&str]) -> serde_json::Value {
+            serde_json::json!({
+                "client_id": ID,
+                "redirect_uris": uris,
+                "token_endpoint_auth_method": "none",
+            })
+        }
+        let claude_code = doc(&["http://localhost/callback", "http://127.0.0.1/callback"]);
+        let localhost_only = doc(&["http://localhost/callback"]);
+        let with_port = doc(&["http://localhost:3000/callback"]);
+        let ipv6 = doc(&["http://[::1]/callback"]);
+        let plain_http = doc(&["http://claude.ai/callback"]);
+        let https_localhost = doc(&["https://localhost/callback"]);
+        let https = doc(&["https://claude.ai/oauth/cb"]);
+        for (document, redirect) in [
+            (&claude_code, "http://localhost:53682/callback"),
+            (&claude_code, "http://127.0.0.1:1/callback"),
+            (&claude_code, "http://localhost/callback"),
+            (&ipv6, "http://[::1]:5/callback"),
+            (&with_port, "http://localhost:4000/callback"),
+        ] {
+            assert_eq!(
+                check_client_metadata(document, ID, redirect),
+                Ok(()),
+                "{redirect} against {document}"
+            );
+        }
+        for (document, redirect) in [
+            (&claude_code, "http://localhost.:5/callback"),
+            (&claude_code, "http://127.0.0.2:5/callback"),
+            (&localhost_only, "http://127.0.0.1:5/callback"),
+            (&claude_code, "http://localhost:5/callback/"),
+            (&claude_code, "http://localhost:5/callback?x=1"),
+            (&claude_code, "http://localhost:5/callback#f"),
+            (&claude_code, "http://u@localhost:5/callback"),
+            // Loopback hosts, but not in normal form: refused by that rule,
+            // not by host matching (the stored URI must be the one used).
+            (&claude_code, "http://LOCALHOST:5/callback"),
+            (&claude_code, "http://127.1:5/callback"),
+            (&claude_code, "http://localhost:80/callback"),
+            (&plain_http, "http://claude.ai/callback"),
+            (&https_localhost, "http://localhost:5/callback"),
+            (&https, "https://claude.ai:443/oauth/cb"),
+            (&claude_code, "ftp://localhost:5/callback"),
+        ] {
+            assert!(
+                check_client_metadata(document, ID, redirect).is_err(),
+                "{redirect} against {document}"
+            );
+        }
     }
 }

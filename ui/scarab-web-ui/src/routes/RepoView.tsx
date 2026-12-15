@@ -72,22 +72,28 @@ import {
   arrivedLabel,
   arrivedView,
   authorSlot,
+  clockBeside,
   clockTime,
   dayGroups,
   dayLabel,
   daySummary,
   deployTag,
   kindFirst,
+  listEntries,
   placeReplaced,
   pullNumber,
   refusalDetail,
   replacedBy,
+  replacedLabel,
+  replacedNoun,
+  replacedNumbers,
+  replacedSpan,
   rowStatus,
   runBranch,
   splitArrived,
-  type DayGroup,
-  type Placed,
+  type ListEntry,
   type Replaced,
+  type ReplacedGroup,
 } from "../run-row";
 import { allowedFailuresText, statusWord } from "../run-page";
 import { OriginLine, RowStatus, RowTitle, SkeletonRow, StatusMark } from "../components/RunRow";
@@ -132,8 +138,9 @@ import Pill from "../components/Pill";
 type Feed<T> = { key: string; items: T[] | null; at: number | null; failedAt: number | null };
 /** A row of the list: a Run, or a trigger that was refused. */
 type Row = RunListRow<RunSummary, RefusedRun>;
-/** One entry of the flattened list: a day header or a row. */
-type Entry = { t: "day"; g: DayGroup<Row> } | { t: "row"; item: Placed<Row> };
+/** One entry of the flattened list: a day header, a row, a strip of
+ *  replaced Runs, or one of them while the strip is open. */
+type Entry = ListEntry<Row>;
 /** A row's key, stable across polls. */
 const listKey = (row: Row): string => (row.kind === "run" ? `r:${row.run.id}` : `x:${row.refused.id}`);
 
@@ -485,33 +492,38 @@ export default function RepoView() {
     if (arrivals().showNow) untrack(showArrived);
   });
 
-  // The rows in day groups, each replaced Run under the Run that replaced
-  // it, flattened to keys: a row keeps its DOM across polls and updates in
-  // place (a `<For>` over strings keys by value). Only a cancelled Run is
-  // replaced. The groups depend on the rows only; a header's day name reads
-  // the clock where it is drawn.
-  const view = createMemo(() => {
-    const groups = dayGroups(
+  // The rows in day groups, each replaced Run in a strip under the Run that
+  // replaced it, flattened to keys: a row keeps its DOM across polls and
+  // updates in place (a `<For>` over strings keys by value). Only a cancelled
+  // Run is replaced. The groups depend on the rows only; a header's day name
+  // reads the clock where it is drawn.
+  const groups = createMemo(() =>
+    dayGroups(
       placeReplaced(listRows(), (row) =>
         row.kind === "run" ? { ...row.run, replaced_by: replacedBy(row.run) } : null,
       ),
       (row) => (row.kind === "run" ? row.run.status : "refused"),
-    );
-    const order: string[] = [];
-    const byKey = new Map<string, Entry>();
-    for (const g of groups) {
-      let dk = `d:${g.key}`;
-      while (byKey.has(dk)) dk += "+";
-      order.push(dk);
-      byKey.set(dk, { t: "day", g });
-      for (const item of g.items) {
-        const k = listKey(item.row);
-        order.push(k);
-        byKey.set(k, { t: "row", item });
-      }
-    }
-    return { order, byKey };
+    ),
+  );
+  // The strips open on this page, by the key of the Run that replaced them.
+  // Kept apart from the rows, so a poll does not close them; a strip that
+  // moves to a newer replacer (its chain grew) opens closed.
+  const [openStrips, setOpenStrips] = createSignal<ReadonlySet<string>>(new Set());
+  const toggleStrip = (hostKey: string) =>
+    setOpenStrips((s) => {
+      const next = new Set(s);
+      if (!next.delete(hostKey)) next.add(hostKey);
+      return next;
+    });
+  // Drop the keys of Runs that no longer have a strip (a chain that grew
+  // moved its strip to the newer replacer), so the set does not grow.
+  createComputed(() => {
+    const hosts = new Set<string>();
+    for (const g of groups()) for (const item of g.items) if (item.group) hosts.add(listKey(item.row));
+    const open = untrack(openStrips);
+    if ([...open].some((k) => !hosts.has(k))) setOpenStrips(new Set([...open].filter((k) => hosts.has(k))));
   });
+  const view = createMemo(() => listEntries(groups(), openStrips(), listKey));
 
   // The list's state: loading (nothing loaded yet), failed with nothing to
   // show, never ran, no match, or the list.
@@ -746,39 +758,74 @@ export default function RepoView() {
               <For each={view().order}>
                 {(k) => {
                   const entry = () => view().byKey.get(k);
+                  // A key can change kind (a top row becomes a replaced Run when
+                  // its replacer is shown), so the kind picks what is drawn.
+                  const kind = createMemo(() => entry()?.t);
+                  // The entry while it is of kind `t`, else the last one that
+                  // was: a removed key reads its last entry until it goes.
+                  const of = <K extends Entry["t"]>(t: K) => {
+                    let last: Extract<Entry, { t: K }> | undefined;
+                    return () => {
+                      const e = entry();
+                      if (e && e.t === t) last = e as Extract<Entry, { t: K }>;
+                      return last!;
+                    };
+                  };
+                  const day = of("day");
+                  const row = of("row");
+                  const strip = of("strip");
+                  const kid = of("kid");
+                  const runHref = (r: Row) => `/${org()}/${repo()}/runs/${(r as Extract<Row, { kind: "run" }>).run.id}`;
                   return (
-                    <Show when={entry()}>
-                      {(e) => {
-                        const ev = e();
-                        if (ev.t === "day") {
-                          const g = () => (entry() as Extract<Entry, { t: "day" }> | undefined)?.g ?? ev.g;
-                          return (
-                            <DayHeader label={dayLabel(g().at, minute() * 60_000)} count={g().count} failed={g().failed} />
-                          );
-                        }
-                        const item = () => (entry() as Extract<Entry, { t: "row" }> | undefined)?.item ?? ev.item;
-                        return (
-                          <Show
-                            when={item().row.kind === "run"}
-                            fallback={
-                              <RefusedRow
-                                r={(item().row as Extract<Row, { kind: "refused" }>).refused}
-                                repoUrl={repoUrl()}
-                              />
-                            }
-                          >
-                            <RunListRow
-                              r={(item().row as Extract<Row, { kind: "run" }>).run}
-                              child={item().child}
-                              replaced={item().replaced}
-                              now={now()}
+                    <Switch>
+                      <Match when={kind() === "day"}>
+                        <DayHeader
+                          label={dayLabel(day().g.at, minute() * 60_000)}
+                          count={day().g.count}
+                          failed={day().g.failed}
+                        />
+                      </Match>
+                      <Match when={kind() === "row"}>
+                        <Show
+                          when={row().item.row.kind === "run"}
+                          fallback={
+                            <RefusedRow
+                              r={(row().item.row as Extract<Row, { kind: "refused" }>).refused}
                               repoUrl={repoUrl()}
-                              href={`/${org()}/${repo()}/runs/${(item().row as Extract<Row, { kind: "run" }>).run.id}`}
                             />
-                          </Show>
-                        );
-                      }}
-                    </Show>
+                          }
+                        >
+                          <RunListRow
+                            r={(row().item.row as Extract<Row, { kind: "run" }>).run}
+                            replaced={row().item.replaced}
+                            host={!!row().item.group}
+                            now={now()}
+                            repoUrl={repoUrl()}
+                            href={runHref(row().item.row)}
+                          />
+                        </Show>
+                      </Match>
+                      <Match when={kind() === "strip"}>
+                        <ReplacedStrip
+                          hostNumber={(strip().host.row as Extract<Row, { kind: "run" }>).run.run_number ?? null}
+                          hostAt={strip().host.row.at}
+                          group={strip().group}
+                          open={strip().open}
+                          onToggle={() => toggleStrip(strip().hostKey)}
+                        />
+                      </Match>
+                      <Match when={kind() === "kid"}>
+                        <RunListRow
+                          r={(kid().item.row as Extract<Row, { kind: "run" }>).run}
+                          replaced={kid().item.replaced}
+                          kid={{ last: kid().last, hostAt: kid().host.row.at }}
+                          id={stripRowId(kid().item.row)}
+                          now={now()}
+                          repoUrl={repoUrl()}
+                          href={runHref(kid().item.row)}
+                        />
+                      </Match>
+                    </Switch>
                   );
                 }}
               </For>
@@ -1409,12 +1456,61 @@ function DayHeader(props: { label: string; count: number; failed: number }) {
   );
 }
 
+/** The DOM id of a replaced Run's row, which its strip's button controls. */
+const stripRowId = (row: Row): string => `rr-replaced-${row.kind === "run" ? row.run.id : row.refused.id}`;
+
+/** The strip under a Run that replaced others: `▸ 3 replaced Runs #148 #146
+ *  #144` and when they started (`09:10 – 14:05`). The words are the button
+ *  that opens the replaced Runs as rows under it, on the rail that joins
+ *  them to the replacer. */
+function ReplacedStrip(props: {
+  hostNumber: number | null;
+  hostAt: number;
+  group: ReplacedGroup<Row>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const n = () => props.group.kids.length;
+  const nums = () =>
+    replacedNumbers(props.group.kids, (row) => (row.kind === "run" ? row.run.run_number : null));
+  const of = () => (props.hostNumber != null ? ` of #${props.hostNumber}` : "");
+  return (
+    <div class="rr-strip" classList={{ open: props.open }}>
+      <span />
+      <span class="rr-strip-gap" />
+      <button
+        type="button"
+        class="rr-disc"
+        aria-expanded={props.open}
+        aria-controls={props.open ? props.group.kids.map((k) => stripRowId(k.row)).join(" ") : undefined}
+        aria-label={`${replacedLabel(n())}${of()}${props.open || !nums() ? "" : `: ${nums()}`}`}
+        onClick={() => props.onToggle()}
+      >
+        <Icon icon="chevron-right" size={12} class="rr-chev" />
+        <span>
+          <span class="rr-disc-n">{n()}</span> {replacedNoun(n())}
+          <Show when={!props.open && nums()}>
+            <span class="rr-strip-nums">{nums()}</span>
+          </Show>
+        </span>
+      </button>
+      <span class="rr-strip-span" title="when they started">
+        {replacedSpan(props.group, props.hostAt)}
+      </span>
+    </div>
+  );
+}
+
 /** One Run's row. Its props are read where they are drawn, so a poll that
- *  changes a Run updates this row in place. */
+ *  changes a Run updates this row in place. `host` marks a Run with a strip
+ *  under it; `kid` a replaced Run shown under its strip, `hostAt` being when
+ *  the Run that replaced it started. */
 function RunListRow(props: {
   r: RunSummary;
-  child: boolean;
   replaced: Replaced | null;
+  host?: boolean;
+  kid?: { last: boolean; hostAt: number };
+  id?: string;
   now: number;
   repoUrl?: string | null;
   href: string;
@@ -1426,7 +1522,8 @@ function RunListRow(props: {
   return (
     <div
       class="runrow"
-      classList={{ ok: ok(), child: props.child }}
+      id={props.id}
+      classList={{ ok: ok(), "rr-host": !!props.host, "rr-kid": !!props.kid, last: !!props.kid?.last }}
       onClick={() => nav(props.href)}
     >
       {/* The status word's tone: a Run a person stopped at a gate gets the
@@ -1460,7 +1557,7 @@ function RunListRow(props: {
         tone={st().tone}
         detail={st().detail}
         quiet={ok()}
-        clock={clockTime(r().created_at)}
+        clock={props.kid ? clockBeside(r().created_at, props.kid.hostAt) : clockTime(r().created_at)}
         when={`${relTime(r().created_at)} · ${absTime(r().created_at)}`}
         duration={durationLabel(r(), props.now)}
         live={isLive(r().status)}

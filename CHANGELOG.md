@@ -18,6 +18,26 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-16
+
+### Features
+
+- **Claude Code and other native MCP clients can connect to a plugin endpoint.** Scarab accepts
+  an http redirect on `localhost`, `127.0.0.1` or `[::1]` that the client's description lists,
+  on any port, and the consent page says the app returns to a program on this computer. Other
+  redirects must still be https URLs listed exactly, and an https redirect with userinfo
+  (`https://user@host/...`) is now refused. A host already on an org's list of client metadata
+  hosts now also admits that host's native clients: an org that listed `claude.ai` admits Claude
+  Code after upgrading, with no admin action, and the code goes to a program on the person's
+  computer. See
+  [Connect from Claude Code](https://thulasi-ram.github.io/scarab-ci/usage/mcp-plugin/#connect-from-claude-code).
+
+### Enhancement
+
+- The repo page's Runs list keeps run numbers in order: Runs a newer Run replaced sit closed in
+  one line under it (`3 replaced Runs #148 #146 #144` and when they started), and a click opens
+  them as rows.
+
 ## [0.20.0] - 2026-12-13
 
 ### Security
@@ -4421,7 +4441,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.17.0...v0.18.0
