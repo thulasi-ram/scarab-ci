@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-16
+
 ### Features
 
 - **Claude Code and other native MCP clients can connect to a plugin endpoint.** Scarab accepts
@@ -4439,7 +4441,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.17.0...v0.18.0
