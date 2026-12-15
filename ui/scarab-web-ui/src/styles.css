@@ -2047,12 +2047,55 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .runrow.ok .rr-title { color: var(--sage); }
 .runrow.ok .rr-l2 { color: var(--muted-sage); }
 
-/* A Run a newer one replaced, under its replacer. */
-.runrow.child .rr-main { padding-left: 16px; border-left: 2px solid var(--border); margin-left: 4px; }
-/* Its line 2 starts 22px in, so it stops 22px sooner: the hash and the
-   author stay at the x of the rows above. */
-.runrow.child .rr-l2 { max-width: calc(640px - 22px); }
-.runrow.child .rr-title { color: var(--sage); }
+/* Runs a newer one replaced: a strip under the replacer, `▸ 3 replaced
+   Runs #148 #146 #144` and when they started, on the row's grid. Open, the
+   replaced Runs follow as rows on a faint tint. A rail joins them: from the
+   replacer's mark down the mark column to the strip (an elbow when closed)
+   and on through the open rows to the last one's mark. */
+.rr-strip {
+  position: relative;
+  display: grid; grid-template-columns: 22px 52px minmax(0, 1fr) 180px; gap: 0 12px; align-items: baseline;
+  padding: 0 24px 12px; margin-top: -6px;
+}
+.rr-disc {
+  grid-column: 3; justify-self: start;
+  display: inline-flex; align-items: baseline; gap: 5px;
+  border: 0; background: none; padding: 0; cursor: pointer; text-align: left;
+  font: var(--t-body); color: var(--muted-sage);
+}
+.rr-disc .rr-disc-n { font: var(--t-mono); color: var(--sage); }
+.rr-disc .rr-chev { align-self: center; flex: none; transition: transform 0.12s var(--ease-out); }
+.rr-disc[aria-expanded="true"] .rr-chev { transform: rotate(90deg); }
+.rr-disc:hover, .rr-disc:hover .rr-disc-n { color: var(--emerald); }
+.rr-disc:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: var(--radius-sm); }
+.rr-strip-nums { font: var(--t-mono); color: var(--muted-sage); margin-left: 8px; }
+.rr-strip-span { grid-column: 4; justify-self: end; font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
+.runrow.rr-host::after, .rr-strip::before, .runrow.rr-kid::before {
+  content: ""; position: absolute; left: 32px; border-left: 2px solid var(--border);
+}
+.runrow.rr-host::after { top: 38px; bottom: 0; }
+.rr-strip::before { top: 0; height: 11px; }
+.rr-strip.open::before { height: auto; bottom: 0; }
+.rr-strip::after {
+  content: ""; position: absolute; left: 32px; top: 9px; width: 12px;
+  border-top: 2px solid var(--border); border-bottom-left-radius: 4px;
+}
+.rr-strip.open::after { display: none; }
+.runrow.rr-kid { background: color-mix(in srgb, var(--pine-deep) 45%, transparent); }
+.runrow.rr-kid:hover { background: color-mix(in srgb, var(--emerald) 8%, transparent); }
+.runrow.rr-kid::before { top: 0; bottom: 0; }
+.runrow.rr-kid.last::before { bottom: auto; height: 24px; }
+/* The mark sits on the rail: a solid underlay so the rail does not show
+   through its tint. */
+.runrow.rr-kid > .rr-mark.cancelled {
+  position: relative; z-index: 1;
+  background:
+    linear-gradient(color-mix(in srgb, var(--muted-sage) 22%, transparent), color-mix(in srgb, var(--muted-sage) 22%, transparent)),
+    var(--carapace-black);
+}
+.runrow.rr-kid .rr-title { color: var(--sage); }
+/* A replaced Run's number is not in the ink of the sequence. */
+.runrow.rr-kid .rr-num .runnum .n, .runrow.rr-kid .rr-num .runnum .n .hsh { color: var(--muted-sage); }
 
 /* A refused trigger's reason, one line under the row: what, then the fix. */
 
@@ -2072,15 +2115,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .runrow:not(.rr-skel) > .rr-right > .rr-word { grid-column: 4; grid-row: 1; justify-self: end; }
   .runrow:not(.rr-skel) > .rr-right > .rr-allowed { grid-column: 4; grid-row: 1; justify-self: end; }
   .runrow:not(.rr-skel) > .rr-right > .rr-time { grid-column: 4; grid-row: 2; justify-self: end; }
-  /* A replaced Run: the rule left of its two lines spans both rows and the
-     gap between them; the lines start 22px in, and line 2 still stops at
-     the x of the rows above. */
-  .runrow.child::before {
-    content: ""; grid-column: 3; grid-row: 1 / 3; align-self: stretch; justify-self: start;
-    margin-left: 4px; border-left: 2px solid var(--border);
-  }
-  .runrow.child .rr-l1, .runrow.child .rr-l2 { padding-left: 22px; }
-  .runrow.child .rr-l2 { max-width: 640px; }
 }
 
 /* Phone: the button keeps its icon, the status control takes its own line
@@ -2099,6 +2133,14 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
   .runrow { grid-template-columns: 22px minmax(0, 1fr); padding: 14px 16px; }
   .rr-day { padding-left: 16px; padding-right: 16px; }
+  /* The strip drops its time span; the numbers wrap under the words. The
+     rail follows the mark, which sits 20px lower on a phone. */
+  .rr-strip { grid-template-columns: 22px minmax(0, 1fr); padding: 0 16px 12px; }
+  .rr-disc { grid-column: 2; }
+  .rr-strip-span, .rr-strip-gap { display: none; }
+  .runrow.rr-host::after, .rr-strip::before, .rr-strip::after, .runrow.rr-kid::before { left: 24px; }
+  .runrow.rr-host::after { top: 55px; }
+  .runrow.rr-kid.last::before { height: 43px; }
   .rr-num { display: none; }
   .rr-right { grid-column: 2; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 4px; }
   .rr-l1 { flex-direction: column; align-items: stretch; gap: 0; }

@@ -18,6 +18,11 @@ import {
   lineTwoParts,
   kindFirst,
   kindText,
+  listEntries,
+  replacedLabel,
+  replacedNoun,
+  replacedNumbers,
+  replacedSpan,
   splitArrived,
   arrivedView,
   replacedBy,
@@ -294,32 +299,39 @@ const run = (n: number, at: number, replacedBy?: number, status = "cancelled"): 
   run: { id: `r${n}`, run_number: n, status, replaced_by: replacedBy ? `r${replacedBy}` : undefined },
 });
 const refused = (at: number): Row => ({ kind: "refused", at });
+const place = (rows: Row[]) => placeReplaced(rows, (r) => r.run ?? null);
+const num = (r: Row) => r.run?.run_number ?? "refused";
 const shape = (rows: Row[]) =>
-  placeReplaced(rows, (r) => r.run ?? null).map((p) => ({
-    n: p.row.run?.run_number ?? "refused",
-    child: p.child,
+  place(rows).map((p) => ({
+    n: num(p.row),
     replaced: p.replaced?.number,
+    kids: p.group?.kids.map((k) => ({ n: num(k.row), replaced: k.replaced.number })) ?? [],
   }));
+const key = (r: Row) => (r.run ? `r:${r.run.id}` : `x:${r.at}`);
 
 describe("placeReplaced", () => {
-  it("a chain of two replaced Runs sits under the newest, each naming its own replacer", () => {
+  it("a chain of two replaced Runs goes with the newest, each naming its own replacer", () => {
     // #12 replaced #11, which replaced #10; #9 came between them in time.
     const rows = [run(12, 500, undefined, "failed"), run(11, 400, 12), run(9, 300, undefined, "succeeded"), run(10, 200, 11)];
     expect(shape(rows)).toEqual([
-      { n: 12, child: false, replaced: undefined },
-      { n: 11, child: true, replaced: 12 },
-      { n: 10, child: true, replaced: 11 },
-      { n: 9, child: false, replaced: undefined },
+      {
+        n: 12,
+        replaced: undefined,
+        kids: [
+          { n: 11, replaced: 12 },
+          { n: 10, replaced: 11 },
+        ],
+      },
+      { n: 9, replaced: undefined, kids: [] },
     ]);
   });
 
   it("a Run whose replacer is filtered out keeps its place and reads Replaced", () => {
-    // #12 is hidden by a filter: #11 stays in time order, and #10 still sits under #11.
+    // #12 is hidden by a filter: #11 stays in time order, and #10 still goes with #11.
     const rows = [run(11, 400, 12), refused(350), run(10, 200, 11)];
     expect(shape(rows)).toEqual([
-      { n: 11, child: false, replaced: null },
-      { n: 10, child: true, replaced: 11 },
-      { n: "refused", child: false, replaced: undefined },
+      { n: 11, replaced: null, kids: [{ n: 10, replaced: 11 }] },
+      { n: "refused", replaced: undefined, kids: [] },
     ]);
   });
 });
@@ -328,6 +340,7 @@ describe("day groups", () => {
   // Local times, so the test holds in any time zone.
   const at = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m).getTime();
   const now = at(24, 15);
+  const status = (r: Row) => r.run?.status ?? "refused";
 
   it("names today, yesterday, then the weekday and date", () => {
     expect(dayLabel(at(24, 0, 1), now)).toBe("Today");
@@ -336,16 +349,83 @@ describe("day groups", () => {
     expect(dayLabel(new Date(2025, 10, 22, 9).getTime(), now)).toBe("Saturday 22 Nov 2025");
   });
 
-  it("counts Runs and refused triggers per day, and keeps a replaced Run with its replacer", () => {
-    // #5 (yesterday) was replaced by #6 (today): it is listed under #6, in today's group.
+  it("counts the top rows per day, and keeps a replaced Run in its replacer's group", () => {
+    // #5 (yesterday) was replaced by #6 (today): it goes in #6's group and
+    // is not counted.
     const rows = [run(6, at(24, 9), undefined, "failed"), refused(at(24, 8)), run(5, at(23, 23), 6), run(4, at(23, 10), undefined, "succeeded")];
-    const groups = dayGroups(placeReplaced(rows, (r) => r.run ?? null), (r) => r.run?.status ?? "refused");
-    expect(groups.map((g) => [dayLabel(g.at, now), g.items.map((i) => i.row.run?.run_number ?? "refused")])).toEqual([
-      ["Today", [6, 5, "refused"]],
+    const groups = dayGroups(place(rows), status);
+    expect(groups.map((g) => [dayLabel(g.at, now), g.items.map((i) => num(i.row))])).toEqual([
+      ["Today", [6, "refused"]],
       ["Yesterday", [4]],
     ]);
-    expect(daySummary(groups[0])).toEqual({ runs: "3 runs", failed: "2 failed or refused" });
+    expect(groups[0].items[0].group?.kids.map((k) => num(k.row))).toEqual([5]);
+    expect(daySummary(groups[0])).toEqual({ runs: "2 runs", failed: "2 failed or refused" });
     expect(daySummary(groups[1])).toEqual({ runs: "1 run", failed: null });
+  });
+
+  it("a replaced Run from the day before opens no day of its own", () => {
+    // #3 (yesterday) was replaced by #4 (today); #2 ran yesterday.
+    const rows = [run(4, at(24, 9), undefined, "succeeded"), refused(at(24, 8)), run(3, at(23, 20), 4), run(2, at(23, 10), undefined, "succeeded")];
+    const groups = dayGroups(place(rows), status);
+    expect(groups.map((g) => [dayLabel(g.at, now), g.count])).toEqual([
+      ["Today", 2],
+      ["Yesterday", 1],
+    ]);
+  });
+});
+
+describe("listEntries", () => {
+  const at = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m).getTime();
+  // #6 replaced #5 and #3; #4 ran between them.
+  const rows = [run(6, at(24, 9), undefined, "failed"), run(5, at(24, 8), 6), run(4, at(24, 7), undefined, "succeeded"), run(3, at(24, 6), 5)];
+  const groups = dayGroups(place(rows), (r) => r.run?.status ?? "refused");
+
+  it("closed, lists a strip after the replacer and none of the replaced Runs", () => {
+    const { order, byKey } = listEntries(groups, new Set(), key);
+    expect(order).toEqual([`d:${groups[0].key}`, "r:r6", "s:r:r6", "r:r4"]);
+    expect(byKey.get("s:r:r6")).toMatchObject({ t: "strip", open: false });
+  });
+
+  it("open, lists the replaced Runs after the strip, the last one marked, and the day count stays", () => {
+    const { order, byKey } = listEntries(groups, new Set(["r:r6"]), key);
+    expect(order).toEqual([`d:${groups[0].key}`, "r:r6", "s:r:r6", "r:r5", "r:r3", "r:r4"]);
+    const last = (k: string) => {
+      const e = byKey.get(k);
+      return e?.t === "kid" ? e.last : null;
+    };
+    expect([last("r:r5"), last("r:r3")]).toEqual([false, true]);
+    expect(byKey.get(order[0])).toMatchObject({ t: "day", g: { count: 2 } });
+    expect(byKey.get("s:r:r6")).toMatchObject({ t: "strip", open: true });
+  });
+
+  it("a Run that replaced none has no strip", () => {
+    const { order } = listEntries(dayGroups(place([run(4, at(24, 7), undefined, "succeeded")]), () => "succeeded"), new Set(["r:r4"]), key);
+    expect(order).toEqual([expect.stringMatching(/^d:/), "r:r4"]);
+  });
+});
+
+describe("the strip's words", () => {
+  const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime();
+  type NumRow = { kind: string; at: number; run: { id: string; run_number: number | null; status: string } };
+  const kid = (n: number | null, t: number) => ({
+    row: { kind: "run", at: t, run: { id: `r${n}`, run_number: n, status: "cancelled" } } as NumRow,
+    replaced: { number: null },
+  });
+
+  it("counts and numbers the replaced Runs, skipping one with no number and capping at five", () => {
+    expect(replacedLabel(1)).toBe("1 replaced Run");
+    expect(replacedLabel(3)).toBe("3 replaced Runs");
+    expect(replacedNoun(1)).toBe("replaced Run");
+    const n = (r: NumRow) => r.run.run_number;
+    expect(replacedNumbers([kid(148, 0), kid(null, 0), kid(146, 0)], n)).toBe("#148 #146");
+    expect(replacedNumbers([9, 8, 7, 6, 5, 4, 3].map((x) => kid(x, 0)), n)).toBe("#9 #8 #7 #6 #5 +2 more");
+  });
+
+  it("gives one time for one Run, and the date of an end on another day", () => {
+    const host = at(16, 14, 40);
+    expect(replacedSpan({ kids: [kid(148, at(16, 14, 5))] }, host)).toBe("14:05");
+    expect(replacedSpan({ kids: [kid(148, at(16, 14, 5)), kid(144, at(16, 9, 10))] }, host)).toBe("09:10 – 14:05");
+    expect(replacedSpan({ kids: [kid(145, at(16, 9, 10)), kid(141, at(15, 17, 48))] }, host)).toBe("15 Dec 17:48 – 09:10");
   });
 });
 

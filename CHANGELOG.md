@@ -30,6 +30,12 @@ release.yml uses that version's section as the GitHub Release text. See
   computer. See
   [Connect from Claude Code](https://thulasi-ram.github.io/scarab-ci/usage/mcp-plugin/#connect-from-claude-code).
 
+### Enhancement
+
+- The repo page's Runs list keeps run numbers in order: Runs a newer Run replaced sit closed in
+  one line under it (`3 replaced Runs #148 #146 #144` and when they started), and a click opens
+  them as rows.
+
 ## [0.20.0] - 2026-12-13
 
 ### Security

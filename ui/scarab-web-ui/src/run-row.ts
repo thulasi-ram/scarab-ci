@@ -378,20 +378,26 @@ export function rowStatus(r: { status: string } & RunRowFields, replaced: Replac
 
 // ── Replaced Runs ──────────────────────────────────────────────────────────
 
-/** A row of the list once replaced Runs are placed. `child` rows sit under
- *  the Run that replaced them, indented; `replaced` is set on every Run that
- *  has a replacer, placed or not. */
-export type Placed<T> = { row: T; child: boolean; replaced: Replaced | null };
+/** A Run a newer one replaced, kept with the top row that replaced it. */
+export type ReplacedKid<T> = { row: T; replaced: Replaced };
+
+/** The Runs a top row replaced, newest first (a chain included). */
+export type ReplacedGroup<T> = { kids: ReplacedKid<T>[] };
+
+/** A top row of the list once replaced Runs are placed. `replaced` is set on
+ *  every Run that has a replacer; `group` holds the Runs this one replaced,
+ *  or is null when it replaced none on the page. */
+export type Placed<T> = { row: T; replaced: Replaced | null; group: ReplacedGroup<T> | null };
 
 type RowLike = { kind: string; at: number };
 type RunLike = { id: string; run_number?: number | null; replaced_by?: string | null };
 
-/** Puts each replaced Run directly under the Run that replaced it, following
- *  the chain to the newest (a Run replaced twice sits under the third). The
- *  replaced Runs under one Run keep their time order. A Run whose replacer is
- *  not in `rows` (not loaded, or hidden by a filter) keeps its place and has
- *  `replaced.number` null. `rows` is newest first; refused triggers never
- *  replace or get replaced. */
+/** Takes each replaced Run out of the list and into the group of the Run that
+ *  replaced it, following the chain to the newest (a Run replaced twice goes
+ *  with the third). A group keeps time order, newest first. A Run whose
+ *  replacer is not in `rows` (not loaded, or hidden by a filter) keeps its
+ *  place and has `replaced.number` null. `rows` is newest first; refused
+ *  triggers never replace or get replaced. */
 export function placeReplaced<T extends RowLike>(rows: readonly T[], run: (row: T) => RunLike | null): Placed<T>[] {
   const byId = new Map<string, T>();
   for (const row of rows) {
@@ -411,29 +417,68 @@ export function placeReplaced<T extends RowLike>(rows: readonly T[], run: (row: 
       cur = next;
     }
   };
-  const under = new Map<T, T[]>();
-  const placedUnder = new Set<T>();
-  for (const row of rows) {
-    const t = run(row) ? top(row) : null;
-    if (!t) continue;
-    placedUnder.add(row);
-    const list = under.get(t) ?? [];
-    list.push(row);
-    under.set(t, list);
-  }
   const replacedOf = (row: T): Replaced | null => {
     const by = run(row)?.replaced_by;
     if (!by) return null;
     const rep = byId.get(by);
     return { number: rep ? (run(rep)!.run_number ?? null) : null };
   };
+  const under = new Map<T, ReplacedKid<T>[]>();
+  for (const row of rows) {
+    const t = run(row) ? top(row) : null;
+    if (!t) continue;
+    const kids = under.get(t) ?? [];
+    kids.push({ row, replaced: replacedOf(row)! });
+    under.set(t, kids);
+  }
+  const placed = new Set<T>();
+  for (const kids of under.values()) for (const k of kids) placed.add(k.row);
   const out: Placed<T>[] = [];
   for (const row of rows) {
-    if (placedUnder.has(row)) continue;
-    out.push({ row, child: false, replaced: replacedOf(row) });
-    for (const kid of under.get(row) ?? []) out.push({ row: kid, child: true, replaced: replacedOf(kid) });
+    if (placed.has(row)) continue;
+    const kids = under.get(row);
+    out.push({ row, replaced: replacedOf(row), group: kids ? { kids } : null });
   }
   return out;
+}
+
+/** The strip's words after the count: `replaced Run`, `replaced Runs`. */
+export function replacedNoun(n: number): string {
+  return n === 1 ? "replaced Run" : "replaced Runs";
+}
+
+/** The strip's words: `1 replaced Run`, `3 replaced Runs`. */
+export function replacedLabel(n: number): string {
+  return `${n} ${replacedNoun(n)}`;
+}
+
+/** The numbers on a closed strip: `#148 #146 #144`, newest first. A Run with
+ *  no number is left out; past five, the rest read `+N more`. */
+export function replacedNumbers<T>(kids: readonly ReplacedKid<T>[], number: (row: T) => number | null | undefined): string {
+  const ns = kids.map((k) => number(k.row)).filter((n): n is number => n != null);
+  const shown = ns.slice(0, 5).map((n) => `#${n}`);
+  if (ns.length > 5) shown.push(`+${ns.length - 5} more`);
+  return shown.join(" ");
+}
+
+/** A replaced Run's start time beside the Run that replaced it: `14:05`, or
+ *  `15 Dec 17:48` when it started on another day than `hostAt`. */
+export function clockBeside(ms: number, hostAt: number): string {
+  if (dayKey(ms) === dayKey(hostAt)) return clockTime(ms);
+  const d = new Date(ms);
+  const year = d.getFullYear() === new Date(hostAt).getFullYear() ? "" : ` ${d.getFullYear()}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${year} ${clockTime(ms)}`;
+}
+
+/** When the Runs of a group started, oldest to newest: `09:10 – 14:05`, one
+ *  time for one Run. An end on another day than the replacer carries its
+ *  date. */
+export function replacedSpan<T extends RowLike>(group: ReplacedGroup<T>, hostAt: number): string {
+  const { kids } = group;
+  if (kids.length === 0) return "";
+  const newest = clockBeside(kids[0].row.at, hostAt);
+  if (kids.length === 1) return newest;
+  return `${clockBeside(kids[kids.length - 1].row.at, hostAt)} – ${newest}`;
 }
 
 // ── Day groups ─────────────────────────────────────────────────────────────
@@ -470,15 +515,18 @@ export function clockTime(ms: number): string {
  *  depend on the clock. */
 export type DayGroup<T> = { key: string; at: number; items: Placed<T>[]; count: number; failed: number };
 
-/** Splits the placed list into local days, in list order. A replaced Run
- *  stays in the group of the Run it sits under. `failed` counts failed and
- *  dead-lettered Runs and refused triggers. */
+/** Splits the top rows into local days, in list order. Replaced Runs go with
+ *  the row that replaced them and are not counted: a header counts the rows
+ *  it shows closed, so it does not change when a group opens. `failed`
+ *  counts failed and dead-lettered Runs and refused triggers. */
 export function dayGroups<T extends RowLike>(items: readonly Placed<T>[], status: (row: T) => string): DayGroup<T>[] {
   const out: DayGroup<T>[] = [];
   for (const item of items) {
     const key = dayKey(item.row.at);
     let g = out[out.length - 1];
-    if (!g || (!item.child && g.key !== key)) {
+    // `count` is the rows shown (top rows), so it can differ from the status
+    // segments' counts, which count every Run.
+    if (!g || g.key !== key) {
       g = { key, at: item.row.at, items: [], count: 0, failed: 0 };
       out.push(g);
     }
@@ -488,6 +536,48 @@ export function dayGroups<T extends RowLike>(items: readonly Placed<T>[], status
     if (s === "failed" || s === "dead_lettered" || s === "refused") g.failed += 1;
   }
   return out;
+}
+
+/** One entry of the flattened list: a day header, a top row, the strip under
+ *  a row that replaced others, or one of those replaced Runs while its strip
+ *  is open. `hostKey` is the strip's replacer's key; `host` is that row. */
+export type ListEntry<T> =
+  | { t: "day"; g: DayGroup<T> }
+  | { t: "row"; item: Placed<T> }
+  | { t: "strip"; host: Placed<T>; hostKey: string; group: ReplacedGroup<T>; open: boolean }
+  | { t: "kid"; item: ReplacedKid<T>; host: Placed<T>; last: boolean };
+
+/** The day groups flattened to keys, so a `<For>` over the keys keeps each
+ *  entry's DOM across polls. A day is `d:<day>`, a row its own `key`, a strip
+ *  `s:<the replacer's key>`; a replaced Run keeps its own key and is listed
+ *  only while its replacer's key is in `open`. */
+export function listEntries<T extends RowLike>(
+  groups: readonly DayGroup<T>[],
+  open: ReadonlySet<string>,
+  key: (row: T) => string,
+): { order: string[]; byKey: Map<string, ListEntry<T>> } {
+  const order: string[] = [];
+  const byKey = new Map<string, ListEntry<T>>();
+  const add = (k: string, e: ListEntry<T>) => {
+    order.push(k);
+    byKey.set(k, e);
+  };
+  for (const g of groups) {
+    let dk = `d:${g.key}`;
+    while (byKey.has(dk)) dk += "+";
+    add(dk, { t: "day", g });
+    for (const item of g.items) {
+      const hostKey = key(item.row);
+      add(hostKey, { t: "row", item });
+      const group = item.group;
+      if (!group || group.kids.length === 0) continue;
+      const isOpen = open.has(hostKey);
+      add(`s:${hostKey}`, { t: "strip", host: item, hostKey, group, open: isOpen });
+      if (!isOpen) continue;
+      group.kids.forEach((kid, i) => add(key(kid.row), { t: "kid", item: kid, host: item, last: i === group.kids.length - 1 }));
+    }
+  }
+  return { order, byKey };
 }
 
 /** A day header's summary: `9 runs · 3 failed or refused`, as its two parts. */
