@@ -75,6 +75,11 @@ the plugin and its endpoint, the role the app is capped at (yours in the org, an
 you hold at each call), and the operations it may use. Reads of Runs, Steps and logs are ticked;
 everything else starts unticked. Connecting asks for your passkey every time. No app can approve a
 gate.</p>
+<p>An app’s redirect must be an https URL its description lists exactly, or, for a native app such
+as Claude Code, an http URL on <code dir="auto">localhost</code>, <code dir="auto">127.0.0.1</code> or <code dir="auto">[::1]</code>. A native app listens on a port
+it picks each time, so Scarab accepts a loopback redirect its description lists on any port, with
+the same host, path and query. The consent page then says the app returns to a program on this
+computer and names the port.</p>
 <p>The app gets a token that lasts an hour and a refresh secret that changes each time it is used. A
 refresh secret used twice revokes the connection, except one retry within 30 seconds; a second
 retry in that time is refused and the connection stays. A connection ends 30 days after its last
