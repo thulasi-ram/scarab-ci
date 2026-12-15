@@ -80,11 +80,19 @@ the operations you ticked, so leave the writes unticked unless you need them.
 
    Installing asks for your passkey, and so does each new digest. The install answer carries the
    installation's `id`.
-3. **Org admin:** allow the host of the client id URL claude.ai presents. claude.ai identifies
-   itself by the URL of an app description, and Scarab reads it only from a host the org lists.
-   We have not confirmed which host that is: Anthropic does not publish the URL. Let the first
-   connection attempt fail; the consent page's refusal names the host, then list it with `PUT /v1/orgs/{org}/oauth/client-metadata-hosts/{host}` (it asks
-   for your passkey). To be verified against a live connection.
+3. **Org admin:** allow the host of the client id URL the app presents. An app identifies itself
+   by the URL of an app description, and Scarab reads it only from a host the org lists. Claude
+   Code's description is at `https://claude.ai/oauth/claude-code-client-metadata`, so listing
+   `claude.ai` lets Claude Code connect. For the claude.ai connector we have not confirmed the
+   host: Anthropic does not publish that URL. Let the first connection attempt fail; the consent
+   page's refusal names the host, then list it with
+   `PUT /v1/orgs/{org}/oauth/client-metadata-hosts/{host}` (it asks for your passkey). To be
+   verified against a live connection.
+
+   A listed host admits every client whose description it serves, native clients included: a
+   description that lists a loopback redirect (`http://localhost/...`) gets its code sent to a
+   program on the person's computer. An org that listed `claude.ai` before Scarab accepted
+   loopback redirects admits Claude Code after upgrading, with no admin action.
 
 The endpoint's URL is:
 
@@ -101,6 +109,24 @@ Give it to the people who will connect.
    operations you want Claude to have, and confirm with your passkey.
 3. Ask Claude about your Runs: "why did the last Run on main fail?" calls `list_runs`, `get_run`
    and `get_step_logs`.
+
+## Connect from Claude Code
+
+1. Add the endpoint to Claude Code as an HTTP server:
+
+   ```sh
+   claude mcp add --transport http scarab https://scarab.example.com/v1/orgs/<org>/plugin-installations/<id>/endpoints/mcp
+   ```
+
+   Give the endpoint URL exactly as above. A URL with a trailing `/` is refused.
+2. In Claude Code, run `/mcp`, pick the server and sign in. Your browser opens Scarab's consent
+   page, which says the app returns to a program on this computer and names its port. Check the
+   plugin and endpoint, tick the operations, and confirm with your passkey.
+3. Back in Claude Code, ask about your Runs as you would in claude.ai.
+
+Other native clients connect the same way when their description lists a loopback redirect
+(`http://localhost/...`, `http://127.0.0.1/...` or `http://[::1]/...`). Scarab accepts it on
+any port.
 
 To disconnect, use **Account settings › Connected apps**. Uninstalling the plugin disconnects
 everyone.

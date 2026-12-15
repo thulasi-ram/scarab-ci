@@ -7,6 +7,8 @@
 // never a name the app chose, the plugin installation and endpoint, and
 // every operation the app would get. Connecting asks for your passkey each
 // time; the confirmation covers exactly this app, endpoint and operations.
+// A native app (Claude Code, for one) returns to a port on this computer,
+// and the page says so.
 // Approving a gate is never offered.
 import { For, Show, createResource, createSignal } from "solid-js";
 import {
@@ -14,7 +16,7 @@ import {
   describeAuthorizationRequest,
   type OAuthAuthorization,
 } from "../api/client";
-import { authorizationParams, deniedRedirect } from "../connected-apps";
+import { authorizationParams, deniedRedirect, loopbackLabel } from "../connected-apps";
 import BusyButton, { untilShownAgain, useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { Checkbox } from "../components/Field";
@@ -130,6 +132,14 @@ export default function OAuthAuthorize() {
                   </Show>
                 </dd>
               </dl>
+              <Show when={loopbackLabel(r().redirect_uri)}>
+                {(where) => (
+                  <p>
+                    Returns to a program on this computer (<span class="mono">{where()}</span>).
+                    Continue only if you started this sign-in from an app on this computer.
+                  </p>
+                )}
+              </Show>
               <p class="subtle">
                 <small>
                   Logs can hold text outsiders wrote, and may hold the end of a secret that a step

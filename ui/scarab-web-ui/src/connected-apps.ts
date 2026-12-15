@@ -58,6 +58,19 @@ export function deniedRedirect(redirectUri: string, state?: string): string {
   return url.toString();
 }
 
+/** Where a native app's redirect returns, as `host:port`, when it is an
+ * http URL. The server accepts http only on a loopback host, so this is a
+ * program on the person's own computer. `null` for any other redirect. */
+export function loopbackLabel(redirectUri: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return null;
+  }
+  return url.protocol === "http:" ? url.host : null;
+}
+
 /** Whether a connected app can still act for you at `now`. */
 export function connectedAppState(
   app: { revoked_at?: number | null; ends_at: number },
