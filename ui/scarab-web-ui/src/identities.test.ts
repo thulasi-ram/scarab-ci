@@ -6,6 +6,7 @@ import {
   pendingMergeId,
   addToList,
   canUnlink,
+  isLinkOnly,
   linkNotice,
   linkable,
   loginChoices,
@@ -22,6 +23,8 @@ import {
 
 const github = { id: "default", name: "GitHub", default: true };
 const okta = { id: "okta", name: "Okta", default: false };
+// Link-only: accounts on it are linked, nobody signs in with it.
+const forgejo = { id: "forgejo", name: "Forgejo", default: false, login: false };
 
 describe("loginChoices", () => {
   it("keeps the single provider-agnostic button for one provider or none", () => {
@@ -37,6 +40,16 @@ describe("loginChoices", () => {
     expect(loginChoices([okta, github])).toEqual([
       { href: "/v1/auth/login?provider=default", label: "Sign in with GitHub", primary: true },
       { href: "/v1/auth/login?provider=okta", label: "Sign in with Okta", primary: false },
+    ]);
+  });
+
+  it("never offers a link-only provider", () => {
+    expect(loginChoices([okta, forgejo])).toEqual([
+      { href: "/v1/auth/login?provider=okta", label: "Sign in", primary: true },
+    ]);
+    expect(loginChoices([okta, github, forgejo]).map((c) => c.label)).toEqual([
+      "Sign in with GitHub",
+      "Sign in with Okta",
     ]);
   });
 
@@ -62,19 +75,35 @@ describe("loginChoices", () => {
 });
 
 describe("linking", () => {
-  it("offers only providers with no account linked yet", () => {
+  it("offers only providers with no account linked yet, link-only ones too", () => {
     expect(linkable([github, okta], [{ provider: "okta", handle: "ada@x" }])).toEqual([github]);
     expect(linkable([github, okta], [])).toEqual([github, okta]);
+    expect(linkable([okta, forgejo], [{ provider: "okta", handle: "ada@x" }])).toEqual([forgejo]);
   });
 
   it("never lets the last way in be unlinked", () => {
-    expect(canUnlink([{ provider: "okta", handle: "a" }])).toBe(false);
-    expect(
-      canUnlink([
-        { provider: "okta", handle: "a" },
-        { provider: "default", handle: "b" },
-      ]),
-    ).toBe(true);
+    const both = [
+      { provider: "okta", handle: "a" },
+      { provider: "default", handle: "b" },
+    ];
+    expect(canUnlink([{ provider: "okta", handle: "a" }], [github, okta], "okta")).toBe(false);
+    expect(canUnlink(both, [github, okta], "okta")).toBe(true);
+    // Providers not loaded: any other account counts; the server decides.
+    expect(canUnlink(both, [], "okta")).toBe(true);
+  });
+
+  it("does not count a link-only or unconfigured account as a way in", () => {
+    const ada = [
+      { provider: "okta", handle: "a" },
+      { provider: "forgejo", handle: "a" },
+      { provider: "retired", handle: "a" },
+    ];
+    expect(canUnlink(ada, [okta, forgejo], "okta")).toBe(false);
+    expect(canUnlink(ada, [okta, forgejo], "forgejo")).toBe(true);
+    expect(canUnlink(ada, [okta, forgejo], "retired")).toBe(true);
+    expect(isLinkOnly([okta, forgejo], "forgejo")).toBe(true);
+    expect(isLinkOnly([okta, forgejo], "okta")).toBe(false);
+    expect(isLinkOnly([okta, forgejo], "retired")).toBe(false);
   });
 
   it("names a provider that is no longer configured by its id", () => {
@@ -89,6 +118,11 @@ describe("linkNotice", () => {
     expect(linkNotice("?identity_linked=default", [github])).toEqual({
       kind: "ok",
       text: "Linked your GitHub account. You can now sign in with it.",
+    });
+    // A link-only account links; it is not a way to sign in.
+    expect(linkNotice("?identity_linked=forgejo", [okta, forgejo])).toEqual({
+      kind: "ok",
+      text: "Linked your Forgejo account.",
     });
     const merged = linkNotice("?identity_linked=default&merged=1", [github]);
     expect(merged?.kind).toBe("ok");

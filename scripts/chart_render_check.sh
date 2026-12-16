@@ -50,6 +50,9 @@
 #      name it. scarab.credentialServerImage reaches the ConfigMap as
 #      SCARAB_CREDENTIAL_SERVER_IMAGE, with or without scarab.cloudIdentity;
 #      empty, it is the image at the chart's appVersion.
+#  10. A provider's `login` (issue 308): `login: false` reaches
+#      SCARAB_OAUTH_PROVIDERS as "login":false, and an entry without it
+#      renders no `login` key (the server's default, true).
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -334,4 +337,12 @@ got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.
   <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.credentialServerImage=ghcr.io/x/cs:pinned)")
 [ "$got" = "ghcr.io/x/cs:pinned" ] || fail "SCARAB_CREDENTIAL_SERVER_IMAGE is '$got', want the pinned value"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys and the credential server image render as expected"
+# 10. A link-only provider: `login` rendered when set, absent when not.
+out=$(helm template t "$chart" "${login[@]}" \
+  --set-json 'scarab.oauth.providers=[{"id":"github","clientId":"Iv1.x","authorizeUrl":"a","tokenUrl":"t","userinfoUrl":"u","forgeUrl":"https://api.github.com","login":false,"clientSecret":{"name":"gh"}},{"id":"my-idp","clientId":"c","authorizeUrl":"a","tokenUrl":"t","userinfoUrl":"u","clientSecret":{"name":"idp"}}]')
+got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_OAUTH_PROVIDERS' <<<"$out" \
+  | yq -o=json -I=0 '[.[] | {"id": .id, "login": (with(select(has("login") | not); .login = "unset") | .login)}]')
+want='[{"id":"github","login":false},{"id":"my-idp","login":"unset"}]'
+[ "$got" = "$want" ] || fail "the providers' login keys are '$got', want '$want'"
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image and the providers' login render as expected"

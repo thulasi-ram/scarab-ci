@@ -218,6 +218,11 @@ async fn login_is_never_a_step_up_and_enrollment_is_never_forced() {
 
 /// An OAuth provider the login route can redirect to (it is never called).
 fn provider(id: &str, unqualified: bool) -> Arc<OAuthAuthenticator> {
+    provider_with_login(id, unqualified, true)
+}
+
+/// [`provider`], link-only when `login` is false.
+fn provider_with_login(id: &str, unqualified: bool, login: bool) -> Arc<OAuthAuthenticator> {
     Arc::new(OAuthAuthenticator::new(OAuthConfig {
         client_id: "cid".into(),
         client_secret: "sekret".into(),
@@ -231,6 +236,7 @@ fn provider(id: &str, unqualified: bool) -> Arc<OAuthAuthenticator> {
         unqualified_ids: unqualified,
         name: id.into(),
         forge_url: None,
+        login,
     }))
 }
 
@@ -353,5 +359,51 @@ async fn me_security_names_the_callers_fresh_login_url() {
     assert!(
         url.contains("next=/settings/security%3Fenroll%3D1"),
         "{url}"
+    );
+}
+
+/// Issue 308: someone holding accounts on link-only providers only (a
+/// session from before GitHub became link-only) gets no login URL: the
+/// unnamed login would sign in whoever the default provider's account is,
+/// not them. The refusal and `GET /v1/me/security` say, with the
+/// providers' names, to sign in with one people sign in with and link the
+/// account.
+#[tokio::test]
+async fn a_person_with_only_link_only_accounts_gets_no_fresh_login_url() {
+    let ids = Arc::new(scarab_testkit::InMemoryIdentities::new());
+    let gh_zed = ProviderIdentity {
+        provider: "github".into(),
+        external_id: "7".into(),
+        handle: "zed".into(),
+        email: None,
+        email_verified: false,
+        display_name: None,
+    };
+    let zed = ids
+        .pin(&gh_zed, "zed", scarab_identity::Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let store = ids.clone();
+    let h = harness_with(move |st: AppState| {
+        st.with_oauth_login(provider_with_login("github", true, false))
+            .with_oauth_login(provider("okta", false))
+            .with_identities(store as Arc<dyn IdentityStore>)
+    });
+    let want = "Sign in with okta, then link github under Account settings › Profile.";
+
+    let s = h.session(owner(&zed), LoginKind::Api).await;
+    let (st, b) = registration_options(&h, &s).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "fresh_login_required", "{b}");
+    assert!(b.get("login_url").is_none(), "{b}");
+    assert!(b["message"].as_str().unwrap().ends_with(want), "{b}");
+
+    let (st, me) = h.cookie("GET", "/v1/me/security", None, &s).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert!(me["fresh_login_url"].is_null(), "{me}");
+    assert!(
+        me["fresh_login_message"].as_str().unwrap().ends_with(want),
+        "{me}"
     );
 }

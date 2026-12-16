@@ -23,6 +23,7 @@ import Modal from "./Modal";
 import {
   canUnlink,
   confirmMerge as runMergeConfirm,
+  isLinkOnly,
   linkNotice,
   linkable,
   pendingMergeId,
@@ -185,11 +186,11 @@ export default function LinkedAccounts() {
                       <span class="tok-scope mono">{i.handle}</span>
                       <button
                         class="btn btn-ghost btn-sm tok-revoke"
-                        disabled={busy() || !canUnlink(identities())}
+                        disabled={busy() || !canUnlink(identities(), providers() ?? [], i.provider)}
                         title={
-                          canUnlink(identities())
+                          canUnlink(identities(), providers() ?? [], i.provider)
                             ? undefined
-                            : "Your only way to sign in — link another account first"
+                            : "Your only way to sign in — link an account you can sign in with first"
                         }
                         onClick={() => setUnlinking({ provider: i.provider, handle: i.handle })}
                       >
@@ -257,7 +258,11 @@ export default function LinkedAccounts() {
             {(u) => (
               <ConfirmDestructive
                 title={`Unlink your ${providerName(providers() ?? [], u().provider)} account?`}
-                purpose="You will no longer be able to sign in with it."
+                purpose={
+                  isLinkOnly(providers() ?? [], u().provider)
+                    ? "Runs started from that account on the forge will no longer name you."
+                    : "You will no longer be able to sign in with it."
+                }
                 name={u().handle}
                 confirmLabel="Unlink account"
                 busyLabel="Unlinking account…"

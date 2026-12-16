@@ -37,7 +37,7 @@ use scarab_identity::{
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::base::config::OAuthConfig;
+use crate::base::config::{owner_entry_email, OAuthConfig};
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
 /// The forge account a Forgejo connection serves, by its immutable id.
@@ -303,24 +303,6 @@ impl LoginFlow {
 }
 
 /// [`Authenticator`] over a configured OAuth/OIDC provider.
-/// One bootstrap owners entry read as an email matcher (the grammar
-/// [`OAuthAuthenticator`]'s owners matcher applies): `<provider>:<email>`
-/// matches `<email>` from `<provider>` only; a bare entry matches from any
-/// provider. Returns `(provider, address)`.
-pub(crate) fn owner_entry_email(entry: &str) -> (Option<&str>, &str) {
-    match entry.split_once(':') {
-        Some((provider, addr)) => (Some(provider), addr),
-        None => (None, entry),
-    }
-}
-
-/// Whether an owners entry can match by email at all — its address is
-/// email-shaped (`a@b`, `<provider>:a@b`). Such an entry that names no
-/// Principal is only ever a login-time matcher.
-pub(crate) fn is_email_owner_entry(entry: &str) -> bool {
-    owner_entry_email(entry).1.contains('@')
-}
-
 pub struct OAuthAuthenticator {
     cfg: OAuthConfig,
     http: reqwest::Client,
@@ -366,6 +348,13 @@ impl OAuthAuthenticator {
     /// The login button's label.
     pub fn name(&self) -> &str {
         &self.cfg.name
+    }
+
+    /// Do people sign in with this provider? `false` = link-only: accounts
+    /// on it are linked to someone already signed in, and
+    /// [`exchange`](Self::exchange) refuses.
+    pub fn login(&self) -> bool {
+        self.cfg.login
     }
 
     /// Does this provider mint the pre-ADR-0069 bare ids (the default one)?
@@ -453,6 +442,10 @@ impl OAuthAuthenticator {
     /// All three are `Option` because the API/CLI `POST /v1/auth/login` path
     /// has no browser flow to carry them ([`Authenticator::authenticate`]
     /// passes `None`s) — they are threaded through, never assumed.
+    ///
+    /// The one way a sign-in reaches the identity store, so the one place a
+    /// link-only provider is refused: before the code is sent anywhere, so a
+    /// forged callback costs the provider nothing.
     pub async fn exchange(
         &self,
         code: &str,
@@ -460,6 +453,9 @@ impl OAuthAuthenticator {
         verifier: Option<&str>,
         expected_nonce: Option<&str>,
     ) -> Result<Principal, IdentityError> {
+        if !self.cfg.login {
+            return Err(IdentityError::LinkOnly(self.cfg.provider_id.clone()));
+        }
         let (claims, from_id_token, access_token) = self
             .exchange_claims(code, redirect_uri, verifier, expected_nonce)
             .await?;
@@ -1088,7 +1084,31 @@ mod tests {
             unqualified_ids: true,
             name: "Sign in".into(),
             forge_url: None,
+            login: true,
         }
+    }
+
+    /// A link-only provider signs nobody in, and refuses before any call:
+    /// its token endpoint here is an address nothing listens on, so a
+    /// refusal that tried it first would come back as `Issuance`.
+    #[tokio::test]
+    async fn a_link_only_provider_refuses_the_exchange_before_calling_out() {
+        let auth = OAuthAuthenticator::new(OAuthConfig {
+            provider_id: "github".into(),
+            token_url: "http://127.0.0.1:9/token".into(),
+            login: false,
+            ..cfg(vec![])
+        });
+        let err = auth
+            .exchange("code", None, Some("verifier"), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, IdentityError::LinkOnly(id) if id == "github"),
+            "{err:?}"
+        );
+        let err = auth.authenticate("code").await.unwrap_err();
+        assert!(matches!(err, IdentityError::LinkOnly(_)), "{err:?}");
     }
 
     /// Owner bootstrap by VERIFIED email — and only verified.

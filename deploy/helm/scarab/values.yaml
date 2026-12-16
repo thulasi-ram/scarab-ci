@@ -458,10 +458,26 @@ scarab:
     # (`https://api.github.com` for GitHub, the web host for Forgejo), so a
     # forge-permission import resolves through it (ADR-0069).
     forgeUrl: ""
+    # Whether people sign in with this provider (default true). `login: false`
+    # makes it link-only: signed-in people link their account on it under
+    # Account settings › Profile, so a push from that forge account names
+    # them, but nobody signs in with it. Rendered into SCARAB_OAUTH_LOGIN.
+    # login: true
     # Further login providers (ADR-0069), each minting `<id>:<handle>` ids.
     # Every entry needs id ([a-z0-9-]+), clientId, the three URLs, and
     # clientSecret.name (a Secret you manage; key defaults to client-secret) —
     # the secret reaches the Pod by secretKeyRef, never through this ConfigMap.
+    # `login: false` on an entry makes it link-only, as above. At least one
+    # provider must keep `login: true`, or the server refuses to boot.
+    #   - id: github
+    #     name: GitHub
+    #     clientId: "Iv1…"
+    #     authorizeUrl: https://github.com/login/oauth/authorize
+    #     tokenUrl: https://github.com/login/oauth/access_token
+    #     userinfoUrl: https://api.github.com/user
+    #     forgeUrl: https://api.github.com
+    #     login: false
+    #     clientSecret: { name: github-oauth, key: client-secret }
     #   - id: okta
     #     name: Okta
     #     clientId: "0oa…"

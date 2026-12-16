@@ -677,6 +677,34 @@ async fn merge_principal(
 }
 
 impl PostgresDb {
+    /// How many signed-in Principals hold identities on `link_only`
+    /// providers and on no other: people who signed in before those
+    /// providers became link-only and cannot sign in again. The boot line
+    /// reports them; their sessions and tokens are untouched.
+    pub async fn principals_holding_only(
+        &self,
+        link_only: &[&str],
+    ) -> Result<i64, scarab_identity::IdentityError> {
+        if link_only.is_empty() {
+            return Ok(0);
+        }
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM principals p
+             WHERE p.merged_into IS NULL AND p.claimed_at IS NOT NULL
+               AND EXISTS (SELECT 1 FROM principal_identities i WHERE i.principal_id = p.id)
+               AND NOT EXISTS (
+                   SELECT 1 FROM principal_identities i
+                   WHERE i.principal_id = p.id AND NOT (i.provider = ANY($1))
+               )",
+        )
+        .bind(link_only)
+        .fetch_one(self.pool())
+        .await
+        .map_err(identity_err)
+    }
+}
+
+impl PostgresDb {
     /// The identity's Principal, or a freshly minted one (a new random id)
     /// under the first free `~N` of `base_handle`, compared ignoring case
     /// (ADR-0069 §2, ADR-0080 §1). `claim` = a sign-in: refresh the contact
@@ -1059,8 +1087,11 @@ impl scarab_identity::IdentityStore for PostgresDb {
         &self,
         principal: &str,
         provider: &str,
+        keep_one_of: &[&str],
     ) -> Result<(), scarab_identity::IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // Locked, so two unlinks racing cannot each leave the other's
+        // identity as the one kept.
         let providers: Vec<String> = sqlx::query_scalar(
             "SELECT provider FROM principal_identities WHERE principal_id = $1 FOR UPDATE",
         )
@@ -1068,15 +1099,8 @@ impl scarab_identity::IdentityStore for PostgresDb {
         .fetch_all(&mut *tx)
         .await
         .map_err(identity_err)?;
-        if !providers.iter().any(|p| p == provider) {
-            return Err(scarab_identity::IdentityError::Conflict(format!(
-                "no {provider} account is linked"
-            )));
-        }
-        if providers.len() == 1 {
-            return Err(scarab_identity::IdentityError::Conflict(format!(
-                "{provider} is your only way to sign in — link another account first"
-            )));
+        if let Some(why) = scarab_identity::unlink_refusal(&providers, provider, keep_one_of) {
+            return Err(scarab_identity::IdentityError::Conflict(why));
         }
         sqlx::query("DELETE FROM principal_identities WHERE principal_id = $1 AND provider = $2")
             .bind(principal)

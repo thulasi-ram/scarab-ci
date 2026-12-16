@@ -169,6 +169,7 @@ fn provider_with_owners(owners: &[&str]) -> Arc<scarab_server::oauth::OAuthAuthe
             unqualified_ids: true,
             name: "default".into(),
             forge_url: None,
+            login: true,
         },
     ))
 }

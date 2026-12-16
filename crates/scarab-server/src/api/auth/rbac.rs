@@ -404,7 +404,7 @@ pub(crate) async fn import_bindings(
         .ok_or_else(|| {
             ApiError::Conflict(format!(
                 "no login provider is associated with the forge at {base_url}, so imported \
-                 roles could never be signed into. Set SCARAB_OAUTH_FORGE_URL (or `forge_url` \
+                 roles could never be signed into or linked. Set SCARAB_OAUTH_FORGE_URL (or `forge_url` \
                  on a SCARAB_OAUTH_PROVIDERS entry) to {base_url} on the provider whose \
                  accounts are this forge's (ADR-0069)"
             ))

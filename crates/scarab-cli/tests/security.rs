@@ -371,6 +371,7 @@ fn provider(id: &str, unqualified: bool) -> Arc<scarab_server::oauth::OAuthAuthe
             unqualified_ids: unqualified,
             name: id.into(),
             forge_url: None,
+            login: true,
         },
     ))
 }

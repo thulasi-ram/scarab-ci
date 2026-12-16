@@ -18,6 +18,23 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **Link-only login providers.** `login: false` on a `scarab.oauth.providers` entry, or
+  `scarab.oauth.login: false` (`SCARAB_OAUTH_LOGIN`) for the single provider, makes a provider
+  link-only: it is left off the sign-in page and a sign-in through it is refused before the code
+  is sent to the provider, but signed-in people can link their account on it under Account
+  settings › Profile, which merges a person an admin imported from the forge, as before. With
+  `forgeUrl` set, a push from that account names the linked person in `run.started_by`, so an
+  install that signs people in through one IdP can enforce a self-approval Policy. A link-only
+  account does not count as a way to sign in when unlinking. The server refuses to start when no
+  provider has `login: true`, or when an owners email is qualified by a link-only provider, and
+  logs how many people hold accounts on link-only providers only; such a person's passkey
+  enrollment gets no login link, only a message naming the provider to sign in with and the one to
+  link (`fresh_login_message` on `GET /v1/me/security`). `GET /v1/auth/providers` gives each
+  provider `login`. See
+  [Policies](https://thulasi-ram.github.io/scarab-ci/usage/policies/#linking-a-forge-account-without-signing-in-with-it).
+
 ## [0.21.0] - 2026-12-16
 
 ### Security

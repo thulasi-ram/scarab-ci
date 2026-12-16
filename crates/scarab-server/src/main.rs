@@ -1479,15 +1479,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 scarab_server::oauth::ORG_LISTING_LEASE
             );
         }
-        // The port-level authenticator is the DEFAULT provider (the
-        // unqualified one, else the first); every login path that names its
-        // provider routes by id instead, and an unnamed login with several
-        // providers and no default is refused by `oauth_provider`.
+        // The port-level authenticator is the DEFAULT sign-in provider (the
+        // unqualified one if people sign in with it, else the first that
+        // does; config refuses a set with none); every login path that names
+        // its provider routes by id instead, and an unnamed login with
+        // several providers and no default is refused by `sign_in_provider`.
         let default = providers
             .iter()
-            .find(|p| p.unqualified_ids())
+            .find(|p| p.unqualified_ids() && p.login())
+            .or_else(|| providers.iter().find(|p| p.login()))
             .unwrap_or(&providers[0])
             .clone();
+        // Who signed in through a provider that is link-only now: they
+        // cannot sign in again until they sign in another way and link it,
+        // and what they were issued before still works.
+        let link_only: Vec<&str> = providers
+            .iter()
+            .filter(|p| !p.login())
+            .map(|p| p.provider_id())
+            .collect();
+        if !link_only.is_empty() {
+            match pg.principals_holding_only(&link_only).await {
+                Ok(n) => tracing::info!(
+                    providers = %link_only.join(","),
+                    people = n,
+                    "login: link-only providers configured; {n} people hold only accounts on \
+                     them and cannot sign in until they sign in another way and link them \
+                     (their sessions and API tokens are not revoked)"
+                ),
+                Err(e) => {
+                    tracing::warn!(error = %e, "login: could not count people holding only link-only accounts")
+                }
+            }
+        }
         state = state
             .with_auth(default, pg.clone())
             // Admin-typed subjects must name a Principal (ADR-0069 §3).

@@ -54,6 +54,29 @@ pub struct OAuthConfig {
     /// `None` = not a forge (an OIDC IdP); a forge import can then never be
     /// signed into through it.
     pub forge_url: Option<String>,
+    /// Whether people sign in with this provider (default `true`). `false`
+    /// = **link-only**: a signed-in person can link an account on it, and a
+    /// webhook naming that account then names them, but a sign-in through
+    /// it is refused and it never mints a Principal or a session.
+    pub login: bool,
+}
+
+/// One bootstrap owners entry read as an email matcher (the grammar the
+/// login providers' owners matcher applies): `<provider>:<email>` matches
+/// `<email>` from `<provider>` only; a bare entry matches from any provider.
+/// Returns `(provider, address)`.
+pub(crate) fn owner_entry_email(entry: &str) -> (Option<&str>, &str) {
+    match entry.split_once(':') {
+        Some((provider, addr)) => (Some(provider), addr),
+        None => (None, entry),
+    }
+}
+
+/// Whether an owners entry can match by email at all — its address is
+/// email-shaped (`a@b`, `<provider>:a@b`). Such an entry that names no
+/// Principal is only ever a login-time matcher.
+pub(crate) fn is_email_owner_entry(entry: &str) -> bool {
+    owner_entry_email(entry).1.contains('@')
 }
 
 /// One entry of `SCARAB_OAUTH_PROVIDERS[_FILE]` (ADR-0069 §4), as written.
@@ -77,6 +100,12 @@ struct RawOAuthProvider {
     forge_url: Option<String>,
     #[serde(default)]
     unqualified_ids: bool,
+    #[serde(default = "sign_in_by_default")]
+    login: bool,
+}
+
+fn sign_in_by_default() -> bool {
+    true
 }
 
 /// Every configured login provider (ADR-0069 §4): the legacy single-provider
@@ -85,7 +114,9 @@ struct RawOAuthProvider {
 /// `SCARAB_OAUTH_OWNERS` is attached to each. Refuses what would make one
 /// typed string mean two people: duplicate ids, two `unqualified_ids`
 /// providers, two providers claiming one forge, or a bare-email owner entry
-/// that more than one provider could satisfy.
+/// that more than one provider could satisfy. Refuses, too, what nobody
+/// could sign in under: no provider people sign in with, or an email owner
+/// entry only a link-only provider could match.
 pub(super) fn oauth_providers(
     legacy: Option<OAuthConfig>,
     env: &impl Fn(&str) -> Option<String>,
@@ -150,6 +181,7 @@ pub(super) fn oauth_providers(
                     .filter(|v| !v.is_empty())
                     .map(|u| u.trim_end_matches('/').to_string()),
                 unqualified_ids: e.unqualified_ids,
+                login: e.login,
             });
         }
     }
@@ -181,6 +213,17 @@ pub(super) fn oauth_providers(
         }
     }
 
+    if !out.is_empty() && !out.iter().any(|p| p.login) {
+        return Err(bad(format!(
+            "every login provider ({}) is `login: false` — nobody could sign in; set \
+             `login: true` on the one people sign in with",
+            out.iter()
+                .map(|p| p.provider_id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+
     let owners: Vec<String> = env("SCARAB_OAUTH_OWNERS")
         .unwrap_or_default()
         .split(',')
@@ -188,6 +231,27 @@ pub(super) fn oauth_providers(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
+    // An email entry matches only at sign-in, which a link-only provider
+    // never does: such an entry would quietly grant nothing. An entry naming
+    // a Principal handle (`github:alice`) still means that person. An OIDC
+    // provider's handles are emails, so `<provider>:<email>` can also be a
+    // handle: the operator keeps that person with the Principal id (`p_…`)
+    // or the qualifier of a provider people sign in with.
+    for o in owners.iter().filter(|o| is_email_owner_entry(o)) {
+        if let (Some(provider), _) = owner_entry_email(o) {
+            if out.iter().any(|p| p.provider_id == provider && !p.login) {
+                return Err(bad(format!(
+                    "SCARAB_OAUTH_OWNERS entry `{o}` matches a verified email from `{provider}`, \
+                     which is link-only and never signs anyone in. An OIDC provider's handles \
+                     are emails, so the entry may also name a person's handle: to keep that \
+                     person an Owner, write their Principal id (`p_` and 32 hex characters, \
+                     the end of their member page's address), or qualify the email with a provider people \
+                     sign in with (`<that provider>:{addr}`)",
+                    addr = owner_entry_email(o).1
+                )));
+            }
+        }
+    }
     if out.len() > 1 {
         if let Some(o) = owners.iter().find(|o| o.contains('@') && !o.contains(':')) {
             return Err(bad(format!(

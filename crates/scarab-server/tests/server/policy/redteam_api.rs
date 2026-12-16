@@ -483,6 +483,7 @@ async fn a_linked_webhook_actor_is_the_run_create_principal() {
         unqualified_ids: false,
         name: "GitHub".into(),
         forge_url: Some("https://api.github.com".into()),
+        login: true,
     }))];
 
     let policies = InMemoryPolicies::new();

@@ -184,6 +184,7 @@ fn oauth_provider_named(
             unqualified_ids: unqualified,
             name: id.into(),
             forge_url: Some("https://api.github.com".into()),
+            login: true,
         })
         .with_identities(ids),
     )

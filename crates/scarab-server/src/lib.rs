@@ -57,7 +57,7 @@ pub mod step_up;
 pub mod test_support;
 
 pub use api::runs::results::results_token_message;
-pub use auth::login::FRESH_LOGIN_URL;
+pub use auth::login::{FreshLogin, FRESH_LOGIN_URL};
 pub use base::clock::SystemClock;
 pub use base::error::ApiError;
 pub use base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};

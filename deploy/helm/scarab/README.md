@@ -181,6 +181,38 @@ With more than one provider an owners email must be qualified as
 `<provider>:<email>`. It is honoured only when that provider asserts the address
 verified, so the weakest configured IdP cannot create an Owner. A bare email refuses boot.
 
+#### Link-only providers
+
+`login: false` on an entry (or `scarab.oauth.login: false` for the provider
+above) makes it link-only. It is not on the sign-in page and a sign-in through
+it is refused, but a signed-in person can link their account on it under
+Account settings › Profile, and with `forgeUrl` set a push from that account
+names them. Use it when people sign in through one IdP:
+
+```yaml
+scarab:
+  oauth:
+    owners: ["okta:ada@example.com"]
+    providers:
+      - id: okta
+        # … as above
+      - id: github
+        name: GitHub
+        clientId: Iv1.example
+        authorizeUrl: https://github.com/login/oauth/authorize
+        tokenUrl: https://github.com/login/oauth/access_token
+        userinfoUrl: https://api.github.com/user
+        forgeUrl: https://api.github.com
+        login: false
+        clientSecret: { name: github-oauth, key: client-secret }
+```
+
+The server refuses to boot when no provider has `login: true`, or when an
+owners email is qualified by a link-only provider (`github:ada@example.com`).
+To move an install whose GitHub provider signs people in today, and for what
+happens to sessions and tokens already issued, see the docs page
+*Policies › Linking a forge account without signing in with it*.
+
 **A provider needs all five values or none.** The server refuses to boot on a partially configured
 provider, so the chart refuses to render one: a missing endpoint, or a login
 config with no reachable client secret, **fails `helm upgrade`** with the exact

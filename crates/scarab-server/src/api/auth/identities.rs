@@ -68,9 +68,7 @@ pub(crate) async fn begin_link_identity(
     let st = &st;
     let req = &req;
     st.identities.as_ref().ok_or(ApiError::NotFound)?;
-    let provider = st
-        .oauth_provider(Some(&req.provider))?
-        .ok_or(ApiError::NotFound)?;
+    let provider = st.oauth_provider(&req.provider)?;
     let flow = oauth::LoginFlow::generate().for_provider(provider.provider_id());
     // The flow lives no longer than the step-up window that authorised it.
     let expires_at = st.clock.now().await.0 + scarab_identity::STEP_UP_WINDOW_MS;
@@ -140,9 +138,7 @@ pub(crate) async fn link_callback(
         return Err(ApiError::Unauthorized);
     }
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
-    let provider = st
-        .oauth_provider(Some(flow.provider.as_str()))?
-        .ok_or(ApiError::NotFound)?;
+    let provider = st.oauth_provider(&flow.provider)?;
     let identity = provider
         .exchange_identity(
             code,
@@ -530,7 +526,8 @@ fn query_escape(v: &str) -> String {
 /// Unlink the signed-in Principal's account on `provider` (ADR-0069 §6). The
 /// roles imported through that account go FIRST, so a failure between the two
 /// steps leaves less authority, never more. Refuses (409) to remove the last
-/// way to sign in.
+/// way to sign in: what remains must hold an account on a provider people
+/// sign in with (a link-only account does not count).
 #[utoipa::path(delete, path = "/v1/me/identities/{provider}", summary = "Unlink a sign-in account", responses((status = 204, description = "unlinked"), (status = 409, description = "not linked, or the only way to sign in")))]
 pub(crate) async fn unlink_identity(
     State(st): State<AppState>,
@@ -539,26 +536,38 @@ pub(crate) async fn unlink_identity(
 ) -> Result<StatusCode, ApiError> {
     let (_, principal) = link_session(&st, &headers, Action::Write).await?;
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
-    let held = store
+    // Empty when no OAuth provider is configured (dev): then every unlink is
+    // refused, which is the safe answer for a rule about who can sign in.
+    let keep_one_of = st.sign_in_provider_ids();
+    // The store decides, in its transaction. Asked first too, with the same
+    // rule, so a refused unlink never drops the imported roles below.
+    //
+    // A race remains: two unlinks of the same person can both pass this
+    // check, both drop their provider's imported roles, and the store then
+    // refuses the second. That person keeps the account and loses the roles
+    // imported through it until the next re-sync — less authority, never
+    // more. Dropping the roles after the unlink instead would leave them in
+    // place whenever the drop failed, with the account they came through
+    // gone: more authority than the person should hold.
+    let held: Vec<String> = store
         .identities_of(&principal.subject)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    if !held.iter().any(|i| i.provider == provider) {
-        return Err(ApiError::Conflict(format!(
-            "no {provider} account is linked"
-        )));
-    }
-    if held.len() == 1 {
-        return Err(ApiError::Conflict(format!(
-            "{provider} is your only way to sign in — link another account first"
-        )));
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .into_iter()
+        .map(|i| i.provider)
+        .collect();
+    if let Some(why) = scarab_identity::unlink_refusal(&held, &provider, &keep_one_of) {
+        return Err(ApiError::Conflict(why));
     }
     if let Some(rbac) = st.rbac.as_ref() {
         rbac.drop_imports(&principal.subject, &provider)
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     }
-    match store.unlink(&principal.subject, &provider).await {
+    match store
+        .unlink(&principal.subject, &provider, &keep_one_of)
+        .await
+    {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(scarab_identity::IdentityError::Conflict(why)) => Err(ApiError::Conflict(why)),
         Err(e) => Err(ApiError::BadRequest(e.to_string())),

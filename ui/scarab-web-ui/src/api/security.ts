@@ -92,6 +92,11 @@ export async function beginPasskeyRegistration(label?: string): Promise<Webauthn
         e.login_url,
       );
     }
+    // No login URL: the account is on a link-only provider, and the
+    // message says which provider to sign in with first.
+    if (e && e.code === "fresh_login_required" && typeof e.message === "string") {
+      throw new Error(e.message);
+    }
     if (response.status === 404) throw new Error("Step-up is off on this server: passkeys are not in use.");
     throw new Error(errorText(error) || `could not start enrolling (${response.status})`);
   }

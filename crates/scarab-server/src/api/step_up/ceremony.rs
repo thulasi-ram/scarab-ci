@@ -94,8 +94,13 @@ pub struct MeSecurityResponse {
     pub fresh_login_until: Option<i64>,
     /// Where this human logs in again — through the login provider they sign
     /// in with — landing on enrollment (a relative URL). The one place the
-    /// provider is chosen: `scarab security setup` prints this.
-    pub fresh_login_url: String,
+    /// provider is chosen: `scarab security setup` prints this. `null` when
+    /// they hold accounts on link-only providers only: no login signs in as
+    /// them, and `fresh_login_message` says what to do.
+    pub fresh_login_url: Option<String>,
+    /// Set when `fresh_login_url` is `null`: sign in with a provider people
+    /// sign in with, then link the account.
+    pub fresh_login_message: Option<String>,
 }
 
 /// `POST /v1/me/passkeys/registration/options`.
@@ -184,7 +189,9 @@ pub(crate) async fn me_security(
         .as_ref()
         .and_then(|s| s.fresh_login_until)
         .filter(|_| caller.is_browser_session());
-    let fresh_login_url = crate::auth::login::fresh_login_url(&st.auth_ports(), &subject).await;
+    let fresh_login = crate::auth::login::fresh_login(&st.auth_ports(), &subject).await;
+    let fresh_login_url = fresh_login.url().map(String::from);
+    let fresh_login_message = fresh_login.link_first().map(String::from);
     let Some(svc) = st.step_up.service() else {
         return Ok(Json(MeSecurityResponse {
             subject,
@@ -198,6 +205,7 @@ pub(crate) async fn me_security(
             can_enroll_first: false,
             fresh_login_until,
             fresh_login_url,
+            fresh_login_message,
         }));
     };
     let standing = svc.passkey_standing(&subject).await?;
@@ -234,6 +242,7 @@ pub(crate) async fn me_security(
         can_enroll_first: never_enrolled && fresh_login_until.is_some_and(|t| t > now),
         fresh_login_until,
         fresh_login_url,
+        fresh_login_message,
     }))
 }
 
@@ -311,8 +320,10 @@ pub(crate) async fn passkey_registration_options(
             ev.session_hash = Some(facts.id_hash.clone());
             ev.detail = serde_json::json!({ "mode": "enroll", "reason": "fresh login required" });
             svc.record_refusal(ev).await;
+            let login = crate::auth::login::fresh_login(&st.auth_ports(), subject).await;
             return Err(ApiError::FreshLoginRequired {
-                login_url: crate::auth::login::fresh_login_url(&st.auth_ports(), subject).await,
+                login_url: login.url().map(String::from),
+                link_first: login.link_first().map(String::from),
             });
         }
         ctx.exempt("first passkey: gated by a fresh browser login instead");

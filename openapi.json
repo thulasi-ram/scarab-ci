@@ -226,7 +226,7 @@
           {
             "name": "provider",
             "in": "query",
-            "description": "login provider id; default = the only, or the unqualified_ids, provider",
+            "description": "login provider id; default = the only, or the unqualified_ids, sign-in provider; a link-only provider is refused",
             "required": false,
             "schema": {
               "type": "string"
@@ -247,7 +247,7 @@
             "description": "redirect to the provider with a state cookie"
           },
           "400": {
-            "description": "unknown provider, several and none named, or a `next` that is not a relative path"
+            "description": "unknown or link-only provider, several and none named, or a `next` that is not a relative path"
           },
           "404": {
             "description": "OAuth not configured"
@@ -12810,20 +12810,25 @@
       },
       "AuthProviderDto": {
         "type": "object",
-        "description": "One login provider, as the login page offers it.",
+        "description": "One login provider, as the login page and the account links offer it.",
         "required": [
           "id",
           "name",
-          "default"
+          "default",
+          "login"
         ],
         "properties": {
           "default": {
             "type": "boolean",
-            "description": "The one used when a login names none."
+            "description": "The one used when a login names none. Never a link-only provider."
           },
           "id": {
             "type": "string",
-            "description": "Pass as `provider` to `GET`/`POST /v1/auth/login`."
+            "description": "Pass as `provider` to `GET`/`POST /v1/auth/login` (when `login`) or\n`POST /v1/me/identities/link`."
+          },
+          "login": {
+            "type": "boolean",
+            "description": "Whether people sign in with it. `false` = link-only: an account on\nit can be linked under Account settings, never signed in with."
           },
           "name": {
             "type": "string",
@@ -16613,13 +16618,19 @@
           "usable_passkey_count",
           "passkeys",
           "passkeys_hidden",
-          "can_enroll_first",
-          "fresh_login_url"
+          "can_enroll_first"
         ],
         "properties": {
           "can_enroll_first": {
             "type": "boolean",
             "description": "No usable passkey yet, and this browser session's login is fresh\nenough to enroll the first one."
+          },
+          "fresh_login_message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when `fresh_login_url` is `null`: sign in with a provider people\nsign in with, then link the account."
           },
           "fresh_login_until": {
             "type": [
@@ -16630,8 +16641,11 @@
             "description": "Until when this session's login is fresh (a browser login only)."
           },
           "fresh_login_url": {
-            "type": "string",
-            "description": "Where this human logs in again — through the login provider they sign\nin with — landing on enrollment (a relative URL). The one place the\nprovider is chosen: `scarab security setup` prints this."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where this human logs in again — through the login provider they sign\nin with — landing on enrollment (a relative URL). The one place the\nprovider is chosen: `scarab security setup` prints this. `null` when\nthey hold accounts on link-only providers only: no login signs in as\nthem, and `fresh_login_message` says what to do."
           },
           "handle": {
             "type": "string",

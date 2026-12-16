@@ -3722,12 +3722,20 @@ export interface components {
              */
             started_at: number;
         };
-        /** @description One login provider, as the login page offers it. */
+        /** @description One login provider, as the login page and the account links offer it. */
         AuthProviderDto: {
-            /** @description The one used when a login names none. */
+            /** @description The one used when a login names none. Never a link-only provider. */
             default: boolean;
-            /** @description Pass as `provider` to `GET`/`POST /v1/auth/login`. */
+            /**
+             * @description Pass as `provider` to `GET`/`POST /v1/auth/login` (when `login`) or
+             *     `POST /v1/me/identities/link`.
+             */
             id: string;
+            /**
+             * @description Whether people sign in with it. `false` = link-only: an account on
+             *     it can be linked under Account settings, never signed in with.
+             */
+            login: boolean;
             /** @description The button label. */
             name: string;
         };
@@ -5805,6 +5813,11 @@ export interface components {
              */
             can_enroll_first: boolean;
             /**
+             * @description Set when `fresh_login_url` is `null`: sign in with a provider people
+             *     sign in with, then link the account.
+             */
+            fresh_login_message?: string | null;
+            /**
              * Format: int64
              * @description Until when this session's login is fresh (a browser login only).
              */
@@ -5812,9 +5825,11 @@ export interface components {
             /**
              * @description Where this human logs in again — through the login provider they sign
              *     in with — landing on enrollment (a relative URL). The one place the
-             *     provider is chosen: `scarab security setup` prints this.
+             *     provider is chosen: `scarab security setup` prints this. `null` when
+             *     they hold accounts on link-only providers only: no login signs in as
+             *     them, and `fresh_login_message` says what to do.
              */
-            fresh_login_url: string;
+            fresh_login_url?: string | null;
             /** @description The caller's handle: what to sign in as. */
             handle: string;
             /** @description Holds at least one usable (not clone-flagged) passkey. */
@@ -9185,7 +9200,7 @@ export interface operations {
     oauth_login_redirect: {
         parameters: {
             query?: {
-                /** @description login provider id; default = the only, or the unqualified_ids, provider */
+                /** @description login provider id; default = the only, or the unqualified_ids, sign-in provider; a link-only provider is refused */
                 provider?: string;
                 /** @description a relative path to land on after the callback; default `/` */
                 next?: string;
@@ -9203,7 +9218,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description unknown provider, several and none named, or a `next` that is not a relative path */
+            /** @description unknown or link-only provider, several and none named, or a `next` that is not a relative path */
             400: {
                 headers: {
                     [name: string]: unknown;
