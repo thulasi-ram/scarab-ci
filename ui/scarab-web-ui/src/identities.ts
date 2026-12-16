@@ -5,8 +5,13 @@
 // outcome means, how a flat binding list reads as one row per person, who
 // has access to one repository, and what a forge re-sync changed.
 
-/** A configured login provider (`GET /v1/auth/providers`), structurally. */
-export type ProviderLike = { id: string; name: string; default: boolean };
+/** A configured login provider (`GET /v1/auth/providers`), structurally.
+ * `login: false` = link-only: an account on it can be linked, nobody signs
+ * in with it. Absent (an older server) = people sign in with it. */
+export type ProviderLike = { id: string; name: string; default: boolean; login?: boolean };
+
+/** Do people sign in with this provider? */
+const signsIn = (p: ProviderLike) => p.login !== false;
 
 /** One linked account (`GET /v1/me` → `identities`), structurally. */
 export type IdentityLike = { provider: string; handle: string };
@@ -30,13 +35,15 @@ export type BindingLike = {
 export type LoginChoice = { href: string; label: string; primary: boolean };
 
 /**
- * The sign-in buttons. One provider (or none known — the providers list is
+ * The sign-in buttons, over the providers people sign in with (a link-only
+ * one is never offered). One provider (or none known — the providers list is
  * best-effort) keeps the single provider-agnostic "Sign in" the page always
  * had: the login never tells the browser who is at the other end. Several get a
  * button each, the default one first and primary — the one an unnamed login
  * would have used anyway.
  */
-export function loginChoices(providers: ProviderLike[], next?: string): LoginChoice[] {
+export function loginChoices(all: ProviderLike[], next?: string): LoginChoice[] {
+  const providers = all.filter(signsIn);
   // Where to land after the callback: a deep link — a step-up
   // confirmation link above all — must survive the sign-in it triggered.
   // Only a relative path the server would accept; `/` is the default anyway.
@@ -84,19 +91,37 @@ export function safeNext(next: string): boolean {
 }
 
 /**
- * Providers the person has no account linked on yet — the Link buttons. A
- * Principal holds at most one identity per provider (the server refuses a
- * second), so a linked provider is never offered again.
+ * Providers the person has no account linked on yet — the Link buttons,
+ * link-only ones included. A Principal holds at most one identity per
+ * provider (the server refuses a second), so a linked provider is never
+ * offered again.
  */
 export function linkable(providers: ProviderLike[], identities: IdentityLike[]): ProviderLike[] {
   const held = new Set(identities.map((i) => i.provider));
   return providers.filter((p) => !held.has(p.id));
 }
 
-/** May an identity be unlinked? Never the last one: the server refuses, and a
- * Principal nobody can sign in as is a locked door. */
-export function canUnlink(identities: IdentityLike[]): boolean {
-  return identities.length > 1;
+/** May the identity on `provider` be unlinked? Not when what remains holds
+ * no account on a provider people sign in with: the server refuses, and a
+ * Principal nobody can sign in as is a locked door. A link-only account, or
+ * one on a provider no longer configured, does not count. With the
+ * providers list unknown (it is best-effort), any other account counts and
+ * the server decides. */
+export function canUnlink(
+  identities: IdentityLike[],
+  providers: ProviderLike[],
+  provider: string,
+): boolean {
+  const counts = (id: string) =>
+    providers.length === 0 || providers.some((p) => p.id === id && signsIn(p));
+  return identities.some((i) => i.provider !== provider && counts(i.provider));
+}
+
+/** Is `provider` a link-only one (`login: false`)? `false` for one not
+ * configured or a list not loaded. */
+export function isLinkOnly(providers: ProviderLike[], provider: string): boolean {
+  const p = providers.find((q) => q.id === provider);
+  return p !== undefined && !signsIn(p);
 }
 
 /** A provider's display name, falling back to its id for one no longer
@@ -122,11 +147,14 @@ export function linkNotice(search: string, providers: ProviderLike[]): Notice | 
   if (!linked) return null;
   const name = providerName(providers, linked);
   const merged = q.get("merged") === "1";
+  const linkedText = isLinkOnly(providers, linked)
+    ? `Linked your ${name} account.`
+    : `Linked your ${name} account. You can now sign in with it.`;
   return {
     kind: "ok",
     text: merged
       ? `Linked your ${name} account. It had signed in here before as another account; that account's history, roles and tokens are now yours.`
-      : `Linked your ${name} account. You can now sign in with it.`,
+      : linkedText,
   };
 }
 

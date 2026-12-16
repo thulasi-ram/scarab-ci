@@ -65,17 +65,21 @@ pub(crate) async fn login(
     // otherwise this is exactly the pre-PKCE port call.
     let verifier = req.code_verifier.as_deref().filter(|v| !v.is_empty());
     let redirect_uri = req.redirect_uri.as_deref().filter(|r| !r.is_empty());
-    // A named provider exchanges through itself. Unnamed: the default provider
-    // — which is what the composition root wires as `auth` — refusing the
-    // ambiguity when several are configured and none is the default.
-    let principal = match req.provider.as_deref().filter(|p| !p.is_empty()) {
+    // A named provider exchanges through itself (a link-only one is
+    // refused). Unnamed: the default sign-in provider, refusing the
+    // ambiguity when several are configured and none is the default; with
+    // no verifier or redirect that is the port-level `auth`, which the
+    // composition root wires to the default sign-in provider (and whose
+    // `exchange` refuses a link-only provider in any case).
+    let named = req.provider.as_deref().filter(|p| !p.is_empty());
+    let principal = match named {
         Some(id) => {
-            let oauth = st.oauth_provider(Some(id))?.ok_or(ApiError::NotFound)?;
+            let oauth = st.sign_in_provider(Some(id))?.ok_or(ApiError::NotFound)?;
             oauth
                 .exchange(&req.credential, redirect_uri, verifier, None)
                 .await
         }
-        None => match st.oauth_provider(None)? {
+        None => match st.sign_in_provider(None)? {
             Some(oauth) if verifier.is_some() || redirect_uri.is_some() => {
                 oauth
                     .exchange(&req.credential, redirect_uri, verifier, None)
@@ -115,14 +119,14 @@ pub(crate) async fn login(
 /// login secrets (`state` + PKCE verifier + OIDC nonce), keep them in one
 /// HttpOnly cookie (10 min), and redirect to the provider's authorize endpoint
 /// with the `state` echo and the S256 `code_challenge`.
-#[utoipa::path(get, path = "/v1/auth/login", summary = "Begin the browser OAuth flow", params(("provider" = Option<String>, Query, description = "login provider id; default = the only, or the unqualified_ids, provider"), ("next" = Option<String>, Query, description = "a relative path to land on after the callback; default `/`")), responses((status = 302, description = "redirect to the provider with a state cookie"), (status = 400, description = "unknown provider, several and none named, or a `next` that is not a relative path"), (status = 404, description = "OAuth not configured")))]
+#[utoipa::path(get, path = "/v1/auth/login", summary = "Begin the browser OAuth flow", params(("provider" = Option<String>, Query, description = "login provider id; default = the only, or the unqualified_ids, sign-in provider; a link-only provider is refused"), ("next" = Option<String>, Query, description = "a relative path to land on after the callback; default `/`")), responses((status = 302, description = "redirect to the provider with a state cookie"), (status = 400, description = "unknown or link-only provider, several and none named, or a `next` that is not a relative path"), (status = 404, description = "OAuth not configured")))]
 pub(crate) async fn oauth_login_redirect(
     State(st): State<AppState>,
     headers: HeaderMap,
     uri: axum::http::Uri,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
-    let Some(provider) = st.oauth_provider(q.get("provider").map(String::as_str))? else {
+    let Some(provider) = st.sign_in_provider(q.get("provider").map(String::as_str))? else {
         return Err(ApiError::NotFound);
     };
     if let Some(location) = loopback_login_detour(&st, &headers, &uri) {
@@ -195,8 +199,10 @@ pub(crate) async fn oauth_callback(
         return link_callback(&st, &headers, &flow, code).await;
     }
     // The OAuth provider is the one that can honour PKCE/nonce; a non-OAuth
-    // authenticator (dev fakes) still goes through the port unchanged.
-    let principal = match st.oauth_provider(Some(flow.provider.as_str()))? {
+    // authenticator (dev fakes) still goes through the port unchanged. A
+    // flow naming a link-only provider with no link is refused here, before
+    // the code is sent anywhere.
+    let principal = match st.sign_in_provider(Some(flow.provider.as_str()))? {
         Some(oauth) => {
             let redirect_uri = oauth_callback_url(&st);
             oauth
@@ -238,24 +244,29 @@ pub(crate) async fn oauth_callback(
     Ok(resp)
 }
 
-/// One login provider, as the login page offers it.
+/// One login provider, as the login page and the account links offer it.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthProviderDto {
-    /// Pass as `provider` to `GET`/`POST /v1/auth/login`.
+    /// Pass as `provider` to `GET`/`POST /v1/auth/login` (when `login`) or
+    /// `POST /v1/me/identities/link`.
     pub id: String,
     /// The button label.
     pub name: String,
-    /// The one used when a login names none.
+    /// The one used when a login names none. Never a link-only provider.
     pub default: bool,
+    /// Whether people sign in with it. `false` = link-only: an account on
+    /// it can be linked under Account settings, never signed in with.
+    pub login: bool,
 }
 
 /// `GET /v1/auth/providers` (ADR-0069): the configured login providers, for
-/// the login page. Unauthenticated by necessity — it is what you see before
-/// you have signed in — and it carries nothing secret.
+/// the login page and the account links. Unauthenticated by necessity — it
+/// is what you see before you have signed in — and it carries nothing
+/// secret.
 #[utoipa::path(get, path = "/v1/auth/providers", summary = "List login providers", responses((status = 200, body = [AuthProviderDto])))]
 pub(crate) async fn auth_providers(State(st): State<AppState>) -> Json<Vec<AuthProviderDto>> {
     let default = st
-        .oauth_provider(None)
+        .sign_in_provider(None)
         .ok()
         .flatten()
         .map(|p| p.provider_id().to_string());
@@ -266,6 +277,7 @@ pub(crate) async fn auth_providers(State(st): State<AppState>) -> Json<Vec<AuthP
                 id: p.provider_id().to_string(),
                 name: p.name().to_string(),
                 default: default.as_deref() == Some(p.provider_id()),
+                login: p.login(),
             })
             .collect(),
     )

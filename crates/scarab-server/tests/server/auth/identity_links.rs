@@ -11,6 +11,7 @@
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
 use scarab_project::EnvironmentGovernanceChange;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -30,11 +31,13 @@ use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryObjectStore};
 
 /// A stub provider: `good-code` → an access token; `/user` answers whatever
-/// the test currently says the signed-in account is.
+/// the test currently says the signed-in account is. `token_calls` counts
+/// every request to `/token`, refused or not.
 #[derive(Clone)]
 struct Stub {
     base: String,
     user: Arc<Mutex<serde_json::Value>>,
+    token_calls: Arc<AtomicUsize>,
 }
 
 async fn stub(user: serde_json::Value) -> Stub {
@@ -42,12 +45,15 @@ async fn stub(user: serde_json::Value) -> Stub {
     let s = Stub {
         base: format!("http://{}", listener.local_addr().unwrap()),
         user: Arc::new(Mutex::new(user)),
+        token_calls: Arc::new(AtomicUsize::new(0)),
     };
     let u = s.user.clone();
+    let calls = s.token_calls.clone();
     let app = axum::Router::new()
         .route(
             "/token",
-            post(|body: String| async move {
+            post(move |body: String| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
                 // Authentik's strictness (RFC 6749 §4.1.3): the exchange must
                 // replay the authorize request's redirect_uri, or the client is
                 // refused before the code is even looked at.
@@ -84,6 +90,16 @@ fn provider(
     unqualified: bool,
     pg: &Arc<PostgresDb>,
 ) -> Arc<OAuthAuthenticator> {
+    provider_with_login(s, id, unqualified, true, pg)
+}
+
+fn provider_with_login(
+    s: &Stub,
+    id: &str,
+    unqualified: bool,
+    login: bool,
+    pg: &Arc<PostgresDb>,
+) -> Arc<OAuthAuthenticator> {
     Arc::new(
         OAuthAuthenticator::new(OAuthConfig {
             client_id: "cid".into(),
@@ -99,6 +115,7 @@ fn provider(
             unqualified_ids: unqualified,
             name: id.into(),
             forge_url: unqualified.then(|| "https://api.github.com".into()),
+            login,
         })
         .with_identities(pg.clone()),
     )
@@ -472,5 +489,200 @@ async fn linking_proves_and_merges_an_imported_account_without_email() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    tdb.cleanup().await;
+}
+
+async fn json_of(resp: axum::response::Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Issue 308: GitHub is link-only (`login: false`) and Okta is how people
+/// sign in. GitHub is listed for linking but is never the default; every
+/// way of signing in through it is refused before its token endpoint is
+/// called; an unnamed login goes to Okta; linking through it still merges
+/// an imported Principal; it does not count as a way to sign in when
+/// unlinking; and a person holding only a GitHub account gets no fresh
+/// login URL naming a provider.
+#[tokio::test]
+async fn a_link_only_provider_links_accounts_and_signs_nobody_in() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+
+    let github = stub(serde_json::json!({ "id": 1001, "login": "ada-gh" })).await;
+    let okta = stub(serde_json::json!({
+        "sub": "00u-ada", "email": "ada@example.com", "email_verified": true
+    }))
+    .await;
+    let gh = provider_with_login(&github, "default", true, false, &pg);
+    let ok = provider(&okta, "okta", false, &pg);
+    let db: Arc<dyn Db> = pg.clone();
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let st = AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
+        .with_public_url("https://scarab.example.com")
+        .with_auth(ok.clone(), pg.clone())
+        .with_oauth_login(gh)
+        .with_oauth_login(ok)
+        .with_rbac(pg.clone())
+        .with_identities(pg.clone());
+    let app = router(st.clone());
+    let github_calls = || github.token_calls.load(Ordering::SeqCst);
+    let okta_calls = || okta.token_calls.load(Ordering::SeqCst);
+
+    // Listed with `login: false`; the default is the provider people sign
+    // in with, though GitHub is the unqualified one.
+    let mut anon = Jar::default();
+    let list = json_of(call(&app, &mut anon, "GET", "/v1/auth/providers", None).await).await;
+    assert_eq!(
+        list,
+        serde_json::json!([
+            { "id": "default", "name": "default", "default": false, "login": false },
+            { "id": "okta", "name": "okta", "default": true, "login": true },
+        ])
+    );
+
+    // The browser login is refused: no redirect, no state cookie.
+    let resp = call(
+        &app,
+        &mut anon,
+        "GET",
+        "/v1/auth/login?provider=default",
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(anon.get("scarab_oauth_state").is_none());
+
+    // A forged callback: a state cookie naming GitHub with no link.
+    let flow = scarab_server::oauth::LoginFlow::generate().for_provider("default");
+    let mut forged = Jar(vec![("scarab_oauth_state".into(), flow.to_cookie())]);
+    let resp = call(
+        &app,
+        &mut forged,
+        "GET",
+        &format!("/v1/auth/callback?code=good-code&state={}", flow.state),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(forged.get("scarab_session").is_none());
+    assert_eq!(github_calls(), 0, "refused before the code was sent");
+    assert_eq!(pg.pinned("default", "1001").await.unwrap(), None);
+
+    // The API login naming GitHub is refused too.
+    let resp = call(
+        &app,
+        &mut anon,
+        "POST",
+        "/v1/auth/login",
+        Some(serde_json::json!({ "credential": "good-code", "provider": "default" })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(github_calls(), 0);
+    assert!(anon.get("scarab_session").is_none());
+
+    // An API login naming no provider goes to Okta, the only sign-in one.
+    let mut client = Jar::default();
+    let resp = call(
+        &app,
+        &mut client,
+        "POST",
+        "/v1/auth/login",
+        Some(serde_json::json!({
+            "credential": "good-code",
+            "redirect_uri": "https://scarab.example.com/v1/auth/callback",
+        })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!((github_calls(), okta_calls()), (0, 1));
+    assert_eq!(json_of(resp).await["handle"], "okta:ada@example.com");
+
+    // Imported from the forge before anyone linked it: an unclaimed
+    // Principal holding a forge role. Nobody can sign in as it, so it has
+    // no fresh login URL naming a provider.
+    let gh_ada = ProviderIdentity {
+        provider: "default".into(),
+        external_id: "1001".into(),
+        handle: "ada-gh".into(),
+        email: None,
+        email_verified: false,
+        display_name: None,
+    };
+    let ada_gh = pg
+        .pin(&gh_ada, "ada-gh", scarab_identity::Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    pg.import_seeds(&api(), "default", &[(ada_gh.clone(), Role::Member)], false)
+        .await
+        .unwrap();
+    assert_eq!(st.fresh_login(&ada_gh).await.url(), None);
+
+    // Ada signs in with Okta and links her GitHub account: the round-trip
+    // proves the imported Principal's only identity, so it merges into her.
+    let mut ada = browser_sign_in(&app, "okta").await;
+    let ada_id = me(&app, &mut ada).await["subject"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let state = begin_link(&app, &mut ada, "default").await;
+    let resp = call(
+        &app,
+        &mut ada,
+        "GET",
+        &format!("/v1/auth/callback?code=good-code&state={state}"),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FOUND);
+    assert_eq!(
+        resp.headers()["location"],
+        "/settings/profile?identity_linked=default&merged=1"
+    );
+    assert_eq!(github_calls(), 1, "linking calls the provider");
+    assert_eq!(
+        pg.principal(&ada_gh).await.unwrap().unwrap().merged_into,
+        Some(ada_id.clone())
+    );
+    assert_eq!(
+        pg.pinned("default", "1001").await.unwrap(),
+        Some(ada_id.clone()),
+        "a webhook naming that GitHub account now names Ada"
+    );
+    assert_eq!(
+        pg.role_of(&ada_id, &api()).await.unwrap(),
+        Some(Role::Member)
+    );
+    assert!(st
+        .fresh_login(&ada_id)
+        .await
+        .url()
+        .is_some_and(|u| u.ends_with("&provider=okta")));
+
+    // Okta is her only way to sign in: the GitHub account does not count.
+    // The refusal comes before the roles imported through Okta are dropped.
+    pg.import_seeds(&web(), "okta", &[(ada_id.clone(), Role::Admin)], false)
+        .await
+        .unwrap();
+    let resp = call(&app, &mut ada, "DELETE", "/v1/me/identities/okta", None).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        pg.role_of(&ada_id, &web()).await.unwrap(),
+        Some(Role::Admin)
+    );
+    let resp = call(&app, &mut ada, "DELETE", "/v1/me/identities/default", None).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(pg.role_of(&ada_id, &api()).await.unwrap(), None);
     tdb.cleanup().await;
 }

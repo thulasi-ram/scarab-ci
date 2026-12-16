@@ -398,6 +398,16 @@ async fn setup(args: SetupArgs) -> i32 {
     } else {
         raw_subject
     });
+    // Someone holding accounts on link-only providers only: no login signs
+    // in as them, and the unnamed login would sign in someone else.
+    if let Some(why) = me
+        .get("fresh_login_message")
+        .and_then(Value::as_str)
+        .filter(|_| me["fresh_login_url"].is_null())
+    {
+        eprintln!("{}", sanitize(why));
+        return 1;
+    }
     // The server picks the login provider (git-bug 584bd03); an older
     // server that does not say gets the unnamed login.
     let path = me["fresh_login_url"].as_str().unwrap_or(SETUP_LOGIN_PATH);

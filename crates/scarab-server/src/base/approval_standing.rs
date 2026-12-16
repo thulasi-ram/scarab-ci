@@ -123,7 +123,7 @@ impl ApproverStanding<'_> {
         if self
             .owners
             .iter()
-            .any(|o| crate::base::oauth::is_email_owner_entry(o))
+            .any(|o| crate::base::config::is_email_owner_entry(o))
         {
             return Ok(true);
         }

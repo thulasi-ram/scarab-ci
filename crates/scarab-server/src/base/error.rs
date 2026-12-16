@@ -46,9 +46,12 @@ pub enum ApiError {
     /// `403 fresh_login_required` (ADR-0073 §2): a FIRST passkey can be
     /// enrolled only from a browser login made in the last 5 minutes.
     /// `login_url` is that login, naming the caller's provider
-    /// (`AppState::fresh_login_url`).
+    /// (`AppState::fresh_login`). `None` for a caller holding only
+    /// link-only accounts: no login signs in as them, and `link_first`
+    /// says what to do instead; the body then has no `login_url`.
     FreshLoginRequired {
-        login_url: String,
+        login_url: Option<String>,
+        link_first: Option<String>,
     },
     /// A refusal the client acts on by its `code`: a passkey / step-up
     /// ceremony check, a dispatch whose ref moved since the form was read.
@@ -143,16 +146,25 @@ impl IntoResponse for ApiError {
             ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m).into_response(),
             ApiError::BadGateway(m) => (StatusCode::BAD_GATEWAY, m).into_response(),
             ApiError::StepUpRequired(body) => (StatusCode::FORBIDDEN, body).into_response(),
-            ApiError::FreshLoginRequired { login_url } => (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "code": "fresh_login_required",
-                    "message": "Log in again to enroll your first passkey (within 5 minutes of \
-                                signing in).",
-                    "login_url": login_url,
-                })),
-            )
-                .into_response(),
+            ApiError::FreshLoginRequired {
+                login_url,
+                link_first,
+            } => {
+                let body = match (login_url, link_first) {
+                    (Some(login_url), _) => serde_json::json!({
+                        "code": "fresh_login_required",
+                        "message": "Log in again to enroll your first passkey (within 5 minutes \
+                                    of signing in).",
+                        "login_url": login_url,
+                    }),
+                    (None, message) => serde_json::json!({
+                        "code": "fresh_login_required",
+                        "message": message.unwrap_or_else(|| "Log in again to enroll your \
+                            first passkey.".to_string()),
+                    }),
+                };
+                (StatusCode::FORBIDDEN, Json(body)).into_response()
+            }
             ApiError::Coded {
                 status,
                 code,

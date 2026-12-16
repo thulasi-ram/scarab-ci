@@ -447,7 +447,8 @@ Members lists one row per person: their org role, which applies to every reposit
 and how many repositories they hold a role in. Someone who holds roles on single repositories only
 is listed with no org role. So is someone with no role at all whom the forge reported as a member
 of the org's account when they last signed in, and their row has **Grant role**. Scarab asks at
-each sign-in through a login provider with a `forge_url`. On GitHub, each org's App installation
+each sign-in through a login provider with a `forge_url`; linking an account records no org
+membership. On GitHub, each org's App installation
 checks the person's login (`GET /orgs/{org}/members/{login}`), which needs the App's
 Organization permission **Members: read**; the login provider needs no extra scope. Until an
 installation approves that permission, GitHub answers `403`, sign-in still works, and whatever an
@@ -1301,6 +1302,15 @@ at the release's in-cluster Service, `http://<release fullname>.<release namespa
 results do not go through the proxy at all. If you set it, point it at that Service too. The
 results sidecar counts only the server's `202` as delivered; a gateway that redirects or rewrites
 the path makes every try fail, and the Step fails after the sixth.
+
+### Link-only login providers
+
+`login: false` on a `scarab.oauth.providers` entry, or `scarab.oauth.login: false` for the
+single provider, makes a provider link-only: it is offered under Account settings › Profile to
+link an account, and a sign-in through it is refused. Use it when people sign in through one
+IdP and you want their forge accounts linked, so the Runs their pushes start name them. See
+[Linking a forge account without signing in with it](/scarab-ci/usage/policies/#linking-a-forge-account-without-signing-in-with-it),
+which also covers moving an install whose GitHub provider signs people in today.
 
 ### Grant the first roles
 

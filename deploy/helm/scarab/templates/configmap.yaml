@@ -56,6 +56,10 @@ data:
   {{- with .Values.scarab.oauth.forgeUrl }}
   SCARAB_OAUTH_FORGE_URL: {{ . | quote }}
   {{- end }}
+  {{- /* `with` would drop `false`, the one value worth setting. */}}
+  {{- if hasKey .Values.scarab.oauth "login" }}
+  SCARAB_OAUTH_LOGIN: {{ .Values.scarab.oauth.login | quote }}
+  {{- end }}
   {{- end }}
   {{- with .Values.scarab.oauth.owners }}
   SCARAB_OAUTH_OWNERS: {{ join "," . | quote }}
@@ -69,6 +73,7 @@ data:
   {{- with .issuer }}{{- $_ := set $p "issuer" . }}{{- end }}
   {{- with .scopes }}{{- $_ := set $p "scopes" . }}{{- end }}
   {{- with .forgeUrl }}{{- $_ := set $p "forge_url" . }}{{- end }}
+  {{- if hasKey . "login" }}{{- $_ := set $p "login" .login }}{{- end }}
   {{- $list = append $list $p }}
   {{- end }}
   SCARAB_OAUTH_PROVIDERS: {{ toJson $list | quote }}

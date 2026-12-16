@@ -1201,6 +1201,7 @@ fn provider(id: &str, unqualified: bool) -> Arc<scarab_server::oauth::OAuthAuthe
             unqualified_ids: unqualified,
             name: id.into(),
             forge_url: None,
+            login: true,
         },
     ))
 }
@@ -1228,7 +1229,8 @@ async fn rt_a_hostile_subject_cannot_steer_the_fresh_login_url() {
         "//attacker.example",
         "",
     ] {
-        let url = st.fresh_login_url(subject).await;
+        let login = st.fresh_login(subject).await;
+        let url = login.url().expect("a login URL");
         assert!(
             url.starts_with(scarab_server::FRESH_LOGIN_URL),
             "{subject:?}: {url}"
@@ -1241,7 +1243,8 @@ async fn rt_a_hostile_subject_cannot_steer_the_fresh_login_url() {
         assert!(!url.contains("attacker"), "{subject:?}: {url}");
     }
     assert!(st
-        .fresh_login_url("forgejo:x")
+        .fresh_login("forgejo:x")
         .await
-        .ends_with("&provider=forgejo"));
+        .url()
+        .is_some_and(|u| u.ends_with("&provider=forgejo")));
 }

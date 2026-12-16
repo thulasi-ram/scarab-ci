@@ -1040,11 +1040,18 @@ pub trait IdentityStore: Send + Sync {
         now_ms: i64,
         folded: &FoldedPasskey,
     ) -> Result<LinkOutcome, IdentityError>;
-    /// Detach `principal`'s identity on `provider`. Refuses (`Conflict`) to
-    /// remove the last one — that would leave a Principal nobody can sign in
-    /// as. The caller drops the roles imported through it first
-    /// ([`RbacStore::drop_imports`]).
-    async fn unlink(&self, principal: &str, provider: &str) -> Result<(), IdentityError>;
+    /// Detach `principal`'s identity on `provider`. Refuses (`Conflict`), in
+    /// the same transaction as the delete, what [`unlink_refusal`] refuses:
+    /// the last identity, or the last one on a provider in `keep_one_of`
+    /// (the providers people can sign in with) — either would leave a
+    /// Principal nobody can sign in as. The caller drops the roles imported
+    /// through it first ([`RbacStore::drop_imports`]).
+    async fn unlink(
+        &self,
+        principal: &str,
+        provider: &str,
+        keep_one_of: &[&str],
+    ) -> Result<(), IdentityError>;
     /// Every Principal folded into `id`, transitively (ADR-0069 §6) — an
     /// owners entry naming one of their handles still means this Principal.
     async fn aliases_of(&self, id: &str) -> Result<Vec<PrincipalRecord>, IdentityError>;
@@ -1200,6 +1207,26 @@ pub async fn resolve_principal(
         .map(|p| p.id))
 }
 
+/// Why a Principal holding identities on `held` providers may not unlink its
+/// `provider` one, or `None` when it may: it holds none there; it is their
+/// last identity; or what would remain holds none on a provider in
+/// `keep_one_of`. The rule every [`IdentityStore::unlink`] enforces, and
+/// what a caller checks before it does anything the unlink would undo.
+pub fn unlink_refusal(held: &[String], provider: &str, keep_one_of: &[&str]) -> Option<String> {
+    if !held.iter().any(|p| p == provider) {
+        return Some(format!("no {provider} account is linked"));
+    }
+    let keeps_one = held
+        .iter()
+        .any(|p| p != provider && keep_one_of.contains(&p.as_str()));
+    if held.len() == 1 || !keeps_one {
+        return Some(format!(
+            "{provider} is your only way to sign in — link an account you can sign in with first"
+        ));
+    }
+    None
+}
+
 /// Errors from identity operations.
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
@@ -1214,6 +1241,11 @@ pub enum IdentityError {
     /// one provider, unlinking the last way in. The message says which.
     #[error("{0}")]
     Conflict(String),
+    /// A sign-in through a link-only provider (`login: false`): an account
+    /// on it can be linked to someone already signed in, never signed in
+    /// with. Carries the provider id.
+    #[error("`{0}` is link-only: nobody signs in with it")]
+    LinkOnly(String),
 }
 
 /// Inbound login via OAuth / OIDC.

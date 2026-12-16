@@ -96,6 +96,102 @@ fn several_login_providers_and_what_refuses_boot() {
     }
 }
 
+/// Issue 308: `login: false` makes a provider link-only. Default `true`, so
+/// an install that never sets it is unchanged; the legacy single provider
+/// reads `SCARAB_OAUTH_LOGIN`. Refused at boot: a set nobody can sign in
+/// with, and an email owners entry only a link-only provider could match.
+/// Allowed: a Principal-id owners entry on a link-only provider, and
+/// `unqualified_ids` with `login: false`.
+#[test]
+fn link_only_providers_and_what_refuses_boot() {
+    const ENTRY: &str = r#""client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u""#;
+    let providers = |list: &str| -> Vec<(&'static str, String)> {
+        vec![("SCARAB_OAUTH_PROVIDERS", list.to_string())]
+    };
+    let resolve = |env: Vec<(&'static str, String)>| {
+        Config::resolve_from(&cli(Some("postgres://l/scarab")), move |k: &str| {
+            if k == "SCARAB_DEV_INSECURE" {
+                return Some("1".to_string());
+            }
+            env.iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.clone())
+        })
+    };
+
+    let cfg = resolve(providers(&format!(
+        r#"[{{"id":"okta",{ENTRY}}},{{"id":"github",{ENTRY},"login":false,"unqualified_ids":true}}]"#
+    )))
+    .expect("unqualified_ids with login: false boots");
+    let login: Vec<_> = cfg
+        .oauth
+        .iter()
+        .map(|o| (o.provider_id.as_str(), o.login))
+        .collect();
+    assert_eq!(login, [("okta", true), ("github", false)], "default true");
+
+    const LEGACY: &[(&str, &str)] = &[
+        ("SCARAB_OAUTH_CLIENT_ID", "cid"),
+        ("SCARAB_OAUTH_CLIENT_SECRET", "sekret"),
+        (
+            "SCARAB_OAUTH_AUTHORIZE_URL",
+            "https://github.com/login/oauth/authorize",
+        ),
+        (
+            "SCARAB_OAUTH_TOKEN_URL",
+            "https://github.com/login/oauth/access_token",
+        ),
+        ("SCARAB_OAUTH_USERINFO_URL", "https://api.github.com/user"),
+    ];
+    let legacy = |login: Option<&str>| {
+        let mut env: Vec<(&'static str, String)> =
+            LEGACY.iter().map(|(k, v)| (*k, v.to_string())).collect();
+        if let Some(v) = login {
+            env.push(("SCARAB_OAUTH_LOGIN", v.to_string()));
+        }
+        env.extend(providers(&format!(r#"[{{"id":"okta",{ENTRY}}}]"#)));
+        resolve(env)
+    };
+    assert!(legacy(None).unwrap().oauth[0].login, "legacy default true");
+    assert!(legacy(Some("true")).unwrap().oauth[0].login);
+    assert!(!legacy(Some("False")).unwrap().oauth[0].login);
+    let err = legacy(Some("no")).unwrap_err().to_string();
+    assert!(err.contains("SCARAB_OAUTH_LOGIN"), "{err}");
+    // Without the legacy provider it would mean nothing: partial config.
+    let mut lone = providers(&format!(r#"[{{"id":"okta",{ENTRY}}}]"#));
+    lone.push(("SCARAB_OAUTH_LOGIN", "false".into()));
+    assert!(matches!(
+        resolve(lone).unwrap_err(),
+        ConfigError::PartialOAuth(_)
+    ));
+
+    // A Principal-id owners entry on a link-only provider still names
+    // that person.
+    let mut env = providers(&format!(
+        r#"[{{"id":"okta",{ENTRY}}},{{"id":"github",{ENTRY},"login":false}}]"#
+    ));
+    env.push((
+        "SCARAB_OAUTH_OWNERS",
+        "github:alice,okta:ada@example.com".into(),
+    ));
+    assert!(resolve(env).is_ok());
+
+    let mut email_on_link_only = providers(&format!(
+        r#"[{{"id":"okta",{ENTRY}}},{{"id":"github",{ENTRY},"login":false}}]"#
+    ));
+    email_on_link_only.push(("SCARAB_OAUTH_OWNERS", "github:ada@example.com".into()));
+    for (env, needle) in [
+        (
+            providers(&format!(r#"[{{"id":"github",{ENTRY},"login":false}}]"#)),
+            "nobody could sign in",
+        ),
+        (email_on_link_only, "which is link-only"),
+    ] {
+        let err = resolve(env).unwrap_err().to_string();
+        assert!(err.contains(needle), "want `{needle}` in: {err}");
+    }
+}
+
 /// A production env: OAuth login + a master key, no dev escape hatch,
 /// plus `extra` (which wins).
 fn prod_env(extra: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {

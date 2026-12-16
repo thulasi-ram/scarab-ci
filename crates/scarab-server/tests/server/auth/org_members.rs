@@ -524,6 +524,7 @@ pub(super) fn oauth_config(f: &Forge) -> OAuthConfig {
         unqualified_ids: true,
         name: "Forge".into(),
         forge_url: Some(f.base.clone()),
+        login: true,
     }
 }
 

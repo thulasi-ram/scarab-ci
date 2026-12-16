@@ -1057,19 +1057,37 @@ impl AppState {
         self
     }
 
-    /// The login provider `id` names, or the default
-    /// ([`auth::login::oauth_provider`]).
-    pub(crate) fn oauth_provider(
+    /// The sign-in provider `id` names, or the default
+    /// ([`auth::login::sign_in_provider`]).
+    pub(crate) fn sign_in_provider(
         &self,
         id: Option<&str>,
     ) -> Result<Option<&Arc<oauth::OAuthAuthenticator>>, ApiError> {
+        auth::login::sign_in_provider(&self.oauth_providers, id)
+    }
+
+    /// The configured provider `id` names, link-only ones included
+    /// ([`auth::login::oauth_provider`]).
+    pub(crate) fn oauth_provider(
+        &self,
+        id: &str,
+    ) -> Result<&Arc<oauth::OAuthAuthenticator>, ApiError> {
         auth::login::oauth_provider(&self.oauth_providers, id)
     }
 
-    /// The `fresh_login_required` refusal's `login_url` for `subject`
-    /// ([`auth::login::fresh_login_url`]).
-    pub async fn fresh_login_url(&self, subject: &str) -> String {
-        auth::login::fresh_login_url(&self.auth_ports(), subject).await
+    /// The ids of the providers people sign in with: an unlink must leave
+    /// an identity on one of them.
+    pub(crate) fn sign_in_provider_ids(&self) -> Vec<&str> {
+        self.oauth_providers
+            .iter()
+            .filter(|p| p.login())
+            .map(|p| p.provider_id())
+            .collect()
+    }
+
+    /// How `subject` logs in again fresh ([`auth::login::fresh_login`]).
+    pub async fn fresh_login(&self, subject: &str) -> auth::login::FreshLogin {
+        auth::login::fresh_login(&self.auth_ports(), subject).await
     }
 }
 

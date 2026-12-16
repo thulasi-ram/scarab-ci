@@ -424,23 +424,27 @@ impl IdentitiesState {
         }
     }
 
-    fn unlink(&mut self, principal: &str, provider: &str) -> Result<(), IdentityError> {
+    fn unlink(
+        &mut self,
+        principal: &str,
+        provider: &str,
+        keep_one_of: &[&str],
+    ) -> Result<(), IdentityError> {
         let mine: Vec<_> = self
             .identities
             .iter()
             .filter(|(_, (p, _))| p == principal)
             .map(|(k, _)| k.clone())
             .collect();
-        let Some(key) = mine.iter().find(|(prov, _)| prov == provider).cloned() else {
+        let held: Vec<String> = mine.iter().map(|(prov, _)| prov.clone()).collect();
+        if let Some(why) = scarab_identity::unlink_refusal(&held, provider, keep_one_of) {
+            return Err(IdentityError::Conflict(why));
+        }
+        let Some(key) = mine.into_iter().find(|(prov, _)| prov == provider) else {
             return Err(IdentityError::Conflict(format!(
                 "no {provider} account is linked"
             )));
         };
-        if mine.len() == 1 {
-            return Err(IdentityError::Conflict(format!(
-                "{provider} is your only way to sign in — link another account first"
-            )));
-        }
         self.identities.remove(&key);
         self.memberships
             .retain(|(_, p, prov), _| !(p == principal && prov == provider));
@@ -734,8 +738,13 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         self.state().link(principal, identity)
     }
 
-    async fn unlink(&self, principal: &str, provider: &str) -> Result<(), IdentityError> {
-        self.state().unlink(principal, provider)
+    async fn unlink(
+        &self,
+        principal: &str,
+        provider: &str,
+        keep_one_of: &[&str],
+    ) -> Result<(), IdentityError> {
+        self.state().unlink(principal, provider, keep_one_of)
     }
 
     async fn aliases_of(

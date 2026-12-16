@@ -377,7 +377,7 @@ pub async fn resolve_owner_entries(
             Some(principal) => {
                 out.principals.insert(principal);
             }
-            None if crate::base::oauth::is_email_owner_entry(entry) => {
+            None if crate::base::config::is_email_owner_entry(entry) => {
                 out.email_matchers.push(entry.clone())
             }
             None => {

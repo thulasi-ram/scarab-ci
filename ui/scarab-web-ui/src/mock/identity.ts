@@ -31,11 +31,12 @@ export const me = {
 
 // ── identity links ─────────────────────────────────────────────
 // Three providers so the login page shows the multi-provider choice and the
-// Account page has one left to link.
+// Account page has one left to link. Forgejo is link-only: the login page
+// leaves it out, and the Account page offers it to link.
 export const authProviders = [
-  { id: "default", name: "GitHub", default: true },
-  { id: "okta", name: "Okta", default: false },
-  { id: "forgejo", name: "Forgejo", default: false },
+  { id: "default", name: "GitHub", default: true, login: true },
+  { id: "okta", name: "Okta", default: false, login: true },
+  { id: "forgejo", name: "Forgejo", default: false, login: false },
 ];
 // Members and repository Access: an org Owner and an org admin; Jordan, an
 // org member who also holds roles on two repositories; collaborators the

@@ -282,6 +282,7 @@ fn app_with(
             unqualified_ids: true,
             name: "GitHub".into(),
             forge_url: None,
+            login: true,
         })
         .with_identities(Arc::new(InMemoryIdentities::new())),
     );
@@ -1088,6 +1089,7 @@ fn two_provider_app(github: &Provider, forgejo: &Provider, owners: Vec<String>) 
                 unqualified_ids: unqualified,
                 name: id.to_uppercase(),
                 forge_url: None,
+                login: true,
             })
             .with_identities(identities.clone()),
         )
@@ -1130,8 +1132,8 @@ async fn two_providers_keep_two_alices_apart() {
     assert_eq!(
         list,
         serde_json::json!([
-            { "id": "default", "name": "DEFAULT", "default": true },
-            { "id": "forgejo", "name": "FORGEJO", "default": false },
+            { "id": "default", "name": "DEFAULT", "default": true, "login": true },
+            { "id": "forgejo", "name": "FORGEJO", "default": false, "login": true },
         ])
     );
 

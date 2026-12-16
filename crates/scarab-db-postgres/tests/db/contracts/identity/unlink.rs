@@ -1,0 +1,151 @@
+//! Unlinking a sign-in account (ADR-0069 §6, issue 308): fake/real parity.
+//! Each contract is written once over `IdentityStore` and runs against the
+//! in-memory store the server tests use (`scarab_testkit::InMemoryIdentities`,
+//! unconditional) and the Postgres adapter (skipping when
+//! `SCARAB_TEST_DATABASE_URL` is unset; CI sets it).
+//!
+//! What both must agree on: an unlink leaves the person at least one
+//! identity on a provider in `keep_one_of` (the providers people sign in
+//! with). An identity on a link-only provider, or on one no longer
+//! configured, does not count.
+
+use crate::common::fresh_db;
+use scarab_db_postgres::PostgresDb;
+use scarab_identity::{
+    FoldedPasskey, IdentityError, IdentityStore, LinkOutcome, Placeholder, ProviderIdentity,
+};
+use scarab_testkit::InMemoryIdentities;
+
+macro_rules! contract_test {
+    ($name:ident, $contract:ident) => {
+        mod $name {
+            use super::*;
+
+            #[tokio::test]
+            async fn in_memory() {
+                $contract(&InMemoryIdentities::new()).await;
+            }
+
+            #[tokio::test]
+            async fn postgres() {
+                let Some(tdb) = fresh_db().await else {
+                    eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+                    return;
+                };
+                let db = PostgresDb::with_pool(tdb.pool.clone());
+                db.migrate().await.unwrap();
+                $contract(&db).await;
+                tdb.cleanup().await;
+            }
+        }
+    };
+}
+
+fn account(provider: &str, external_id: &str) -> ProviderIdentity {
+    ProviderIdentity {
+        provider: provider.into(),
+        external_id: external_id.into(),
+        handle: format!("ada-{provider}"),
+        email: None,
+        email_verified: false,
+        display_name: None,
+    }
+}
+
+/// A Principal signed in with `first` and holding an account on each of
+/// `linked` too.
+async fn person(store: &dyn IdentityStore, first: &str, linked: &[&str]) -> String {
+    let id = store
+        .sign_in(&account(first, "1"), "ada", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    for p in linked {
+        let outcome = store
+            .link(&id, &account(p, "1"), 2, &FoldedPasskey::Unproven)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, LinkOutcome::Attached), "{outcome:?}");
+    }
+    id
+}
+
+async fn providers_of(store: &dyn IdentityStore, id: &str) -> Vec<String> {
+    let mut held: Vec<String> = store
+        .identities_of(id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.provider)
+        .collect();
+    held.sort();
+    held
+}
+
+fn refused(r: Result<(), IdentityError>, needle: &str) {
+    match r {
+        Err(IdentityError::Conflict(why)) => assert!(why.contains(needle), "{why}"),
+        other => panic!("want a Conflict naming `{needle}`, got {other:?}"),
+    }
+}
+
+/// Okta signs people in; GitHub is link-only. Kills: a store that counts
+/// any second identity as a way in (the pre-308 rule); one that ignores
+/// `keep_one_of` when the account being removed is the link-only one; one
+/// that removes the row before deciding.
+async fn a_link_only_account_does_not_count_as_a_way_in(store: &dyn IdentityStore) {
+    let ada = person(store, "okta", &["github"]).await;
+    let keep = ["okta"];
+    refused(
+        store.unlink(&ada, "gitlab", &keep).await,
+        "no gitlab account",
+    );
+    refused(
+        store.unlink(&ada, "okta", &keep).await,
+        "only way to sign in",
+    );
+    assert_eq!(providers_of(store, &ada).await, ["github", "okta"]);
+
+    store.unlink(&ada, "github", &keep).await.unwrap();
+    assert_eq!(providers_of(store, &ada).await, ["okta"]);
+    refused(
+        store.unlink(&ada, "okta", &keep).await,
+        "only way to sign in",
+    );
+}
+
+/// An account on a provider no longer configured does not count either,
+/// and with two sign-in providers either one may go. Kills: a rule that
+/// counts any identity not in a link-only list.
+async fn an_unconfigured_providers_account_does_not_count(store: &dyn IdentityStore) {
+    let ada = person(store, "okta", &["retired"]).await;
+    refused(
+        store.unlink(&ada, "okta", &["okta"]).await,
+        "only way to sign in",
+    );
+    store.unlink(&ada, "retired", &["okta"]).await.unwrap();
+
+    let bob = store
+        .sign_in(&account("okta", "2"), "bob", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    store
+        .link(&bob, &account("github", "2"), 2, &FoldedPasskey::Unproven)
+        .await
+        .unwrap();
+    store
+        .unlink(&bob, "okta", &["okta", "github"])
+        .await
+        .unwrap();
+    assert_eq!(providers_of(store, &bob).await, ["github"]);
+}
+
+contract_test!(
+    link_only_does_not_count,
+    a_link_only_account_does_not_count_as_a_way_in
+);
+contract_test!(
+    unconfigured_does_not_count,
+    an_unconfigured_providers_account_does_not_count
+);

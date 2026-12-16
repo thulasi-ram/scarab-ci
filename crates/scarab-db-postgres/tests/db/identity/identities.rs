@@ -677,7 +677,7 @@ async fn forge_org_memberships_are_replaced_per_principal_and_provider() {
         .any(|m| m.principal == ada && m.provider == "github" && m.seen_at == 20));
 
     // Unlinking Okta drops what Okta sign-ins recorded.
-    db.unlink(&ada, "okta").await.unwrap();
+    db.unlink(&ada, "okta", &["github"]).await.unwrap();
     assert!(db.forge_org_memberships("acme").await.unwrap().is_empty());
     assert!(db
         .forge_org_memberships("initech")

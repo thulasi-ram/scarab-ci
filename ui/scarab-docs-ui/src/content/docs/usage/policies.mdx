@@ -45,13 +45,19 @@ Take; a Retry does not change them. This rule refuses an approval from either of
 
 The fields are absent, and the rule lets the approval through, when the Run names no one:
 
-- a cron Run, or a Run started by a forge account that is not linked to a person in Scarab;
+- a cron Run, or a Run started by a forge account that is not linked to a person in Scarab (see
+  [Linking a forge account without signing in with it](#linking-a-forge-account-without-signing-in-with-it));
 - a Run created before the fields existed;
 - `restarted_by` when no one has rerun the Run, or when authentication is off.
 
 A person merged into another keeps the old id in Runs they started before the merge, so the rule
-does not match them there. For a deploy gate, a rule can refuse the approval when the Run names no
-starter as well:
+does not match them there.
+
+Linking is up to each person, and so is unlinking: someone can unlink their forge account, push,
+and the Run names no starter, so the rule above lets their own approval through. For a deploy
+gate, use the closed form below, which refuses a person's approval when the Run names no starter.
+A Run started from an unlinked or never-linked account then waits: a person cannot approve it, an
+`approve_when` condition still can, and the same change dispatched by a person names them:
 
 ```yaml
 - when: >-
@@ -66,6 +72,83 @@ starter as well:
 At `run.create`, a Step's `placement_profiles` lists only the profiles the Step names. A Step that
 names none gets the operator's `default: true` profile at launch, and its `placement_profiles` is
 empty.
+
+### Linking a forge account without signing in with it
+
+`run.started_by` names the person who started a push- or pull-request-started Run only when the
+forge account that pushed is linked to a person in Scarab. When people sign in through one
+identity provider (an OIDC IdP that decides who may sign in), you can still have them link their
+forge account: add the forge as a **link-only** login provider, with `login: false` on its entry
+in `scarab.oauth.providers` (`SCARAB_OAUTH_PROVIDERS`), or `scarab.oauth.login: false`
+(`SCARAB_OAUTH_LOGIN`) for the single provider set by `scarab.oauth.clientId` and the rest.
+
+```yaml
+scarab:
+  oauth:
+    owners: ["okta:ada@example.com"]
+    providers:
+      - id: okta
+        name: Okta
+        # … clientId, the three URLs, issuer, clientSecret
+      - id: github
+        name: GitHub
+        clientId: Iv1.example
+        authorizeUrl: https://github.com/login/oauth/authorize
+        tokenUrl: https://github.com/login/oauth/access_token
+        userinfoUrl: https://api.github.com/user
+        forgeUrl: https://api.github.com
+        login: false
+        clientSecret: { name: github-oauth, key: client-secret }
+```
+
+A link-only provider:
+
+- is not on the sign-in page, and a sign-in through it is refused before the code is sent to the
+  provider: `GET /v1/auth/login?provider=github` and `POST /v1/auth/login` naming it answer 400;
+- is offered under Account settings › Profile › **Link a forge account**. Each person signs in
+  with the IdP and links their GitHub account once. If an admin imported that GitHub account from
+  the forge before (a person nobody has signed in as, holding forge roles), linking merges that
+  person into them, as with any provider;
+- with `forgeUrl` set, ties the account to the forge, so a webhook naming that account names the
+  person it is linked to, and `run.started_by` is set;
+- is not a way to sign in: unlinking a person's IdP account is refused while it is their only
+  account on a provider they can sign in with.
+
+A person can unlink their forge account at any time. The unlink is recorded in their own security
+events (`op.completed`, operation `identity.unlink`, the provider as its target), which an org's
+security log does not show. A Run started from the account after that names no starter, so use
+the closed form of the self-approval rule above for deploy gates.
+
+The server refuses to start when no provider has `login: true`, or when an owners entry matches a
+verified email only through a link-only provider (`github:ada@example.com`). An OIDC provider's
+handles are emails, so such an entry can also be a person's handle; to keep that person an Owner,
+write their Scarab id (`p_` and 32 hex characters, the end of their member page's address) or
+qualify the email with a provider people sign in with (`okta:ada@example.com`). An entry naming a
+forge handle (`github:alice`) is allowed. At start the server logs how many people hold
+accounts on link-only providers only: they cannot sign in until they sign in with the IdP and
+link the account.
+
+Linking does not record which forge orgs the person is a member of; a sign-in through a provider
+with a `forgeUrl` does. With the forge link-only, the Members page may leave out someone with no
+role whom the forge lists as a member of the org.
+
+#### Switching an install's GitHub sign-in to link-only
+
+An install that started with GitHub as its one provider (`scarab.oauth.clientId` and the rest)
+gave each person a bare id such as `alice`. To move sign-in to an IdP:
+
+1. Add the IdP under `scarab.oauth.providers`, and qualify the owners entries with it
+   (`okta:ada@example.com`).
+2. Set `scarab.oauth.login: false` on the GitHub provider. Keep its `forgeUrl`.
+3. Each person signs in with the IdP, which makes them a new person (`okta:ada@example.com`), and
+   links their GitHub account under Account settings › Profile. That account is the only one of
+   their old person, so the old person merges into the new one: its roles, approver entries and
+   API tokens move over, and entries naming the old id still mean them. When the old person holds
+   passkeys, one of those passkeys confirms the merge.
+
+Switching does not end what was issued before. A browser session signed in through GitHub keeps
+working until it expires, 24 hours after the sign-in. API tokens keep working until they expire
+or are revoked; an org admin revokes them under Organization settings › API tokens.
 
 ## A Policy
 

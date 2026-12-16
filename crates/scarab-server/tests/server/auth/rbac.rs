@@ -60,6 +60,7 @@ fn github_provider(forge_url: Option<&str>) -> Arc<OAuthAuthenticator> {
         unqualified_ids: true,
         name: "GitHub".into(),
         forge_url: forge_url.map(String::from),
+        login: true,
     }))
 }
 

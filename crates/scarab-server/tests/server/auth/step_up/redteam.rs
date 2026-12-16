@@ -144,6 +144,7 @@ fn oauth_provider(base: &str, ids: Arc<dyn IdentityStore>) -> Arc<OAuthAuthentic
             unqualified_ids: true,
             name: "default".into(),
             forge_url: Some("https://api.github.com".into()),
+            login: true,
         })
         .with_identities(ids),
     )
