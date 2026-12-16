@@ -29,7 +29,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
-use scarab_storage::content::ContentSource;
 use scarab_storage::{Cas, TreeHash};
 use scarab_storage_s3::S3Storage;
 use scarab_workspace_client::WorkspaceClient;
