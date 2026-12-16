@@ -6,10 +6,26 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use scarab_pipeline::{
-    compile_with_libraries, excluded_steps_with_params, lint, oci, preview_image, render, validate,
-    Facts, Libraries, PipelineError, PipelineIr, Results, StepSpec, Templates,
+    compile_with_libraries, lint, oci, preview_image, render, validate, Facts, GuardedOff,
+    Libraries, PipelineError, PipelineIr, Results, StepSpec, Templates,
 };
 use serde_json::{json, Value};
+
+/// The ids of the Steps of `ir` guarded off under `ctx` with the launch
+/// parameters `params`, in Pipeline order.
+fn guarded_off(
+    ir: &PipelineIr,
+    ctx: &serde_json::Value,
+    params: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<String>, PipelineError> {
+    let off = GuardedOff::by_when(ir, ctx, params)?;
+    Ok(ir
+        .steps
+        .iter()
+        .filter(|s| off.contains(&s.id))
+        .map(|s| s.id.clone())
+        .collect())
+}
 
 fn files(entries: &[(&str, &str)]) -> Libraries {
     Libraries {
@@ -199,7 +215,7 @@ fn survived_guards_at_three_levels_read_their_own_scope() {
         yaml,
         &files(&[("l1.yaml", l1), ("l2.yaml", l2), ("l3.yaml", l3)]),
     );
-    let ex = excluded_steps_with_params(&ir, &json!({}), &map(json!({ "flag": "L1" }))).unwrap();
+    let ex = guarded_off(&ir, &json!({}), &map(json!({ "flag": "L1" }))).unwrap();
     let mut ex: Vec<&str> = ex.iter().map(String::as_str).collect();
     ex.sort();
     assert_eq!(
@@ -212,7 +228,7 @@ fn survived_guards_at_three_levels_read_their_own_scope() {
             .collect::<Vec<_>>()
     );
     // A Run parameter that is not `L1` turns off everything under l1's invoke.
-    let ex = excluded_steps_with_params(&ir, &json!({}), &map(json!({ "flag": "L1x" }))).unwrap();
+    let ex = guarded_off(&ir, &json!({}), &map(json!({ "flag": "L1x" }))).unwrap();
     assert_eq!(ex.len(), 3, "{ex:?}");
 }
 
@@ -568,7 +584,7 @@ fn survived_hand_crafted_guards_fail_closed() {
             Err(_) => continue,
         };
         let t = Instant::now();
-        let r = excluded_steps_with_params(&ir, &json!({}), &BTreeMap::new());
+        let r = guarded_off(&ir, &json!({}), &BTreeMap::new());
         assert!(t.elapsed().as_secs() < 2);
         assert!(r.is_err(), "{guards} {scope}: {r:?}");
     }
@@ -675,7 +691,7 @@ fn survived_guard_storm_is_bounded() {
     let entries: Vec<(&str, &str)> = libs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let ir = ok(&yaml, &files(&entries));
     let t = Instant::now();
-    let ex = excluded_steps_with_params(&ir, &json!({}), &map(json!({ "f": "y" }))).unwrap();
+    let ex = guarded_off(&ir, &json!({}), &map(json!({ "f": "y" }))).unwrap();
     let took = t.elapsed();
     eprintln!(
         "{} steps, {} excluded, guards evaluated in {took:?}",

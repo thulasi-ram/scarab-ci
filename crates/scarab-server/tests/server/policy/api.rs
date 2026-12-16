@@ -1625,3 +1625,126 @@ async fn a_policy_query_key_the_route_does_not_read_is_refused() {
     }
     assert!(!policies.get(id).await.unwrap().unwrap().deleted);
 }
+
+// ADR 0093, git-bug bb19af6: the policy test leaves out the Steps Run
+// creation leaves out by their `when:`, computed from its test Event, and
+// reports the event field refusal Run creation makes. For a comment trigger,
+// whose test Event holds placeholder values, every Step counts.
+#[tokio::test]
+async fn policy_test_refuses_an_event_field_read_as_run_creation_does() {
+    const GUARDED: &str = r#"
+on: { push: {}, pull_request: {}, comment: {} }
+steps:
+  - id: meta
+    when: "event.kind == 'push'"
+    image: busybox
+    command: ["true"]
+    env: [[BRANCH, "${{ event.branch }}"]]
+  - { id: check, image: busybox, command: ["true"] }
+"#;
+    let h = harness_with(|st| st.with_policies(Arc::new(InMemoryPolicies::new())));
+    let (s, _) = admin(&h).await;
+    let test = |yaml: String, trigger: Value| {
+        let h = &h;
+        let s = &s;
+        async move {
+            let (st, b) = h
+                .cookie(
+                    "POST",
+                    "/v1/orgs/acme/policy-test",
+                    Some(form(&yaml, trigger)),
+                    s,
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{b}");
+            b
+        }
+    };
+    let pr = json!({ "kind": "pull_request", "ref": "refs/pull/7/head", "sha": SHA });
+
+    // `meta` is guarded off on a pull request: nothing is refused.
+    let b = test(GUARDED.to_string(), pr.clone()).await;
+    assert!(b.get("refusal").is_none(), "{b}");
+    assert_eq!(b["decision"]["outcome"]["kind"], "allow", "{b}");
+
+    // Without its `when:`, `meta` runs, and the read is refused.
+    let unguarded = GUARDED.replace("    when: \"event.kind == 'push'\"\n", "");
+    let b = test(unguarded, pr).await;
+    assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
+    assert!(
+        b["refusal"].as_str().is_some_and(|r| {
+            r.contains(
+            "the Pipeline reads `${{ event.branch }}`, which a `pull_request` trigger does not have"
+        )
+        }),
+        "{b}"
+    );
+
+    // A comment's test Event leaves nothing out, so `meta` counts.
+    let b = test(GUARDED.to_string(), json!({ "kind": "comment" })).await;
+    assert!(
+        b["refusal"].as_str().is_some_and(|r| r.contains(
+            "the Pipeline reads `${{ event.branch }}`, which a `comment` trigger does not have"
+        )),
+        "{b}"
+    );
+}
+
+// A cron test Event has no schedule of its own: a `when:` that reads it
+// cannot be decided there, so its Step counts as running and is checked,
+// where a placeholder schedule would have guarded it off and passed a Run
+// that a real cron fire refuses.
+#[tokio::test]
+async fn policy_test_checks_a_step_whose_when_reads_a_field_it_was_not_given() {
+    const ON_SCHEDULE: &str = r#"
+on: { cron: { schedule: "0 3 * * *" } }
+steps:
+  - id: nightly
+    when: "event.schedule == '0 3 * * *'"
+    image: busybox
+    command: ["true"]
+    env: [[TAG, "${{ event.tag }}"]]
+"#;
+    let h = harness_with(|st| st.with_policies(Arc::new(InMemoryPolicies::new())));
+    let (s, _) = admin(&h).await;
+    let cron = json!({ "kind": "cron", "ref": "refs/heads/main", "sha": SHA });
+    let (st, b) = h
+        .cookie(
+            "POST",
+            "/v1/orgs/acme/policy-test",
+            Some(form(ON_SCHEDULE, cron)),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert!(
+        b["refusal"].as_str().is_some_and(|r| r.contains(
+            "the Pipeline reads `${{ event.tag }}`, which a `cron` trigger does not have"
+        )),
+        "{b}"
+    );
+}
+
+// The policy test sets `event.repo.clone_url` as Run creation does, so a
+// Pipeline that reads it is not refused for a field the trigger lacks.
+#[tokio::test]
+async fn policy_test_gives_a_pipeline_the_repositorys_clone_url() {
+    const READS_URL: &str = r#"
+on: { push: {} }
+steps:
+  - { id: fetch, image: busybox, command: ["true"], env: [[URL, "${{ event.repo.clone_url }}"]] }
+"#;
+    let h = harness_with(|st| st.with_policies(Arc::new(InMemoryPolicies::new())));
+    let (s, _) = admin(&h).await;
+    let push_trigger = json!({ "kind": "push", "ref": "refs/heads/main", "sha": SHA });
+    let (st, b) = h
+        .cookie(
+            "POST",
+            "/v1/orgs/acme/policy-test",
+            Some(form(READS_URL, push_trigger)),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert!(b.get("refusal").is_none(), "{b}");
+}

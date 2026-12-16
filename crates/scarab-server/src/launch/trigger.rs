@@ -121,7 +121,7 @@ pub struct TriggerOutcome {
     /// their decision not recorded.
     pub undecided: Vec<String>,
     /// The Pipeline files this try decided without a Run or a listed
-    /// refusal: no match, every Step excluded, a ref not allowed, not run.
+    /// refusal: no match, every Step guarded off, a ref not allowed, not run.
     pub not_run: Vec<String>,
     /// A Pipeline whose Run another try is still creating (ADR-0083 §4).
     pub busy: bool,
@@ -735,13 +735,13 @@ pub(crate) async fn trigger_runs_from_files(
         // them (flow audit 0.14.0 M4). An input with no default stays unset.
         let params = scarab_pipeline::params::default_params(&ir.interface);
         // Step-level `when:` guards against the event context and the inputs
-        // (ADR-0009, 0033): guarded-off steps are kept in the DAG but marked
-        // Skipped, so the engine transitively skips their descendants. A
-        // pipeline whose every step is excluded starts no run. A guard that
-        // cannot be decided refuses this Pipeline only, as a trigger's `when:`
-        // does.
-        let excluded = match scarab_pipeline::excluded_steps_with_params(&ir, &ctx, &params) {
-            Ok(excluded) => excluded,
+        // (ADR-0009, 0033, 0093): guarded-off steps are kept in the DAG but
+        // marked Skipped, so the engine transitively skips their descendants.
+        // A pipeline whose every step is guarded off starts no run. A guard
+        // that cannot be decided refuses this Pipeline only, as a trigger's
+        // `when:` does.
+        let guarded_off = match scarab_pipeline::GuardedOff::by_when(&ir, &ctx, &params) {
+            Ok(guarded_off) => guarded_off,
             Err(e) => {
                 let message = format!("a Step's `when:` could not be decided: {e}");
                 refuse_undecided_when(
@@ -759,7 +759,7 @@ pub(crate) async fn trigger_runs_from_files(
                 continue;
             }
         };
-        if excluded.len() == ir.steps.len() {
+        if guarded_off.covers(&ir) {
             let recorded = record_quiet_outcome(
                 db,
                 delivery,
@@ -864,7 +864,7 @@ pub(crate) async fn trigger_runs_from_files(
                 yaml,
                 sha: read_sha.as_deref(),
             },
-            &excluded,
+            &guarded_off,
             (!params.is_empty()).then_some(&params),
             claim.as_ref(),
         )

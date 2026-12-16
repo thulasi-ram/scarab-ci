@@ -295,6 +295,18 @@ export default function RunDetail() {
   };
 
   const selectedStep = () => stepList().find((s) => s.id === sel()) ?? null;
+  // A step its own `when:` left out of this Run stays skipped, and so does
+  // a step behind it: the server refuses a Rerun of either, so the button
+  // says why instead.
+  const guardedOffReason = (): string | null => {
+    const step = selectedStep();
+    if (!step) return null;
+    if (step.guarded_off)
+      return `${step.id} is guarded off by its \`when:\` for this run's event; start a new run to run it`;
+    if (step.guarded_off_need)
+      return `${step.id} needs ${step.guarded_off_need}, which is guarded off for this run`;
+    return null;
+  };
 
   // Plugin frames: every frame the Run detail has listed while this page is
   // open, by key. A frame the detail stops listing keeps its space, which
@@ -1620,11 +1632,14 @@ export default function RunDetail() {
                             (againAct.busy() && !againBusyOutside("rerun")) ||
                             !sel() ||
                             timeTraveling() ||
+                            !!guardedOffReason() ||
                             !!prereqBlocker(sel()) ||
                             !!rerunBlockedByYank()
                           }
                           title={
-                            rerunBlockedByYank()
+                            guardedOffReason()
+                              ? guardedOffReason()!
+                              : rerunBlockedByYank()
                               ? `refused: it would launch a Step from lib:${rerunBlockedByYank()!.name}, which is yanked; start a new run`
                               : timeTraveling()
                                 ? "read-only — pick the latest version to rerun"

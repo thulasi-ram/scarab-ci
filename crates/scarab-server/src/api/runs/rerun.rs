@@ -53,7 +53,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
         Err(
             e @ (RerunError::CreationUnfinished
             | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)
+            | RerunError::GuardedOff(_)
+            | RerunError::BehindGuardedOff { .. }
             | RerunError::ServicesTornDown { .. }
             | RerunError::Contended),
         ) => Err(ApiError::Conflict(e.to_string())),

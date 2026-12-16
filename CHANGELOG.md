@@ -18,6 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- A Rerun or a Retry no longer brings back a step its own `when:` left out of the Run (a
+  guarded-off step), in every Run; before, only a Run with a Fork Run approval gate kept it
+  skipped. A Rerun of such a step, or of a step skipped behind one, is refused (409), and the Run
+  page disables **Rerun from here** on both. To run it, start a new Run whose event or inputs make
+  its `when:` true. Forcing a step that a changed-paths filter skipped by rerunning it is no longer
+  possible either. The run detail marks such a step `guarded_off` and a step behind one with
+  `guarded_off_need`, and each step of the `run.create` Policy input has `guarded_off`. See [Guarded-off steps](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
+- An external gate's release and fail must name `attempt` (the wait), or get 400; a release with
+  no body is refused too. Tools that post verdicts with the gate token must read it from the Run
+  (the `id` of the last entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`, read once
+  with an API token when the tool starts to decide) and send the same id on every retry, as
+  `{"passed": true, "attempt": "<id>"}`. See
+  [Releasing an external gate](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate).
+
 ### Security
 
 - The Grant role dialog's user search (`GET /v1/orgs/{org}/principals`) lists only the people the
@@ -52,17 +68,24 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Enhancement
 
-- An external gate verdict without `attempt` (a release with no body included) is still
-  accepted, and every answer to it once its body is read (a 409, or a 400 for a fail without a
-  valid reason, included) now carries `Deprecation: @1797379200` (RFC 9745) and a
-  `Link` to the docs with `rel="deprecation"`; the server logs a warning for each one it accepts.
-  `attempt` becomes required at the next breaking release. See
-  [Releasing an external gate](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate).
+- The policy test (`scarab validate --server`) leaves out the same guarded-off steps Run creation
+  does, computed from its test event for push, pull request, tag, release, manual, API and cron
+  triggers (for comment and follow-up triggers every step counts), and reports the refusal for an
+  event field the trigger does not have. A `when:` there sees only the trigger fields you gave; one
+  that reads another field counts its step as running. A Pipeline that reads `event.repo.clone_url` is no longer
+  refused by the test. See
+  [Rules over guarded-off Steps](https://thulasi-ram.github.io/scarab-ci/usage/policies/#rules-over-guarded-off-steps).
 
 ### Bug Fixes
 
 - Two unlinks at once could drop the imported roles of the one the server refused; the roles now
   go only with an unlink that commits.
+- Run creation no longer refuses a Pipeline for an event field that only a guarded-off step reads,
+  such as a step with `when: "event.kind != 'pull_request'"` that reads `${{ event.branch }}`
+  on a pull request. Nor is such a step checked for its forge token, build sandbox, privileged
+  image grants or registry credentials. The concurrency group, and a step that needs a
+  guarded-off step without a `when:` of its own, are still checked. See
+  [Guarded-off steps](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
 
 ## [0.21.1] - 2026-12-16
 

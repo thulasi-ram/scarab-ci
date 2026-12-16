@@ -249,6 +249,13 @@ policy_struct! {
         /// Empty for a Step written in the Pipeline file itself.
         pub origin: Capped<Origin, MAX_ORIGIN>,
         pub upstream_gates: Capped<UpstreamGate, MAX_UPSTREAM_GATES>,
+        /// The Step is guarded off: its own `when:` (or, for a library
+        /// Step, its guard) decides it does not run for this Run's Event,
+        /// so it stays Skipped for the whole Run. Run creation does not
+        /// check what running it needs. Absent from inputs recorded before
+        /// it existed, so a rule reads it as
+        /// `has(step.guarded_off) && step.guarded_off`.
+        pub guarded_off: Option<bool>,
     }
 }
 
@@ -319,6 +326,9 @@ pub struct RunCreateFacts {
     /// The Run's checked `event` values (ADR-0076 §9). Not part of the
     /// input either: an image is previewed with them, as with `params`.
     pub event: serde_json::Map<String, serde_json::Value>,
+    /// The Steps the Run leaves out by their `when:` (ADR 0093): each is
+    /// listed, marked `guarded_off`.
+    pub guarded_off: scarab_pipeline::GuardedOff,
 }
 
 /// A Run whose Steps or gates do not fit a list cap of the input schema. Its
@@ -465,8 +475,8 @@ pub fn check_run_caps(ir: &scarab_pipeline::PipelineIr) -> Result<(), CapExceede
 }
 
 /// Builds the `run.create` input of a compiled Pipeline (ADR-0075 §2). Every
-/// Step is listed, including ones a `when:` guard will skip: they are part
-/// of the Run. Gates are listed under `gates`, every other Step under
+/// Step is listed, including the guarded-off ones (a `when:` leaves them
+/// out of the Run), each marked `guarded_off`: they are part of the file. Gates are listed under `gates`, every other Step under
 /// `steps`. Upstream gates and a gate's dependents are transitive over
 /// `needs`.
 pub fn input_from_pipeline(
@@ -667,6 +677,7 @@ pub fn input_from_pipeline(
             uses_environment_authority: uses_environment_authority(ir, s),
             origin: origin_of(&s.origin, &what)?,
             upstream_gates: capped(upstream_gates, &what, "gates upstream of it")?,
+            guarded_off: Some(facts.guarded_off.contains(&s.id)),
         });
     }
     let shared = ir

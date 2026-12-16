@@ -179,6 +179,42 @@ pub async fn approve_body(
     serde_json::json!({ "attempt": wait })
 }
 
+/// Create `run` with one step, an `external` gate `step` that needs
+/// nothing, and tick it until the gate's wait opens and the run suspends.
+/// Returns the wait's id, which an external gate's verdict names as
+/// `attempt`.
+pub async fn waiting_on_external_gate(
+    db: &dyn scarab_engine::Db,
+    run: &scarab_engine::RunId,
+    step: &scarab_engine::StepId,
+) -> String {
+    use scarab_engine::{RunStatus, Scheduler, Timestamp};
+    db.create_run(run, 1, 1, Timestamp(0))
+        .await
+        .expect("create the run");
+    db.create_step_run(run, step, None, &[], Timestamp(0))
+        .await
+        .expect("create the gate");
+    db.set_step_gate(run, step, "external", None)
+        .await
+        .expect("make it an external gate");
+    let clock = scarab_testkit::FakeClock::new(1_000);
+    let exec = scarab_testkit::FakeExecutor::new();
+    let sched = Scheduler::new(db, &clock, &exec, "sched");
+    for _ in 0..4 {
+        sched.tick(run).await.expect("tick");
+        if db.run_status(run).await.expect("read the run") == Some(RunStatus::Suspended) {
+            break;
+        }
+    }
+    assert_eq!(
+        db.run_status(run).await.expect("read the run"),
+        Some(RunStatus::Suspended),
+        "the run waits on its gate"
+    );
+    open_wait(db, run, &step.0).await
+}
+
 /// The body that rejects gate `step`'s open wait with `reason`.
 pub async fn reject_body(
     db: &dyn scarab_engine::Db,

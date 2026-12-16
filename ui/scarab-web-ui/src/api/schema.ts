@@ -2895,18 +2895,16 @@ export interface paths {
          *     held (409) when the run's Environment no longer exists or no longer admits
          *     its Project — the same check `approve_gate` makes. The token
          *     proves who is releasing, not that the deploy is still allowed.
-         * @description The same token can instead **fail** the gate with a reason: a body of
-         *     `{"passed": false, "reason": "…"}` rejects it (journalled `by
-         *     external:{step}`). A fail is never held — it only stops the deploy — so it
-         *     skips the Environment check. No body, or `"passed": true`, is a release.
-         *     A body may name the wait it answers (`attempt`): a wait no longer open
-         *     is 409 and changes nothing. A verdict that names no wait (no body
-         *     included) is deprecated: every answer to it once the body is read, a 409
-         *     or a 400 for a fail without a valid reason included, carries
-         *     `Deprecation` (RFC 9745) and a `Link` to the docs.
-         *     A body without `passed`, or with a key other than `passed`, `reason`
-         *     and `attempt`, is 400 and changes nothing, as is an empty body sent as
-         *     `application/json` (a fail verdict a proxy dropped must not release).
+         * @description The body names the wait it answers (`attempt`) and `passed`; a wait no
+         *     longer open is 409 and changes nothing. `{"passed": false, "reason":
+         *     "…", "attempt": "…"}` rejects the gate instead (journalled `by
+         *     external:{step}`). A fail is never held — it only stops the deploy — so
+         *     it skips the Environment check.
+         *     No body, a body without `passed` or `attempt` (`null` included), or one
+         *     with a key other than `passed`, `reason` and `attempt`, is 400 and
+         *     changes nothing. Each of these is answered only after the token and the
+         *     gate's kind are checked, so a caller without a valid token learns
+         *     nothing new from them.
          */
         post: operations["release_gate_external"];
         delete?: never;
@@ -4848,24 +4846,25 @@ export interface components {
             root: string;
         };
         /**
-         * @description Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
-         *     verdict. No body, or `passed: true`, releases the gate; `passed: false`
-         *     fails it with `reason`. A body must name `passed`, and a key other than
-         *     these three is 400 (flow audit B1): a misspelt `pass` must not release.
+         * @description `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
+         *     verdict on one wait. `passed: true` releases the gate; `passed: false`
+         *     fails it with `reason`. A key other than these three is 400 (flow audit
+         *     B1): a misspelt `pass` must not release. The server reads a body as a
+         *     `SentVerdict`; this type is the published schema, closed to other keys
+         *     as that one is.
          */
         ExternalGateVerdict: {
             /**
              * @description The wait this verdict answers: the id of the gate's open attempt, the
-             *     last entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,
-             *     read once when the caller starts to decide and sent on every retry.
+             *     `id` of the last entry of the gate step's `attempt_list` in
+             *     `GET /v1/runs/{id}`, read once when the caller starts to decide and
+             *     sent on every retry.
+             *     That read needs an API credential; the gate token does not grant it.
              *     A wait that is not the gate's open wait is 409 and changes nothing,
-             *     except a repeat of the release that released the gate. Absent or
-             *     `null`, the verdict answers whichever wait is open, so a retried or
-             *     replayed request can decide a later wait. Leaving it out is
-             *     deprecated: every answer then carries `Deprecation` and `Link`
-             *     headers, and it becomes required at the next breaking release.
+             *     except a repeat of the release that released the gate. A verdict
+             *     without it, `null` included, is 400.
              */
-            attempt?: string | null;
+            attempt: string;
             /** @description `false` fails the gate; `true` releases it. */
             passed: boolean;
             /**
@@ -8624,6 +8623,20 @@ export interface components {
             gate_note?: null | components["schemas"]["GateNoteDto"];
             gate_resolution?: null | components["schemas"]["GateResolutionDto"];
             gate_state?: null | components["schemas"]["GateStateDto"];
+            /**
+             * @description A `skipped` step that is **guarded off**: its own `when:` (or, for a
+             *     library Step, its guard) decided it does not run for this Run's
+             *     Event. It stays skipped for the whole Run: a Rerun of it is refused,
+             *     and no Rerun or Retry of an earlier step brings it back. Start a new
+             *     Run to run it. Omitted when false.
+             */
+            guarded_off?: boolean;
+            /**
+             * @description A `skipped` step behind a guarded-off step: the id of the
+             *     guarded-off step it needs, directly or through other steps. It can
+             *     never run in this Run, so a Rerun of it is refused. Absent otherwise.
+             */
+            guarded_off_need?: string | null;
             id: string;
             /**
              * @description The step's key: 12 random characters of lowercase base32, unique
@@ -17123,32 +17136,28 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed`, `reason` and `attempt`. `{"passed": false, "reason": "…"}` fails the gate instead of releasing it; `attempt` names the wait the verdict answers. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
-        requestBody?: {
+        /** @description external gate (`x-scarab-gate-token`): `{"passed": true, "attempt": "…"}` releases the gate; `{"passed": false, "reason": "…", "attempt": "…"}` fails it; no key but `passed`, `reason` and `attempt`. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
+        requestBody: {
             content: {
-                "application/json": null | components["schemas"]["ExternalGateVerdict"];
+                "application/json": components["schemas"]["ExternalGateVerdict"];
             };
         };
         responses: {
             /** @description gate released (or, with a fail body, failed) */
             202: {
                 headers: {
-                    /** @description `@1797379200` (RFC 9745) on every answer to a token verdict that names no `attempt` once its body is read: this one, a 409, or a 400 for a fail without a valid reason; not a 400 for a body that cannot be read */
-                    Deprecation?: string;
-                    /** @description with `Deprecation`: the docs on naming the wait, `rel="deprecation"` */
-                    Link?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason */
+            /** @description no body, malformed body, a body without `passed` or `attempt` (`null` included) or with another key (the message names it), or a fail without a 1..1024-byte reason */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description bad or missing token (checked before the step is looked up) */
+            /** @description bad or missing token (checked before the step is looked up and before the body is read) */
             401: {
                 headers: {
                     [name: string]: unknown;

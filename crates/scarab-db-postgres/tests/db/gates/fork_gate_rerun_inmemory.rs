@@ -1,5 +1,6 @@
 //! A Rerun and a Retry in a Run with a Fork Run approval gate (ADR-0086
-//! §9), against Runs whose gate is a plain or an Environment gate. Driven
+//! §9), against Runs whose gate is a plain or an Environment gate, and a
+//! guarded-off Step, which neither brings back in any Run (ADR 0093). Driven
 //! over the in-memory store and a `FakeExecutor` (no Postgres, no cluster).
 //!
 //! The Run: `approve` (the gate) → `build` (uses the shared service `db`) →
@@ -311,15 +312,14 @@ async fn a_rerun_from_a_waiting_gate_still_re_arms_the_path() {
     );
 }
 
-/// A Rerun of `docs`, which its `when:` skipped, is refused in a Run with a
-/// Fork Run approval gate and writes nothing; in a Run with a plain gate it
-/// reruns `docs`, as before.
-/// Kills: a Rerun that starts a Step the Run's `when:` excluded (a Rerun
-/// does not evaluate `when:` again); the refusal leaking into Runs without
-/// the gate.
+/// A Rerun of `docs`, which its `when:` skipped, is refused in every Run,
+/// with or without a Fork Run approval gate, names the Step and writes
+/// nothing (ADR 0093).
+/// Kills: a Rerun that starts a guarded-off Step (a Rerun does not evaluate
+/// `when:` again); the refusal kept to Runs with the gate.
 #[tokio::test]
-async fn a_rerun_of_a_when_excluded_step_is_refused_only_behind_a_fork_gate() {
-    for (origin, refused) in [(Some(FORK), true), (None, false)] {
+async fn a_rerun_of_a_guarded_off_step_is_refused_in_every_run() {
+    for origin in [Some(FORK), None] {
         let db = InMemoryDb::new();
         let run = RunId("run-1".into());
         seed(
@@ -342,21 +342,21 @@ async fn a_rerun_of_a_when_excluded_step_is_refused_only_behind_a_fork_gate() {
             None,
         )
         .await;
-        if refused {
-            assert!(
-                matches!(&res, Err(RerunError::WhenExcluded(s)) if s.0 == "docs"),
-                "{res:?}"
-            );
-            assert_eq!(
-                db.events(&run).await.unwrap().len(),
-                before,
-                "nothing written"
-            );
-            assert_eq!(statuses(&db, &run).await[3], Skipped);
-        } else {
-            res.expect("a Run without the gate reruns it");
-            assert_eq!(statuses(&db, &run).await[3], Pending);
+        match &res {
+            Err(e @ RerunError::GuardedOff(s)) if s.0 == "docs" => assert_eq!(
+                e.to_string(),
+                "`docs` is guarded off by its `when:` for this Run's Event; start a new Run \
+                 to run it",
+                "{origin:?}"
+            ),
+            other => panic!("{origin:?}: {other:?}"),
         }
+        assert_eq!(
+            db.events(&run).await.unwrap().len(),
+            before,
+            "nothing written: {origin:?}"
+        );
+        assert_eq!(statuses(&db, &run).await[3], Skipped, "{origin:?}");
     }
 }
 
@@ -538,66 +538,62 @@ async fn a_rerun_leaves_a_when_skipped_step_in_its_cascade_skipped() {
     );
 }
 
-/// A Rerun of `report`, below the `when:`-skipped `docs`, in a Run with a
-/// Fork Run approval gate: `docs` stays Skipped and never launches, the gate
-/// stays released (nothing that can run is behind it), and `report`, its
-/// need still skipped, is skipped again as in the first Take. It cannot run:
-/// a Step whose need was skipped never runs.
-/// Kills: the reported bug, a Rerun below a `when:` skip that re-arms the
-/// skipped Step as part of the path from the gate and runs it after the next
-/// release; a gate left waiting with nothing behind it.
+/// A Rerun of `report`, skipped behind the guarded-off `docs`, is refused in
+/// every Run, with or without a Fork Run approval gate, naming `docs`, and
+/// writes nothing (ADR 0093): `report` can never run in this Run.
+/// Kills: a Rerun below a `when:` skip that re-arms the skipped Step as part
+/// of the path from the gate and runs it after the next release; a Rerun
+/// accepted for a Step that is only skipped again.
 #[tokio::test]
-async fn a_rerun_below_a_when_skipped_step_leaves_it_skipped() {
-    let db = InMemoryDb::new();
-    let run = RunId("run-1".into());
-    seed_below(&db, &run, Some(FORK), Succeeded).await;
-    let clock = FakeClock::new(1_000);
-    let plan = rerun_step_widened(
-        &db,
-        &clock,
-        None,
-        &run,
-        &id("report"),
-        Some("alice".into()),
-        None,
-    )
-    .await
-    .unwrap();
-    let invalidated: Vec<&str> = plan.invalidated.iter().map(|s| s.0.as_str()).collect();
-    assert_eq!(invalidated, vec!["report"]);
-    assert!(plan
-        .steps
-        .iter()
-        .all(|s| s.reason != PlanReason::ForkRunApproval));
-    assert_eq!(
-        statuses_below(&db, &run).await,
-        [Succeeded, Succeeded, Succeeded, Skipped, Pending]
-    );
-
-    let exec = FakeExecutor::new();
-    tick_to_end(&db, &clock, &exec, &run, 10).await;
-    assert_eq!(
-        statuses_below(&db, &run).await,
-        [Succeeded, Succeeded, Succeeded, Skipped, Skipped]
-    );
-    assert_eq!(attempts(&db, &run, "docs").await, 0, "docs never launched");
-    assert_eq!(
-        attempts(&db, &run, "report").await,
-        0,
-        "report never launched"
-    );
-    assert_eq!(
-        db.run_status(&run).await.unwrap(),
-        Some(RunStatus::Succeeded)
-    );
+async fn a_rerun_of_a_step_behind_a_guarded_off_step_is_refused() {
+    for origin in [Some(FORK), None] {
+        let db = InMemoryDb::new();
+        let run = RunId("run-1".into());
+        seed_below(&db, &run, origin, Succeeded).await;
+        let before = db.events(&run).await.unwrap().len();
+        let clock = FakeClock::new(1_000);
+        let res = rerun_step_widened(
+            &db,
+            &clock,
+            None,
+            &run,
+            &id("report"),
+            Some("alice".into()),
+            None,
+        )
+        .await;
+        match &res {
+            Err(e @ RerunError::BehindGuardedOff { step, guarded_off })
+                if step.0 == "report" && guarded_off.0 == "docs" =>
+            {
+                assert_eq!(
+                    e.to_string(),
+                    "`report` needs `docs`, which is guarded off for this Run",
+                    "{origin:?}"
+                )
+            }
+            other => panic!("{origin:?}: {other:?}"),
+        }
+        assert_eq!(
+            db.events(&run).await.unwrap().len(),
+            before,
+            "nothing written: {origin:?}"
+        );
+        assert_eq!(
+            statuses_below(&db, &run).await,
+            [Succeeded, Succeeded, Succeeded, Skipped, Skipped],
+            "{origin:?}"
+        );
+    }
 }
 
-/// Without a Fork Run approval gate a Rerun of `build` re-arms its whole
-/// cascade, `docs` and `report` included, and leaves the gate alone: the
-/// Run reruns as it did before Fork Run approval.
-/// Kills: the `when:` rule leaking into Runs without the gate.
+/// Without a Fork Run approval gate a Rerun of `build` re-arms `build` and
+/// `test` and leaves the gate alone; `docs`, which its `when:` skipped, and
+/// `report`, behind it, stay Skipped and never launch (ADR 0093).
+/// Kills: a Rerun that brings back a guarded-off Step in a Run without the
+/// gate.
 #[tokio::test]
-async fn without_the_gate_a_rerun_re_arms_its_whole_cascade_as_before() {
+async fn without_the_gate_a_rerun_leaves_a_guarded_off_step_in_its_cascade_skipped() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
     seed_below(&db, &run, None, Succeeded).await;
@@ -614,10 +610,26 @@ async fn without_the_gate_a_rerun_re_arms_its_whole_cascade_as_before() {
     .await
     .unwrap();
     let invalidated: Vec<&str> = plan.invalidated.iter().map(|s| s.0.as_str()).collect();
-    assert_eq!(invalidated, vec!["build", "docs", "report", "test"]);
+    assert_eq!(invalidated, vec!["build", "test"]);
     assert_eq!(
         statuses_below(&db, &run).await,
-        [Succeeded, Pending, Pending, Pending, Pending]
+        [Succeeded, Pending, Pending, Skipped, Skipped]
+    );
+
+    let exec = FakeExecutor::new();
+    for _ in 0..4 {
+        exec.script_outcome(ExecState::Succeeded);
+    }
+    tick_to_end(&db, &clock, &exec, &run, 10).await;
+    assert_eq!(
+        statuses_below(&db, &run).await,
+        [Succeeded, Succeeded, Succeeded, Skipped, Skipped]
+    );
+    assert_eq!(attempts(&db, &run, "docs").await, 0, "docs never launched");
+    assert_eq!(
+        attempts(&db, &run, "report").await,
+        0,
+        "report never launched"
     );
 }
 
@@ -917,9 +929,13 @@ async fn a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch() {
     }
 }
 
-/// A Rerun of `report`, behind the `when:`-skipped `docs`, re-arms no gate:
-/// nothing it can run is behind the gate. It births no new Take of `db`
-/// either, so no service starts on the first Take's release.
+/// A Rerun that re-arms no gate births no new Take of `db`, so no service
+/// starts on the first Take's release. `report`, behind the guarded-off
+/// `docs`, used to be such a Rerun; it can never run in this Run (its only
+/// need is `docs`), so its Rerun is now refused and writes nothing
+/// (ADR 0093). The Rerun that re-arms no gate is then one of `lint`, a Step
+/// the test puts outside the gate (Run creation puts the gate in front of
+/// every root, so only a seeded Run has one) that uses no service.
 /// Kills: a Rerun that births the next Take's services with no gate
 /// re-armed, which the gate's old release then lets launch.
 #[tokio::test]
@@ -930,7 +946,17 @@ async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
     let mut ir = ir_below(Some(FORK));
     ir["services"] = json!([{ "name": "db", "image": "postgres:16" }]);
     ir["steps"][2]["uses"] = json!(["db"]);
+    ir["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "lint", "image": "busybox" }));
     db.store_run_ir(&run, &ir).await.unwrap();
+    db.create_step_run(&run, &id("lint"), Some(&spec()), &[], Timestamp(0))
+        .await
+        .unwrap();
+    db.record_step_transition(&run, &id("lint"), Pending, Succeeded)
+        .await
+        .unwrap();
     db.create_run_service(None, &run, 1, "db", Timestamp(0))
         .await
         .unwrap();
@@ -946,10 +972,26 @@ async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
     .unwrap();
 
     let clock = FakeClock::new(1_000);
-    rerun_step_widened(&db, &clock, None, &run, &id("report"), None, None)
+    let before = db.events(&run).await.unwrap().len();
+    let refused = rerun_step_widened(&db, &clock, None, &run, &id("report"), None, None).await;
+    assert!(
+        matches!(&refused, Err(RerunError::BehindGuardedOff { step, guarded_off })
+            if step.0 == "report" && guarded_off.0 == "docs"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        db.events(&run).await.unwrap().len(),
+        before,
+        "nothing written"
+    );
+
+    let plan = rerun_step_widened(&db, &clock, None, &run, &id("lint"), None, None)
         .await
         .unwrap();
+    let invalidated: Vec<&str> = plan.invalidated.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(invalidated, vec!["lint"], "no gate re-armed");
     let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded);
     tick_to_end(&db, &clock, &exec, &run, 10).await;
 
     assert!(
@@ -971,19 +1013,27 @@ async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
     );
 }
 
-/// Behind a Fork Run approval gate, a Rerun or a Retry of `build`, which
-/// failed, leaves `docs`, which its `when:` skipped at creation, and
-/// `report`, skipped behind it, Skipped: neither launches when `build`
-/// passes. `test`, skipped only because `build` failed, runs.
-/// Kills: a `when:` exclusion read from the statuses of the Step's needs (it
+/// With or without a Fork Run approval gate, a Rerun or a Retry of
+/// `build`, which failed, leaves `docs`, which its `when:` skipped at
+/// creation, and `report`, skipped behind it, Skipped: neither launches when
+/// `build` passes (ADR 0093). `test`, skipped by the cascade only because
+/// `build` failed, is brought back and runs.
+/// Kills: a guarded-off Step read from the statuses of the Step's needs (it
 /// reads `docs` as skipped for `build` while `build` has not Succeeded, and
-/// re-arms it); a Retry that applies no `when:` rule at all.
+/// re-arms it); a Retry that applies no `when:` rule at all; the rule kept
+/// to Runs with the gate; a cascade-skipped Step left Skipped.
 #[tokio::test]
 async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() {
-    for retry in [false, true] {
+    for (origin, retry) in [
+        (Some(FORK), false),
+        (Some(FORK), true),
+        (None, false),
+        (None, true),
+    ] {
+        let fork = origin.is_some();
         let db = InMemoryDb::new();
         let run = RunId("run-1".into());
-        seed_below(&db, &run, Some(FORK), Failed).await;
+        seed_below(&db, &run, origin, Failed).await;
         let clock = FakeClock::new(1_000);
         let plan = if retry {
             retry_step_widened(&db, &clock, None, &run, &id("build"), None, None).await
@@ -992,19 +1042,19 @@ async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() 
         }
         .unwrap();
         let invalidated: Vec<&str> = plan.invalidated.iter().map(|s| s.0.as_str()).collect();
-        let want: &[&str] = if retry {
+        let want: &[&str] = if retry || !fork {
             &["build", "test"]
         } else {
             &["approve", "build", "test"]
         };
-        assert_eq!(invalidated, want, "retry: {retry}");
+        assert_eq!(invalidated, want, "{origin:?} retry: {retry}");
 
         let exec = FakeExecutor::new();
         for _ in 0..4 {
             exec.script_outcome(ExecState::Succeeded);
         }
         tick(&db, &clock, &exec, &run).await;
-        if !retry {
+        if fork && !retry {
             release_gate(&db, &clock, &run, &id("approve"), None)
                 .await
                 .unwrap();
@@ -1014,8 +1064,9 @@ async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() 
         assert_eq!(
             statuses_below(&db, &run).await,
             [Succeeded, Succeeded, Succeeded, Skipped, Skipped],
-            "retry: {retry}"
+            "{origin:?} retry: {retry}"
         );
+        assert_eq!(attempts(&db, &run, "test").await, 1, "test ran");
         assert_eq!(attempts(&db, &run, "docs").await, 0, "docs never launched");
         assert_eq!(
             attempts(&db, &run, "report").await,

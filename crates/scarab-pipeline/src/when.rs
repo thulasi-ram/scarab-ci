@@ -6,7 +6,7 @@ use crate::ir::{upstream_follows, PipelineIr};
 use crate::scope::{Scope, ScopeInputs};
 use crate::step::{StepSpec, When};
 use crate::{cel, event, render};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Does this pipeline fire for an event of `kind` in the given `ctx`?
 ///
@@ -356,38 +356,88 @@ pub fn changed_paths_unapplied_with_params(
     Ok(out)
 }
 
-/// Return the ids of steps whose `when:` guard is **false** under `ctx` — the
-/// steps to prune (ADR-0009, 0033). A step with no `when:` is always included.
-/// [`excluded_steps_with_params`] with no launch parameters (a webhook Run).
+/// The Steps of a Run that are **guarded off** (CONTEXT.md, ADR 0093): each
+/// Step its own `when:` (or, for a library Step, its guard) decides not to
+/// run, for the Event that started the Run.
 ///
-/// The run keeps the *full* DAG (edges intact) and marks these steps `Skipped`,
-/// so the engine's dep cascade transitively skips their descendants (ADR-0033) —
-/// pruning here does not drop edges, which is what makes transitive skip work.
-pub fn excluded_steps(
-    ir: &PipelineIr,
-    ctx: &serde_json::Value,
-) -> Result<Vec<String>, PipelineError> {
-    excluded_steps_with_params(ir, ctx, &BTreeMap::new())
-}
+/// Decided once, when the Run is created, and fixed for the whole Run: Run
+/// creation stores each such Step `Skipped`, keeping the DAG's edges, so the
+/// engine skips the Steps behind it (ADR-0033), and no Rerun or Retry brings
+/// it back. A Step with no `when:` is never guarded off, and neither is one
+/// whose `when:` counted as true because it needed changed paths that are
+/// unknown (git-bug 418f55e).
+///
+/// Built only from the compiled Pipeline, the trigger's `when:` context and
+/// the Run's launch parameters ([`GuardedOff::by_when`]), never from the
+/// checked event values: the checks that read it decide which event values
+/// are checked, so it cannot depend on them. It narrows what Run creation
+/// refuses (a Step that never runs is not checked for what running it
+/// needs) and never changes what is stored: event values are checked before
+/// they are stored whether or not a Step reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardedOff(BTreeSet<String>);
 
-/// [`excluded_steps`] for a Run created with launch parameters `params`.
-///
-/// A Step written in the Pipeline file is decided by its `when:` against
-/// `ctx` (the trigger event), as it always was. A Step or gate inlined from a
-/// library is decided by its [`guards`](StepSpec::guards), outermost first,
-/// each in the scope it was written in (ADR-0076): an invoke Step's `when` in
-/// the Pipeline file against `ctx`, any other in its library scope, where a
-/// caller's `with:` template renders with `params` and `event` is `ctx`'s.
-pub fn excluded_steps_with_params(
-    ir: &PipelineIr,
-    ctx: &serde_json::Value,
-    params: &BTreeMap<String, serde_json::Value>,
-) -> Result<Vec<String>, PipelineError> {
-    let mut excluded = Vec::new();
-    for step in &ir.steps {
-        if !step_outcome(step, ctx, params)?.holds() {
-            excluded.push(step.id.clone());
+impl GuardedOff {
+    /// The Steps of `ir` guarded off under `ctx` (the trigger's `when:`
+    /// context) with the Run's launch parameters `params`.
+    ///
+    /// A Step written in the Pipeline file is decided by its `when:` against
+    /// `ctx`. A Step or gate inlined from a library is decided by its
+    /// [`guards`](StepSpec::guards), outermost first, each in the scope it
+    /// was written in (ADR-0076): an invoke Step's `when` in the Pipeline
+    /// file against `ctx`, any other in its library scope, where a caller's
+    /// `with:` template renders with `params` and `event` is `ctx`'s. A
+    /// `when:` that cannot be decided (it reads a field the Event does not
+    /// have, or hits a limit) is an `Err`: the Run is refused, never run on
+    /// a guess.
+    pub fn by_when(
+        ir: &PipelineIr,
+        ctx: &serde_json::Value,
+        params: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<Self, PipelineError> {
+        let mut off = BTreeSet::new();
+        for step in &ir.steps {
+            if !step_outcome(step, ctx, params)?.holds() {
+                off.insert(step.id.clone());
+            }
         }
+        Ok(GuardedOff(off))
     }
-    Ok(excluded)
+
+    /// [`GuardedOff::by_when`] for a context that may lack fields a real
+    /// Event has: the policy test's, built only from what its caller gave.
+    /// A Step whose `when:` cannot be decided counts as running instead of
+    /// refusing, so the test checks it as Run creation would if the real
+    /// Event ran it. Run creation never uses this: there an undecidable
+    /// `when:` refuses the Run.
+    pub fn by_when_or_running(
+        ir: &PipelineIr,
+        ctx: &serde_json::Value,
+        params: &BTreeMap<String, serde_json::Value>,
+    ) -> Self {
+        let off = ir
+            .steps
+            .iter()
+            .filter(|step| step_outcome(step, ctx, params).is_ok_and(|o| !o.holds()))
+            .map(|step| step.id.clone())
+            .collect();
+        GuardedOff(off)
+    }
+
+    /// No Step guarded off: every Step counts as running. The policy test
+    /// uses it for a trigger whose test Event holds placeholder values.
+    pub fn none() -> Self {
+        GuardedOff(BTreeSet::new())
+    }
+
+    /// Whether the Step with id `step` is guarded off.
+    pub fn contains(&self, step: &str) -> bool {
+        self.0.contains(step)
+    }
+
+    /// Whether every Step of `ir` is guarded off: such a Run starts nothing,
+    /// so none is created.
+    pub fn covers(&self, ir: &PipelineIr) -> bool {
+        ir.steps.iter().all(|s| self.contains(&s.id))
+    }
 }

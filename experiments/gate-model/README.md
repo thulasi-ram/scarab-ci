@@ -1,5 +1,7 @@
 # gate-model
 
+> Predates ADR 0093: the engine now keeps every `when:`-skipped Step skipped in every Run (not only behind a Fork Run approval gate) and refuses a Rerun of a Step behind one; the model still has the earlier rule.
+
 An experiment for git-bug ticket `6460a7d`: a [Stateright](https://github.com/stateright/stateright)
 model of the scheduler's gate and rerun state machine, judged by whether the
 model checker finds the five bugs reviewers found by reading the code on

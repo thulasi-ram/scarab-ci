@@ -727,10 +727,12 @@ pub(crate) fn placement_profile_refusals(
 }
 
 /// What [`admit_step_privileges`] refuses across `ir`'s Steps (gates launch
-/// nothing and are skipped), each refusal naming its Step: the policy test
+/// nothing and are skipped, and so are the Steps in `guarded_off`, which
+/// never run, ADR 0093), each refusal naming its Step: the policy test
 /// reports them as the refusal Run creation would make (git-bug C5).
 pub(crate) fn step_privilege_refusals(
     ir: &scarab_pipeline::PipelineIr,
+    guarded_off: &scarab_pipeline::GuardedOff,
     gov: &RunGovernance,
     params: &std::collections::BTreeMap<String, serde_json::Value>,
     event: &serde_json::Map<String, serde_json::Value>,
@@ -739,7 +741,7 @@ pub(crate) fn step_privilege_refusals(
 ) -> Vec<String> {
     ir.steps
         .iter()
-        .filter(|step| step.gate.is_none())
+        .filter(|step| step.gate.is_none() && !guarded_off.contains(&step.id))
         .filter_map(|step| {
             let image = scarab_pipeline::preview_image(
                 &step.image,

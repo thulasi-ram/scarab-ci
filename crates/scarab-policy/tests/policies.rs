@@ -66,6 +66,7 @@ fn step(id: &str) -> Step {
         uses_environment_authority: false,
         origin: cap(vec![]),
         upstream_gates: cap(vec![]),
+        guarded_off: None,
     }
 }
 
@@ -934,4 +935,49 @@ fn collect_docs(v: &serde_json::Value, out: &mut Vec<String>) {
         serde_json::Value::Array(xs) => xs.iter().for_each(|x| collect_docs(x, out)),
         _ => {}
     }
+}
+
+/// ADR 0093: a rule reads a Step's `guarded_off` with `has()`, so it
+/// decides an input recorded before the field existed, which has no
+/// `guarded_off` at all, as it decides one where the field is unset.
+#[test]
+fn guarded_off_reads_with_has_and_an_input_recorded_without_it_still_decides() {
+    let s = schema();
+    let when = "steps.exists(s, s.deploy && !(has(s.guarded_off) && s.guarded_off))";
+    assert!(applies(&s, when, &base()));
+    let deploy_off = Step {
+        deploy: true,
+        guarded_off: Some(true),
+        ..step("deploy/helm")
+    };
+    let test_on = Step {
+        guarded_off: Some(false),
+        ..step("test")
+    };
+    assert!(!applies(&s, when, &with_steps(vec![test_on, deploy_off])));
+
+    // A recorded input with no `guarded_off` key on any Step.
+    let rule = compile_rule(&s, when, "denied").unwrap();
+    let mut recorded = serde_json::to_value(base()).unwrap();
+    for step in recorded["steps"].as_array_mut().unwrap() {
+        step.as_object_mut().unwrap().remove("guarded_off");
+    }
+    let input = base();
+    let ctx = MatchContext {
+        project: input.project.name.clone(),
+        environment: input.pipeline.environment.clone(),
+        trigger_kind: input.trigger.kind,
+    };
+    let d = evaluate(
+        Checkpoint::RunCreate,
+        scarab_policy::run_create::SCHEMA_VERSION,
+        &recorded,
+        &ctx,
+        std::slice::from_ref(&rule.ir),
+    );
+    assert!(
+        matches!(d.results[0].outcome, PolicyOutcome::Denied { .. }),
+        "{:?}",
+        d.results[0].outcome
+    );
 }

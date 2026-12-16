@@ -689,13 +689,7 @@ async fn external_gate_release_is_held_once_the_project_is_ineligible() {
         let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
         let run = RunId("r1".into());
         let gate = StepId("ship".into());
-        db.seed_run(&run, RunStatus::Suspended);
-        db.create_step_run(&run, &gate, None, &[], scarab_engine::Timestamp(0))
-            .await
-            .unwrap();
-        db.set_step_gate(&run, &gate, "external", None)
-            .await
-            .unwrap();
+        let wait = crate::common::waiting_on_external_gate(db.as_ref(), &run, &gate).await;
         db.set_run_deploy_context(
             &run,
             &DeployContext {
@@ -727,7 +721,10 @@ async fn external_gate_release_is_held_once_the_project_is_ineligible() {
                         "x-scarab-gate-token",
                         scarab_forge_github::sign_hex(SECRET, b"r1:ship"),
                     )
-                    .body(Body::empty())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "passed": true, "attempt": wait }).to_string(),
+                    ))
                     .unwrap(),
             )
             .await

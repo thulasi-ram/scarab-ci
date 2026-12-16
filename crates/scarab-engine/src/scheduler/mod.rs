@@ -47,8 +47,9 @@ pub use self::gates::{
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{
-    pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened, retry_step, retry_step_widened,
-    unpin_run_snapshots, ExpiredInput, PlanReason, PlannedStep, RerunPlan,
+    guarded_off_need, guarded_off_steps, pin_run_snapshots, plan_rerun, rerun_step,
+    rerun_step_widened, retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput,
+    PlanReason, PlannedStep, RerunPlan,
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
@@ -306,15 +307,25 @@ pub enum RerunError {
     /// its creation never finished (ADR-0083 §4). Mapped to 409.
     #[error("this Run's creation did not finish and Run {} replaced it", .0 .0)]
     Replaced(RunId),
-    /// Rerun refused in a Run with a Fork Run approval gate (ADR-0086 §9):
-    /// the Step was skipped by its `when:` at creation, and a Rerun does not
-    /// evaluate `when:` again, so it would run a Step the Run never meant
-    /// to. Mapped to 409. A Run without such a gate reruns it, as before.
+    /// Rerun refused (ADR 0093): the Step is guarded off, skipped by its
+    /// own `when:` when the Run was created, and stays Skipped for the whole
+    /// Run. A Rerun does not evaluate `when:` again, so it would run a Step
+    /// the Run's Event rules out. Mapped to 409.
     #[error(
-        "step {0:?} was skipped by its `when:`, and a rerun does not evaluate `when:` again; \
-         start a new Run"
+        "`{}` is guarded off by its `when:` for this Run's Event; start a new Run to run it",
+        .0 .0
     )]
-    WhenExcluded(StepId),
+    GuardedOff(StepId),
+    /// Rerun refused (ADR 0093): the Step was skipped because it needs,
+    /// directly or through other Steps, `guarded_off`, a guarded-off Step.
+    /// That Step stays Skipped for the whole Run, so this one can never run
+    /// in it. Mapped to 409.
+    #[error(
+        "`{}` needs `{}`, which is guarded off for this Run",
+        .step.0,
+        .guarded_off.0
+    )]
+    BehindGuardedOff { step: StepId, guarded_off: StepId },
     /// Retry refused: the Run ended and tore down its shared services, and
     /// `step`, which the Retry would run again, uses `services`. A Retry
     /// stays in its Take, whose services are gone, so `step` would wait for

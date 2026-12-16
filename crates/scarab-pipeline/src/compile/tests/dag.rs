@@ -1,11 +1,10 @@
 //! The step graph: needs, cycles, and matrix expansion.
 
-use super::{compile, errors};
+use super::{compile, errors, guarded_off};
 use crate::compile::limits::{
     MAX_MATRIX_COMBINATIONS_PER_COMPILE, MAX_MATRIX_EXCLUDES, MAX_MATRIX_EXCLUDE_CHECKS,
 };
 use crate::ir::{PipelineIr, IR_VERSION};
-use crate::when::excluded_steps;
 use serde_json::json;
 
 #[test]
@@ -280,7 +279,7 @@ fn matrix_exclude_reads_its_dimensions_and_is_capped() {
 }
 
 #[test]
-fn excluded_steps_reports_when_false_steps() {
+fn guarded_off_holds_the_steps_whose_when_is_false() {
     let ir = compile(
         r#"
             steps:
@@ -290,15 +289,13 @@ fn excluded_steps_reports_when_false_steps() {
             "#,
     );
 
-    // On main the guard holds — nothing excluded.
-    assert!(
-        excluded_steps(&ir, &json!({ "event": { "branch": "main" } }))
-            .unwrap()
-            .is_empty()
-    );
+    // On main the guard holds: nothing is guarded off.
+    assert!(guarded_off(&ir, &json!({ "event": { "branch": "main" } }))
+        .unwrap()
+        .is_empty());
 
-    // Off main only `deploy` (the guarded step) is excluded; the DAG keeps its
-    // edges so the engine transitively skips `notify` (ADR-0033).
-    let excluded = excluded_steps(&ir, &json!({ "event": { "branch": "feat" } })).unwrap();
-    assert_eq!(excluded, vec!["deploy".to_string()]);
+    // Off main only `deploy` (the guarded step) is guarded off; the DAG keeps
+    // its edges so the engine transitively skips `notify` (ADR-0033).
+    let off = guarded_off(&ir, &json!({ "event": { "branch": "feat" } })).unwrap();
+    assert_eq!(off, vec!["deploy".to_string()]);
 }

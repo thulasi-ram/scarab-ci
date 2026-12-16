@@ -147,7 +147,13 @@ steps:
 "#;
         // As Run creation does: the Environment first, then the fork gate.
         let mut ir = ir(yaml);
-        let env = ag::add_environment_approval_gate(&mut ir, "prod", None, &[]).unwrap();
+        let env = ag::add_environment_approval_gate(
+            &mut ir,
+            "prod",
+            None,
+            &scarab_pipeline::GuardedOff::none(),
+        )
+        .unwrap();
         ag::mark_environment_approval_gates(&mut ir);
         let fork = add_fork_run_approval_gate(&mut ir, "fork_run_approval");
         assert_eq!(step(&ir, &env.id).needs.0, vec![fork.clone()]);
@@ -158,14 +164,16 @@ steps:
             .map(|g| g.id.as_str())
             .collect();
         assert_eq!(upstream, vec![env.id.as_str()]);
-        assert!(ag::steps_missing_approval_gate(&ir, &[]).is_empty());
+        assert!(
+            ag::steps_missing_approval_gate(&ir, &scarab_pipeline::GuardedOff::none()).is_empty()
+        );
 
         // The other order: the fork gate alone in front of an authority Step
         // leaves it missing its Environment gate.
         let mut ir = self::ir(yaml);
         add_fork_run_approval_gate(&mut ir, "fork_run_approval");
         assert_eq!(
-            ag::steps_missing_approval_gate(&ir, &[]),
+            ag::steps_missing_approval_gate(&ir, &scarab_pipeline::GuardedOff::none()),
             vec!["build".to_string(), "ship".to_string()]
         );
         assert!(!ag::manual_gate_upstream(&ir, "build"));

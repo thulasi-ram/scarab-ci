@@ -8,12 +8,28 @@
 use std::collections::BTreeMap;
 
 use scarab_pipeline::{
-    compile_with_libraries, excluded_steps, render, Facts, InstalledLibrary, Libraries, OriginKind,
+    compile_with_libraries, render, Facts, GuardedOff, InstalledLibrary, Libraries, OriginKind,
     PipelineError, PipelineIr, Rendered, Results, StepSpec, Templates,
 };
 use serde_json::json;
 
 // ---------------------------------------------------------------- helpers
+
+/// The ids of the Steps of `ir` guarded off under `ctx` with the launch
+/// parameters `params`, in Pipeline order.
+fn guarded_off(
+    ir: &PipelineIr,
+    ctx: &serde_json::Value,
+    params: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<String>, PipelineError> {
+    let off = GuardedOff::by_when(ir, ctx, params)?;
+    Ok(ir
+        .steps
+        .iter()
+        .filter(|s| off.contains(&s.id))
+        .map(|s| s.id.clone())
+        .collect())
+}
 
 fn files(entries: &[(&str, &str)]) -> Libraries {
     Libraries {
@@ -100,7 +116,7 @@ fn caller(with: &str) -> String {
 
 /// Is library step `c/s` kept (when true) under an empty event context?
 fn kept(ir: &PipelineIr) -> bool {
-    !excluded_steps(ir, &json!({ "event": {} }))
+    !guarded_off(ir, &json!({ "event": {} }), &BTreeMap::new())
         .unwrap()
         .contains(&"c/s".to_string())
 }
@@ -591,7 +607,7 @@ fn survived_when_and_precedence() {
         "steps: [{ id: c, invoke: file:l.yaml, when: \"true || false\", matrix: { dimensions: { r: [eu, us] } } }]",
         &files(&[("l.yaml", lib)]),
     );
-    let ex = excluded_steps(&ir, &json!({ "event": {} })).unwrap();
+    let ex = guarded_off(&ir, &json!({ "event": {} }), &BTreeMap::new()).unwrap();
     assert!(
         ex.contains(&"c[r=eu]/s".to_string()) && ex.contains(&"c[r=us]/s".to_string()),
         "{ex:?}"
@@ -602,7 +618,7 @@ fn survived_when_and_precedence() {
         "steps: [{ id: c, invoke: file:l.yaml, when: \"false && true || false\" }]",
         &files(&[("l.yaml", lib)]),
     );
-    let ex = excluded_steps(&ir, &json!({ "event": {} })).unwrap();
+    let ex = guarded_off(&ir, &json!({ "event": {} }), &BTreeMap::new()).unwrap();
     assert!(ex.contains(&"c/g".to_string()), "{ex:?}");
 }
 

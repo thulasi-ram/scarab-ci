@@ -28,6 +28,7 @@ fn facts() -> RunCreateFacts {
         time: Timestamp::from_unix_millis(0).unwrap(),
         params: Default::default(),
         event: Default::default(),
+        guarded_off: scarab_pipeline::GuardedOff::none(),
     }
 }
 
@@ -317,4 +318,34 @@ steps:
         input["steps"][0]["grants"],
         serde_json::json!(["run-as-root"])
     );
+}
+
+/// ADR 0093: every Step is listed, the guarded-off ones included, each
+/// marked `guarded_off`.
+#[test]
+fn each_step_is_marked_guarded_off_or_not() {
+    let ir = scarab_pipeline::compile_yaml(
+        r#"
+steps:
+  - { id: meta, image: busybox, when: "event.kind != 'pull_request'" }
+  - { id: check, image: busybox }
+"#,
+    )
+    .unwrap();
+    let ctx = serde_json::json!({ "event": { "kind": "pull_request" } });
+    let guarded_off = scarab_pipeline::GuardedOff::by_when(&ir, &ctx, &Default::default()).unwrap();
+    let input = serde_json::to_value(
+        input_from_pipeline(
+            &ir,
+            RunCreateFacts {
+                guarded_off,
+                ..facts()
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(input["steps"][0]["id"], "meta");
+    assert_eq!(input["steps"][0]["guarded_off"], true);
+    assert_eq!(input["steps"][1]["guarded_off"], false);
 }

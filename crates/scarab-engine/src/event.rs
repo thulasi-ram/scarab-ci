@@ -110,6 +110,47 @@ impl GateConditionNotApproved {
     }
 }
 
+/// The `event` of the [`EventPayload::Raw`] entry a [`StepGuardedOff`] is.
+pub const STEP_GUARDED_OFF: &str = "StepGuardedOff";
+
+/// Run creation left `step` out of the Run by its own `when:` (or, for a
+/// library Step, its guard): it is guarded off (ADR 0093) and stays Skipped
+/// for the whole Run. Journaled in the same commit as the Step's
+/// `Pending → Skipped` transition, so a Rerun or Retry reads the decision
+/// instead of telling it apart from a skip for a need by position.
+///
+/// An [`EventPayload::Raw`] entry, as a [`GateConditionNotApproved`] is: the
+/// events table is decoded strictly, so a server from before this record
+/// could not read any event of a Run that carried a new variant, during a
+/// rolling update or after a rollback. It reads a Raw entry, and ignores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepGuardedOff {
+    pub step: StepId,
+}
+
+impl StepGuardedOff {
+    /// The event-log entry that records it.
+    pub fn payload(&self) -> EventPayload {
+        EventPayload::Raw(serde_json::json!({
+            "event": STEP_GUARDED_OFF,
+            "step": self.step.0,
+        }))
+    }
+
+    /// The record `payload` is, or `None` for any other entry.
+    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
+        let EventPayload::Raw(v) = payload else {
+            return None;
+        };
+        if v["event"] != STEP_GUARDED_OFF {
+            return None;
+        }
+        Some(Self {
+            step: StepId(v["step"].as_str()?.to_string()),
+        })
+    }
+}
+
 /// The discriminated payload carried by an [`EventKind`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventPayload {

@@ -297,22 +297,24 @@ async fn plan_rerun_over(
     } else {
         Vec::new()
     };
-    // In a Run with a Fork Run approval gate neither a Rerun nor a Retry
-    // evaluates `when:`, so each leaves alone every Step its `when:` skipped
-    // at creation and every Step skipped only because it is behind one: they
-    // stay Skipped, as in the first Take, whether they are in the target's
-    // cascade or on the path to it, and whatever the status of their needs.
-    // The target itself is re-armed (a `when:`-excluded target is refused
-    // before this); behind a Step that stays Skipped, the scheduler skips it
-    // again, and it re-arms no gate: the gate re-arms only in front of a Step
-    // that can run. A Run without such a gate re-arms as before. Only a
-    // `Skipped` Step can stay Skipped, so with none the journal is not read.
-    let stays_skipped =
-        if run_fork_gates.is_empty() || !steps.iter().any(|s| s.status == StepStatus::Skipped) {
-            std::collections::HashSet::new()
-        } else {
-            skipped_by_when(steps, &when_excluded(&db.events(run).await?))
-        };
+    // A guarded-off Step (ADR 0093) stays Skipped for the whole Run, in
+    // every Run: neither a Rerun nor a Retry evaluates `when:` again, so each
+    // leaves alone every Step its `when:` skipped at creation and every Step
+    // skipped only because it is behind one, whether they are in the
+    // target's cascade or on the path to it, and whatever the status of
+    // their needs. A Step skipped by the cascade for a need that failed or
+    // was cancelled is re-armed as before. The target itself is re-armed (a
+    // Rerun of a guarded-off Step, or of a Skipped Step behind one, is
+    // refused before this, and a Retry's target is Failed); behind a Step that stays
+    // Skipped, the scheduler skips it again, and it re-arms no Fork Run
+    // approval gate: the gate re-arms only in front of a Step that can run.
+    // Only a `Skipped` Step can stay Skipped, so with none the journal is not
+    // read.
+    let stays_skipped = if steps.iter().any(|s| s.status == StepStatus::Skipped) {
+        skipped_by_when(steps, &guarded_off_steps(&db.events(run).await?))
+    } else {
+        std::collections::HashSet::new()
+    };
     invalid.retain(|s| s == target || !stays_skipped.contains(s));
     widened.retain(|s| invalid.contains(s));
     let behind_skipped: std::collections::HashSet<StepId> = stays_skipped
@@ -658,8 +660,19 @@ impl Intervention<'_> {
             Some(ir) => fork_run_approval_gate_ids(&ir),
             None => Vec::new(),
         };
-        if !fork_gates.is_empty() && when_excluded(&db.events(run).await?).contains(target) {
-            return Err(RerunError::WhenExcluded(target.clone()));
+        // ADR 0093: a guarded-off Step is not brought back in its Run, and
+        // a Step behind one can never run in it either.
+        if target_step.status == StepStatus::Skipped {
+            let guarded_off = guarded_off_steps(&db.events(run).await?);
+            if guarded_off.contains(target) {
+                return Err(RerunError::GuardedOff(target.clone()));
+            }
+            if let Some(need) = guarded_off_need(target, &steps, &guarded_off) {
+                return Err(RerunError::BehindGuardedOff {
+                    step: target.clone(),
+                    guarded_off: need,
+                });
+            }
         }
         let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, true).await?;
 
@@ -1033,16 +1046,16 @@ async fn uses_torn_down_service(
     Ok(None)
 }
 
-/// The Steps a Rerun or a Retry in a Run with a Fork Run approval gate
-/// leaves Skipped (ADR-0086 §9): each of `excluded`, the Steps its `when:`
-/// skipped at creation ([`when_excluded`]), and each `Skipped` Step
-/// downstream of one, which the scheduler skipped for that need.
+/// The Steps a Rerun or a Retry leaves Skipped (ADR 0093): each of
+/// `guarded_off`, the Steps their `when:` skipped at creation
+/// ([`guarded_off_steps`]), and each `Skipped` Step downstream of one,
+/// which the scheduler skipped for that need.
 fn skipped_by_when(
     steps: &[StepRun],
-    excluded: &std::collections::HashSet<StepId>,
+    guarded_off: &std::collections::HashSet<StepId>,
 ) -> std::collections::HashSet<StepId> {
     let mut out = std::collections::HashSet::new();
-    for e in excluded {
+    for e in guarded_off {
         out.extend(crate::invalidation_set(e, steps).into_iter().filter(|d| {
             steps
                 .iter()
@@ -1052,25 +1065,79 @@ fn skipped_by_when(
     out
 }
 
-/// The Steps Run creation skipped for their `when:` (ADR-0033), read from
-/// the Run's `events`: each such skip is journalled before the Run's first
-/// `RunTransitioned`, when the scheduler has started nothing and so skipped
-/// nothing for a need. The statuses cannot tell: a Step skipped for a need
-/// that did not succeed looks the same as one its `when:` skipped while that
-/// need has not Succeeded.
-fn when_excluded(events: &[EventKind]) -> std::collections::HashSet<StepId> {
-    events
+/// The guarded-off Steps of a Run (ADR 0093): those Run creation skipped
+/// for their `when:` (ADR-0033), read from the Run's `events`. The statuses
+/// cannot tell: a Step skipped for a need that did not succeed looks the
+/// same as one its `when:` skipped. `when:` is never evaluated again.
+///
+/// Run creation journals a [`StepGuardedOff`](crate::StepGuardedOff) record
+/// with each such skip, and every Step one names is guarded off. A Run
+/// created before that record existed has none, so the skips are also read
+/// by position: Run creation journals only `RunCreated`, notes (`Raw`) and
+/// these skips, all before the Run is admitted, so the `Pending → Skipped`
+/// transitions of the journal's first stretch made of those events alone
+/// are guarded off. That stretch ends at the Run's first `RunTransitioned`,
+/// or at any other event (a launch, a failure), whichever comes first. A
+/// Step the scheduler skips because a need failed or was cancelled comes
+/// after that need's own events, so after that stretch, even in a Run whose
+/// admission was not journalled. The result is the union of the two.
+pub fn guarded_off_steps(events: &[EventKind]) -> std::collections::HashSet<StepId> {
+    let marked = events
         .iter()
-        .take_while(|e| !matches!(e.kind, EventPayload::RunTransitioned { .. }))
-        .filter_map(|e| match &e.kind {
+        .filter_map(|e| crate::StepGuardedOff::from_payload(&e.kind).map(|m| m.step));
+    let by_position = events
+        .iter()
+        .map_while(|e| match &e.kind {
             EventPayload::StepTransitioned {
                 step,
                 from: StepStatus::Pending,
                 to: StepStatus::Skipped,
-            } => Some(step.clone()),
+            } => Some(Some(step.clone())),
+            EventPayload::RunCreated | EventPayload::Raw(_) => Some(None),
             _ => None,
         })
-        .collect()
+        .flatten();
+    marked.chain(by_position).collect()
+}
+
+/// The guarded-off Step that `step` needs, directly or through other Steps,
+/// when `step` is not guarded off itself: one of the nearest by `needs`,
+/// the least id among them. `None` when no Step it needs is guarded off.
+/// Such a Step can never run in its Run (ADR 0093): the scheduler skips it
+/// for that need, in every Take.
+pub fn guarded_off_need(
+    step: &StepId,
+    steps: &[StepRun],
+    guarded_off: &std::collections::HashSet<StepId>,
+) -> Option<StepId> {
+    if guarded_off.contains(step) {
+        return None;
+    }
+    let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
+    let mut seen: std::collections::HashSet<&StepId> = std::collections::HashSet::new();
+    let mut level: Vec<&StepId> = by_id
+        .get(step)
+        .map(|s| s.needs.iter().collect())
+        .unwrap_or_default();
+    while !level.is_empty() {
+        if let Some(hit) = level
+            .iter()
+            .filter(|n| guarded_off.contains(**n))
+            .min_by(|a, b| a.0.cmp(&b.0))
+        {
+            return Some((*hit).clone());
+        }
+        let mut next = Vec::new();
+        for n in level {
+            if seen.insert(n) {
+                if let Some(s) = by_id.get(n) {
+                    next.extend(s.needs.iter());
+                }
+            }
+        }
+        level = next;
+    }
+    None
 }
 
 /// The first `need` of `step` that is **not** in a non-failing terminal state
@@ -1135,6 +1202,83 @@ pub(super) fn in_flight_attempt(s: &StepRun) -> Option<&Attempt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ev(kind: EventPayload) -> EventKind {
+        EventKind {
+            version: crate::EVENT_VERSION,
+            run: RunId("r".into()),
+            kind,
+            at: Timestamp(0),
+        }
+    }
+
+    fn skipped(step: &str) -> EventKind {
+        ev(EventPayload::StepTransitioned {
+            step: StepId(step.into()),
+            from: StepStatus::Pending,
+            to: StepStatus::Skipped,
+        })
+    }
+
+    /// ADR 0093: a `StepGuardedOff` record names a guarded-off Step
+    /// wherever it sits in the journal, even after events Run creation does
+    /// not write; the skip beside it and other later skips do not count by
+    /// position.
+    #[test]
+    fn a_guarded_off_record_counts_wherever_it_is() {
+        let launched = ev(EventPayload::AttemptStarted {
+            step: StepId("build".into()),
+            attempt: AttemptId("a1".into()),
+        });
+        let events = vec![
+            ev(EventPayload::RunCreated),
+            launched,
+            skipped("docs"),
+            ev(crate::StepGuardedOff {
+                step: StepId("docs".into()),
+            }
+            .payload()),
+            skipped("test"),
+        ];
+        let mut v: Vec<String> = guarded_off_steps(&events)
+            .into_iter()
+            .map(|s| s.0)
+            .collect();
+        v.sort();
+        assert_eq!(v, vec!["docs"]);
+    }
+
+    /// ADR 0093, a Run created before the `StepGuardedOff` record existed:
+    /// with no record, only the skips Run creation journalled are guarded
+    /// off. A skip after the Run's start, or after any launch when the start
+    /// was not journalled, is the cascade's.
+    #[test]
+    fn guarded_off_steps_are_the_skips_before_anything_ran() {
+        let started = ev(EventPayload::RunTransitioned {
+            from: crate::RunStatus::Pending,
+            to: crate::RunStatus::Running,
+        });
+        let launched = ev(EventPayload::AttemptStarted {
+            step: StepId("build".into()),
+            attempt: AttemptId("a1".into()),
+        });
+        let names = |events: &[EventKind]| {
+            let mut v: Vec<String> = guarded_off_steps(events).into_iter().map(|s| s.0).collect();
+            v.sort();
+            v
+        };
+        let created = vec![
+            ev(EventPayload::RunCreated),
+            ev(EventPayload::Raw(serde_json::json!({ "trigger": {} }))),
+            skipped("docs"),
+        ];
+        let mut with_start = created.clone();
+        with_start.extend([started, skipped("report")]);
+        assert_eq!(names(&with_start), vec!["docs"]);
+        let mut without_start = created;
+        without_start.extend([launched, skipped("test")]);
+        assert_eq!(names(&without_start), vec!["docs"]);
+    }
 
     /// ADR-0086 §9: a Rerun of `test` re-arms the Fork Run approval gate and
     /// the Steps between it and `test`, and leaves alone a sibling branch and
