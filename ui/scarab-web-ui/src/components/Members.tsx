@@ -13,6 +13,10 @@
 // or revoking one is on the person's page (`…/settings/members/<id>/
 // manage`, routes/MemberManage.tsx), which also lists their repository roles.
 //
+// Each row also names the person's linked account on the org's forge, or
+// "not linked"; "No forge account", above the table, shows only the people
+// with none (client side, over the loaded list).
+//
 // A switch in the header (`?view=signed-in`) shows instead the people who
 // signed in and opened this org in the last 90 days and hold no role in it,
 // newest first, each with when they last opened it and Grant role. The Grant
@@ -26,6 +30,8 @@ import {
   orgMemberRows,
   ORG_ROLES,
   repoCountLabel,
+  hasForgeAccounts,
+  withoutForgeAccount,
   type MemberRow,
   type SuggestedPerson,
 } from "../identities";
@@ -48,14 +54,20 @@ export default function Members(props: { org: string }) {
   const [granting, setGranting] = createSignal<Person | true | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
 
-  const rows = () => (members.error ? [] : orgMemberRows(members() ?? []));
+  const allRows = () => (members.error ? [] : orgMemberRows(members() ?? []));
+  const unlinked = () => withoutForgeAccount(allRows());
+  // "No forge account": only the people who have not linked one.
+  const [noForge, setNoForge] = createSignal(false);
+  // No column and no switch when no login provider is the org's forge.
+  const forgeColumn = () => hasForgeAccounts(allRows());
+  const rows = () => (noForge() && forgeColumn() ? unlinked() : allRows());
   const visitorRows = () => (visitors.error ? [] : (visitors() ?? []));
   // `null` is a deployment with no role store (authorization off).
   const available = () => !members.loading && !members.error && members() !== null;
   const roleless = (r: MemberRow) => !r.orgRole && r.repos.length === 0;
   const suggested = (): SuggestedPerson[] => visitorRows();
   // Nothing, not 0, until the list has loaded.
-  const memberCount = () => (members.loading && !members() ? "" : rows().length);
+  const memberCount = () => (members.loading && !members() ? "" : allRows().length);
   const visitorCount = () =>
     visitors.loading && !visitors.error && !visitors() ? "" : visitorRows().length;
 
@@ -124,7 +136,7 @@ export default function Members(props: { org: string }) {
               }
             >
               <Show
-                when={rows().length > 0}
+                when={allRows().length > 0}
                 fallback={
                   <Show when={!members.error}>
                     <p class="empty">
@@ -138,64 +150,102 @@ export default function Members(props: { org: string }) {
                   People with a role in {props.org}, and members of its GitHub or Forgejo org who have
                   signed in to Scarab.
                 </p>
-                <div class="table-scroll">
-                  <table class="table lib-table person-table" aria-label="Members">
-                    <thead>
-                      <tr>
-                        <th>Person</th>
-                        <th>Org role</th>
-                        <th>Repositories</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={rows()}>
-                        {(r) => (
-                          <tr>
-                            <td class="keep">
-                              <PersonCell
-                                display={r.display}
-                                handle={r.handle}
-                                pending={r.pending}
-                                href={memberHref(props.org, r.id)}
-                              />
-                            </td>
-                            <td>
-                              <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
-                                {(role) => <Pill tone="copper">{role()}</Pill>}
-                              </Show>
-                              <Show when={roleless(r) && r.seenAt}>
-                                {(at) => (
-                                  <span
-                                    class="person-id subtle"
-                                    title={`The forge last said they are a member of ${props.org}'s account on ${absTime(at())}`}
+                <Show when={forgeColumn()}>
+                  <div class="tok-sort" role="group" aria-label="Filter members">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      classList={{ "tok-preset-on": noForge() }}
+                      aria-pressed={noForge()}
+                      title="People who have not linked an account on the org's forge: a re-sync of collaborators gives them no role"
+                      onClick={() => setNoForge(!noForge())}
+                    >
+                      No forge account <span class="tok-count">{unlinked().length}</span>
+                    </button>
+                  </div>
+                </Show>
+                <Show
+                  when={rows().length > 0}
+                  fallback={<p class="empty">Everyone listed has linked an account on the org's forge.</p>}
+                >
+                  <div class="table-scroll">
+                    <table class="table lib-table person-table" aria-label="Members">
+                      <thead>
+                        <tr>
+                          <th>Person</th>
+                          <th>Org role</th>
+                          <th>Repositories</th>
+                          <Show when={forgeColumn()}>
+                            <th>Forge account</th>
+                          </Show>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={rows()}>
+                          {(r) => (
+                            <tr>
+                              <td class="keep">
+                                <PersonCell
+                                  display={r.display}
+                                  handle={r.handle}
+                                  pending={r.pending}
+                                  href={memberHref(props.org, r.id)}
+                                />
+                              </td>
+                              <td>
+                                <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
+                                  {(role) => <Pill tone="copper">{role()}</Pill>}
+                                </Show>
+                                <Show when={roleless(r) && r.seenAt}>
+                                  {(at) => (
+                                    <span
+                                      class="person-id subtle"
+                                      title={`The forge last said they are a member of ${props.org}'s account on ${absTime(at())}`}
+                                    >
+                                      last checked {relTime(at())}
+                                    </span>
+                                  )}
+                                </Show>
+                              </td>
+                              <td>
+                                <Show when={r.repos.length > 0} fallback={<span class="subtle">none</span>}>
+                                  {repoCountLabel(r.repos.length)}
+                                </Show>
+                              </td>
+                              <Show when={forgeColumn()}>
+                                <td>
+                                  <Show
+                                    when={r.forgeAccounts?.length}
+                                    fallback={<span class="subtle">not linked</span>}
                                   >
-                                    last checked {relTime(at())}
-                                  </span>
-                                )}
+                                    <For each={r.forgeAccounts}>
+                                      {(a) => (
+                                        <span class="person-id mono">
+                                          {a.provider}:{a.handle}
+                                        </span>
+                                      )}
+                                    </For>
+                                  </Show>
+                                </td>
                               </Show>
-                            </td>
-                            <td>
-                              <Show when={r.repos.length > 0} fallback={<span class="subtle">none</span>}>
-                                {repoCountLabel(r.repos.length)}
-                              </Show>
-                            </td>
-                            <td class="acts keep">
-                              <Show when={roleless(r)}>
-                                <button class="btn btn-ghost btn-sm" type="button" onClick={() => setGranting(r)}>
-                                  Grant role
-                                </button>
-                              </Show>
-                              <A class="btn btn-ghost btn-sm" href={memberHref(props.org, r.id)}>
-                                Manage
-                              </A>
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </div>
+                              <td class="acts keep">
+                                <Show when={roleless(r)}>
+                                  <button class="btn btn-ghost btn-sm" type="button" onClick={() => setGranting(r)}>
+                                    Grant role
+                                  </button>
+                                </Show>
+                                <A class="btn btn-ghost btn-sm" href={memberHref(props.org, r.id)}>
+                                  Manage
+                                </A>
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
+                </Show>
               </Show>
             </Show>
           </Show>

@@ -1,12 +1,12 @@
 //! The clone library, forge tokens, and event values in templates.
 
-use super::{compile, errors, installed, library_errors, with_clone};
+use super::{compile, compile_with, errors, installed, library_errors, libs, with_clone};
 use crate::compile::{compile_with_libraries, Libraries};
 use crate::ir::is_clone_library;
 use crate::render::{Facts, Results, Templates};
 use crate::step::ForgeToken;
 use crate::validate::lint::lint;
-use crate::{event_reads, render};
+use crate::{event_reads, render, GuardedOff};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,7 +54,7 @@ fn the_clone_library_checks_out_and_needs_cross_the_seam() {
     assert_eq!(build.needs.0, vec!["checkout/git".to_string()]);
     // It reads the Run's commit and clone URL, and nothing else.
     assert_eq!(
-        event_reads::reads(&ir),
+        event_reads::reads(&ir, &GuardedOff::none()),
         BTreeSet::from(["sha".to_string(), "repo.clone_url".to_string()])
     );
     assert!(lint(&ir).is_empty(), "{:?}", lint(&ir));
@@ -204,7 +204,7 @@ fn a_template_reads_only_the_allowlisted_event_fields() {
     }
     let ir = compile(r#"steps: [{ id: a, image: busybox, env: [[B, "${{ event.branch }}"]] }]"#);
     assert_eq!(
-        event_reads::reads(&ir),
+        event_reads::reads(&ir, &GuardedOff::none()),
         BTreeSet::from(["branch".to_string()])
     );
 }
@@ -517,4 +517,113 @@ fn a_build_step_is_refused_naming_the_library() {
             "{errs:?}"
         );
     }
+}
+
+// --- guarded-off Steps and the event fields a Run reads (ADR 0093) ------
+
+/// A guarded-off Step's image, command, env and `with:` templates are not
+/// read; the `concurrency.group` is read whatever is guarded off, as is a
+/// Step that is not guarded off.
+#[test]
+fn reads_leaves_out_a_guarded_off_steps_templates() {
+    let lib = "interface: { inputs: [{ name: t, type: string }] }\nsteps:\n  - { id: s, image: busybox, env: [[T, \"${{ inputs.t }}\"]] }\n";
+    let yaml = r#"
+concurrency: { group: "ci-${{ event.number }}" }
+steps:
+  - id: meta
+    when: "event.kind != 'pull_request'"
+    image: "busybox:${{ event.tag }}"
+    command: [echo, "${{ event.fork }}"]
+    env: [[BRANCH, "${{ event.branch }}"]]
+  - id: pkg
+    when: "event.kind != 'pull_request'"
+    invoke: file:l.yaml
+    with: { t: "${{ event.issue }}" }
+  - { id: check, image: busybox, env: [[SHA, "${{ event.sha }}"]] }
+"#;
+    let ir = compile_with(yaml, &libs(&[("l.yaml", lib)]));
+    let every = event_reads::reads(&ir, &GuardedOff::none());
+    for field in ["tag", "fork", "branch", "issue", "number", "sha"] {
+        assert!(every.contains(field), "{field}: {every:?}");
+    }
+    let pr = json!({ "event": { "kind": "pull_request", "number": 7, "sha": "abc" } });
+    let off = GuardedOff::by_when(&ir, &pr, &BTreeMap::new()).unwrap();
+    assert!(off.contains("meta") && off.contains("pkg/s") && !off.contains("check"));
+    assert_eq!(
+        event_reads::reads(&ir, &off),
+        BTreeSet::from(["number".to_string(), "sha".to_string()])
+    );
+}
+
+/// A `when:` that needed `event.changed_paths` while they were unknown
+/// counts as true: its Step is not guarded off, so its reads are checked.
+#[test]
+fn a_step_whose_when_needs_unknown_paths_is_not_guarded_off() {
+    let ir = compile(
+        r#"
+steps:
+  - id: image
+    image: busybox
+    when: 'event.changed_paths.exists(p, p.startsWith("docker/"))'
+    env: [[B, "${{ event.branch }}"]]
+"#,
+    );
+    let unknown =
+        json!({ "event": { "kind": "push", "branch": "main", "changed_paths_known": false } });
+    let off = GuardedOff::by_when(&ir, &unknown, &BTreeMap::new()).unwrap();
+    assert!(!off.contains("image") && !off.covers(&ir));
+    assert!(event_reads::reads(&ir, &off).contains("branch"));
+    let readme = json!({ "event": { "kind": "push", "branch": "main", "changed_paths_known": true, "changed_paths": ["README.md"] } });
+    let off = GuardedOff::by_when(&ir, &readme, &BTreeMap::new()).unwrap();
+    assert!(off.contains("image") && off.covers(&ir));
+}
+
+/// The values stored with a Run do not depend on what is guarded off: a
+/// field is stored when it passes its check, read or not, and a value that
+/// fails its check is never stored.
+#[test]
+fn stored_event_values_are_the_same_whatever_is_guarded_off() {
+    let ir = compile(
+        r#"
+steps:
+  - { id: meta, when: "event.kind != 'push'", image: busybox, env: [[B, "${{ event.branch }}"]] }
+  - { id: check, image: busybox, env: [[S, "${{ event.sha }}"]] }
+"#,
+    );
+    let fields = json!({ "kind": "push", "branch": "x;id", "sha": "0123456789abcdef0123456789abcdef01234567" });
+    let fields = fields.as_object().unwrap();
+    let ctx = json!({ "event": fields });
+    let off = GuardedOff::by_when(&ir, &ctx, &BTreeMap::new()).unwrap();
+    assert!(off.contains("meta"));
+    // Every Step counted: `event.branch` fails its check and refuses.
+    assert!(crate::event::facts(
+        fields,
+        "push",
+        &event_reads::reads(&ir, &GuardedOff::none())
+    )
+    .is_err());
+    // `meta` guarded off: admitted, and the bad branch is still not stored.
+    let stored = crate::event::facts(fields, "push", &event_reads::reads(&ir, &off)).unwrap();
+    assert!(stored.get("branch").is_none());
+    assert_eq!(stored["sha"], "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(stored["kind"], "push");
+}
+
+/// The policy test's reading: a `when:` that cannot be decided (it reads a
+/// field the context lacks) counts its Step as running, where Run creation
+/// refuses; one that decides is decided as Run creation decides it.
+#[test]
+fn by_when_or_running_counts_an_undecidable_step_as_running() {
+    let ir = compile(
+        r#"
+steps:
+  - { id: nightly, when: "event.schedule == '0 3 * * *'", image: busybox }
+  - { id: meta, when: "event.kind != 'cron'", image: busybox }
+"#,
+    );
+    let cron = json!({ "event": { "kind": "cron" } });
+    assert!(GuardedOff::by_when(&ir, &cron, &BTreeMap::new()).is_err());
+    let off = GuardedOff::by_when_or_running(&ir, &cron, &BTreeMap::new());
+    assert!(!off.contains("nightly"));
+    assert!(off.contains("meta"));
 }

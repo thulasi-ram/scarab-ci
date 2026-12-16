@@ -1577,6 +1577,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/oauth/loopback-redirects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether apps on a person's computer may connect (loopback redirects) */
+        get: operations["get_loopback_redirects"];
+        /** Allow or refuse apps on a person's computer (loopback redirects; step-up to allow) */
+        put: operations["put_loopback_redirects"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/plugin-fetch": {
         parameters: {
             query?: never;
@@ -2069,7 +2087,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Search users for a grant or approver entry */
+        /**
+         * Search users for a grant or approver entry
+         * @description An exact handle (matched as a typed grant subject is, ignoring case when
+         *     no handle matches exactly) still finds anyone, so an admin can grant a
+         *     role to someone who has signed in but never opened the org. Outside the
+         *     org that person is returned by id and handle only: no display name and
+         *     no linked accounts.
+         */
         get: operations["search_principals"];
         put?: never;
         post?: never;
@@ -2870,15 +2895,16 @@ export interface paths {
          *     held (409) when the run's Environment no longer exists or no longer admits
          *     its Project — the same check `approve_gate` makes. The token
          *     proves who is releasing, not that the deploy is still allowed.
-         * @description The same token can instead **fail** the gate with a reason: a body of
-         *     `{"passed": false, "reason": "…"}` rejects it (journalled `by
-         *     external:{step}`). A fail is never held — it only stops the deploy — so it
-         *     skips the Environment check. No body, or `"passed": true`, is a release.
-         *     A body may name the wait it answers (`attempt`): a wait no longer open
-         *     is 409 and changes nothing.
-         *     A body without `passed`, or with a key other than `passed`, `reason`
-         *     and `attempt`, is 400 and changes nothing, as is an empty body sent as
-         *     `application/json` (a fail verdict a proxy dropped must not release).
+         * @description The body names the wait it answers (`attempt`) and `passed`; a wait no
+         *     longer open is 409 and changes nothing. `{"passed": false, "reason":
+         *     "…", "attempt": "…"}` rejects the gate instead (journalled `by
+         *     external:{step}`). A fail is never held — it only stops the deploy — so
+         *     it skips the Environment check.
+         *     No body, a body without `passed` or `attempt` (`null` included), or one
+         *     with a key other than `passed`, `reason` and `attempt`, is 400 and
+         *     changes nothing. Each of these is answered only after the token and the
+         *     gate's kind are checked, so a caller without a valid token learns
+         *     nothing new from them.
          */
         post: operations["release_gate_external"];
         delete?: never;
@@ -4820,23 +4846,25 @@ export interface components {
             root: string;
         };
         /**
-         * @description Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
-         *     verdict. No body, or `passed: true`, releases the gate; `passed: false`
-         *     fails it with `reason`. A body must name `passed`, and a key other than
-         *     these three is 400 (flow audit B1): a misspelt `pass` must not release.
+         * @description `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
+         *     verdict on one wait. `passed: true` releases the gate; `passed: false`
+         *     fails it with `reason`. A key other than these three is 400 (flow audit
+         *     B1): a misspelt `pass` must not release. The server reads a body as a
+         *     `SentVerdict`; this type is the published schema, closed to other keys
+         *     as that one is.
          */
         ExternalGateVerdict: {
             /**
              * @description The wait this verdict answers: the id of the gate's open attempt, the
-             *     last entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,
-             *     read once when the caller starts to decide and sent on every retry.
+             *     `id` of the last entry of the gate step's `attempt_list` in
+             *     `GET /v1/runs/{id}`, read once when the caller starts to decide and
+             *     sent on every retry.
+             *     That read needs an API credential; the gate token does not grant it.
              *     A wait that is not the gate's open wait is 409 and changes nothing,
-             *     except a repeat of the release that released the gate. Absent or
-             *     `null`, the verdict answers whichever wait is open, so a retried or
-             *     replayed request can decide a later wait. It will be required in a
-             *     later breaking release.
+             *     except a repeat of the release that released the gate. A verdict
+             *     without it, `null` included, is 400.
              */
-            attempt?: string | null;
+            attempt: string;
             /** @description `false` fails the gate; `true` releases it. */
             passed: boolean;
             /**
@@ -5658,6 +5686,19 @@ export interface components {
             /** @description The Principal's id. */
             subject: string;
         };
+        /**
+         * @description An org's loopback-redirect switch: `GET` and `PUT`
+         *     `/v1/orgs/{org}/oauth/loopback-redirects`.
+         */
+        LoopbackRedirectsDto: {
+            /**
+             * @description Whether apps on a person's computer may connect: a client whose
+             *     redirect is http, or goes on any scheme to `localhost`, a name under
+             *     it, or a loopback or unspecified IP address, such as Claude Code. On
+             *     unless an admin turned it off.
+             */
+            allowed: boolean;
+        };
         /** @description The installed manifest against the new one, group by group. */
         ManifestDiffDto: {
             /** @description `<slot>: <scheme>`. */
@@ -6124,6 +6165,15 @@ export interface components {
              */
             claimed?: boolean | null;
             display_name?: string | null;
+            /**
+             * @description Their linked accounts on the forges that serve the org's
+             *     connections: the login providers whose forge URL is a connection's.
+             *     Empty = they have not linked one, so the forge's roles and member
+             *     lists cannot reach them. Absent = no login provider is a forge of
+             *     this org's (or no identity store or registry is wired), so there is
+             *     nothing to link.
+             */
+            forge_accounts?: components["schemas"]["PrincipalIdentityDto"][] | null;
             /** @description What people read and type (`github:alice`). */
             handle: string;
             /** @description The Principal's id: what the member page's URL carries. */
@@ -8262,7 +8312,7 @@ export interface components {
              *     `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
-             *     `fork_run_approval.changed`,
+             *     `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
              *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked`,
              *     `diagnosis.move_requested`, `repair.applied|refused`.
              */
@@ -8573,6 +8623,20 @@ export interface components {
             gate_note?: null | components["schemas"]["GateNoteDto"];
             gate_resolution?: null | components["schemas"]["GateResolutionDto"];
             gate_state?: null | components["schemas"]["GateStateDto"];
+            /**
+             * @description A `skipped` step that is **guarded off**: its own `when:` (or, for a
+             *     library Step, its guard) decided it does not run for this Run's
+             *     Event. It stays skipped for the whole Run: a Rerun of it is refused,
+             *     and no Rerun or Retry of an earlier step brings it back. Start a new
+             *     Run to run it. Omitted when false.
+             */
+            guarded_off?: boolean;
+            /**
+             * @description A `skipped` step behind a guarded-off step: the id of the
+             *     guarded-off step it needs, directly or through other steps. It can
+             *     never run in this Run, so a Rerun of it is refused. Absent otherwise.
+             */
+            guarded_off_need?: string | null;
             id: string;
             /**
              * @description The step's key: 12 random characters of lowercase base32, unique
@@ -13406,6 +13470,112 @@ export interface operations {
             };
         };
     };
+    get_loopback_redirects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopbackRedirectsDto"];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such org, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_loopback_redirects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoopbackRedirectsDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopbackRedirectsDto"];
+                };
+            };
+            /** @description a body that is not `{"allowed": true}` or `{"allowed": false}` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or `step_up_required` to turn it on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such org, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another admin changed it since this request read it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the switch changed, and its security event could not be recorded after three tries */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     fetch_plugin_manifest: {
         parameters: {
             query?: never;
@@ -14989,7 +15159,7 @@ export interface operations {
     search_principals: {
         parameters: {
             query: {
-                /** @description handle prefix, or a display-name fragment */
+                /** @description handle prefix, or a display-name fragment, among the people the org knows; an exact handle finds anyone */
                 q: string;
             };
             header?: never;
@@ -16973,10 +17143,10 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed`, `reason` and `attempt`. `{"passed": false, "reason": "…"}` fails the gate instead of releasing it; `attempt` names the wait the verdict answers. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
-        requestBody?: {
+        /** @description external gate (`x-scarab-gate-token`): `{"passed": true, "attempt": "…"}` releases the gate; `{"passed": false, "reason": "…", "attempt": "…"}` fails it; no key but `passed`, `reason` and `attempt`. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
+        requestBody: {
             content: {
-                "application/json": null | components["schemas"]["ExternalGateVerdict"];
+                "application/json": components["schemas"]["ExternalGateVerdict"];
             };
         };
         responses: {
@@ -16987,14 +17157,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason */
+            /** @description no body, malformed body, a body without `passed` or `attempt` (`null` included) or with another key (the message names it), or a fail without a 1..1024-byte reason */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description bad or missing token (checked before the step is looked up) */
+            /** @description bad or missing token (checked before the step is looked up and before the body is read) */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -17664,6 +17834,13 @@ export interface operations {
             };
             /** @description no such run or step */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

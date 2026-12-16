@@ -88,6 +88,9 @@ export function describeEvent(e: RunEvent): string {
         return `${s(v.step)} — waits for the Data Depot, then is launched again without using an attempt`;
       // A gate's condition did not approve it when it was reached.
       if (v.event === "GateConditionNotApproved") return `${s(v.step)} — ${conditionNotApprovedSummary(v)}`;
+      // Run creation left the step out by its own `when:`.
+      if (v.event === "StepGuardedOff")
+        return `${s(v.step)} — guarded off by its \`when:\` for this run's event; stays skipped`;
       return typeof v.note === "string" ? v.note : tag;
     default:
       return tag;

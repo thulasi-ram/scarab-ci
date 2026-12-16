@@ -117,7 +117,7 @@ fn engine_delegation_trail(via: &scarab_forge::DelegationTrail) -> scarab_engine
 ///
 /// The run stays out of the scheduler's work list until every write has
 /// landed ([`end_run_creation`]): a tick between two of them would launch a
-/// step without its params, launch a `when:`-excluded step before it is
+/// step without its params, launch a guarded-off step before it is
 /// Skipped, or start the run before its concurrency group exists. A creation
 /// that fails partway ends the run Failed, never schedulable.
 #[allow(clippy::too_many_arguments)] // a cohesive persist routine; splitting hides the flow
@@ -131,7 +131,7 @@ pub(crate) async fn persist_run_from_ir(
     pipeline: &str,
     read: PipelineRead<'_>,
     gov: &RunGovernance,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     admitted: &AdmittedFacts<'_>,
     concurrency_group: Option<&str>,
@@ -170,7 +170,7 @@ pub(crate) async fn persist_run_from_ir(
         pipeline,
         read,
         gov,
-        excluded,
+        guarded_off,
         params,
         admitted,
         concurrency_group,
@@ -326,7 +326,7 @@ async fn write_run_from_ir(
     pipeline: &str,
     read: PipelineRead<'_>,
     gov: &RunGovernance,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     admitted: &AdmittedFacts<'_>,
     concurrency_group: Option<&str>,
@@ -550,6 +550,11 @@ async fn write_run_from_ir(
     for step in &ir.steps {
         let needs: Vec<StepId> = step.needs.0.iter().map(|n| StepId(n.clone())).collect();
         let step_id = StepId(step.id.clone());
+        // A guarded-off Step never launches in this Run (ADR 0093), so
+        // admission did not decide what running it needs: it is stored with
+        // none of it (no grants, sandbox, forge token, registry credential or
+        // cloud identity), so no launch could use what was never checked.
+        let off = guarded_off.contains(&step.id);
         if let Some(kind) = step.gate_kind() {
             // A gate step launches no unit — create it spec-less, then mark it a
             // durable suspend point of this kind (ADR-0008; engine: set_step_gate).
@@ -581,21 +586,24 @@ async fn write_run_from_ir(
             // Pipeline that may not be in a command, ADR-0076) is reported
             // now, with the reason the Step will fail with. The Run is still
             // created: the refusal is the Step's, at launch, as for any value
-            // that does not render.
-            if let Err(reason) = scarab_pipeline::render(
-                scarab_pipeline::Templates {
-                    image: "",
-                    command: &step.command,
-                    env: &[],
-                },
-                step.scope.as_ref(),
-                &step.matrix_values,
-                scarab_pipeline::Facts::Preview {
-                    params: params_or_none,
-                    declared: &ir.interface.inputs,
-                    event: admitted.event,
-                },
-            ) {
+            // that does not render. A guarded-off Step never launches.
+            let rendered = (!off).then(|| {
+                scarab_pipeline::render(
+                    scarab_pipeline::Templates {
+                        image: "",
+                        command: &step.command,
+                        env: &[],
+                    },
+                    step.scope.as_ref(),
+                    &step.matrix_values,
+                    scarab_pipeline::Facts::Preview {
+                        params: params_or_none,
+                        declared: &ir.interface.inputs,
+                        event: admitted.event,
+                    },
+                )
+            });
+            if let Some(Err(reason)) = rendered {
                 tracing::warn!(step = %step.id, %reason, "step will fail when it launches");
             }
             let trusted_library = admitted.trusted_only.get(&step.id).cloned();
@@ -608,6 +616,7 @@ async fn write_run_from_ir(
                     org: event.repo().map(|r| r.owner.clone()).unwrap_or_default(),
                     library: library.clone(),
                 }),
+                (Some(_), None) if off => None,
                 (Some(_), None) => {
                     return Err(TriggerError::Pipeline(format!(
                         "step `{}`: its sandbox was not admitted",
@@ -620,27 +629,29 @@ async fn write_run_from_ir(
             // at the PR head, so like a Run locked out of its Environment it
             // gets none at any launch.
             let registry_auth =
-                step.registry_auth
-                    .asks()
-                    .then(|| scarab_engine::RegistryAuthConfig {
-                        owner: event.repo().map(|r| r.owner.clone()).unwrap_or_default(),
-                        name: event.repo().map(|r| r.name.clone()).unwrap_or_default(),
-                        locked_out: locked_out || event.is_fork_code(),
-                        library: admitted.registry.library.get(&step.id).cloned(),
-                        forge_library: admitted.registry.forge.get(&step.id).cloned(),
-                        registry_auth_json: None,
-                        derived_auth: None,
-                        // Decided at each launch, never at Run creation.
-                        credential_eligible: false,
-                    });
-            let (granted, k8s_overlay) = admit_step_privileges(
-                step,
-                gov,
-                &image,
-                admitted.author_overlay,
-                admitted.placement,
-            )
-            .map_err(TriggerError::Pipeline)?;
+                (!off && step.registry_auth.asks()).then(|| scarab_engine::RegistryAuthConfig {
+                    owner: event.repo().map(|r| r.owner.clone()).unwrap_or_default(),
+                    name: event.repo().map(|r| r.name.clone()).unwrap_or_default(),
+                    locked_out: locked_out || event.is_fork_code(),
+                    library: admitted.registry.library.get(&step.id).cloned(),
+                    forge_library: admitted.registry.forge.get(&step.id).cloned(),
+                    registry_auth_json: None,
+                    derived_auth: None,
+                    // Decided at each launch, never at Run creation.
+                    credential_eligible: false,
+                });
+            let (granted, k8s_overlay) = if off {
+                (scarab_project::AdmittedGrants::default(), None)
+            } else {
+                admit_step_privileges(
+                    step,
+                    gov,
+                    &image,
+                    admitted.author_overlay,
+                    admitted.placement,
+                )
+                .map_err(TriggerError::Pipeline)?
+            };
             let spec = StepSpec {
                 image: step.image.clone(),
                 command: step.command.clone(),
@@ -666,7 +677,7 @@ async fn write_run_from_ir(
                 // What each launch checks again is stored with it: that
                 // lock to `read`, and the library the org trusted when the
                 // Step may hold a long-lived token.
-                forge_token: step.forge_token.and_then(|asked| {
+                forge_token: step.forge_token.filter(|_| !off).and_then(|asked| {
                     let repo = event.repo()?;
                     let read_only = locked_out || event.is_fork_code();
                     Some(scarab_engine::ForgeTokenConfig {
@@ -697,7 +708,12 @@ async fn write_run_from_ir(
                 k8s_overlay,
                 service_take: None,
                 registry_auth_decided_off: admitted.registry_auth_off.contains(&step.id),
-                identities: step.identities.clone(),
+                // Admission checked no cloud identity of a guarded-off Step.
+                identities: if off {
+                    Vec::new()
+                } else {
+                    step.identities.clone()
+                },
                 admitted_identities: Vec::new(),
                 credential_server_token: None,
                 resolved_secrets: Default::default(),
@@ -731,10 +747,13 @@ async fn write_run_from_ir(
             db.set_step_inputs(run, &step_id, &inputs).await?;
         }
 
-        // A `when:`-excluded step is kept in the DAG (edges intact) but starts
+        // A guarded-off step is kept in the DAG (edges intact) but starts
         // Skipped, so the scheduler transitively skips its descendants (ADR-0033).
-        // The transition and its journal entry are one commit (git-bug 586187a).
-        if excluded.iter().any(|e| e == &step.id) {
+        // The transition, its journal entry and the `StepGuardedOff` record are
+        // one commit (git-bug 586187a), written before the Run's first
+        // `RunTransitioned`: that is how a Rerun or Retry knows the Step is
+        // guarded off (ADR 0093).
+        if off {
             let transitioned = EventKind {
                 version: EVENT_VERSION,
                 run: run.clone(),
@@ -745,6 +764,17 @@ async fn write_run_from_ir(
                 },
                 at: now,
             };
+            // The decision itself, in the same commit, so a Rerun or Retry
+            // reads it rather than the skip's place in the journal.
+            let marker = EventKind {
+                version: EVENT_VERSION,
+                run: run.clone(),
+                kind: scarab_engine::StepGuardedOff {
+                    step: step_id.clone(),
+                }
+                .payload(),
+                at: now,
+            };
             db.commit_step_transition(
                 run,
                 &step_id,
@@ -752,7 +782,7 @@ async fn write_run_from_ir(
                 StepStatus::Skipped,
                 scarab_engine::AttemptFrontier::Any,
                 None,
-                std::slice::from_ref(&transitioned),
+                &[transitioned, marker],
                 &[],
             )
             .await?;

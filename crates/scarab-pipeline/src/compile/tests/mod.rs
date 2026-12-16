@@ -40,6 +40,29 @@ use crate::render::{Facts, Rendered, Results, Templates};
 use crate::step::StepSpec;
 use std::collections::BTreeMap;
 
+/// The ids of the Steps of `ir` guarded off under `ctx` with no launch
+/// parameters, in Pipeline order ([`GuardedOff::by_when`]).
+///
+/// [`GuardedOff::by_when`]: crate::GuardedOff::by_when
+fn guarded_off(ir: &PipelineIr, ctx: &serde_json::Value) -> Result<Vec<String>, PipelineError> {
+    guarded_off_with(ir, ctx, &BTreeMap::new())
+}
+
+/// [`guarded_off`] with the launch parameters `params`.
+fn guarded_off_with(
+    ir: &PipelineIr,
+    ctx: &serde_json::Value,
+    params: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<String>, PipelineError> {
+    let off = crate::GuardedOff::by_when(ir, ctx, params)?;
+    Ok(ir
+        .steps
+        .iter()
+        .filter(|s| off.contains(&s.id))
+        .map(|s| s.id.clone())
+        .collect())
+}
+
 /// The compiled Step `id` of `ir`.
 fn step_by_id<'a>(ir: &'a PipelineIr, id: &str) -> &'a StepSpec {
     ir.steps

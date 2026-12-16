@@ -250,6 +250,7 @@ fn facts() -> RunCreateFacts {
         time: Timestamp::from_unix_millis(0).unwrap(),
         params: Default::default(),
         event: Default::default(),
+        guarded_off: scarab_pipeline::GuardedOff::none(),
     }
 }
 

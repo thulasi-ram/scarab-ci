@@ -97,8 +97,9 @@ change, but a gate among them asks again: an Environment's approvers are asked a
 plugin gate runs again. The rerun's confirm box lists them under "Waits for Fork Run approval
 again".
 
-In a Run with the gate, Scarab refuses a Rerun of a step its `when:` skipped (409): a Rerun does
-not evaluate `when:` again. Start a new Run instead.
+Scarab refuses a Rerun of a step its `when:` skipped (409), in this Run as in every Run: a
+Rerun does not evaluate `when:` again. Start a new Run instead. See
+[Guarded-off steps](/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
 
 A **Retry** of a failed step stays in the current version and does not ask again.
 

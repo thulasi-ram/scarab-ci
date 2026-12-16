@@ -461,7 +461,12 @@ fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) -> bool {
         }
     }
     let mut with_gate = ir.clone();
-    if let Some(added) = ag::add_environment_approval_gate(&mut with_gate, &env, None, &[]) {
+    if let Some(added) = ag::add_environment_approval_gate(
+        &mut with_gate,
+        &env,
+        None,
+        &scarab_pipeline::GuardedOff::none(),
+    ) {
         let needs = with_gate
             .steps
             .iter()

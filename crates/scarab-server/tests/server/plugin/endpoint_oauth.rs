@@ -1676,3 +1676,274 @@ async fn a_store_failure_on_the_token_endpoint_is_503_without_detail() {
         .unwrap();
     w.cleanup().await;
 }
+
+// ---------------------------------------------------------------------------
+// The loopback-redirect switch
+// ---------------------------------------------------------------------------
+
+const LOOPBACK_SWITCH: &str = "/v1/orgs/acme/oauth/loopback-redirects";
+/// Where the native client listens in these tests.
+const NATIVE_REDIRECT: &str = "http://localhost:53682/callback";
+
+/// The native client's document, on the allowed `claude.ai`.
+fn serve_native_client(w: &World) {
+    w.fetcher.serve_url(
+        NATIVE_CLIENT,
+        &json!({
+            "client_id": NATIVE_CLIENT,
+            "redirect_uris": ["http://localhost/callback"],
+            "token_endpoint_auth_method": "none",
+        })
+        .to_string(),
+    );
+}
+
+/// `method` on the loopback-redirect switch with `auth` (a bearer, or a
+/// browser session's cookie and CSRF token) and `body`.
+async fn loopback_switch(
+    app: &Router,
+    auth: &[(&str, String)],
+    method: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(LOOPBACK_SWITCH)
+        .header("content-type", "application/json");
+    for (k, v) in auth {
+        req = req.header(*k, v);
+    }
+    let req = req
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap();
+    let (status, text) = read(send(app, req).await).await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+fn bearer(session: &str) -> Vec<(&'static str, String)> {
+    vec![("authorization", format!("Bearer {session}"))]
+}
+
+fn cookie(who: &Browser) -> Vec<(&'static str, String)> {
+    vec![
+        ("cookie", format!("scarab_session={}", who.session)),
+        ("x-csrf-token", who.csrf.clone()),
+    ]
+}
+
+/// ada (a global owner) turns the switch to `allowed`.
+async fn set_loopback_redirects(w: &World, allowed: bool) {
+    let (status, answer) = loopback_switch(
+        &w.app,
+        &bearer(&w.ada),
+        "PUT",
+        Some(json!({ "allowed": allowed })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({ "allowed": allowed }));
+}
+
+async fn refresh_as(app: &Router, client: &str, secret: &str) -> (StatusCode, Value) {
+    token_call(
+        app,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", secret),
+            ("client_id", client),
+        ],
+    )
+    .await
+}
+
+/// The grant a refresh secret names.
+fn grant_of(secret: &str) -> String {
+    scarab_server::plugin::oauth_server::verify_refresh_secret(KEY, secret)
+        .unwrap()
+        .0
+}
+
+/// Grant `id`'s `loopback_redirect` and `revoked_reason` as stored.
+async fn stored_grant(pg: &PostgresDb, id: &str) -> (Option<bool>, Option<String>) {
+    let grant = OAuthStore::oauth_grant(pg, id).await.unwrap().unwrap();
+    (grant.loopback_redirect, grant.revoked_reason)
+}
+
+/// The switch is on until an org admin turns it off; a member neither
+/// reads nor sets it. Off, an app on a person's computer is refused at the
+/// authorization request and at consent before its document is fetched,
+/// while an https redirect on the same host still works.
+#[tokio::test]
+async fn with_loopback_redirects_off_an_app_on_a_person_s_computer_is_refused_before_any_fetch() {
+    let Some(w) = world().await else {
+        return;
+    };
+    serve_native_client(&w);
+    let (status, answer) = loopback_switch(&w.app, &bearer(&w.ada), "GET", None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({ "allowed": true }), "on by default");
+    for (method, body) in [("GET", None), ("PUT", Some(json!({ "allowed": false })))] {
+        let (status, answer) = loopback_switch(&w.app, &cookie(&w.amy), method, body).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "a member {method}s: {answer}"
+        );
+    }
+
+    set_loopback_redirects(&w, false).await;
+    let fetched_before = w.fetcher.asked().len();
+    let v = verifier('o');
+    let mut consent_body = authorization(NATIVE_CLIENT, NATIVE_REDIRECT, &v, "S256");
+    consent_body["operations"] = json!(["run.read"]);
+    for (uri, body) in [
+        (
+            "/v1/oauth/authorization-requests",
+            authorization(NATIVE_CLIENT, NATIVE_REDIRECT, &v, "S256"),
+        ),
+        ("/v1/oauth/consent", consent_body),
+    ] {
+        let (status, answer) = as_browser(&w.app, &w.amy, uri, &body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {answer}");
+        assert_eq!(
+            answer,
+            json!("This org does not allow apps on a person's computer (loopback redirects).")
+        );
+    }
+    assert_eq!(
+        w.fetcher.asked().len(),
+        fetched_before,
+        "a document was fetched for a refused redirect"
+    );
+
+    let (status, answer) = as_browser(
+        &w.app,
+        &w.amy,
+        "/v1/oauth/authorization-requests",
+        &authorization(CLIENT, REDIRECT, &v, "S256"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an https redirect: {answer}");
+    let (_access, _secret) = connect(&w, 'h').await;
+    w.cleanup().await;
+}
+
+/// Turning the switch off ends the grants of apps on people's computers
+/// and every grant made before the redirect was recorded, with their
+/// access tokens; an https grant made since stays. A code issued to an app
+/// on a person's computer before it was turned off is refused.
+#[tokio::test]
+async fn turning_loopback_redirects_off_ends_loopback_and_unrecorded_grants() {
+    let Some(w) = world().await else {
+        return;
+    };
+    serve_native_client(&w);
+    let vn = verifier('n');
+    let code = consent(&w, NATIVE_CLIENT, NATIVE_REDIRECT, &vn).await;
+    let (status, tokens) = exchange(&w.app, &code, NATIVE_CLIENT, NATIVE_REDIRECT, &vn).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    let loopback_access = tokens["access_token"].as_str().unwrap().to_string();
+    let loopback_secret = tokens["refresh_token"].as_str().unwrap().to_string();
+    assert_eq!(
+        stored_grant(&w.pg, &grant_of(&loopback_secret)).await,
+        (Some(true), None)
+    );
+
+    // A grant from before this release: its redirect was not recorded.
+    let (unrecorded_access, unrecorded_secret) = connect(&w, 'u').await;
+    sqlx::query("UPDATE oauth_grants SET loopback_redirect = NULL WHERE id = $1")
+        .bind(grant_of(&unrecorded_secret))
+        .execute(&w.tdb.pool)
+        .await
+        .unwrap();
+    let (https_access, https_secret) = connect(&w, 'h').await;
+    assert_eq!(
+        stored_grant(&w.pg, &grant_of(&https_secret)).await,
+        (Some(false), None)
+    );
+    let vc = verifier('c');
+    let pending = consent(&w, NATIVE_CLIENT, NATIVE_REDIRECT, &vc).await;
+
+    set_loopback_redirects(&w, false).await;
+
+    for (why, client, access, secret) in [
+        (
+            "loopback",
+            NATIVE_CLIENT,
+            &loopback_access,
+            &loopback_secret,
+        ),
+        ("unrecorded", CLIENT, &unrecorded_access, &unrecorded_secret),
+    ] {
+        assert_eq!(
+            call_endpoint(&w.app, access, "ok").await.0,
+            StatusCode::UNAUTHORIZED,
+            "{why}"
+        );
+        let (status, answer) = refresh_as(&w.app, client, secret).await;
+        assert_eq!(
+            (status, error_of(&answer)),
+            (StatusCode::BAD_REQUEST, "invalid_grant"),
+            "{why}: {answer}"
+        );
+        assert_eq!(
+            stored_grant(&w.pg, &grant_of(secret)).await.1.as_deref(),
+            Some("loopback redirects turned off"),
+            "{why}"
+        );
+    }
+    let (status, body) = call_endpoint(&w.app, &https_access, "ok").await;
+    assert_eq!(status, StatusCode::OK, "the https grant stays: {body}");
+    let (status, answer) = refresh(&w.app, &https_secret).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let (status, answer) = exchange(&w.app, &pending, NATIVE_CLIENT, NATIVE_REDIRECT, &vc).await;
+    assert_eq!(
+        (status, error_of(&answer)),
+        (StatusCode::BAD_REQUEST, "invalid_grant"),
+        "a code issued before: {answer}"
+    );
+    assert_eq!(
+        answer["error_description"],
+        json!("This org does not allow apps on a person's computer (loopback redirects).")
+    );
+    w.cleanup().await;
+}
+
+/// A grant of an app on a person's computer stored while the switch turned
+/// off (here: the switch written without the revocation that comes with
+/// turning it off) is refused at its next refresh and revoked.
+#[tokio::test]
+async fn a_refresh_while_loopback_redirects_are_off_ends_the_grant() {
+    let Some(w) = world().await else {
+        return;
+    };
+    serve_native_client(&w);
+    let v = verifier('r');
+    let code = consent(&w, NATIVE_CLIENT, NATIVE_REDIRECT, &v).await;
+    let (status, tokens) = exchange(&w.app, &code, NATIVE_CLIENT, NATIVE_REDIRECT, &v).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    let secret = tokens["refresh_token"].as_str().unwrap().to_string();
+    sqlx::query(
+        "INSERT INTO oauth_loopback_redirects (org, allowed) VALUES ('acme', false)
+         ON CONFLICT (org) DO UPDATE SET allowed = false",
+    )
+    .execute(&w.tdb.pool)
+    .await
+    .unwrap();
+
+    let (status, answer) = refresh_as(&w.app, NATIVE_CLIENT, &secret).await;
+    assert_eq!(
+        (status, error_of(&answer)),
+        (StatusCode::BAD_REQUEST, "invalid_grant"),
+        "{answer}"
+    );
+    assert_eq!(
+        stored_grant(&w.pg, &grant_of(&secret)).await.1.as_deref(),
+        Some("loopback redirects turned off")
+    );
+    w.cleanup().await;
+}

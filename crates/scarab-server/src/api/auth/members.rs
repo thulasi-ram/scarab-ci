@@ -2,7 +2,7 @@
 //! forge listed as a member of an account one of its connections serves when
 //! they last signed in (git-bug 205c39b).
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -11,9 +11,11 @@ use scarab_identity::Action;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::api::auth::org_people::OrgPeople;
+use crate::api::auth::rbac::PrincipalIdentityDto;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
-use crate::base::people::People;
+use crate::base::orgs::canonical_org_of;
 use crate::state::AppState;
 
 /// Why a person is listed as a member of an org.
@@ -49,92 +51,107 @@ pub struct OrgMemberDto {
     /// latest across their login providers. A sign-in the forge did not
     /// answer for leaves it as it was. Absent = listed for a role only.
     pub seen_at: Option<i64>,
+    /// Their linked accounts on the forges that serve the org's
+    /// connections: the login providers whose forge URL is a connection's.
+    /// Empty = they have not linked one, so the forge's roles and member
+    /// lists cannot reach them. Absent = no login provider is a forge of
+    /// this org's (or no identity store or registry is wired), so there is
+    /// nothing to link.
+    pub forge_accounts: Option<Vec<PrincipalIdentityDto>>,
 }
 
 /// `GET /v1/orgs/{org}/members`: one row per person who holds a role in the
 /// org, or whom the forge listed as a member at their last sign-in or, on a
 /// host listed in the background, at the org's last listing.
 /// Administer, as the bindings it reads are. Nobody else is listed: a person
-/// who only opened the org is not a member of it. By handle.
+/// who only opened the org is not a member of it. A URL that spells the org
+/// in another case names the org the server knows by it
+/// ([`canonical_org_of`]), and the caller needs Administer on that org, as
+/// spelled there. Each row names the person's linked accounts on the org's
+/// forges. By handle.
 #[utoipa::path(get, path = "/v1/orgs/{org}/members", summary = "List an org's members", params(("org" = String, Path, description = "org")), responses((status = 200, body = [OrgMemberDto]), (status = 403, description = "not an org admin"), (status = 404, description = "no role store (authorization off)")))]
 pub(crate) async fn list_members(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<OrgMemberDto>>, ApiError> {
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
-    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
-    let bindings = rbac
-        .bindings(&org)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let memberships = match st.identities.as_ref() {
-        Some(store) => store
-            .forge_org_memberships(&org)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?,
-        None => Vec::new(),
-    };
-    let people = st
-        .people(
-            bindings
-                .iter()
-                .map(|(b, _)| b.subject.as_str())
-                .chain(memberships.iter().map(|m| m.principal.as_str())),
-        )
-        .await;
-
-    // Keyed by Principal id: a binding stored under a handle (history from
-    // before ADR-0080) and a membership of the same person are one row.
-    let mut rows: BTreeMap<String, OrgMemberDto> = BTreeMap::new();
-    for (b, _) in &bindings {
-        let entry = row(&mut rows, &people, &b.subject, MemberVia::Binding);
-        match &b.scope {
-            scarab_identity::Scope::Org(_) => entry.org_role = Some(b.role.as_str().to_string()),
-            scarab_identity::Scope::Project { name, .. } => {
-                if !entry.repositories.contains(name) {
-                    entry.repositories.push(name.clone());
-                }
-            }
-        }
-    }
-    for m in &memberships {
-        let entry = row(&mut rows, &people, &m.principal, MemberVia::ForgeMembership);
-        entry.seen_at = entry.seen_at.max(Some(m.seen_at));
-    }
-    let mut out: Vec<OrgMemberDto> = rows.into_values().collect();
-    for r in &mut out {
-        r.repositories.sort();
-    }
+    st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let mut out: Vec<OrgMemberDto> = OrgPeople::members(&st, &org)
+        .await?
+        .member_rows()
+        .into_iter()
+        .map(|r| OrgMemberDto {
+            id: r.person.id,
+            handle: r.person.handle,
+            display_name: r.person.display_name,
+            claimed: r.claimed,
+            org_role: r.org_role,
+            repositories: r.repositories,
+            via: [
+                (r.bound, MemberVia::Binding),
+                (r.forge_listed, MemberVia::ForgeMembership),
+            ]
+            .into_iter()
+            .filter_map(|(on, via)| on.then_some(via))
+            .collect(),
+            seen_at: r.seen_at,
+            forge_accounts: None,
+        })
+        .collect();
+    fill_forge_accounts(&st, &org, &mut out).await?;
     out.sort_by(|a, b| a.handle.cmp(&b.handle).then_with(|| a.id.cmp(&b.id)));
     Ok(Json(out))
 }
 
-/// The row of the person `reference` names, made on first sight, marked as
-/// listed `via`.
-fn row<'a>(
-    rows: &'a mut BTreeMap<String, OrgMemberDto>,
-    people: &People,
-    reference: &str,
-    via: MemberVia,
-) -> &'a mut OrgMemberDto {
-    let person = people.person(reference);
-    let entry = rows
-        .entry(person.id.clone())
-        .or_insert_with(|| OrgMemberDto {
-            claimed: people.get(reference).map(|r| r.claimed_at.is_some()),
-            id: person.id,
-            handle: person.handle,
-            display_name: person.display_name,
-            org_role: None,
-            repositories: Vec::new(),
-            via: Vec::new(),
-            seen_at: None,
-        });
-    if !entry.via.contains(&via) {
-        entry.via.push(via);
-        entry.via.sort();
+/// Set each row's `forge_accounts`: its identities on the login providers
+/// whose forge URL serves one of `org`'s connections (`org` as
+/// [`canonical_org_of`] names it, and a connection's org compared exactly),
+/// matched as the forge import matches a repository's connection to its
+/// provider. One read of the identities for every row. Left `None` when no
+/// such provider exists, or no identity store or registry is wired.
+async fn fill_forge_accounts(
+    st: &AppState,
+    org: &str,
+    rows: &mut [OrgMemberDto],
+) -> Result<(), ApiError> {
+    let (Some(store), Some(connections)) = (st.identities.as_ref(), st.connections.as_ref()) else {
+        return Ok(());
+    };
+    let forges: BTreeSet<String> = connections
+        .list_connections()
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .into_iter()
+        .filter(|c| c.org.as_deref() == Some(org))
+        .map(|c| c.base_url.trim_end_matches('/').to_string())
+        .collect();
+    let providers: BTreeSet<&str> = st
+        .oauth_providers
+        .iter()
+        .filter(|p| p.forge_url().is_some_and(|u| forges.contains(u)))
+        .map(|p| p.provider_id())
+        .collect();
+    if providers.is_empty() {
+        return Ok(());
     }
-    entry
+    let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let mut linked = store
+        .identities_of_many(&ids)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    for r in rows {
+        r.forge_accounts = Some(
+            linked
+                .remove(&r.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|i| providers.contains(i.provider.as_str()))
+                .map(PrincipalIdentityDto::from)
+                .collect(),
+        );
+    }
+    Ok(())
 }

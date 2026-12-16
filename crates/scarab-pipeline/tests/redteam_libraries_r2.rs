@@ -7,10 +7,26 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use scarab_pipeline::{
-    compile_with_libraries, excluded_steps, render, Facts, Libraries, PipelineError, PipelineIr,
+    compile_with_libraries, render, Facts, GuardedOff, Libraries, PipelineError, PipelineIr,
     Results, StepSpec, Templates, MAX_COMPILED_STEPS,
 };
 use serde_json::json;
+
+/// The ids of the Steps of `ir` guarded off under `ctx` with the launch
+/// parameters `params`, in Pipeline order.
+fn guarded_off(
+    ir: &PipelineIr,
+    ctx: &serde_json::Value,
+    params: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<String>, PipelineError> {
+    let off = GuardedOff::by_when(ir, ctx, params)?;
+    Ok(ir
+        .steps
+        .iter()
+        .filter(|s| off.contains(&s.id))
+        .map(|s| s.id.clone())
+        .collect())
+}
 
 fn files(entries: &[(&str, &str)]) -> Libraries {
     Libraries {
@@ -186,9 +202,11 @@ fn survived_values_bind_correctly_through_two_levels() {
         launch(s, json!({ "a": "RUN", "n": 0 }), json!({})),
         "hello | 6"
     );
-    assert!(!excluded_steps(&ir, &json!({ "inputs": { "m": 0 } }))
-        .unwrap()
-        .contains(&"c/k/s".to_string()));
+    assert!(
+        !guarded_off(&ir, &json!({ "inputs": { "m": 0 } }), &BTreeMap::new())
+            .unwrap()
+            .contains(&"c/k/s".to_string())
+    );
     // The Pipeline's own launch parameter through two levels.
     let ir = ok(
         "interface: { inputs: [{ name: p, type: string }] }\nsteps: [{ id: c, invoke: file:a.yaml, with: { a: \"${{ inputs.p }}\", n: \"5\" } }]",

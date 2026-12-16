@@ -307,6 +307,12 @@ describe("Raw note", () => {
     );
     expect(eventCategory(deferred)).toBe("warning");
   });
+
+  it("renders a guarded-off step as an info line", () => {
+    const off = ev(16, { Raw: { event: "StepGuardedOff", step: "meta" } });
+    expect(describeEvent(off)).toBe("meta — guarded off by its `when:` for this run's event; stays skipped");
+    expect(eventCategory(off)).toBe("info");
+  });
 });
 
 describe("RunCreationFailed", () => {

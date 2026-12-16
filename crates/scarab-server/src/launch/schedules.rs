@@ -483,9 +483,9 @@ pub async fn dispatch_cron(
         {
             continue;
         }
-        let excluded = scarab_pipeline::excluded_steps_with_params(&ir, &ctx, &params)
+        let guarded_off = scarab_pipeline::GuardedOff::by_when(&ir, &ctx, &params)
             .map_err(|e| TriggerError::Pipeline(e.to_string()))?;
-        if excluded.len() == ir.steps.len() {
+        if guarded_off.covers(&ir) {
             continue;
         }
         return match admit_and_create_run(
@@ -500,7 +500,7 @@ pub async fn dispatch_cron(
                 yaml: &yaml,
                 sha: Some(sha),
             },
-            &excluded,
+            &guarded_off,
             Some(&params),
             None,
         )

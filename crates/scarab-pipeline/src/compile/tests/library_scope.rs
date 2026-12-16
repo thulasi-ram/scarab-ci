@@ -1,8 +1,8 @@
 //! What a library reads: caller values, launch parameters, events and outputs.
 
 use super::{
-    as_library, compile, compile_with, errors, errors_with, installed, launch, library_errors,
-    libs, raw_libs,
+    as_library, compile, compile_with, errors, errors_with, guarded_off, guarded_off_with,
+    installed, launch, library_errors, libs, raw_libs,
 };
 use crate::cel;
 use crate::compile::bind::uninterpolated_input_reads;
@@ -14,7 +14,6 @@ use crate::step::{
     sha256_hex, OriginEntry, OriginKind, Resources, StepSpec, When, FORK_RUN_APPROVAL_GATE_KIND,
 };
 use crate::validate::lint::{lint, script_template_severity, Severity};
-use crate::when::{excluded_steps, excluded_steps_with_params};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -108,7 +107,7 @@ fn library_inputs_bind_to_with_through_nested_invokes() {
         ]
     );
     // The guard is decided at Run creation, in the library's scope.
-    assert!(excluded_steps(&ir, &json!({ "event": {} }))
+    assert!(guarded_off(&ir, &json!({ "event": {} }))
         .unwrap()
         .is_empty());
 }
@@ -456,14 +455,9 @@ fn a_library_when_reads_only_what_exists_when_the_run_is_created() {
     let ir = compile_with(caller, &libs(&[("l.yaml", &lib("inputs.b == 'go'"))]));
     let params = BTreeMap::from([("p".to_string(), json!("go"))]);
     let ctx = json!({ "event": {} });
-    assert!(excluded_steps_with_params(&ir, &ctx, &params)
-        .unwrap()
-        .is_empty());
+    assert!(guarded_off_with(&ir, &ctx, &params).unwrap().is_empty());
     let params = BTreeMap::from([("p".to_string(), json!("stop"))]);
-    assert_eq!(
-        excluded_steps_with_params(&ir, &ctx, &params).unwrap(),
-        ["c/s"]
-    );
+    assert_eq!(guarded_off_with(&ir, &ctx, &params).unwrap(), ["c/s"]);
 }
 
 #[test]
@@ -915,7 +909,7 @@ fn an_invoke_step_carries_when_timeout_resources_and_placement() {
 
     // The invoke Step's guard prunes the whole library.
     let ctx = json!({ "event": { "branch": "dev" } });
-    let mut skipped = excluded_steps(&ir, &ctx).unwrap();
+    let mut skipped = guarded_off(&ir, &ctx).unwrap();
     skipped.sort();
     assert_eq!(skipped, vec!["d/g", "d/x", "d/y"]);
 }
@@ -1176,7 +1170,7 @@ fn a_library_when_reads_the_triggers_event() {
         let ir = compile_with(&caller, &libs(&[("l.yaml", &lib)]));
         let on = |branch: &str| {
             let ctx = json!({ "event": { "branch": branch, "sha": "1234abcd" } });
-            excluded_steps_with_params(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
+            guarded_off_with(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
         };
         assert_eq!(on("main"), Ok(Vec::new()), "{with}: {lib}");
         if !with.contains("tag") {
@@ -1220,7 +1214,7 @@ fn a_library_when_reads_changed_paths_as_a_pipeline_when_does() {
                 event["changed_paths_known"] = json!(false);
             }
             let ctx = json!({ "event": event });
-            let excluded = excluded_steps_with_params(&ir, &ctx, &BTreeMap::new())
+            let excluded = guarded_off_with(&ir, &ctx, &BTreeMap::new())
                 .map_err(|e| e.to_string());
             let unapplied =
                 crate::when::changed_paths_unapplied(&ir, "push", &ctx).map_err(|e| e.to_string());
@@ -1252,7 +1246,7 @@ fn a_library_when_binds_only_the_inputs_it_reads() {
     let on = |branch: &str| {
         let ctx =
             json!({ "event": { "branch": branch, "repo": { "owner": "acme", "name": "web" } } });
-        excluded_steps_with_params(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
+        guarded_off_with(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
     };
     assert_eq!(on("main"), Ok(Vec::new()));
     assert_eq!(on("dev"), Ok(vec!["c/s".to_string()]));
@@ -1265,7 +1259,7 @@ fn a_library_when_binds_only_the_inputs_it_reads() {
     let on = |branch: &str| {
         let ctx =
             json!({ "event": { "branch": branch, "repo": { "owner": "acme", "name": "web" } } });
-        excluded_steps_with_params(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
+        guarded_off_with(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
     };
     assert_eq!(on("main"), Ok(Vec::new()));
     assert_eq!(on("dev"), Ok(vec!["c/i/s".to_string()]));

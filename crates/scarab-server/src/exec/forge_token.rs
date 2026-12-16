@@ -99,12 +99,18 @@ pub async fn repo_clone_url(
 /// allowlisted fields that pass their check, with `repo.clone_url` set to
 /// `clone_url` ([`repo_clone_url`]). A tag's or release's `sha` is the
 /// commit the server resolved its tag to, which the event carries (GH 285).
-/// `Ok(Err(reasons))` refuses the Run: the Pipeline reads a field the
-/// trigger lacks, or one whose value fails its check.
+/// `Err(reasons)` refuses the Run: a Step that is not in `guarded_off`, or
+/// the concurrency group, reads a field the trigger lacks, or one whose
+/// value fails its check ([`event_reads::reads`]). The values stored are the
+/// same whatever `guarded_off` holds: a value that fails its check is never
+/// stored.
+///
+/// [`event_reads::reads`]: scarab_pipeline::event_reads::reads
 pub fn event_facts(
     event: &scarab_forge::Event,
     clone_url: Option<&str>,
     ir: &PipelineIr,
+    guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Vec<String>> {
     let mut fields = event.template_fields();
     if let Some(url) = clone_url {
@@ -115,7 +121,7 @@ pub fn event_facts(
             );
         }
     }
-    let reads = scarab_pipeline::event_reads::reads(ir);
+    let reads = scarab_pipeline::event_reads::reads(ir, guarded_off);
     scarab_pipeline::event::facts(&fields, event.trigger_kind().as_str(), &reads)
 }
 
@@ -144,8 +150,10 @@ pub struct ForgeTokenAdmission {
     pub trusted_only: BTreeMap<String, String>,
 }
 
-/// Decide each `forge_token` Step of `ir` (see the module docs). `fork` is
-/// a fork pull request, or a Run locked out of its Environment's secrets:
+/// Decide each `forge_token` Step of `ir` that is not in `guarded_off`
+/// (ADR 0093: it never runs in the Run, so it is given nothing) (see the
+/// module docs). `fork` is a fork pull request, or a Run locked out of its
+/// Environment's secrets:
 /// its Steps get `read`. `clone_url` is the repository's
 /// ([`repo_clone_url`]): a token is never sent over plain HTTP. `forge`
 /// `None` cannot say whether it mints tokens. A store failure is an `Err`:
@@ -158,6 +166,7 @@ pub async fn forge_token_refusals(
     repo: &RepoRef,
     clone_url: Option<&str>,
     ir: &PipelineIr,
+    guarded_off: &scarab_pipeline::GuardedOff,
     fork: bool,
     write: WriteGovernance,
 ) -> Result<ForgeTokenAdmission, String> {
@@ -165,7 +174,7 @@ pub async fn forge_token_refusals(
     let asking: Vec<&scarab_pipeline::StepSpec> = ir
         .steps
         .iter()
-        .filter(|s| s.forge_token.is_some())
+        .filter(|s| s.forge_token.is_some() && !guarded_off.contains(&s.id))
         .collect();
     if asking.is_empty() {
         return Ok(out);
@@ -312,8 +321,9 @@ pub struct SandboxAdmission {
     pub trusted: BTreeMap<String, String>,
 }
 
-/// Decide each Step of `ir` that asks for a `security.sandbox`, a
-/// PolicyInvariant like the forge credential's: the Step gets the sandbox
+/// Decide each Step of `ir` that asks for a `security.sandbox` and is not
+/// in `guarded_off` (ADR 0093), a PolicyInvariant like the forge
+/// credential's: the Step gets the sandbox
 /// only when the library that defines it (the last link of its `origin`) is
 /// an installation whose source the org trusts for the sandbox. Trust for
 /// forge credentials does not count. A Step from the Pipeline file or a
@@ -323,10 +333,14 @@ pub async fn sandbox_refusals(
     libraries: Option<&dyn LibraryStore>,
     org: &str,
     ir: &PipelineIr,
+    guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<SandboxAdmission, String> {
     let mut out = SandboxAdmission::default();
-    let asking: Vec<&scarab_pipeline::StepSpec> =
-        ir.steps.iter().filter(|s| s.sandbox().is_some()).collect();
+    let asking: Vec<&scarab_pipeline::StepSpec> = ir
+        .steps
+        .iter()
+        .filter(|s| s.sandbox().is_some() && !guarded_off.contains(&s.id))
+        .collect();
     if asking.is_empty() {
         return Ok(out);
     }
@@ -387,16 +401,21 @@ pub struct RegistryAdmission {
     pub forge: BTreeMap<String, String>,
 }
 
-/// Decide each Step of `ir` with `registry_auth` ([`RegistryAdmission`]).
-/// A store failure is an `Err`: no Run.
+/// Decide each Step of `ir` with `registry_auth` ([`RegistryAdmission`])
+/// that is not in `guarded_off` (ADR 0093). A store failure is an `Err`:
+/// no Run.
 pub async fn registry_libraries(
     libraries: Option<&dyn LibraryStore>,
     org: &str,
     ir: &PipelineIr,
+    guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<RegistryAdmission, String> {
     let mut out = RegistryAdmission::default();
-    let asking: Vec<&scarab_pipeline::StepSpec> =
-        ir.steps.iter().filter(|s| s.registry_auth.asks()).collect();
+    let asking: Vec<&scarab_pipeline::StepSpec> = ir
+        .steps
+        .iter()
+        .filter(|s| s.registry_auth.asks() && !guarded_off.contains(&s.id))
+        .collect();
     if asking.is_empty() {
         return Ok(out);
     }

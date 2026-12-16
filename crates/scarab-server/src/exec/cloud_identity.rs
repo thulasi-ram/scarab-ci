@@ -37,8 +37,8 @@ use crate::logs::HeldIdentity;
 const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 
 /// What Run creation refuses in `ir`'s cloud identities, each message naming
-/// its Step, for the Steps that will run: those `excluded` (the Steps a
-/// `when:` leaves out of this Run) are not checked. A Step that asks for one
+/// its Step, for the Steps that will run: those in `guarded_off` (the Steps
+/// a `when:` leaves out of this Run, ADR 0093) are not checked. A Step that asks for one
 /// on a server with no cloud identity
 /// signer or store, a name that resolves to nothing for the Run's org,
 /// Project and Environment (`tenant` and `environment`), and a `certificate`
@@ -53,12 +53,12 @@ pub(crate) async fn cloud_identity_refusals(
     (org, project): (&str, &str),
     environment: Option<&str>,
     ir: &scarab_pipeline::PipelineIr,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<Vec<String>, String> {
     let asking = ir
         .steps
         .iter()
-        .filter(|s| !s.identities.is_empty() && !excluded.contains(&s.id));
+        .filter(|s| !s.identities.is_empty() && !guarded_off.contains(&s.id));
     let (Some(store), Some(_)) = (store, signer) else {
         return Ok(asking
             .map(|s| {

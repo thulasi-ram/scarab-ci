@@ -13,12 +13,15 @@ import {
   memberHref,
   memberRepoRoles,
   memberRows,
+  orgMemberRows,
   pickerHits,
   repoAccessHref,
   repoCountLabel,
   providerName,
   repoAccessRows,
   resyncDiff,
+  withoutForgeAccount,
+  hasForgeAccounts,
 } from "./identities";
 
 const github = { id: "default", name: "GitHub", default: true };
@@ -382,5 +385,38 @@ describe("pickerHits", () => {
 
   it("is the server's matches alone with no suggestions", () => {
     expect(rows(pickerHits("x", [], [hit("p_x", "x")]))).toEqual([["p_x", false]]);
+  });
+});
+
+describe("the Forge account column and the No forge account switch", () => {
+  const rows = orgMemberRows([
+    {
+      id: "p_1",
+      handle: "ada",
+      repositories: [],
+      forge_accounts: [{ provider: "default", handle: "ada" }],
+    },
+    { id: "p_2", handle: "bob", repositories: [], forge_accounts: [] },
+  ]);
+  // No login provider is this org's forge: the server says nothing.
+  const unknown = orgMemberRows([
+    { id: "p_3", handle: "cy", repositories: [], forge_accounts: null },
+    { id: "p_4", handle: "di", repositories: [] },
+  ]);
+
+  it("reads each member's forge accounts", () => {
+    expect(rows.map((r) => r.forgeAccounts)).toEqual([[{ provider: "default", handle: "ada" }], []]);
+    expect(unknown.map((r) => r.forgeAccounts)).toEqual([undefined, undefined]);
+  });
+
+  it("shows the column only when the server says who linked an account", () => {
+    expect(hasForgeAccounts(rows)).toBe(true);
+    expect(hasForgeAccounts(unknown)).toBe(false);
+    expect(hasForgeAccounts([])).toBe(false);
+  });
+
+  it("keeps only the members known to have no forge account", () => {
+    expect(withoutForgeAccount(rows).map((r) => r.handle)).toEqual(["bob"]);
+    expect(withoutForgeAccount(unknown)).toEqual([]);
   });
 });

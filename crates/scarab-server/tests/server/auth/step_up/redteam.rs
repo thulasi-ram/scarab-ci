@@ -861,3 +861,78 @@ async fn mallory_passkey_ids(h: &Harness) -> Vec<String> {
         .map(|p| p.id)
         .collect()
 }
+
+/// The merge of [`merge_harness`] with the forge a stub GitHub
+/// ([`super::super::org_members`]) that serves acme as an App installation
+/// and says mallory is a member. Amy confirms the merge with mallory's
+/// passkey: the account is hers from then on, and her acme membership is
+/// recorded through the installation token, as a sign-in with it records
+/// it. The pending merge kept no access token, and GitHub needs none.
+/// Kills: a confirmed merge that records nothing; one that records for the
+/// folded Principal.
+#[tokio::test]
+async fn a_confirmed_github_merge_records_the_org_memberships() {
+    use super::super::org_members::{app_pem, forge, github_connection, oauth_config, ACME};
+    use scarab_forge::ForgeConnectionStore;
+
+    let Some(tdb) = crate::common::fresh_db().await else {
+        return;
+    };
+    let pg = Arc::new(scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    for (provider, ext, handle) in [("okta", "amy-sub", "amy"), ("default", "666", "mallory")] {
+        crate::common::seed_principal(&pg, provider, ext, handle).await;
+    }
+    let f = forge().await;
+    f.signs_in(json!({ "id": 666, "login": "mallory" }));
+    f.says("acme", "mallory", StatusCode::NO_CONTENT);
+    let connections = Arc::new(scarab_testkit::InMemoryDb::new());
+    connections
+        .put_connection(&github_connection(&f, "acme", ACME))
+        .await
+        .unwrap();
+    let adapters = Arc::new(scarab_server::forge::router::RegistryForge::new(
+        connections.clone(),
+        Arc::new(FakeSecrets::new()),
+        Some("4323648".into()),
+        Some(app_pem()),
+    ));
+    let provider = Arc::new(
+        OAuthAuthenticator::new(oauth_config(&f))
+            .with_identities(pg.clone() as Arc<dyn IdentityStore>)
+            .with_forge_org_memberships(connections, adapters),
+    );
+    let ids = pg.clone();
+    let h = harness_on(Backend::Pg(pg.clone()), move |st| {
+        st.with_oauth_login(provider)
+            .with_identities(ids as Arc<dyn IdentityStore>)
+    });
+    let mallory = h.browser_session(scoped("mallory")).await;
+    let mut mallory_key = passkey();
+    h.enroll(&mallory, &mut mallory_key, "mallory's key").await;
+    let (s, mut soft) = amy(&h).await;
+    h.open_window(&s, &mut soft).await;
+
+    let id = start_merge(&h, &s).await;
+    assert!(
+        IdentityStore::forge_org_memberships(pg.as_ref(), "acme")
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing recorded before the merge is confirmed"
+    );
+    let uri = format!("/v1/me/identities/merges/{id}");
+    let (_, dto) = h.cookie("GET", &uri, None, &s).await;
+    let cred = mallory_key.assert(&dto["public_key"], ORIGIN).unwrap();
+    let (st, b) = h
+        .cookie("POST", &uri, Some(json!({ "credential": cred })), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let rows = IdentityStore::forge_org_memberships(pg.as_ref(), "acme")
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].principal, "amy");
+    assert_eq!(rows[0].provider, "default");
+    tdb.cleanup().await;
+}

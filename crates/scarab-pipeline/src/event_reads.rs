@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use crate::event::template_reads;
 use crate::scope::{BoundValue, ScopeInputs};
-use crate::PipelineIr;
+use crate::{GuardedOff, PipelineIr};
 
 /// Every template of a compiled Step: its image, command and env values, and
 /// the `with:` templates of each scope it renders in. Each with the name the
@@ -40,12 +40,14 @@ fn step_templates(step: &crate::StepSpec) -> Vec<(String, &str)> {
     out
 }
 
-/// The `event` fields a compiled Pipeline's templates read, which Run
-/// creation checks ([`facts`](crate::event::facts)): its Steps' templates and its
-/// `concurrency.group`.
-pub fn reads(ir: &PipelineIr) -> BTreeSet<String> {
+/// The `event` fields a Run of `ir` reads, which Run creation checks
+/// ([`facts`](crate::event::facts)): the templates of each Step that is not
+/// in `guarded_off`, and the `concurrency.group`. A guarded-off Step never
+/// runs in the Run, so its templates never render (ADR 0093). The
+/// concurrency group is not a Step: it renders for every Run.
+pub fn reads(ir: &PipelineIr, guarded_off: &GuardedOff) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for step in &ir.steps {
+    for step in ir.steps.iter().filter(|s| !guarded_off.contains(&s.id)) {
         for (_, text) in step_templates(step) {
             out.extend(template_reads(text).0);
         }

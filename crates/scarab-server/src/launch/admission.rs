@@ -335,12 +335,22 @@ pub(crate) async fn admit_and_create_run(
     ir: &scarab_pipeline::PipelineIr,
     path: &str,
     read: PipelineRead<'_>,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     claim: Option<&scarab_engine::DeliveryRunClaim>,
 ) -> Result<Admission, TriggerError> {
     let admission = admit_unrecorded(
-        forge, db, clock, ports, event, ir, path, read, excluded, params, claim,
+        forge,
+        db,
+        clock,
+        ports,
+        event,
+        ir,
+        path,
+        read,
+        guarded_off,
+        params,
+        claim,
     )
     .await?;
     // On the webhook path the caller records the refusal with its delivery
@@ -516,10 +526,15 @@ async fn admit_unrecorded(
     ir: &scarab_pipeline::PipelineIr,
     path: &str,
     read: PipelineRead<'_>,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     claim: Option<&scarab_engine::DeliveryRunClaim>,
 ) -> Result<Admission, TriggerError> {
+    // `guarded_off` (ADR 0093): the Steps the Run leaves out by their
+    // `when:`, decided once by the caller and passed to every check below.
+    // A check about running a Step leaves them out; a check about the file
+    // (a yanked library, the `run.create` Policies) sees every Step.
+    //
     // Both callers pass a repo-aware event (webhook events carry a repo; dispatch
     // builds a repo+ref Manual/Api event, ADR-0043).
     let repo = event
@@ -551,7 +566,7 @@ async fn admit_unrecorded(
     // Run), and every `manual` gate is marked an Environment approval gate
     // or not — before anything below reads the Run's Steps, so the Policies
     // and the stored Run see the gate.
-    let (ir, gate_requirement) = match environment_approval_ir(ir, &gov, excluded) {
+    let (ir, gate_requirement) = match environment_approval_ir(ir, &gov, guarded_off) {
         Ok(decided) => decided,
         Err((refusal, result)) => {
             // The engine's decision records the refusal in the org's decision
@@ -576,6 +591,7 @@ async fn admit_unrecorded(
                     now,
                     params,
                     &serde_json::Map::new(),
+                    guarded_off,
                     vec![result],
                 )
                 .await?;
@@ -596,13 +612,14 @@ async fn admit_unrecorded(
         tokens,
         sandbox,
         registry,
-    } = match library_admission(Some(forge), ports, event, repo, ir, &gov, excluded).await? {
+    } = match library_admission(Some(forge), ports, event, repo, ir, &gov, guarded_off).await? {
         Ok(admitted) => admitted,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
     // ADR-0076 §9: the `event` values the Pipeline's templates read, checked
-    // and fixed now, before any Policy is consulted.
-    let facts = match forge_token::event_facts(event, clone_url.as_deref(), ir) {
+    // and fixed now, before any Policy is consulted. A guarded-off Step's
+    // templates never render, so what they read is not refused (ADR 0093).
+    let facts = match forge_token::event_facts(event, clone_url.as_deref(), ir, guarded_off) {
         Ok(facts) => facts,
         Err(messages) => {
             return Ok(Admission::Refused(AdmissionRefusal::EventField {
@@ -652,6 +669,7 @@ async fn admit_unrecorded(
             now,
             params,
             &facts,
+            guarded_off,
             gate_requirement.into_iter().collect(),
         )
         .await?
@@ -672,7 +690,7 @@ async fn admit_unrecorded(
         path,
         read,
         &gov,
-        excluded,
+        guarded_off,
         params,
         &admitted,
         concurrency_group.as_deref(),
@@ -735,16 +753,26 @@ pub(crate) struct LibraryAdmission {
     registry: forge_token::RegistryAdmission,
 }
 
+impl LibraryAdmission {
+    /// The repository's clone URL, which the Run's `event.repo.clone_url`
+    /// holds.
+    pub(crate) fn clone_url(&self) -> Option<&str> {
+        self.clone_url.as_deref()
+    }
+}
+
 /// The fixed checks Run creation makes on a Run's Steps before any Policy
 /// is consulted, in this order: a yanked library version (ADR-0076 §6),
 /// which Steps may receive a forge credential (ADR-0076 §9), which may run
 /// in the sandbox, which may receive a registry credential (ADR-0018,
-/// amendment of 2026-11-12), and whether each cloud identity a Step that
-/// will run asks for can be given (ADR-0090): a Step in `excluded`, which a
-/// `when:` leaves out of the Run, is not checked for its identities. Run
-/// creation and the policy test (`scarab validate --server`) both call it,
-/// so the test refuses what Run creation refuses. `forge` `None` is a forge that cannot say whether it mints
-/// tokens, which only refuses more. A store failure is an `Err`.
+/// amendment of 2026-11-12), and whether each cloud identity a Step asks
+/// for can be given (ADR-0090). The yank check is about the file and sees
+/// every Step; the others are about running a Step and leave out each Step
+/// in `guarded_off` (ADR 0093), which never runs in the Run. Run creation
+/// and the policy test (`scarab validate --server`) both call it, so the
+/// test refuses what Run creation refuses. `forge` `None` is a forge that
+/// cannot say whether it mints tokens, which only refuses more. A store
+/// failure is an `Err`.
 pub(crate) async fn library_admission(
     forge: Option<&dyn scarab_forge::ForgePort>,
     ports: AdmissionPorts<'_>,
@@ -752,7 +780,7 @@ pub(crate) async fn library_admission(
     repo: &scarab_forge::RepoRef,
     ir: &scarab_pipeline::PipelineIr,
     gov: &RunGovernance,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<Result<LibraryAdmission, AdmissionRefusal>, TriggerError> {
     let store = |e: String| TriggerError::Db(DbError::Other(e));
     if let Some(libraries) = ports.libraries {
@@ -784,6 +812,7 @@ pub(crate) async fn library_admission(
         repo,
         clone_url.as_deref(),
         ir,
+        guarded_off,
         event.is_fork_code() || gov.locked_out(),
         write,
     )
@@ -794,7 +823,7 @@ pub(crate) async fn library_admission(
             messages: tokens.refusals,
         }));
     }
-    let sandbox = forge_token::sandbox_refusals(ports.libraries, &repo.owner, ir)
+    let sandbox = forge_token::sandbox_refusals(ports.libraries, &repo.owner, ir, guarded_off)
         .await
         .map_err(store)?;
     if !sandbox.refusals.is_empty() {
@@ -802,7 +831,7 @@ pub(crate) async fn library_admission(
             messages: sandbox.refusals,
         }));
     }
-    let registry = forge_token::registry_libraries(ports.libraries, &repo.owner, ir)
+    let registry = forge_token::registry_libraries(ports.libraries, &repo.owner, ir, guarded_off)
         .await
         .map_err(store)?;
     if !registry.refusals.is_empty() {
@@ -817,7 +846,7 @@ pub(crate) async fn library_admission(
         (&repo.owner, &repo.name),
         gov.environment(),
         ir,
-        excluded,
+        guarded_off,
     )
     .await
     .map_err(|e| store(format!("cloud identity store: {e}")))?;
@@ -851,7 +880,7 @@ pub(crate) async fn library_admission(
 pub(crate) fn environment_approval_ir(
     ir: &scarab_pipeline::PipelineIr,
     gov: &RunGovernance,
-    excluded: &[String],
+    guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<
     (
         scarab_pipeline::PipelineIr,
@@ -866,7 +895,7 @@ pub(crate) fn environment_approval_ir(
         ir,
         environment,
         gov.protection(),
-        excluded,
+        guarded_off,
     );
     match (decided.refusal, decided.result) {
         (Some(message), Some(result)) => Err((
@@ -1083,8 +1112,11 @@ fn run_create_trigger(
 
 /// What a `run.create` consultation of `event` knows besides the Pipeline,
 /// and what the Policies' `match` is evaluated against (ADR-0075 §2). The
-/// facts are an `Err` when `now_ms` is out of range. Shared by admission
-/// and the policy test API.
+/// facts are an `Err` when `now_ms` is out of range. `guarded_off` are the
+/// Steps the Run leaves out by their `when:`, which the input marks. Shared
+/// by admission and the policy test API; admission sets the checked `event`
+/// values on the facts.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_create_facts(
     event: &scarab_forge::Event,
     linked: Option<policy_checkpoints::Named>,
@@ -1093,6 +1125,7 @@ pub(crate) fn run_create_facts(
     gov: &RunGovernance,
     now_ms: i64,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    guarded_off: scarab_pipeline::GuardedOff,
 ) -> (
     Result<scarab_policy::run_create::RunCreateFacts, String>,
     scarab_policy::evaluate::MatchContext,
@@ -1120,6 +1153,7 @@ pub(crate) fn run_create_facts(
             time,
             params: params.cloned().unwrap_or_default(),
             event: serde_json::Map::new(),
+            guarded_off,
         });
     (facts, ctx)
 }
@@ -1170,6 +1204,7 @@ async fn consult_run_create(
     now: scarab_engine::Timestamp,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     event_facts: &serde_json::Map<String, serde_json::Value>,
+    guarded_off: &scarab_pipeline::GuardedOff,
     builtins: Vec<scarab_policy::decision::PolicyResult>,
 ) -> Result<Result<RunRow, AdmissionRefusal>, TriggerError> {
     use scarab_policy::evaluate::evaluate_with_builtins;
@@ -1187,7 +1222,16 @@ async fn consult_run_create(
         return Ok(Ok(RunRow::NotWritten));
     }
 
-    let (facts, ctx) = run_create_facts(event, linked, path, repo, gov, now.0, params);
+    let (facts, ctx) = run_create_facts(
+        event,
+        linked,
+        path,
+        repo,
+        gov,
+        now.0,
+        params,
+        guarded_off.clone(),
+    );
     let facts = facts.map(|mut f| {
         f.event = event_facts.clone();
         f

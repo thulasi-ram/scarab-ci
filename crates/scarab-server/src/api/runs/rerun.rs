@@ -53,7 +53,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
         Err(
             e @ (RerunError::CreationUnfinished
             | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)
+            | RerunError::GuardedOff(_)
+            | RerunError::BehindGuardedOff { .. }
             | RerunError::ServicesTornDown { .. }
             | RerunError::Contended),
         ) => Err(ApiError::Conflict(e.to_string())),
@@ -313,7 +314,8 @@ pub struct ExpiredInputDto {
     ),
     responses(
         (status = 200, body = RerunPlanResponse),
-        (status = 404, description = "no such run or step")
+        (status = 404, description = "no such run or step"),
+        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused")
     )
 )]
 pub(crate) async fn rerun_plan(

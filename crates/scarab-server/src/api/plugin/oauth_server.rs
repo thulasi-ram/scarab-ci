@@ -7,10 +7,11 @@ use std::collections::BTreeSet;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Form, Json};
+use axum::{Extension, Form, Json};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use utoipa::ToSchema;
 
 use scarab_identity::{
     Action, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
@@ -25,11 +26,11 @@ use crate::plugin::endpoint_address::{
     canonical_endpoint_url, endpoint_registration, parse_resource,
 };
 use crate::plugin::oauth_server::{
-    check_client_metadata, client_id_host, pkce_s256_challenge, pkce_shaped, refresh_secret,
-    verify_refresh_secret, MAX_CLIENT_METADATA_BYTES,
+    check_client_metadata, client_id_host, is_loopback_or_http_redirect, pkce_s256_challenge,
+    pkce_shaped, refresh_secret, verify_refresh_secret, MAX_CLIENT_METADATA_BYTES,
 };
 use crate::plugin::state::PluginState;
-use crate::step_up::ops;
+use crate::step_up::{ops, GuardCtx};
 
 /// Is the OAuth authorization server on (its store and key are set)?
 pub(crate) fn server_on(st: &PluginState) -> bool {
@@ -55,6 +56,11 @@ fn random_secret() -> String {
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
+
+/// Why an app on a person's computer is refused while the org's
+/// loopback-redirect switch is off.
+const LOOPBACK_REDIRECTS_OFF: &str =
+    "This org does not allow apps on a person's computer (loopback redirects).";
 
 fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
@@ -344,6 +350,16 @@ async fn check_authorization(
             "`{client_host}` is not a host this org's admins let Scarab read client \
              metadata from"
         )));
+    }
+    // Before the fetch: an org that turned loopback redirects off reads no
+    // document for an app on a person's computer.
+    if is_loopback_or_http_redirect(&p.redirect_uri)
+        && !store
+            .loopback_redirects_allowed(&org)
+            .await
+            .map_err(crate::step_up::store_err)?
+    {
+        return Err(ApiError::Denied(LOOPBACK_REDIRECTS_OFF.into()));
     }
     let fetcher = st.library_fetcher.as_deref().ok_or_else(|| {
         ApiError::Unavailable("this server cannot fetch client metadata documents".into())
@@ -789,6 +805,17 @@ async fn authorization_code_grant(
         }
         Err(e) => return store_failure("reading the metadata hosts", &e),
     }
+    // A code issued to an app on a person's computer before the org turned
+    // loopback redirects off is refused. The grant's store re-reads the
+    // switch with the write, for a turn-off between here and there.
+    let loopback_redirect = is_loopback_or_http_redirect(&pending.redirect_uri);
+    if loopback_redirect {
+        match store.loopback_redirects_allowed(&pending.org).await {
+            Ok(true) => {}
+            Ok(false) => return invalid_grant(LOOPBACK_REDIRECTS_OFF),
+            Err(e) => return store_failure("reading the loopback-redirect switch", &e),
+        }
+    }
     let code = match store
         .consume_authorization_code(&code_hash, client_id, redirect_uri, &challenge, now)
         .await
@@ -817,15 +844,24 @@ async fn authorization_code_grant(
         retried: false,
         revoked_at: None,
         revoked_reason: None,
+        loopback_redirect: Some(loopback_redirect),
     };
     let (access, token) = match mint_access_token(store, &grant, now).await {
         Ok(t) => t,
         Err(e) => return store_failure("storing an access token", &e),
     };
     grant.access_token_id = Some(token.id.clone());
-    if let Err(e) = store.put_oauth_grant(&grant).await {
-        revoke_access_token(st, Some(&token.id), now).await;
-        return store_failure("storing a grant", &e);
+    match store.put_oauth_grant(&grant).await {
+        Ok(true) => {}
+        // The org turned loopback redirects off since the read above.
+        Ok(false) => {
+            revoke_access_token(st, Some(&token.id), now).await;
+            return invalid_grant(LOOPBACK_REDIRECTS_OFF);
+        }
+        Err(e) => {
+            revoke_access_token(st, Some(&token.id), now).await;
+            return store_failure("storing a grant", &e);
+        }
     }
     token_response(&access, &token, &refresh_secret(key, &grant.id, 0), now)
 }
@@ -877,6 +913,18 @@ async fn refresh_token_grant(
             return invalid_grant("the org no longer allows this app's host; connect it again");
         }
         Err(e) => return store_failure("reading the metadata hosts", &e),
+    }
+    // Turning the switch off revoked such grants; this catches one stored
+    // as it turned. A grant made before its redirect was recorded counts.
+    if grant.loopback_redirect != Some(false) {
+        match store.loopback_redirects_allowed(&grant.org).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = revoke_grant(st, &grant.id, "loopback redirects turned off").await;
+                return invalid_grant(LOOPBACK_REDIRECTS_OFF);
+            }
+            Err(e) => return store_failure("reading the loopback-redirect switch", &e),
+        }
     }
     match token_endpoint_use(st, &grant.resource).await {
         Ok(()) => {}
@@ -1238,4 +1286,197 @@ pub(crate) async fn delete_client_metadata_host(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+/// An org's loopback-redirect switch: `GET` and `PUT`
+/// `/v1/orgs/{org}/oauth/loopback-redirects`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopbackRedirectsDto {
+    /// Whether apps on a person's computer may connect: a client whose
+    /// redirect is http, or goes on any scheme to `localhost`, a name under
+    /// it, or a loopback or unspecified IP address, such as Claude Code. On
+    /// unless an admin turned it off.
+    pub allowed: bool,
+}
+
+/// The org the switch's path names, as the server's Org list spells it
+/// ([`canonical_org`](crate::base::orgs::canonical_org)), and the caller,
+/// who must administer it. An org not in the list is 404, after the role
+/// check, so only a caller who may administer every org learns it is
+/// missing. With no Org list wired, the org as typed.
+async fn switch_org(
+    st: &PluginState,
+    headers: &HeaderMap,
+    org: &str,
+) -> Result<(String, crate::auth::Caller), ApiError> {
+    let known = match st.connections.as_deref() {
+        Some(connections) => Some(
+            connections
+                .list_orgs()
+                .await
+                .map_err(|e| ApiError::Unavailable(format!("the Org list: {e}")))?,
+        ),
+        None => None,
+    };
+    let org = match &known {
+        Some(known) => crate::base::orgs::canonical_org(known, org),
+        None => org.to_string(),
+    };
+    let caller = crate::auth::authorize_scoped_caller(
+        st,
+        headers,
+        Action::Administer,
+        Some(&Scope::Org(org.clone())),
+    )
+    .await?;
+    if known.is_some_and(|known| !known.contains(&org)) {
+        return Err(ApiError::NotFound);
+    }
+    Ok((org, caller))
+}
+
+/// How many times a loopback switch change tries to record its security
+/// event before answering 500.
+const LOOPBACK_EVENT_TRIES: usize = 3;
+
+/// Whether this org lets apps on a person's computer connect to its plugin
+/// endpoints. Administer on the org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/oauth/loopback-redirects",
+    params(("org" = String, Path, description = "org")),
+    summary = "Whether apps on a person's computer may connect (loopback redirects)",
+    responses(
+        (status = 200, body = LoopbackRedirectsDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such org, or the OAuth authorization server is off")
+    )
+)]
+pub(crate) async fn get_loopback_redirects(
+    State(st): State<PluginState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<LoopbackRedirectsDto>, ApiError> {
+    let (store, _) = enabled(&st)?;
+    let org = switch_org(&st, &headers, &org).await?.0;
+    let allowed = store
+        .loopback_redirects_allowed(&org)
+        .await
+        .map_err(crate::step_up::store_err)?;
+    Ok(Json(LoopbackRedirectsDto { allowed }))
+}
+
+/// Turn this org's loopback-redirect switch on or off. Turning it on
+/// loosens, so it needs a step-up; turning it off does not. Off, an app on
+/// a person's computer is refused at the authorization request, the code
+/// exchange and refresh, and every grant of this org not recorded as an
+/// https redirect elsewhere is revoked with its access tokens (grants made
+/// before Scarab recorded the redirect included). The write is a
+/// compare-and-set on the value read: when another admin changed it in
+/// between, nothing is written (409). Each change is recorded in the org's
+/// security events (`oauth.loopback_redirects.changed`) with the old and
+/// the new value and how many grants were revoked. Administer on the org.
+#[utoipa::path(
+    put,
+    path = "/v1/orgs/{org}/oauth/loopback-redirects",
+    params(("org" = String, Path, description = "org")),
+    request_body = LoopbackRedirectsDto,
+    summary = "Allow or refuse apps on a person's computer (loopback redirects; step-up to allow)",
+    responses(
+        (status = 200, body = LoopbackRedirectsDto),
+        (status = 400, description = "a body that is not `{\"allowed\": true}` or `{\"allowed\": false}`"),
+        (status = 403, description = "not an org admin, or `step_up_required` to turn it on"),
+        (status = 404, description = "no such org, or the OAuth authorization server is off"),
+        (status = 409, description = "another admin changed it since this request read it"),
+        (status = 500, description = "the switch changed, and its security event could not be recorded after three tries")
+    )
+)]
+pub(crate) async fn put_loopback_redirects(
+    State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(update): Json<LoopbackRedirectsDto>,
+) -> Result<Json<LoopbackRedirectsDto>, ApiError> {
+    let (store, _) = enabled(&st)?;
+    let (org, caller) = switch_org(&st, &headers, &org).await?;
+    let by = caller.principal.subject.clone();
+    let old = store
+        .loopback_redirects_allowed(&org)
+        .await
+        .map_err(crate::step_up::store_err)?;
+    if old == update.allowed {
+        guard.exempt("the switch does not change");
+        return Ok(Json(LoopbackRedirectsDto { allowed: old }));
+    }
+    if update.allowed {
+        guard
+            .require(vec![
+                "loopback redirects = off → on".to_string(),
+                "apps on a person's computer may connect".to_string(),
+            ])
+            .await?;
+    } else {
+        guard.exempt("turning loopback redirects off refuses more apps");
+    }
+    let now = st.clock.now().await.0;
+    let set = store
+        .set_loopback_redirects(&org, update.allowed, old, &by, now)
+        .await
+        .map_err(crate::step_up::store_err)?;
+    if !set.changed {
+        return Err(ApiError::Conflict(
+            "the loopback-redirect switch changed since it was read; reload and choose again"
+                .into(),
+        ));
+    }
+    if let Some(log) = st.security_events.as_deref() {
+        let mut ev = crate::step_up::event(
+            scarab_identity::security_event_kind::OAUTH_LOOPBACK_REDIRECTS_CHANGED,
+            &by,
+            caller.event_label(),
+            Some(org.clone()),
+            now,
+        );
+        ev.op = Some(ops::OAUTH_LOOPBACK_REDIRECTS_PUT.id.to_string());
+        ev.target = Some(org.clone());
+        ev.confirmation_id = guard.confirmation_id();
+        ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+        ev.detail = serde_json::json!({
+            "old": old,
+            "new": update.allowed,
+            "grants_revoked": set.revoked_grants,
+        });
+        // The change is stored, and turning the switch off revoked grants,
+        // so the record must not be lost quietly. The switch and the event
+        // log are separate stores, so the two cannot share a transaction:
+        // the append is tried up to three times, and if it still fails the
+        // caller gets a 500 saying the switch was changed but not recorded.
+        // (`op.authorised`, written before the change when a confirmation
+        // was asked for, already records turning it on.)
+        let mut recorded = log.append(&ev).await;
+        for _ in 1..LOOPBACK_EVENT_TRIES {
+            if recorded.is_ok() {
+                break;
+            }
+            recorded = log.append(&ev).await;
+        }
+        if let Err(e) = recorded {
+            tracing::error!(
+                error = %e,
+                org,
+                grants_revoked = set.revoked_grants,
+                "oauth.loopback_redirects.changed could not be recorded; the switch is changed"
+            );
+            return Err(ApiError::Internal(format!(
+                "the loopback-redirect switch is now {}, and the change could not be recorded \
+                 in the org's security events: {e}",
+                if update.allowed { "on" } else { "off" }
+            )));
+        }
+    }
+    Ok(Json(LoopbackRedirectsDto {
+        allowed: update.allowed,
+    }))
 }

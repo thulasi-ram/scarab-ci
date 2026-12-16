@@ -238,6 +238,10 @@ export type MemberRow = {
   /** When the forge last said they are a member of the org's account, in
    * epoch ms; absent for someone listed for a role only. */
   seenAt?: number | null;
+  /** Their linked accounts on the org's forge; empty = not linked. Absent
+   * when no login provider is the org's forge, and on rows built from
+   * bindings alone, which do not say. */
+  forgeAccounts?: IdentityLike[];
 };
 
 /** A person as the binding rows name them: who, under what name, and whether
@@ -286,8 +290,23 @@ export function orgMemberRows(members: OrgMemberLike[]): MemberRow[] {
       orgRole: m.org_role ?? null,
       repos: [...m.repositories].sort((a, b) => a.localeCompare(b)),
       seenAt: m.seen_at ?? null,
+      forgeAccounts: m.forge_accounts ?? undefined,
     }))
     .sort(byName);
+}
+
+/** Whether Members has a Forge account column: the server says which
+ *  accounts people linked only when a login provider is the org's forge. */
+export function hasForgeAccounts(rows: MemberRow[]): boolean {
+  return rows.some((r) => r.forgeAccounts !== undefined);
+}
+
+/** The Members rows the "No forge account" switch shows: the people who have
+ *  not linked an account on the org's forge, so a re-sync of collaborators
+ *  gives them no role and the forge cannot list them as members. A row that
+ *  does not say is left out. */
+export function withoutForgeAccount(rows: MemberRow[]): MemberRow[] {
+  return rows.filter((r) => r.forgeAccounts !== undefined && r.forgeAccounts.length === 0);
 }
 
 /** A row of `GET /v1/orgs/{org}/members`, as `orgMemberRows` reads it. */
@@ -299,6 +318,7 @@ export type OrgMemberLike = {
   org_role?: string | null;
   repositories: string[];
   seen_at?: number | null;
+  forge_accounts?: IdentityLike[] | null;
 };
 
 /** A person the picker offers before anything is typed: someone who signed

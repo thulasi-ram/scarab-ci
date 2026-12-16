@@ -412,11 +412,11 @@ async fn a_decision_about_a_closed_wait_does_not_move_the_open_one() {
     tdb.cleanup().await;
 }
 
-/// An external gate's verdict may name the wait it answers (flow audit
-/// 0.21.0 L2): a fail naming the open wait a1 fails it; once a retry opened
-/// a2, a release or a fail naming a1, as a tool's retried request would
-/// send, is a 409 and moves nothing; a release naming a2 releases the gate.
-/// Afterwards only a repeat of that release is accepted.
+/// An external gate's verdict names the wait it answers (flow audit 0.21.0
+/// L2, git-bug edf2fbc): a fail naming the open wait a1 fails it; once a
+/// retry opened a2, a release or a fail naming a1, as a tool's retried
+/// request would send, is a 409 and moves nothing; a release naming a2
+/// releases the gate. Afterwards only a repeat of that release is accepted.
 /// Kills: a token verdict that decides whichever wait is open, and a
 /// verdict naming an old wait that a released gate accepts.
 #[tokio::test]
@@ -494,6 +494,16 @@ async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
         let (status, body) = post(&app, release, Some(stale.clone()), Some(&token)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{stale}: {body}");
     }
+    // A fail naming no wait is a 400, released gate or not.
+    let (status, body) = post(
+        &app,
+        release,
+        Some(serde_json::json!({ "passed": false, "reason": "late" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("`attempt`"), "{body}");
     assert_eq!(
         step_of(&pg, &run, "gate").await.status,
         StepStatus::Succeeded
@@ -520,7 +530,7 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     let (status, _) = post(
         &app,
         release,
-        Some(serde_json::json!({ "passed": false })),
+        Some(serde_json::json!({ "passed": false, "attempt": "a1" })),
         Some(&token),
     )
     .await;
@@ -530,7 +540,11 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     let (status, body) = post(
         &app,
         release,
-        Some(serde_json::json!({ "passed": false, "reason": "change CHG-42 rejected" })),
+        Some(serde_json::json!({
+            "passed": false,
+            "reason": "change CHG-42 rejected",
+            "attempt": "a1",
+        })),
         Some(&token),
     )
     .await;
@@ -594,11 +608,11 @@ async fn get_json(app: &axum::Router, uri: &str) -> serde_json::Value {
 }
 
 /// An external gate's verdict body names `passed`, and nothing else but
-/// `reason` (flow audit B1). A misspelt key, as a change-management tool
-/// that sends `pass` or `approved` would, released the gate: the key was
-/// dropped and `passed` defaulted to true. Each body below is 400 naming
-/// the key, and the gate keeps waiting with no verdict. No body at all
-/// still releases it.
+/// `reason` and `attempt` (flow audit B1). A misspelt key, as a
+/// change-management tool that sends `pass` or `approved` would, released
+/// the gate: the key was dropped and `passed` defaulted to true. Each body
+/// below is 400 naming the key, and the gate keeps waiting with no verdict.
+/// A body naming `passed` and the wait releases it.
 #[tokio::test]
 async fn an_external_verdict_with_an_unknown_or_missing_key_is_400_and_the_gate_waits() {
     let Some(tdb) = fresh_db().await else {
@@ -620,9 +634,10 @@ async fn an_external_verdict_with_an_unknown_or_missing_key_is_400_and_the_gate_
         ),
         (serde_json::json!({ "approved": false }), "`approved`"),
         (
-            serde_json::json!({ "passed": false, "reason": "no", "by": "cab" }),
+            serde_json::json!({ "passed": false, "reason": "no", "attempt": "a1", "by": "cab" }),
             "`by`",
         ),
+        (serde_json::json!({ "attempt": "a1" }), "`passed`"),
         (serde_json::json!({ "reason": "CAB rejected" }), "`passed`"),
         (serde_json::json!({}), "`passed`"),
     ] {
@@ -644,7 +659,13 @@ async fn an_external_verdict_with_an_unknown_or_missing_key_is_400_and_the_gate_
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert!(verdicts(&pg, &run).await.is_empty());
 
-    let (status, msg) = post(&app, release, None, Some(&token)).await;
+    let (status, msg) = post(
+        &app,
+        release,
+        Some(serde_json::json!({ "passed": true, "attempt": "a1" })),
+        Some(&token),
+    )
+    .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{msg}");
     let released = verdicts(&pg, &run).await;
     assert_eq!(released.len(), 1, "{released:?}");

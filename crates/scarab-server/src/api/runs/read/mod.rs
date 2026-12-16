@@ -479,6 +479,18 @@ pub struct StepStatusDto {
     /// needs a `%2F` that a proxy may rewrite.
     pub key: String,
     pub status: String,
+    /// A `skipped` step that is **guarded off**: its own `when:` (or, for a
+    /// library Step, its guard) decided it does not run for this Run's
+    /// Event. It stays skipped for the whole Run: a Rerun of it is refused,
+    /// and no Rerun or Retry of an earlier step brings it back. Start a new
+    /// Run to run it. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guarded_off: bool,
+    /// A `skipped` step behind a guarded-off step: the id of the
+    /// guarded-off step it needs, directly or through other steps. It can
+    /// never run in this Run, so a Rerun of it is refused. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guarded_off_need: Option<String>,
     /// A `failed` step whose failure its author allowed: its last attempt
     /// exited with a code its `allow_failure` lists, so the step does not
     /// fail the Run. Omitted when false.
@@ -960,6 +972,15 @@ pub(crate) async fn get_run(
     let deploy_steps = st.db.deploy_steps_of_run(&run).await?;
     let environment = run_origin::run_environment(&st, &run, environment).await?;
     let attempt_ends = AttemptEnds::from_events(&events);
+    let guarded_off = scarab_engine::guarded_off_steps(&events);
+    let guarded_off_needs: std::collections::HashMap<scarab_engine::StepId, String> = steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Skipped)
+        .filter_map(|s| {
+            scarab_engine::guarded_off_need(&s.step, &steps, &guarded_off)
+                .map(|need| (s.step.clone(), need.0))
+        })
+        .collect();
     // What each Step was given less of than the Pipeline declares: derived
     // from the deploy context and the stored specs, and recorded at launch.
     let deploy_context = st.db.run_deploy_context(&run).await?;
@@ -1076,10 +1097,15 @@ pub(crate) async fn get_run(
         } else {
             false
         };
+        let step_guarded_off =
+            s.status == scarab_engine::StepStatus::Skipped && guarded_off.contains(&s.step);
+        let step_guarded_off_need = guarded_off_needs.get(&s.step).cloned();
         step_dtos.push(StepStatusDto {
             key: s.key.unwrap_or_else(|| s.step.0.clone()),
             id: s.step.0,
             status: step_status_name(s.status).to_string(),
+            guarded_off: step_guarded_off,
+            guarded_off_need: step_guarded_off_need,
             allowed_failure,
             attempts: s.attempts.len(),
             attempt_list,

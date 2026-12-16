@@ -1182,6 +1182,7 @@ impl FromRef<AppState> for PluginState {
             library_fetcher: st.library_fetcher.clone(),
             environment_governance: st.environment_governance.clone(),
             libraries: st.libraries.clone(),
+            security_events: st.security_events.clone(),
             public_url: st.public_url.clone(),
             ui_url: st.ui_url().to_string(),
         }

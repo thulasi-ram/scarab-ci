@@ -44,11 +44,6 @@ shallow-module scarab_db_postgres::identity
 # of them is called from outside by construction.
 shallow-module scarab_storage
 
-# A handler module: every function in it is an axum handler the route table in
-# serve/routes.rs registers, so each one is called from outside the module by
-# construction. Its helpers are already private.
-shallow-module scarab_server::api::auth
-
 # Authentication: every handler authenticates and authorizes through it
 # (authenticate, authorize_scoped, the Caller and what it may do), and the
 # login, token and identity handlers read the session, token-use and role

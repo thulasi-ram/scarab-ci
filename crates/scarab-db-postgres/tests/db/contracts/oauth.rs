@@ -12,15 +12,17 @@
 //! rotation and the one retry each move only the generation and access token
 //! they name; a revocation happens once and takes every access token minted
 //! for the grant with it, and so do removing a metadata host and an
-//! uninstall.
+//! uninstall. Turning an org's loopback-redirect switch off revokes the
+//! grants not recorded as an https redirect elsewhere, and while it is off
+//! such a grant is not stored.
 
 use std::sync::Arc;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
-    ApiTokenStore, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
-    PrincipalToken, PrincipalTokenKind, Role, Scope,
+    ApiTokenStore, LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost,
+    OAuthGrant, OAuthStore, PrincipalToken, PrincipalTokenKind, Role, Scope,
 };
 use scarab_testkit::{InMemoryApiTokens, InMemoryOAuth};
 
@@ -94,6 +96,7 @@ fn grant(id: &str, org: &str, host: &str, installation: &str, created_at: i64) -
         retried: false,
         revoked_at: None,
         revoked_reason: None,
+        loopback_redirect: Some(false),
     }
 }
 
@@ -470,6 +473,122 @@ contract_test!(
     removing_a_host_or_an_installation_revokes_only_its_grants
 );
 
+/// Grant `id` of `org` whose redirect was `loopback_redirect`.
+fn grant_redirected(id: &str, org: &str, loopback_redirect: Option<bool>) -> OAuthGrant {
+    OAuthGrant {
+        loopback_redirect,
+        ..grant(id, org, "claude.ai", "0000000001", 100)
+    }
+}
+
+async fn turning_loopback_redirects_off_revokes_loopback_and_unrecorded_grants(
+    oauth: &dyn OAuthStore,
+    tokens: &dyn ApiTokenStore,
+) {
+    assert!(
+        oauth.loopback_redirects_allowed("acme").await.unwrap(),
+        "on by default"
+    );
+    for (id, org, loopback) in [
+        ("g-loopback", "acme", Some(true)),
+        ("g-unrecorded", "acme", None),
+        ("g-https", "acme", Some(false)),
+        ("g-globex-loopback", "globex", Some(true)),
+    ] {
+        assert!(oauth
+            .put_oauth_grant(&grant_redirected(id, org, loopback))
+            .await
+            .unwrap());
+        put_token(oauth, &format!("t-{id}"), id).await;
+    }
+
+    // Expecting it off when it is on changes nothing.
+    let unchanged = LoopbackRedirectsSet {
+        changed: false,
+        revoked_grants: 0,
+    };
+    assert_eq!(
+        oauth
+            .set_loopback_redirects("acme", false, false, "ada", 500)
+            .await
+            .unwrap(),
+        unchanged
+    );
+    assert!(oauth.loopback_redirects_allowed("acme").await.unwrap());
+
+    assert_eq!(
+        oauth
+            .set_loopback_redirects("acme", false, true, "ada", 500)
+            .await
+            .unwrap(),
+        LoopbackRedirectsSet {
+            changed: true,
+            revoked_grants: 2
+        }
+    );
+    assert!(!oauth.loopback_redirects_allowed("acme").await.unwrap());
+    assert!(oauth.loopback_redirects_allowed("globex").await.unwrap());
+    for (id, gone) in [
+        ("g-loopback", true),
+        ("g-unrecorded", true),
+        ("g-https", false),
+        ("g-globex-loopback", false),
+    ] {
+        let g = oauth.oauth_grant(id).await.unwrap().unwrap();
+        assert_eq!(g.revoked_at.is_some(), gone, "{id}");
+        assert_eq!(revoked(tokens, &format!("t-{id}")).await, gone, "{id}");
+    }
+    // Off again from on: the switch is off, so nothing is written.
+    assert_eq!(
+        oauth
+            .set_loopback_redirects("acme", false, true, "ada", 600)
+            .await
+            .unwrap(),
+        unchanged
+    );
+
+    // While it is off, a loopback or unrecorded grant is not stored; an
+    // https one is.
+    for (id, loopback) in [("g-late-loopback", Some(true)), ("g-late-unrecorded", None)] {
+        assert!(!oauth
+            .put_oauth_grant(&grant_redirected(id, "acme", loopback))
+            .await
+            .unwrap());
+        assert_eq!(oauth.oauth_grant(id).await.unwrap(), None, "{id}");
+    }
+    assert!(oauth
+        .put_oauth_grant(&grant_redirected("g-late-https", "acme", Some(false)))
+        .await
+        .unwrap());
+
+    // Turned on again: nothing is revoked, and a loopback grant is stored.
+    assert_eq!(
+        oauth
+            .set_loopback_redirects("acme", true, false, "ada", 700)
+            .await
+            .unwrap(),
+        LoopbackRedirectsSet {
+            changed: true,
+            revoked_grants: 0
+        }
+    );
+    assert!(oauth
+        .put_oauth_grant(&grant_redirected("g-again", "acme", Some(true)))
+        .await
+        .unwrap());
+    assert!(oauth
+        .oauth_grant("g-https")
+        .await
+        .unwrap()
+        .unwrap()
+        .revoked_at
+        .is_none());
+}
+contract_test!(
+    loopback_redirects,
+    turning_loopback_redirects_off_revokes_loopback_and_unrecorded_grants
+);
+
 async fn a_principal_s_grants_are_listed_newest_first(
     oauth: &dyn OAuthStore,
     _tokens: &dyn ApiTokenStore,
@@ -501,8 +620,8 @@ async fn a_principal_s_grants_are_listed_newest_first(
 }
 contract_test!(listing, a_principal_s_grants_are_listed_newest_first);
 
-/// Reverting 0113 revokes every `oauth` token (a server before it cannot
-/// tell their audience apart) and drops the three tables.
+/// Reverting 0143 and then 0113 revokes every `oauth` token (a server
+/// before 0113 cannot tell their audience apart) and drops the four tables.
 #[tokio::test]
 async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
     let Some(tdb) = fresh_db().await else {
@@ -515,6 +634,11 @@ async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
         .await
         .unwrap();
     put_token(&db, "t1", "g1").await;
+    // Back past the loopback-redirect switch first.
+    sqlx::raw_sql(include_str!("../../../rollback/0143_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../rollback/0113_revert.sql"))
         .execute(&tdb.pool)
         .await
@@ -526,6 +650,7 @@ async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
             .unwrap();
     assert!(revoked_at.is_some());
     for table in [
+        "oauth_loopback_redirects",
         "oauth_grants",
         "oauth_authorization_codes",
         "oauth_client_metadata_hosts",

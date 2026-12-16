@@ -658,8 +658,8 @@ pub async fn dispatch_run_via(
         .map_err(DispatchError::Params)?;
 
     // Step-level `when:` guards, applied at creation exactly as the webhook path
-    // does (ADR-0033).
-    let excluded = scarab_pipeline::excluded_steps_with_params(&ir, &ctx, &resolved)
+    // does (ADR-0033, 0093).
+    let guarded_off = scarab_pipeline::GuardedOff::by_when(&ir, &ctx, &resolved)
         .map_err(|e| DispatchError::Pipeline(e.to_string()))?;
 
     // Create the run through the shared admission path (Environment
@@ -678,7 +678,7 @@ pub async fn dispatch_run_via(
             yaml: &yaml,
             sha: Some(&dispatched_sha),
         },
-        &excluded,
+        &guarded_off,
         Some(&resolved),
         None,
     )

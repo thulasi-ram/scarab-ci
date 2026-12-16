@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use scarab_pipeline::{Gate, OriginEntry, OriginKind, PipelineIr, StepSpec};
+use scarab_pipeline::{Gate, GuardedOff, OriginEntry, OriginKind, PipelineIr, StepSpec};
 
 use crate::run_create::uses_environment_authority;
 
@@ -135,12 +135,12 @@ pub fn mark_environment_approval_gates(ir: &mut PipelineIr) {
     }
 }
 
-/// The Steps of `ir` that never start: each one in `excluded` (a `when:`
-/// that is false, so the Step starts Skipped) and every Step downstream of
-/// one of them, which the scheduler skips because a need was skipped.
-fn dead_steps<'a>(ir: &'a PipelineIr, excluded: &[String]) -> BTreeSet<&'a str> {
+/// The Steps of `ir` that never start: each one in `guarded_off` (its
+/// `when:` is false, so the Step starts Skipped) and every Step downstream
+/// of one of them, which the scheduler skips because a need was skipped.
+fn dead_steps<'a>(ir: &'a PipelineIr, guarded_off: &GuardedOff) -> BTreeSet<&'a str> {
     let mut dead: BTreeSet<&str> = BTreeSet::new();
-    for s in ir.steps.iter().filter(|s| excluded.contains(&s.id)) {
+    for s in ir.steps.iter().filter(|s| guarded_off.contains(&s.id)) {
         dead.insert(s.id.as_str());
         dead.extend(downstream(ir, &s.id));
     }
@@ -149,12 +149,12 @@ fn dead_steps<'a>(ir: &'a PipelineIr, excluded: &[String]) -> BTreeSet<&'a str> 
 
 /// The Steps of `ir` that use the Environment's authority with no `manual`
 /// gate upstream, in Pipeline order. A Step that never starts is left out:
-/// one in `excluded` (a `when:` that is false, so the Step starts Skipped),
-/// and every Step downstream of one of them. The fronts the added gate goes
+/// one in `guarded_off` (its `when:` is false, so the Step starts
+/// Skipped), and every Step downstream of one of them. The fronts the added gate goes
 /// in front of come from this list, so none of the gate's `needs` is a Step
 /// that never starts, which would skip the gate and every Step behind it.
-pub fn steps_missing_approval_gate(ir: &PipelineIr, excluded: &[String]) -> Vec<String> {
-    let dead = dead_steps(ir, excluded);
+pub fn steps_missing_approval_gate(ir: &PipelineIr, guarded_off: &GuardedOff) -> Vec<String> {
+    let dead = dead_steps(ir, guarded_off);
     ir.steps
         .iter()
         .filter(|s| uses_environment_authority(ir, s))
@@ -200,9 +200,9 @@ pub fn add_environment_approval_gate(
     ir: &mut PipelineIr,
     environment: &str,
     expires_after: Option<u32>,
-    excluded: &[String],
+    guarded_off: &GuardedOff,
 ) -> Option<AddedGate> {
-    let missing = steps_missing_approval_gate(ir, excluded);
+    let missing = steps_missing_approval_gate(ir, guarded_off);
     if missing.is_empty() {
         return None;
     }
@@ -259,6 +259,11 @@ pub fn add_environment_approval_gate(
 mod tests {
     use super::*;
 
+    /// The Steps of `ir` guarded off for an empty Event.
+    fn by_when(ir: &PipelineIr) -> GuardedOff {
+        GuardedOff::by_when(ir, &serde_json::json!({ "event": {} }), &Default::default()).unwrap()
+    }
+
     fn ir(yaml: &str) -> PipelineIr {
         scarab_pipeline::compile_yaml(yaml).expect("compiles")
     }
@@ -314,10 +319,11 @@ steps:
   - { id: verify, image: busybox, secrets: [TOKEN], needs: [eu, us] }
 "#);
         assert_eq!(
-            steps_missing_approval_gate(&ir, &[]),
+            steps_missing_approval_gate(&ir, &GuardedOff::none()),
             vec!["eu".to_string(), "us".to_string(), "verify".to_string()]
         );
-        let added = add_environment_approval_gate(&mut ir, "prod", Some(600), &[]).unwrap();
+        let added =
+            add_environment_approval_gate(&mut ir, "prod", Some(600), &GuardedOff::none()).unwrap();
         assert_eq!(added.id, ADDED_GATE_ID);
         assert_eq!(added.fronts, vec!["eu".to_string(), "us".to_string()]);
         let gate = step(&ir, ADDED_GATE_ID);
@@ -331,7 +337,7 @@ steps:
         assert_eq!(needs(&ir, "eu"), vec!["build", ADDED_GATE_ID]);
         assert_eq!(needs(&ir, "us"), vec!["build", "test", ADDED_GATE_ID]);
         assert_eq!(needs(&ir, "verify"), vec!["eu", "us"], "already behind it");
-        assert!(steps_missing_approval_gate(&ir, &[]).is_empty());
+        assert!(steps_missing_approval_gate(&ir, &GuardedOff::none()).is_empty());
         // The gate sits before the first Step it fronts.
         let at = |id: &str| ir.steps.iter().position(|s| s.id == id).unwrap();
         assert!(at(ADDED_GATE_ID) < at("eu"));
@@ -349,14 +355,15 @@ steps:
   - { id: build, image: busybox }
   - { id: ship, image: busybox, needs: [build] }
 "#);
-        let added = add_environment_approval_gate(&mut ir, "prod", None, &[]).unwrap();
+        let added =
+            add_environment_approval_gate(&mut ir, "prod", None, &GuardedOff::none()).unwrap();
         assert_eq!(added.fronts, vec!["build".to_string()]);
         assert!(step(&ir, ADDED_GATE_ID).needs.0.is_empty());
         assert_eq!(ir.steps[0].id, ADDED_GATE_ID);
     }
 
     /// No gate when every authority Step already has a `manual` gate
-    /// upstream, or is excluded by its `when:`; a colliding id gets a
+    /// upstream, or is guarded off by its `when:`; a colliding id gets a
     /// suffix.
     #[test]
     fn no_gate_when_none_is_missing_and_the_id_never_collides() {
@@ -367,16 +374,17 @@ steps:
   - { id: ship, image: busybox, secrets: [TOKEN], needs: [approve] }
 "#);
         assert_eq!(
-            add_environment_approval_gate(&mut gated, "prod", None, &[]),
+            add_environment_approval_gate(&mut gated, "prod", None, &GuardedOff::none()),
             None
         );
-        let mut excluded = ir(r#"
+        let mut off = ir(r#"
 environment: prod
 steps:
-  - { id: ship, image: busybox, secrets: [TOKEN] }
+  - { id: ship, image: busybox, secrets: [TOKEN], when: "false" }
 "#);
+        let guarded_off = by_when(&off);
         assert_eq!(
-            add_environment_approval_gate(&mut excluded, "prod", None, &["ship".to_string()]),
+            add_environment_approval_gate(&mut off, "prod", None, &guarded_off),
             None
         );
         let mut taken = ir(r#"
@@ -386,30 +394,31 @@ steps:
   - { id: environment-approval-2, image: busybox }
   - { id: ship, image: busybox, secrets: [TOKEN], needs: [environment-approval] }
 "#);
-        let added = add_environment_approval_gate(&mut taken, "prod", None, &[]).unwrap();
+        let added =
+            add_environment_approval_gate(&mut taken, "prod", None, &GuardedOff::none()).unwrap();
         assert_eq!(added.id, "environment-approval-3");
     }
 
-    /// cd43bf3: a deploy branch whose build is excluded by its `when:` never
+    /// cd43bf3: a deploy branch whose build is guarded off by its `when:` never
     /// starts, so it gets no gate and lends the gate none of its `needs`.
     /// Otherwise the gate would need a Skipped Step, be Skipped itself, and
     /// skip the live branch's deploy with it.
     #[test]
-    fn a_branch_behind_an_excluded_step_lends_the_gate_no_needs() {
+    fn a_branch_behind_a_guarded_off_step_lends_the_gate_no_needs() {
         let mut ir = ir(r#"
 environment: prod
 steps:
-  - { id: build-canary, image: busybox }
+  - { id: build-canary, image: busybox, when: "false" }
   - { id: deploy-canary, image: busybox, deploy: true, needs: [build-canary] }
   - { id: build, image: busybox }
   - { id: deploy-main, image: busybox, deploy: true, needs: [build] }
 "#);
-        let excluded = vec!["build-canary".to_string()];
+        let guarded_off = by_when(&ir);
         assert_eq!(
-            steps_missing_approval_gate(&ir, &excluded),
+            steps_missing_approval_gate(&ir, &guarded_off),
             vec!["deploy-main".to_string()]
         );
-        let added = add_environment_approval_gate(&mut ir, "prod", None, &excluded).unwrap();
+        let added = add_environment_approval_gate(&mut ir, "prod", None, &guarded_off).unwrap();
         assert_eq!(added.fronts, vec!["deploy-main".to_string()]);
         assert_eq!(step(&ir, ADDED_GATE_ID).needs.0, vec!["build".to_string()]);
         assert_eq!(needs(&ir, "deploy-canary"), vec!["build-canary"]);
@@ -484,7 +493,7 @@ steps:
             );
             assert_eq!(manual_gate_upstream(&ir, "ship"), !missing, "{yaml}");
             assert_eq!(
-                steps_missing_approval_gate(&ir, &[]),
+                steps_missing_approval_gate(&ir, &GuardedOff::none()),
                 if missing {
                     vec!["ship".to_string()]
                 } else {
@@ -500,7 +509,7 @@ steps:
                 assert_eq!(step(&ir, "approve").environment_approval_gate, Some(true));
             }
 
-            let added = add_environment_approval_gate(&mut ir, "prod", None, &[]);
+            let added = add_environment_approval_gate(&mut ir, "prod", None, &GuardedOff::none());
             assert_eq!(
                 added.map(|a| a.fronts),
                 missing.then(|| vec!["ship".to_string()]),

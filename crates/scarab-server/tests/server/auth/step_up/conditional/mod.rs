@@ -5,8 +5,9 @@
 //! Environment has approvers (or, fail-closed, cannot be resolved). Every
 //! branch is asserted both ways, with step-up **enforced**. One file per
 //! route family: [`governance`] (Environment governance writes, on a real
-//! Postgres store), [`gates`] (gate approval, hermetic) and [`plugins`]
-//! (Plugin storage and upgrades).
+//! Postgres store), [`gates`] (gate approval, hermetic), [`oauth`] (the
+//! loopback-redirect switch, hermetic) and [`plugins`] (Plugin storage and
+//! upgrades).
 
 use axum::http::StatusCode;
 use scarab_identity::{Role, Scope};
@@ -18,6 +19,7 @@ use crate::step_up_harness::*;
 
 mod gates;
 mod governance;
+mod oauth;
 mod plugins;
 
 fn strings(xs: &[&str]) -> Vec<String> {

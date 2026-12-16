@@ -28,7 +28,7 @@
 //! default's does ([`PLUGINS_DEFAULT_ID`](crate::evaluate::PLUGINS_DEFAULT_ID)).
 //! Being fixed in code, it is not part of the PolicySetDigest.
 
-use scarab_pipeline::PipelineIr;
+use scarab_pipeline::{GuardedOff, PipelineIr};
 use scarab_project::{EffectiveProtection, MissingGateMode};
 
 use crate::approval_gate as ag;
@@ -81,13 +81,13 @@ pub struct GateRequirement {
 /// gate, and the Run is refused when one of those has a `gate.approve_when`
 /// (ADR-0091 §2): its Results are written by the commit's own code, so
 /// anyone who can push could approve it and receive the Environment's
-/// authority without its approvers. Steps in `excluded` (a `when:` that is
-/// false) are left out.
+/// authority without its approvers. Steps in `guarded_off` (their `when:`
+/// is false) are left out.
 pub fn gate_requirement(
     ir: &PipelineIr,
     environment: &str,
     protection: Option<&EffectiveProtection>,
-    excluded: &[String],
+    guarded_off: &GuardedOff,
 ) -> GateRequirement {
     let mut ir = ir.clone();
     let mut result = None;
@@ -98,7 +98,7 @@ pub fn gate_requirement(
             &mut with_gate,
             environment,
             settings.added_gate_expiry_s,
-            excluded,
+            guarded_off,
         ) {
             None => PolicyOutcome::Passed,
             Some(added) if settings.missing_gate == MissingGateMode::Refuse => {
@@ -110,7 +110,7 @@ pub fn gate_requirement(
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                let missing = ag::steps_missing_approval_gate(&ir, excluded);
+                let missing = ag::steps_missing_approval_gate(&ir, guarded_off);
                 let refusal = format!(
                     "environment `{environment}` has approvers, and these Steps use its \
                      authority with no `gate: manual` upstream: {}. It refuses such a Run \
@@ -626,7 +626,12 @@ steps:
     #[test]
     fn the_gate_requirement_names_itself_in_its_result() {
         let ir = scarab_pipeline::compile_yaml(UNGATED).unwrap();
-        let added = gate_requirement(&ir, "prod", Some(&protection(&["amy"], false)), &[]);
+        let added = gate_requirement(
+            &ir,
+            "prod",
+            Some(&protection(&["amy"], false)),
+            &GuardedOff::none(),
+        );
         let r = added.result.expect("applies");
         assert_eq!(r.policy_id, GATE_REQUIREMENT_ID);
         assert_eq!(
@@ -639,14 +644,24 @@ steps:
         assert!(added.refusal.is_none());
         assert!(added.ir.steps.iter().any(|s| s.id == ag::ADDED_GATE_ID));
 
-        let refused = gate_requirement(&ir, "prod", Some(&protection(&["amy"], true)), &[]);
+        let refused = gate_requirement(
+            &ir,
+            "prod",
+            Some(&protection(&["amy"], true)),
+            &GuardedOff::none(),
+        );
         assert!(matches!(
             refused.result.unwrap().outcome,
             PolicyOutcome::Denied { .. }
         ));
         assert!(refused.refusal.unwrap().contains("refuses such a Run"));
 
-        let none = gate_requirement(&ir, "prod", Some(&protection(&[], false)), &[]);
+        let none = gate_requirement(
+            &ir,
+            "prod",
+            Some(&protection(&[], false)),
+            &GuardedOff::none(),
+        );
         assert!(
             none.result.is_none(),
             "no approvers: the rule does not apply"
@@ -669,7 +684,12 @@ steps:
 "#;
         let ir = scarab_pipeline::compile_yaml(conditioned).unwrap();
         for approvers in [&["amy"][..], &[]] {
-            let decided = gate_requirement(&ir, "prod", Some(&protection(approvers, false)), &[]);
+            let decided = gate_requirement(
+                &ir,
+                "prod",
+                Some(&protection(approvers, false)),
+                &GuardedOff::none(),
+            );
             let refusal = decided.refusal.expect("refused");
             assert_eq!(
                 refusal,
@@ -688,7 +708,12 @@ steps:
             "",
         );
         let ir = scarab_pipeline::compile_yaml(&plain).unwrap();
-        let decided = gate_requirement(&ir, "prod", Some(&protection(&["amy"], false)), &[]);
+        let decided = gate_requirement(
+            &ir,
+            "prod",
+            Some(&protection(&["amy"], false)),
+            &GuardedOff::none(),
+        );
         assert_eq!(decided.refusal, None);
 
         // A library's gate cannot be edited in the Pipeline: the refusal
@@ -701,7 +726,12 @@ steps:
             source: None,
             content_hash: String::new(),
         }];
-        let decided = gate_requirement(&ir, "prod", Some(&protection(&["amy"], false)), &[]);
+        let decided = gate_requirement(
+            &ir,
+            "prod",
+            Some(&protection(&["amy"], false)),
+            &GuardedOff::none(),
+        );
         let refusal = decided.refusal.expect("refused");
         assert!(
             refusal.starts_with("gate `check` (from library `acme/release`) has"),

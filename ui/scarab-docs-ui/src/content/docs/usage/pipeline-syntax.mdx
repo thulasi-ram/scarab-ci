@@ -925,6 +925,56 @@ A `when:` CEL guard skips a step whose predicate is false; expressions read the 
   when: "event.branch == 'main'"
 ```
 
+### Guarded-off steps
+
+A step whose own `when:` is false (for a library step, its guard) is **guarded off**. Scarab
+decides this once, when it creates the Run, from the trigger's event, the inputs and the changed
+paths. The step is shown as skipped, and the steps that need it are skipped after it.
+
+A guarded-off step stays skipped for the whole Run. A Rerun or a Retry of an earlier step does
+not bring it back, and Scarab refuses a Rerun of the step itself (409):
+
+```
+`meta` is guarded off by its `when:` for this Run's Event; start a new Run to run it
+```
+
+To run it, start a new Run whose event or inputs make its `when:` true. The steps behind a
+guarded-off step stay skipped too, and a Rerun of one is refused:
+
+```
+`publish` needs `meta`, which is guarded off for this Run
+```
+
+A step skipped because a step it needs failed or was cancelled is different: a Rerun or Retry of
+that step brings it back.
+
+Because a guarded-off step never runs in the Run, Scarab does not check what running it would
+need: the [event fields](#trigger-values-event) its templates read, its cloud identities,
+its forge token, the build sandbox, privileged image grants and registry credentials. One file
+can then serve a push and a pull request even when a step reads a field only a push has:
+
+```yaml
+on: { push: {}, pull_request: {} }
+steps:
+  - id: meta
+    when: "event.kind != 'pull_request'"
+    image: alpine:3.20
+    env: [[BRANCH, "${{ event.branch }}"]]
+  - id: check
+    when: "event.kind == 'pull_request'"
+    image: alpine:3.20
+```
+
+A step that is not guarded off is checked even when a step it needs is guarded off, and so is
+the `concurrency.group`, which is rendered for every Run. A yanked library version and the
+`run.create` [Policies](/scarab-ci/usage/policies/) see every step, guarded off or not.
+
+A `when:` that reads a field the event does not have cannot be decided, and the Run is refused:
+`when: "event.branch == 'main'"` on a pull request is refused, because a pull request event has
+no `branch`. Write `event.kind == 'push' && event.branch == 'main'`. A library's `when:` that
+reads an input the caller bound to such a field cannot be decided either; put the `when:` on the
+invoke step instead, where it guards off every step of the library.
+
 ### Expression limits
 
 Each CEL expression in a pipeline (a `when:` guard, a matrix `exclude` predicate, an input's
@@ -1354,9 +1404,11 @@ and `gate_expires_after`; a pipeline that still uses them does not compile, and 
 the `gate:` line to write instead.
 
 Any gate can fail with a reason: by expiry, by a human reject, or by an external gate released
-with `{"passed": false, "reason": "..."}`. An external gate's release with no body, or with
-`{"passed": true}`, passes it. A body without `passed`, or with a key other than `passed` and
-`reason`, is refused with 400 naming the key, and the gate keeps waiting. A waiting gate holds only
+with `{"passed": false, "reason": "...", "attempt": "<id>"}`. An external gate's release with
+`{"passed": true, "attempt": "<id>"}` passes it. A body without `passed` or `attempt`, or with a
+key other than `passed`, `reason` and `attempt`, is refused with 400 naming the key, as is a
+request with no body, and the gate keeps waiting. See
+[Releasing an external gate](#releasing-an-external-gate) for `attempt`. A waiting gate holds only
 the steps that depend on it, and each gate has its own clock, measured from when its `needs`
 finished.
 
@@ -1456,29 +1508,39 @@ computes it from that secret. The `x-scarab-gate-token` header carries
 `<step>` is the gate's `id` as the pipeline writes it, also when the URL names the step by its key.
 A wrong or missing token is refused with 401 before anything about the step is said.
 
+The body names the verdict and the wait it answers, `attempt`:
+
 ```sh
+# Once, when your tool starts to decide, with an API token that can read the Run:
+ATTEMPT=$(curl -s "$SCARAB_URL/v1/runs/$RUN" -H "Authorization: Bearer $SCARAB_TOKEN" \
+  | jq -r '.steps[] | select(.id == "approve") | .attempt_list[-1].id')
+
+# The verdict, sent again with the same $ATTEMPT on every retry:
 token=$(printf '%s' "$RUN:approve" \
   | openssl dgst -sha256 -hmac "$SCARAB_GATE_TOKEN_SECRET" | sed 's/^.* //')
 curl -X POST "$SCARAB_URL/v1/runs/$RUN/gates/approve/release" \
   -H "x-scarab-gate-token: sha256=$token" \
-  -H 'content-type: application/json' -d '{"passed": true}'
+  -H 'content-type: application/json' -d "{\"passed\": true, \"attempt\": \"$ATTEMPT\"}"
 ```
 
-A request with `content-type: application/json` and an empty body is refused with 400, so a fail
-verdict a proxy dropped does not release the gate.
+To fail the gate instead, send `{"passed": false, "reason": "CAB rejected CHG-42", "attempt":
+"<id>"}`. The reason is 1 to 1024 bytes.
 
 The token names the Run and the gate, not one wait of the gate. A Rerun or a retry opens a new
 wait, and the same token releases it, so a request your tool retries, or one sent again from a
-log, can decide a wait it never saw. Send `attempt` in the body to tie the verdict to one wait:
-`{"passed": true, "attempt": "<id>"}`. The id is the gate's open attempt, the last entry of the
-gate step's `attempt_list` in `GET /v1/runs/<run>`. Read it once, when your tool starts to decide,
-and send the same id on every retry of the verdict: an id read when the request is sent names
-whichever wait is open then, which is what `attempt` guards against. That read needs an API
-credential that can read the Run; the gate token does not grant it. A verdict naming a wait that
-is not the gate's open wait is refused with 409 and the gate does not change, except a repeat of
-the release that released the gate, which is accepted and changes nothing. `"attempt": null` is
-the same as leaving it out. `attempt` is optional for now and will be required in a later breaking
-release.
+log, could decide a wait it never saw. `attempt` ties the verdict to one wait, and it is required.
+The id is the gate's open attempt: the `id` of the last entry of the gate step's `attempt_list`
+in `GET /v1/runs/<run>`, as the example reads it. Read it once, when your tool starts to decide, and send the same id on every
+retry of the verdict: an id read when the request is sent names whichever wait is open then, which
+is what `attempt` guards against. That read needs an API credential that can read the Run; the
+gate token does not grant it.
+
+A verdict naming a wait that is not the gate's open wait is refused with 409 and the gate does not
+change, except a repeat of the release that released the gate, which is accepted and changes
+nothing. A verdict without `attempt`, with `"attempt": null`, or a request with no body is refused
+with 400, and the message says where to read the id. Scarab checks the token, and that the step is
+an external gate, before it reads the body, so a request with a wrong token gets the same 401
+whatever its body holds.
 
 ### Plugin gates
 

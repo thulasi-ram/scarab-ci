@@ -88,6 +88,11 @@ pub struct OAuthGrant {
     pub retried: bool,
     pub revoked_at: Option<i64>,
     pub revoked_reason: Option<String>,
+    /// Whether the code it came from returned to an app on a person's
+    /// computer (an http or loopback redirect). `None` for a grant made
+    /// before this was recorded: the org's loopback-redirect switch treats
+    /// it as one.
+    pub loopback_redirect: Option<bool>,
 }
 
 impl OAuthGrant {
@@ -98,6 +103,16 @@ impl OAuthGrant {
             && now_ms < self.expires_at
             && now_ms - self.last_used_at < OAUTH_GRANT_IDLE_LIFETIME_MS
     }
+}
+
+/// What [`OAuthStore::set_loopback_redirects`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopbackRedirectsSet {
+    /// The switch held the value the caller read, and now holds the new
+    /// one. `false`: it had changed meanwhile, and nothing was written.
+    pub changed: bool,
+    /// How many grants turning the switch off revoked.
+    pub revoked_grants: u64,
 }
 
 /// Where the OAuth authorization server keeps its records.
@@ -124,6 +139,25 @@ pub trait OAuthStore: Send + Sync {
         host: &str,
         now_ms: i64,
     ) -> Result<bool, IdentityError>;
+
+    /// Whether `org` lets apps on a person's computer connect: redirects
+    /// that are http or go to a loopback host. On until an admin turns it
+    /// off.
+    async fn loopback_redirects_allowed(&self, org: &str) -> Result<bool, IdentityError>;
+
+    /// Set `org`'s loopback-redirect switch to `allowed`, only when it holds
+    /// `expected_old` (an org with no stored value holds `true`). When it
+    /// goes from on to off, in the same transaction, revoke every live grant
+    /// of `org` whose `loopback_redirect` is not `false` (grants made before
+    /// it was recorded included) and those grants' access tokens.
+    async fn set_loopback_redirects(
+        &self,
+        org: &str,
+        allowed: bool,
+        expected_old: bool,
+        by: &str,
+        now_ms: i64,
+    ) -> Result<LoopbackRedirectsSet, IdentityError>;
 
     /// Store a fresh code under `code_hash` (SHA-256 hex of the code).
     async fn put_authorization_code(
@@ -173,7 +207,12 @@ pub trait OAuthStore: Send + Sync {
     /// Delete codes expired before `now_ms`; returns how many.
     async fn delete_expired_authorization_codes(&self, now_ms: i64) -> Result<u64, IdentityError>;
 
-    async fn put_oauth_grant(&self, grant: &OAuthGrant) -> Result<(), IdentityError>;
+    /// Store a new grant. A grant whose `loopback_redirect` is not `false`
+    /// is stored only while its org's loopback-redirect switch is on, read
+    /// in the same transaction so that a concurrent turn-off either sees
+    /// the grant and revokes it or is seen and refuses it: `false` when
+    /// refused, and nothing is stored.
+    async fn put_oauth_grant(&self, grant: &OAuthGrant) -> Result<bool, IdentityError>;
 
     /// Store an `oauth` access token minted for grant `grant_id`, under
     /// `stored_hash`, stamped with the grant's id.

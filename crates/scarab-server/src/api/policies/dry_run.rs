@@ -354,6 +354,36 @@ fn test_event(
     })
 }
 
+/// The `when:` context of the test Event `event`, holding only what the
+/// caller gave: a field the test Event fills with a placeholder (an empty
+/// `sha` when none was given, the caller as a dispatch's `actor`, a
+/// dispatch's `fork`, a cron fire's empty `schedule`) is left out. A `when:`
+/// that reads one cannot be decided, and its Step counts as running
+/// ([`GuardedOff::by_when_or_running`]), where the placeholder could have
+/// guarded off a Step the real Event runs.
+///
+/// [`GuardedOff::by_when_or_running`]: scarab_pipeline::GuardedOff::by_when_or_running
+fn test_when_context(event: &scarab_forge::Event, sha_given: bool, actor_given: bool) -> Value {
+    let dispatched = matches!(
+        event.trigger_kind(),
+        scarab_forge::TriggerKind::Manual | scarab_forge::TriggerKind::Api
+    );
+    let mut ctx = event.when_context();
+    if let Some(fields) = ctx.get_mut("event").and_then(Value::as_object_mut) {
+        if !sha_given {
+            fields.remove("sha");
+        }
+        if !actor_given {
+            fields.remove("actor");
+        }
+        if dispatched {
+            fields.remove("fork");
+        }
+        fields.remove("schedule");
+    }
+    ctx
+}
+
 /// The Pipeline form's input (an `Err` when it could not be built), what
 /// `match` sees, the Pipeline's plugin gates, what was compiled, and the
 /// refusal Run creation makes before it consults Policies, if any.
@@ -387,6 +417,7 @@ async fn pipeline_input(
         owner: org.to_string(),
         name: p.project.clone(),
     };
+    let (sha_given, actor_given) = (p.trigger.sha.is_some(), p.trigger.actor.is_some());
     let event = test_event(p.trigger, repo.clone(), caller)?;
     // `lib:` resolves against the org's installations, as at admission.
     let installed = crate::launch::admission::installed_libraries(
@@ -407,13 +438,11 @@ async fn pipeline_input(
     // from an input, decided with the launch parameters Run creation would
     // have: the inputs' defaults, for every trigger (flow audit 0.14.0 M4),
     // the policy test supplying no values of its own.
-    let ir = crate::launch::admission::registry_auth_ir(
-        &ir,
-        Some(&scarab_pipeline::params::default_params(&ir.interface)),
-        st.placement.as_deref(),
-    )
-    .0
-    .into_owned();
+    let params = scarab_pipeline::params::default_params(&ir.interface);
+    let ir =
+        crate::launch::admission::registry_auth_ir(&ir, Some(&params), st.placement.as_deref())
+            .0
+            .into_owned();
 
     let refused = |why: String| {
         ApiError::BadRequest(format!(
@@ -438,30 +467,50 @@ async fn pipeline_input(
         Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
         Err(e) => return Err(ApiError::Db(DbError::Other(e.to_string()))),
     };
+    // The guarded-off Steps (ADR 0093), decided once from the test Event as
+    // Run creation decides them from the real one, and passed to every
+    // check below. The test may refuse where a real Event would not, never
+    // the other way round: a `when:` sees only the fields the caller gave
+    // ([`test_when_context`]), and one that reads another cannot be decided,
+    // so its Step counts as running. A comment or follow-up test Event is
+    // made of placeholder values, so for those every Step counts as running.
+    let guarded_off = match event.trigger_kind() {
+        scarab_forge::TriggerKind::Push
+        | scarab_forge::TriggerKind::PullRequest
+        | scarab_forge::TriggerKind::Tag
+        | scarab_forge::TriggerKind::Release
+        | scarab_forge::TriggerKind::Manual
+        | scarab_forge::TriggerKind::Api
+        | scarab_forge::TriggerKind::Cron => scarab_pipeline::GuardedOff::by_when_or_running(
+            &ir,
+            &test_when_context(&event, sha_given, actor_given),
+            &params,
+        ),
+        scarab_forge::TriggerKind::Comment | scarab_forge::TriggerKind::Upstream => {
+            scarab_pipeline::GuardedOff::none()
+        }
+    };
     // As admission does: the gate the Environment adds is part of the Run
     // its Policies see (ADR-0078 §2), and missing-gate mode `refuse` refuses.
-    let (ir, _) = crate::launch::admission::environment_approval_ir(&ir, &gov, &[]).map_err(
-        |(refusal, _)| {
+    let (ir, _) = crate::launch::admission::environment_approval_ir(&ir, &gov, &guarded_off)
+        .map_err(|(refusal, _)| {
             refused(crate::launch::governance::admission_refusal_message(
                 &refusal, org, &repo.name,
             ))
-        },
-    )?;
-    // The library and credential refusals, as Run creation decides them,
-    // for every Step: as for the gate above, the policy test leaves no Step
-    // out by its `when:`.
-    let refusal = match crate::launch::admission::library_admission(
+        })?;
+    // The library and credential refusals, as Run creation decides them.
+    let admitted = match crate::launch::admission::library_admission(
         st.forge.as_deref(),
         st.admission_ports(),
         &event,
         &repo,
         &ir,
         &gov,
-        &[],
+        &guarded_off,
     )
     .await
     {
-        Ok(Ok(_)) => None,
+        Ok(Ok(admitted)) => Ok(admitted.clone_url().map(str::to_string)),
         // With no forge port this server cannot ask whether the forge mints
         // tokens, and Run creation always has one: a forge credential is not
         // checked here rather than refused for a reason Run creation would
@@ -475,34 +524,51 @@ async fn pipeline_input(
                 ?messages,
                 "policy test: forge credentials not checked, this server has no forge"
             );
-            None
+            crate::exec::forge_token::repo_clone_url(&event, st.admission_ports().connections)
+                .await
+                .map(Ok)
+                .map_err(|e| ApiError::Db(DbError::Other(e)))?
         }
-        Ok(Err(refusal)) => Some(crate::launch::governance::admission_refusal_message(
-            &refusal, org, &repo.name,
-        )),
+        Ok(Err(refusal)) => Err(refusal),
         Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
         Err(e) => return Err(ApiError::Db(DbError::Other(e.to_string()))),
     };
-    // Then each Step's privilege request, `k8s_overlay` and placement
-    // profiles, through the function Run creation admits them with: a Run
-    // it would fail for any of them is a deny here too. Images render
-    // against the event values and the launch parameters as Run creation
-    // renders them: every Run has its inputs' defaults, the policy test
-    // supplying no values of its own
-    // (RT-R2-5).
-    let refusal = refusal.or_else(|| {
-        let facts = crate::exec::forge_token::event_facts(&event, None, &ir).unwrap_or_default();
-        let params = scarab_pipeline::params::default_params(&ir.interface);
-        let refused = crate::launch::governance::step_privilege_refusals(
-            &ir,
-            &gov,
-            &params,
-            &facts,
-            &st.author_overlay,
-            st.placement.as_deref(),
+    // Then the event fields the Run reads, and each Step's privilege
+    // request, `k8s_overlay` and placement profiles, through the functions
+    // Run creation admits them with: a Run it would refuse for any of them is
+    // a deny here too. The clone URL is the repository's, as Run creation
+    // sets it. Images render against the event values and the launch
+    // parameters as Run creation renders them: every Run has its inputs'
+    // defaults, the policy test supplying no values of its own (RT-R2-5).
+    let refusal = admitted
+        .and_then(|clone_url| {
+            let facts = crate::exec::forge_token::event_facts(
+                &event,
+                clone_url.as_deref(),
+                &ir,
+                &guarded_off,
+            )
+            .map_err(|messages| {
+                crate::launch::governance::AdmissionRefusal::EventField { messages }
+            })?;
+            Ok(crate::launch::governance::step_privilege_refusals(
+                &ir,
+                &guarded_off,
+                &gov,
+                &params,
+                &facts,
+                &st.author_overlay,
+                st.placement.as_deref(),
+            ))
+        })
+        .map_or_else(
+            |refusal| {
+                Some(crate::launch::governance::admission_refusal_message(
+                    &refusal, org, &repo.name,
+                ))
+            },
+            |refused| (!refused.is_empty()).then(|| refused.join("; ")),
         );
-        (!refused.is_empty()).then(|| refused.join("; "))
-    });
     let compiled = PolicyTestCompiledDto {
         steps: ir.steps.len(),
         ir_version: ir.ir_version,
@@ -525,8 +591,16 @@ async fn pipeline_input(
         .principal_of(&event, &repo)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    let (facts, ctx) =
-        crate::launch::admission::run_create_facts(&event, linked, &path, &repo, &gov, now, None);
+    let (facts, ctx) = crate::launch::admission::run_create_facts(
+        &event,
+        linked,
+        &path,
+        &repo,
+        &gov,
+        now,
+        None,
+        guarded_off,
+    );
     let plugin_gates = run_create::plugin_gates(&ir);
     let input = match facts {
         Ok(facts) => {

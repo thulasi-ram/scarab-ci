@@ -210,6 +210,14 @@ const forgeMembers: Record<string, { id: string; seenAt: number }[]> = {
 };
 
 
+// GitHub (`default`) is the forge acme's connections are on: each member's
+// account there is their forge account. Sam Patel signed in with Okta only
+// and has not linked one.
+const forgeAccountsOf = (id: string) =>
+  (id === me.id ? me.identities : (principals.find((x) => x.id === id)?.identities ?? [])).filter(
+    (i) => i.provider === "default",
+  );
+
 /** `GET /v1/orgs/{org}/members`: one row per person who holds a role, plus
  * the forge's members of the org, by handle. */
 export function orgMembers(org: string): OrgMember[] {
@@ -226,6 +234,7 @@ export function orgMembers(org: string): OrgMember[] {
         org_role: null,
         repositories: [],
         via: [],
+        forge_accounts: forgeAccountsOf(id),
       };
       rows.set(id, r);
     }

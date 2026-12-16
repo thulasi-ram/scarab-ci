@@ -90,7 +90,7 @@ pub struct SecurityEventDto {
     /// `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
     /// `guard.not_consulted`, `binding.operator_grant`,
     /// `secret.match_checked`, `secret.match_limits_changed`,
-    /// `fork_run_approval.changed`,
+    /// `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
     /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked`,
     /// `diagnosis.move_requested`, `repair.applied|refused`.
     pub kind: String,

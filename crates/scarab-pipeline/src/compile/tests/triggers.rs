@@ -1,9 +1,9 @@
 //! Triggers: event kinds, predicates, cron schedules and upstream pipelines.
 
-use super::{compile, errors};
+use super::{compile, errors, guarded_off};
 use crate::compile::{cron_schedules_of, upstream_pipeline_of};
 use crate::ir::{cron_schedules, PipelineIr};
-use crate::when::{changed_paths_unapplied, excluded_steps, matches_trigger, reads_changed_paths};
+use crate::when::{changed_paths_unapplied, matches_trigger, reads_changed_paths};
 use serde_json::json;
 
 #[test]
@@ -299,9 +299,9 @@ steps:
     );
     assert!(reads_changed_paths(&ir, "push"));
     let readme = push_ctx("main", Some(&["README.md"]));
-    assert_eq!(excluded_steps(&ir, &readme).unwrap(), vec!["image"]);
+    assert_eq!(guarded_off(&ir, &readme).unwrap(), vec!["image"]);
     let unknown = push_ctx("main", None);
-    assert!(excluded_steps(&ir, &unknown).unwrap().is_empty());
+    assert!(guarded_off(&ir, &unknown).unwrap().is_empty());
     assert_eq!(
         changed_paths_unapplied(&ir, "push", &unknown).unwrap(),
         vec!["step `image`".to_string()]

@@ -123,8 +123,26 @@ if [ -n "$tunnel_url" ]; then
     if curl -sf -H "authorization: token $token" "$tunnel_url/api/v1/version" >/dev/null 2>&1; then break; fi
     sleep 2
   done
-  curl -sf -H "authorization: token $token" "$tunnel_url/api/v1/version" >/dev/null \
-    || die "Forgejo is not reachable at $tunnel_url"
+  if ! curl -sf -H "authorization: token $token" "$tunnel_url/api/v1/version" >/dev/null; then
+    # Say why before the EXIT trap deletes the tunnel: curl's own error and
+    # HTTP status, the address as the runner resolves it, and cloudflared's log.
+    echo "--- last probe:" >&2
+    curl -sS -o /dev/null -w 'HTTP %{http_code}\n' --max-time 15 \
+      -H "authorization: token $token" "$tunnel_url/api/v1/version" >&2 || true
+    echo "--- DNS for ${tunnel_url#https://}:" >&2
+    host="${tunnel_url#https://}"
+    if command -v getent >/dev/null 2>&1; then
+      getent hosts "$host" >&2 || echo "(does not resolve)" >&2
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c 'import socket, sys; print(socket.gethostbyname(sys.argv[1]))' "$host" >&2 \
+        || echo "(does not resolve)" >&2
+    else
+      echo "(no resolver tool: neither getent nor python3)" >&2
+    fi
+    echo "--- cloudflared log (last 40 lines):" >&2
+    kc logs -n "$ns" deploy/scarab-forgejo-tunnel --tail 40 >&2 || true
+    die "Forgejo is not reachable at $tunnel_url"
+  fi
 fi
 
 api() { curl -s -H "authorization: token $token" -H "content-type: application/json" "$@"; }

@@ -617,10 +617,12 @@ fn gate_reject_outcome(res: Result<bool, scarab_engine::RerunError>) -> Result<(
 /// HTTP header carrying an external-gate release token (`sha256=<hex>`).
 pub(crate) const GATE_TOKEN_HEADER: &str = "x-scarab-gate-token";
 
-/// Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
-/// verdict. No body, or `passed: true`, releases the gate; `passed: false`
-/// fails it with `reason`. A body must name `passed`, and a key other than
-/// these three is 400 (flow audit B1): a misspelt `pass` must not release.
+/// `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
+/// verdict on one wait. `passed: true` releases the gate; `passed: false`
+/// fails it with `reason`. A key other than these three is 400 (flow audit
+/// B1): a misspelt `pass` must not release. The server reads a body as a
+/// `SentVerdict`; this type is the published schema, closed to other keys
+/// as that one is.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalGateVerdict {
@@ -628,18 +630,43 @@ pub struct ExternalGateVerdict {
     pub passed: bool,
     /// Why the gate failed — required (1 to 1024 bytes, trimmed) with
     /// `passed: false`; ignored on a release.
-    #[serde(default)]
     pub reason: Option<String>,
     /// The wait this verdict answers: the id of the gate's open attempt, the
-    /// last entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,
-    /// read once when the caller starts to decide and sent on every retry.
+    /// `id` of the last entry of the gate step's `attempt_list` in
+    /// `GET /v1/runs/{id}`, read once when the caller starts to decide and
+    /// sent on every retry.
+    /// That read needs an API credential; the gate token does not grant it.
     /// A wait that is not the gate's open wait is 409 and changes nothing,
-    /// except a repeat of the release that released the gate. Absent or
-    /// `null`, the verdict answers whichever wait is open, so a retried or
-    /// replayed request can decide a later wait. It will be required in a
-    /// later breaking release.
+    /// except a repeat of the release that released the gate. A verdict
+    /// without it, `null` included, is 400.
+    pub attempt: String,
+}
+
+/// An [`ExternalGateVerdict`] as sent. `attempt` may be missing or `null`
+/// here so that leaving it out is answered with how to get it, not with
+/// serde's "missing field".
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentVerdict {
+    passed: bool,
     #[serde(default)]
-    pub attempt: Option<String>,
+    reason: Option<String>,
+    #[serde(default)]
+    attempt: Option<String>,
+}
+
+/// The refusal of a token verdict on run `run`'s gate that names no wait:
+/// 400, saying where the wait id comes from.
+fn attempt_missing(run: &RunId) -> ApiError {
+    ApiError::BadRequest(format!(
+        "the verdict must name `attempt`, the wait it answers: send \
+         `{{\"passed\": true, \"attempt\": \"<id>\"}}`. The id is the `id` of the last entry \
+         of the gate step's `attempt_list` in `GET /v1/runs/{run}`, which needs an API credential \
+         (the gate token does not grant it). Read it once when your tool starts to decide \
+         and send the same id on every retry. See \
+         https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate",
+        run = run.0
+    ))
 }
 
 /// Release an **external** gate by presenting its token — the path an
@@ -655,15 +682,16 @@ pub struct ExternalGateVerdict {
 /// its Project — the same check `approve_gate` makes. The token
 /// proves who is releasing, not that the deploy is still allowed.
 ///
-/// The same token can instead **fail** the gate with a reason: a body of
-/// `{"passed": false, "reason": "…"}` rejects it (journalled `by
-/// external:{step}`). A fail is never held — it only stops the deploy — so it
-/// skips the Environment check. No body, or `"passed": true`, is a release.
-/// A body may name the wait it answers (`attempt`): a wait no longer open
-/// is 409 and changes nothing.
-/// A body without `passed`, or with a key other than `passed`, `reason`
-/// and `attempt`, is 400 and changes nothing, as is an empty body sent as
-/// `application/json` (a fail verdict a proxy dropped must not release).
+/// The body names the wait it answers (`attempt`) and `passed`; a wait no
+/// longer open is 409 and changes nothing. `{"passed": false, "reason":
+/// "…", "attempt": "…"}` rejects the gate instead (journalled `by
+/// external:{step}`). A fail is never held — it only stops the deploy — so
+/// it skips the Environment check.
+/// No body, a body without `passed` or `attempt` (`null` included), or one
+/// with a key other than `passed`, `reason` and `attempt`, is 400 and
+/// changes nothing. Each of these is answered only after the token and the
+/// gate's kind are checked, so a caller without a valid token learns
+/// nothing new from them.
 #[utoipa::path(
     post,
     path = "/v1/runs/{id}/gates/{step}/release",
@@ -671,11 +699,11 @@ pub struct ExternalGateVerdict {
         ("id" = String, Path, description = "run id"),
         ("step" = String, Path, description = "the gate step's key (preferred) or its authored step id, percent-encoded")
     ),
-    request_body(content = Option<ExternalGateVerdict>, description = "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed`, `reason` and `attempt`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it; `attempt` names the wait the verdict answers. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`"),
+    request_body(content = ExternalGateVerdict, description = "external gate (`x-scarab-gate-token`): `{\"passed\": true, \"attempt\": \"…\"}` releases the gate; `{\"passed\": false, \"reason\": \"…\", \"attempt\": \"…\"}` fails it; no key but `passed`, `reason` and `attempt`. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`"),
     responses(
         (status = 202, description = "gate released (or, with a fail body, failed)"),
-        (status = 400, description = "malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason"),
-        (status = 401, description = "bad or missing token (checked before the step is looked up)"),
+        (status = 400, description = "no body, malformed body, a body without `passed` or `attempt` (`null` included) or with another key (the message names it), or a fail without a 1..1024-byte reason"),
+        (status = 401, description = "bad or missing token (checked before the step is looked up and before the body is read)"),
         (status = 404, description = "no such external gate, or token release disabled"),
         (status = 409, description = "the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project")
     )
@@ -692,12 +720,24 @@ pub(crate) async fn release_gate_external(
         let st = crate::plugin::state::PluginState::from_ref(&st);
         return crate::api::plugin::gates::release(&st, &headers, &id, &step, &body).await;
     }
+    let (run, step) = (RunId(id), StepId(step));
+    let verdict = read_external_verdict(&st, &headers, &run, &step, &body).await?;
+    decide_external_verdict(&st, &run, &step, verdict).await
+}
+
+/// Check the gate token, that the step is an external gate, and read the
+/// verdict body, in that order.
+async fn read_external_verdict(
+    st: &AppState,
+    headers: &HeaderMap,
+    run: &RunId,
+    step: &StepId,
+    body: &[u8],
+) -> Result<ExternalGateVerdict, ApiError> {
     // Token release is opt-in: without a configured secret the endpoint 404s.
     let Some(secret) = st.gate_token_secret.as_ref() else {
         return Err(ApiError::NotFound);
     };
-    let run = RunId(id);
-    let step = StepId(step);
 
     // Verify the token = HMAC(secret, "{run}:{authored step id}"),
     // constant-time, before anything about the step is answered: without a
@@ -712,52 +752,55 @@ pub(crate) async fn release_gate_external(
     // Only external gates are token-releasable; manual/timer are not.
     let is_external = st
         .db
-        .steps_of_run(&run)
+        .steps_of_run(run)
         .await?
         .iter()
-        .any(|s| s.step == step && s.gate_kind.as_deref() == Some("external"));
+        .any(|s| &s.step == step && s.gate_kind.as_deref() == Some("external"));
     if !is_external {
         return Err(ApiError::NotFound);
     }
 
-    // A fail verdict (only read once the token verifies): reject with the
-    // reason. Never held by the Environment — it only stops the deploy.
-    // No body is a release; a body must say `passed`. A request that says
-    // it carries JSON and carries none is refused: a fail verdict whose
-    // body a proxy dropped must not release the gate.
-    let empty = body.iter().all(u8::is_ascii_whitespace);
-    if empty && declares_json(&headers) {
-        return Err(ApiError::BadRequest(
-            "the request says it carries JSON and has no body: send `{\"passed\": true}`, \
-             or no body and no JSON content type, to release the gate"
-                .into(),
-        ));
+    // The body comes last: a verdict names its wait, so no body (a proxy
+    // that dropped a fail body included) is refused, never a release.
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Err(attempt_missing(run));
     }
-    let verdict: ExternalGateVerdict = if empty {
-        ExternalGateVerdict {
-            passed: true,
-            reason: None,
-            attempt: None,
-        }
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::BadRequest(format!("bad gate verdict body: {e}")))?
+    let sent: SentVerdict = serde_json::from_slice(body)
+        .map_err(|e| ApiError::BadRequest(format!("bad gate verdict body: {e}")))?;
+    let Some(attempt) = sent.attempt else {
+        return Err(attempt_missing(run));
     };
-    // The wait the verdict answers, when it names one: a stale one is the
-    // engine's StaleWait, a 409.
-    let wait = verdict.attempt.map(AttemptId);
+    Ok(ExternalGateVerdict {
+        passed: sent.passed,
+        reason: sent.reason,
+        attempt,
+    })
+}
+
+/// Act on a token verdict that [`read_external_verdict`] accepted.
+async fn decide_external_verdict(
+    st: &AppState,
+    run: &RunId,
+    step: &StepId,
+    verdict: ExternalGateVerdict,
+) -> Result<StatusCode, ApiError> {
+    // The wait the verdict answers: a stale one is the engine's StaleWait,
+    // a 409.
+    let wait = AttemptId(verdict.attempt);
+    // A fail verdict: reject with the reason. Never held by the
+    // Environment — it only stops the deploy.
     if !verdict.passed {
         let reason = gate_reject_reason(verdict.reason.as_deref().unwrap_or_default())?;
         gate_reject_outcome(
             scarab_engine::reject_gate(
                 st.db.as_ref(),
                 st.clock.as_ref(),
-                &run,
-                &step,
+                run,
+                step,
                 &format!("external:{}", step.0),
                 reason,
                 None,
-                wait.as_ref(),
+                Some(&wait),
             )
             .await,
         )?;
@@ -768,14 +811,14 @@ pub(crate) async fn release_gate_external(
     // about the Environment. The rules themselves are not evaluated — the
     // token IS this gate's approval (ADR-0034) — only whether the deploy may
     // still proceed at all.
-    let ctx = st.db.run_deploy_context(&run).await?;
+    let ctx = st.db.run_deploy_context(run).await?;
     let release = GateRelease::check(
         st.db.as_ref(),
         st.environment_governance.as_deref(),
         st.libraries.as_deref(),
         ctx.as_ref(),
-        &run,
-        &step,
+        run,
+        step,
         "the gate cannot release",
     )
     .await;
@@ -784,26 +827,10 @@ pub(crate) async fn release_gate_external(
     release.step?;
 
     rerun_outcome(
-        scarab_engine::release_gate(
-            st.db.as_ref(),
-            st.clock.as_ref(),
-            &run,
-            &step,
-            wait.as_ref(),
-        )
-        .await,
+        scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), run, step, Some(&wait))
+            .await,
     )?;
     Ok(StatusCode::ACCEPTED)
-}
-
-/// Whether the request's `Content-Type` is JSON (`application/json`, any
-/// parameters, any case).
-fn declares_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|t| t.split(';').next())
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
 }
 
 /// The distinct principals who have approved a `manual` gate `step` in its

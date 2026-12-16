@@ -385,3 +385,90 @@ async fn an_org_added_later_is_recorded_after_a_minute() {
         .await;
     assert_eq!(w.recorded("initech").await, vec![ada]);
 }
+
+/// A seeded Principal `github:<login>` (its id is its handle), named
+/// `display`.
+fn seed_github(w: &World, external_id: &str, login: &str, display: &str) -> String {
+    w.identities.seed(
+        &format!("github:{login}"),
+        &scarab_identity::ProviderIdentity {
+            provider: "github".into(),
+            external_id: external_id.into(),
+            handle: login.into(),
+            email: None,
+            email_verified: false,
+            display_name: Some(display.into()),
+        },
+    )
+}
+
+/// The Grant role search (git-bug 31a1c80) reads only the people acme
+/// knows: Alice holds a repository role there, the forge listed Bob as a
+/// member, Carol opened it. Erin only opened globex: a prefix does not find
+/// her from acme, and her exact handle does, by id and handle alone.
+/// Kills: a search over every Principal on the server; one that drops
+/// repository roles, forge members or visitors from the set; an exact
+/// match that shows an outsider's name and accounts; a prefix treated as
+/// exact.
+#[tokio::test]
+async fn the_grant_role_search_finds_only_the_people_the_org_knows() {
+    let w = world().await;
+    let (boss, _) = w.signs_in(1, "boss").await;
+    let alice = seed_github(&w, "101", "alice", "Alice A");
+    let bob = seed_github(&w, "102", "bob", "Bob B");
+    let carol = seed_github(&w, "103", "carol", "Carol C");
+    let erin = seed_github(&w, "105", "erin", "Erin E");
+    w.grant(
+        &alice,
+        Scope::Project {
+            org: "acme".into(),
+            name: "web".into(),
+        },
+        Role::Member,
+    )
+    .await;
+    w.identities
+        .replace_forge_org_memberships(&bob, "github", &["acme".to_string()], &[], 1_000)
+        .await
+        .unwrap();
+    w.identities
+        .record_org_visit("acme", &carol, 1_000)
+        .await
+        .unwrap();
+    w.identities
+        .record_org_visit("globex", &erin, 1_000)
+        .await
+        .unwrap();
+
+    let found = get_json(&w.app, &boss, "/v1/orgs/acme/principals?q=github:").await;
+    let ids: Vec<&str> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [alice.as_str(), bob.as_str(), carol.as_str()],
+        "{found}"
+    );
+    assert_eq!(found[0]["display_name"], "Alice A");
+    assert_eq!(
+        found[0]["identities"],
+        serde_json::json!([{ "provider": "github", "handle": "alice" }])
+    );
+
+    let found = get_json(&w.app, &boss, "/v1/orgs/acme/principals?q=github:erin").await;
+    assert_eq!(
+        found,
+        serde_json::json!([{
+            "id": erin, "handle": "github:erin", "display_name": null,
+            "claimed": true, "identities": [],
+        }])
+    );
+    let found = get_json(&w.app, &boss, "/v1/orgs/acme/principals?q=github:eri").await;
+    assert_eq!(found, serde_json::json!([]));
+    // From globex, where she opened it, the prefix finds her with her name.
+    let found = get_json(&w.app, &boss, "/v1/orgs/globex/principals?q=github:eri").await;
+    assert_eq!(found[0]["display_name"], "Erin E", "{found}");
+}
