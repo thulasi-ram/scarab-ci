@@ -2321,6 +2321,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/visitors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** People who opened an org and hold no role in it */
+        get: operations["list_visitors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/plugin-frames/{installation_id}/{path}": {
         parameters: {
             query?: never;
@@ -6249,6 +6266,31 @@ export interface components {
              *     stored under one (a global administrator's view; 0 otherwise).
              */
             unresolved_owner_entries: number;
+        };
+        /** @description One person who opened the org and holds no role in it. */
+        OrgVisitorDto: {
+            display_name?: string | null;
+            /**
+             * Format: int64
+             * @description When the server first recorded them opening the org, in milliseconds.
+             */
+            first_seen_at: number;
+            /** @description What people read and type (`github:alice`). */
+            handle: string;
+            /** @description The Principal's id: what the member page's URL carries. */
+            id: string;
+            /**
+             * @description The sign-in accounts linked to them, by provider: what tells two
+             *     people with similar names apart.
+             */
+            identities: components["schemas"]["PrincipalIdentityDto"][];
+            /**
+             * Format: int64
+             * @description When it last did, in milliseconds. A replica records a person and
+             *     org at most once every 15 minutes, so the time can be up to 15
+             *     minutes early.
+             */
+            last_seen_at: number;
         };
         /** @description One link of a Step's invoke chain, outermost first. */
         OriginLinkDto: {
@@ -15902,6 +15944,42 @@ export interface operations {
                 content?: never;
             };
             /** @description no such live token in this org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_visitors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgVisitorDto"][];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no role or identity store (authorization off) */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -6,8 +6,14 @@
 // box. It shows who someone IS (name, linked accounts, whether they have
 // signed in yet) and hands back their handle, which the server resolves to
 // the Principal a grant stores.
+//
+// Given `suggested` people (who signed in and opened the org and hold no role
+// in it), it lists them before anything is typed, tagged "no role". While
+// typing, the server's matches come first (a suggested one tagged), then the
+// suggested people that match only here. Every row shows the linked accounts.
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import { searchPrincipals, type PrincipalMatch } from "../api/client";
+import { pickerHits, type SuggestedPerson } from "../identities";
 import { Input } from "./Field";
 import Pill from "./Pill";
 
@@ -16,6 +22,8 @@ export default function PrincipalSearch(props: {
   /** Called with the picked person's handle. */
   onPick: (handle: string) => void;
   placeholder?: string;
+  /** People to offer first, newest first. */
+  suggested?: SuggestedPerson[];
 }) {
   const [q, setQ] = createSignal("");
   const [hits, setHits] = createSignal<PrincipalMatch[]>([]);
@@ -43,6 +51,8 @@ export default function PrincipalSearch(props: {
     }, 180);
   };
 
+  const listed = () => pickerHits(q(), props.suggested ?? [], q().trim() ? hits() : []);
+
   const pick = (handle: string) => {
     props.onPick(handle);
     setQ("");
@@ -60,15 +70,18 @@ export default function PrincipalSearch(props: {
       <Show when={error()}>
         <p class="error">{error()}</p>
       </Show>
-      <Show when={q().trim() && hits().length === 0 && !error()}>
+      <Show when={!q().trim() && listed().length > 0}>
+        <p class="fieldnote">Signed in and opened {props.org}, no role yet:</p>
+      </Show>
+      <Show when={q().trim() && listed().length === 0 && !error()}>
         <p class="fieldnote">
           No match. A user exists once they have signed in, or once their forge account has
           been imported from a repository.
         </p>
       </Show>
-      <Show when={hits().length > 0}>
+      <Show when={listed().length > 0}>
         <ul class="ps-list">
-          <For each={hits()}>
+          <For each={listed()}>
             {(h) => (
               <li>
                 <button type="button" class="ps-hit" onClick={() => pick(h.handle)}>
@@ -83,6 +96,9 @@ export default function PrincipalSearch(props: {
                   </For>
                   <Show when={!h.claimed}>
                     <Pill tone="muted" look="dotted">not signed in yet</Pill>
+                  </Show>
+                  <Show when={h.suggested}>
+                    <Pill tone="muted" look="dotted">no role</Pill>
                   </Show>
                 </button>
               </li>

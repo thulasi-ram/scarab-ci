@@ -9015,6 +9015,55 @@
         ]
       }
     },
+    "/v1/orgs/{org}/visitors": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "People who opened an org and hold no role in it",
+        "operationId": "list_visitors",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgVisitorDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no role or identity store (authorization off)"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/plugin-frames/{installation_id}/{path}": {
       "get": {
         "tags": [
@@ -17417,6 +17466,50 @@
             "format": "int64",
             "description": "Bootstrap owners entries that match only a verified email at login\nand name no Principal: not counted above, since no passkey is ever\nstored under one (a global administrator's view; 0 otherwise).",
             "minimum": 0
+          }
+        }
+      },
+      "OrgVisitorDto": {
+        "type": "object",
+        "description": "One person who opened the org and holds no role in it.",
+        "required": [
+          "id",
+          "handle",
+          "identities",
+          "first_seen_at",
+          "last_seen_at"
+        ],
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_seen_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server first recorded them opening the org, in milliseconds."
+          },
+          "handle": {
+            "type": "string",
+            "description": "What people read and type (`github:alice`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The Principal's id: what the member page's URL carries."
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrincipalIdentityDto"
+            },
+            "description": "The sign-in accounts linked to them, by provider: what tells two\npeople with similar names apart."
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it last did, in milliseconds. A replica records a person and\norg at most once every 15 minutes, so the time can be up to 15\nminutes early."
           }
         }
       },

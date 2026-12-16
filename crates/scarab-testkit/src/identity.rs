@@ -238,6 +238,9 @@ struct IdentitiesState {
     /// (org, principal id, provider) → seen_at: the forge org memberships
     /// sign-ins reported (git-bug 205c39b).
     memberships: std::collections::BTreeMap<(String, String, String), i64>,
+    /// (org, principal id) → (first_seen_at, last_seen_at): who opened
+    /// which org.
+    visits: std::collections::BTreeMap<(String, String), (i64, i64)>,
     minted: u64,
 }
 
@@ -516,6 +519,50 @@ impl IdentitiesState {
             .collect()
     }
 
+    /// A Principal this store never minted is refused, as Postgres's
+    /// foreign key refuses it.
+    fn record_org_visit(
+        &mut self,
+        org: &str,
+        principal: &str,
+        at_ms: i64,
+    ) -> Result<(), IdentityError> {
+        if !self.principals.contains_key(principal) {
+            return Err(IdentityError::Issuance(format!(
+                "no principal `{principal}`"
+            )));
+        }
+        // Never back, as Postgres's GREATEST; the first visit is kept.
+        let seen = self
+            .visits
+            .entry((org.to_string(), principal.to_string()))
+            .or_insert((at_ms, at_ms));
+        seen.1 = seen.1.max(at_ms);
+        let cutoff = at_ms - scarab_identity::ORG_VISIT_RETENTION_MS;
+        self.visits
+            .retain(|(o, _), (_, last)| o != org || *last >= cutoff);
+        Ok(())
+    }
+
+    fn org_visits(&self, org: &str, since_ms: i64) -> Vec<scarab_identity::OrgVisit> {
+        self.visits
+            .iter()
+            .filter(|((o, p), (_, last))| {
+                o == org
+                    && *last >= since_ms
+                    && self
+                        .principals
+                        .get(p)
+                        .is_some_and(|r| r.merged_into.is_none())
+            })
+            .map(|((_, p), (first, last))| scarab_identity::OrgVisit {
+                principal: p.clone(),
+                first_seen_at: *first,
+                last_seen_at: *last,
+            })
+            .collect()
+    }
+
     fn aliases_of(&self, id: &str) -> Vec<scarab_identity::PrincipalRecord> {
         let mut out: Vec<scarab_identity::PrincipalRecord> = Vec::new();
         let mut frontier = vec![id.to_string()];
@@ -770,6 +817,23 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         Ok(self
             .state()
             .has_forge_org_membership(principal, provider, orgs))
+    }
+
+    async fn record_org_visit(
+        &self,
+        org: &str,
+        principal: &str,
+        at_ms: i64,
+    ) -> Result<(), IdentityError> {
+        self.state().record_org_visit(org, principal, at_ms)
+    }
+
+    async fn org_visits(
+        &self,
+        org: &str,
+        since_ms: i64,
+    ) -> Result<Vec<scarab_identity::OrgVisit>, IdentityError> {
+        Ok(self.state().org_visits(org, since_ms))
     }
 }
 

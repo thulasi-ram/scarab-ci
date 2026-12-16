@@ -500,8 +500,22 @@ take nothing away, and so does a Forgejo org whose id the connection has not rea
 fewer GitHub org connections on a host, and on Forgejo, this happens only when the person signs in
 again: until then their tokens keep working.
 
+The switch at the top of Members, **Members** and **Signed in, no role**, each with a count, shows
+instead the people who signed in to Scarab and opened the org in the last 90 days, and hold no role
+in it and are not listed by the forge as its members (`?view=signed-in`, `GET
+/v1/orgs/{org}/visitors`, at most 200). Everyone who signs in can read every org, so this is how an
+admin finds who uses the org without a role. Each row shows the person's linked sign-in accounts
+and when they last opened the org, and has **Grant role**. Scarab records a visit when someone
+signed in through the browser opens the org's repositories, a repository's runs, or a run, at most
+once every 15 minutes per person and org on each server replica, so the time can be up to 15
+minutes early. An API token, and a configured owner, record nothing. A visit is deleted 90 days
+after the person last opened the org. An org admin sees the visits to their own org only. Being
+listed grants nothing; a role takes the person off the list.
+
 **Grant role**, at the right of the list's header,
-grants an org role to anyone in a dialog. **Manage** on a row opens the person's page
+grants an org role to anyone in a dialog. Its user search lists the people who signed in with no
+role before you type, marked **no role**. While you type it lists the matches as before, the
+people with no role marked, then the people with no role whose name or account matches. **Manage** on a row opens the person's page
 (`/orgs/<org>/settings/members/<subject>/manage`), where you change or revoke their org role
 (revoking asks you to type the subject) and see their repository roles, each linking to that
 repository's Access. A role on one repository

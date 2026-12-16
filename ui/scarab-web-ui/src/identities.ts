@@ -273,6 +273,63 @@ export type OrgMemberLike = {
   seen_at?: number | null;
 };
 
+/** A person the picker offers before anything is typed: someone who signed
+ * in and opened the org and holds no role in it, with their linked sign-in
+ * accounts. */
+export type SuggestedPerson = {
+  id: string;
+  handle: string;
+  display_name?: string | null;
+  identities: IdentityLike[];
+};
+
+/** A row of the person picker. `suggested` = one of the org's signed-in
+ * people with no role (tagged "no role"), whether or not the server's search
+ * found them too. */
+export type PickerHit = {
+  id: string;
+  handle: string;
+  display_name?: string | null;
+  claimed: boolean;
+  identities: IdentityLike[];
+  suggested: boolean;
+};
+
+/** What the person picker lists for `query`. With nothing typed: every
+ * suggested person, in their order (newest visit first). While typing: the
+ * server's matches first, a suggested person among them shown once, with
+ * the server's data and the "no role" tag; then the suggested people the
+ * server did not return whose handle, name or linked account contains the
+ * query (ignoring case). Each row shows the linked accounts, so two people
+ * with similar names can be told apart. */
+export function pickerHits(
+  query: string,
+  suggested: SuggestedPerson[],
+  hits: Omit<PickerHit, "suggested">[],
+): PickerHit[] {
+  const q = query.trim().toLowerCase();
+  const asHit = (s: SuggestedPerson): PickerHit => ({
+    id: s.id,
+    handle: s.handle,
+    display_name: s.display_name,
+    claimed: true,
+    identities: s.identities,
+    suggested: true,
+  });
+  if (!q) return suggested.map(asHit);
+  const tagged = new Set(suggested.map((s) => s.id));
+  const found = new Set(hits.map((h) => h.id));
+  const contains = (text: string | null | undefined) => (text ?? "").toLowerCase().includes(q);
+  const local = suggested.filter(
+    (s) =>
+      !found.has(s.id) &&
+      (contains(s.handle) ||
+        contains(s.display_name) ||
+        s.identities.some((i) => contains(`${i.provider}:${i.handle}`))),
+  );
+  return [...hits.map((h) => ({ ...h, suggested: tagged.has(h.id) })), ...local.map(asHit)];
+}
+
 /** The roles an org role can be, lowest first. */
 export const ORG_ROLES = ["viewer", "member", "admin", "owner"] as const;
 

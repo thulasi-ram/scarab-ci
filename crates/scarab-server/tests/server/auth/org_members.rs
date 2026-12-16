@@ -38,8 +38,8 @@ use scarab_testkit::{
 };
 
 /// acme's account id and installation, and globex's.
-const ACME: (u64, u64) = (500, 71);
-const GLOBEX: (u64, u64) = (600, 72);
+pub(super) const ACME: (u64, u64) = (500, 71);
+pub(super) const GLOBEX: (u64, u64) = (600, 72);
 
 /// The credential of every Forgejo connection on the stub, the only token
 /// `GET /api/v1/orgs/{name}` answers.
@@ -473,7 +473,7 @@ pub(super) fn app_pem() -> String {
 }
 
 /// A GitHub App installation on the stub forge serving `org`.
-fn github_connection(
+pub(super) fn github_connection(
     f: &Forge,
     org: &str,
     (account_id, installation): (u64, u64),
@@ -641,8 +641,8 @@ fn cookie(resp: &axum::response::Response, name: &str) -> Option<String> {
 /// A browser session: its cookie and the CSRF token an Administer request
 /// sends back.
 pub(super) struct Session {
-    cookie: String,
-    csrf: String,
+    pub(super) cookie: String,
+    pub(super) csrf: String,
 }
 
 /// A browser sign-in as whoever the stub says; returns the session and the
@@ -675,7 +675,11 @@ pub(super) async fn sign_in(app: &axum::Router) -> (Session, String) {
     (session, me["subject"].as_str().unwrap().to_string())
 }
 
-async fn get_json(app: &axum::Router, session: &Session, uri: &str) -> serde_json::Value {
+pub(super) async fn get_json(
+    app: &axum::Router,
+    session: &Session,
+    uri: &str,
+) -> serde_json::Value {
     let resp = app
         .clone()
         .oneshot(

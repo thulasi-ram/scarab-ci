@@ -18,6 +18,15 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **Members shows who opened the org without a role.** A switch on an org's Members page,
+  **Signed in, no role**, lists who signed in to Scarab and opened the org in the last 90 days
+  without a role in it or a forge membership, newest first, with their linked accounts, when they
+  last opened it (up to 15 minutes early) and **Grant role**. The Grant role dialog's user search
+  lists them before you type. A visit is deleted 90 days after the person last opened the org. See
+  [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings).
+
 ## [0.20.2] - 2026-12-16
 
 ### Bug Fixes

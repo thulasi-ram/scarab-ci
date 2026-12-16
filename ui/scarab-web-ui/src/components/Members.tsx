@@ -12,11 +12,23 @@
 // role, top right, grants an org role to anyone in a dialog. Changing
 // or revoking one is on the person's page (`…/settings/members/<id>/
 // manage`, routes/MemberManage.tsx), which also lists their repository roles.
+//
+// A switch in the header (`?view=signed-in`) shows instead the people who
+// signed in and opened this org in the last 90 days and hold no role in it,
+// newest first, each with when they last opened it and Grant role. The Grant
+// role dialog's picker offers the same people first.
 import { For, Show, createResource, createSignal } from "solid-js";
-import { A } from "@solidjs/router";
-import { grantRole, listMembers } from "../api/client";
+import { A, useSearchParams } from "@solidjs/router";
+import { grantRole, listMembers, listVisitors, type OrgVisitor } from "../api/client";
 import { absTime, relTime } from "../fmt";
-import { memberHref, orgMemberRows, ORG_ROLES, repoCountLabel, type MemberRow } from "../identities";
+import {
+  memberHref,
+  orgMemberRows,
+  ORG_ROLES,
+  repoCountLabel,
+  type MemberRow,
+  type SuggestedPerson,
+} from "../identities";
 import Icon from "./Icon";
 import Chips from "./Chips";
 import BusyButton, { useAction } from "./BusyButton";
@@ -25,23 +37,56 @@ import { Field, Select } from "./Field";
 import PrincipalSearch from "./PrincipalSearch";
 import Pill from "./Pill";
 
+type Person = { id: string; handle: string };
+
 export default function Members(props: { org: string }) {
+  const [search, setSearch] = useSearchParams<{ view?: string }>();
+  const signedIn = () => search.view === "signed-in";
   const [members, { refetch }] = createResource(() => listMembers(props.org));
-  // `true` = the dialog with no one picked; a row = Grant role from that row.
-  const [granting, setGranting] = createSignal<MemberRow | true | null>(null);
+  const [visitors, { refetch: refetchVisitors }] = createResource(() => listVisitors(props.org));
+  // `true` = the dialog with no one picked; a person = Grant role from their row.
+  const [granting, setGranting] = createSignal<Person | true | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
 
   const rows = () => (members.error ? [] : orgMemberRows(members() ?? []));
+  const visitorRows = () => (visitors.error ? [] : (visitors() ?? []));
   // `null` is a deployment with no role store (authorization off).
   const available = () => !members.loading && !members.error && members() !== null;
   const roleless = (r: MemberRow) => !r.orgRole && r.repos.length === 0;
+  const suggested = (): SuggestedPerson[] => visitorRows();
+  // Nothing, not 0, until the list has loaded.
+  const memberCount = () => (members.loading && !members() ? "" : rows().length);
+  const visitorCount = () =>
+    visitors.loading && !visitors.error && !visitors() ? "" : visitorRows().length;
 
   return (
     <div class="panel">
       <div class="panel-h">
-        <span>
-          Members · {props.org} <span class="tok-count">{rows().length}</span>
-        </span>
+        <div class="mem-head">
+          <span>Members · {props.org}</span>
+          <div class="mem-switch" role="tablist" aria-label={`People in ${props.org}`}>
+            <button
+              type="button"
+              role="tab"
+              class="mem-switch-opt"
+              classList={{ on: !signedIn() }}
+              aria-selected={!signedIn()}
+              onClick={() => setSearch({ view: undefined })}
+            >
+              Members <span class="tok-count">{memberCount()}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="mem-switch-opt"
+              classList={{ on: signedIn() }}
+              aria-selected={signedIn()}
+              onClick={() => setSearch({ view: "signed-in" })}
+            >
+              Signed in, no role <span class="tok-count">{visitorCount()}</span>
+            </button>
+          </div>
+        </div>
         <Show when={available()}>
           <button class="btn btn-primary btn-sm" onClick={() => setGranting(true)}>
             <Icon icon="plus" size={14} /> Grant role
@@ -56,89 +101,102 @@ export default function Members(props: { org: string }) {
           <p class="notice-ok">{notice()}</p>
         </Show>
 
-        <Show when={!members.loading || members()} fallback={<p class="empty">loading…</p>}>
-          <Show
-            when={members.error || members() !== null}
-            fallback={
-              <p class="empty">
-                This deployment has no role store: authorization is off, so there is nobody to
-                grant anything to.
-              </p>
-            }
-          >
+        <Show when={signedIn()}>
+          <SignedInPeople
+            org={props.org}
+            loading={visitors.loading && !visitors.error && !visitors()}
+            failed={!!visitors.error}
+            available={!visitors.error && visitors() !== null}
+            rows={visitorRows()}
+            onGrant={setGranting}
+          />
+        </Show>
+
+        <Show when={!signedIn()}>
+          <Show when={!members.loading || members()} fallback={<p class="empty">loading…</p>}>
             <Show
-              when={rows().length > 0}
+              when={members.error || members() !== null}
               fallback={
-                <Show when={!members.error}>
-                  <p class="empty">
-                    Nobody yet. This lists people with a role in {props.org}, and members of its
-                    GitHub or Forgejo org who have signed in to Scarab.
-                  </p>
-                </Show>
+                <p class="empty">
+                  This deployment has no role store: authorization is off, so there is nobody to
+                  grant anything to.
+                </p>
               }
             >
-              <p class="subtle">
-                People with a role in {props.org}, and members of its GitHub or Forgejo org who have
-                signed in to Scarab.
-              </p>
-              <div class="table-scroll">
-                <table class="table lib-table person-table" aria-label="Members">
-                  <thead>
-                    <tr>
-                      <th>Person</th>
-                      <th>Org role</th>
-                      <th>Repositories</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={rows()}>
-                      {(r) => (
-                        <tr>
-                          <td class="keep">
-                            <PersonCell
-                              display={r.display}
-                              handle={r.handle}
-                              pending={r.pending}
-                              href={memberHref(props.org, r.id)}
-                            />
-                          </td>
-                          <td>
-                            <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
-                              {(role) => <Pill tone="copper">{role()}</Pill>}
-                            </Show>
-                            <Show when={roleless(r) && r.seenAt}>
-                              {(at) => (
-                                <span
-                                  class="person-id subtle"
-                                  title={`The forge last said they are a member of ${props.org}'s account on ${absTime(at())}`}
-                                >
-                                  last checked {relTime(at())}
-                                </span>
-                              )}
-                            </Show>
-                          </td>
-                          <td>
-                            <Show when={r.repos.length > 0} fallback={<span class="subtle">none</span>}>
-                              {repoCountLabel(r.repos.length)}
-                            </Show>
-                          </td>
-                          <td class="acts keep">
-                            <Show when={roleless(r)}>
-                              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setGranting(r)}>
-                                Grant role
-                              </button>
-                            </Show>
-                            <A class="btn btn-ghost btn-sm" href={memberHref(props.org, r.id)}>
-                              Manage
-                            </A>
-                          </td>
-                        </tr>
-                      )}
-                    </For>
-                  </tbody>
-                </table>
-              </div>
+              <Show
+                when={rows().length > 0}
+                fallback={
+                  <Show when={!members.error}>
+                    <p class="empty">
+                      Nobody yet. This lists people with a role in {props.org}, and members of its
+                      GitHub or Forgejo org who have signed in to Scarab.
+                    </p>
+                  </Show>
+                }
+              >
+                <p class="subtle">
+                  People with a role in {props.org}, and members of its GitHub or Forgejo org who have
+                  signed in to Scarab.
+                </p>
+                <div class="table-scroll">
+                  <table class="table lib-table person-table" aria-label="Members">
+                    <thead>
+                      <tr>
+                        <th>Person</th>
+                        <th>Org role</th>
+                        <th>Repositories</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={rows()}>
+                        {(r) => (
+                          <tr>
+                            <td class="keep">
+                              <PersonCell
+                                display={r.display}
+                                handle={r.handle}
+                                pending={r.pending}
+                                href={memberHref(props.org, r.id)}
+                              />
+                            </td>
+                            <td>
+                              <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
+                                {(role) => <Pill tone="copper">{role()}</Pill>}
+                              </Show>
+                              <Show when={roleless(r) && r.seenAt}>
+                                {(at) => (
+                                  <span
+                                    class="person-id subtle"
+                                    title={`The forge last said they are a member of ${props.org}'s account on ${absTime(at())}`}
+                                  >
+                                    last checked {relTime(at())}
+                                  </span>
+                                )}
+                              </Show>
+                            </td>
+                            <td>
+                              <Show when={r.repos.length > 0} fallback={<span class="subtle">none</span>}>
+                                {repoCountLabel(r.repos.length)}
+                              </Show>
+                            </td>
+                            <td class="acts keep">
+                              <Show when={roleless(r)}>
+                                <button class="btn btn-ghost btn-sm" type="button" onClick={() => setGranting(r)}>
+                                  Grant role
+                                </button>
+                              </Show>
+                              <A class="btn btn-ghost btn-sm" href={memberHref(props.org, r.id)}>
+                                Manage
+                              </A>
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </div>
+              </Show>
             </Show>
           </Show>
         </Show>
@@ -151,12 +209,14 @@ export default function Members(props: { org: string }) {
         {(g) => (
           <GrantRoleDialog
             org={props.org}
-            person={g === true ? undefined : (g as MemberRow)}
+            person={g === true ? undefined : (g as Person)}
+            suggested={suggested()}
             onClose={() => setGranting(null)}
             onGranted={(subject, role) => {
               setGranting(null);
               setNotice(`${subject} is ${role} on all of ${props.org}.`);
               void refetch();
+              void refetchVisitors();
             }}
           />
         )}
@@ -170,6 +230,8 @@ export default function Members(props: { org: string }) {
 export function GrantRoleDialog(props: {
   org: string;
   person?: { id: string; handle: string };
+  /** People the picker offers first: the org's signed-in people with no role. */
+  suggested?: SuggestedPerson[];
   onClose: () => void;
   onGranted: (subject: string, role: string) => void;
 }) {
@@ -226,7 +288,10 @@ export function GrantRoleDialog(props: {
         required
         help="A user exists once they have signed in, or once a re-sync imported their forge account."
       >
-        <Show when={subject()} fallback={<PrincipalSearch org={props.org} onPick={setSubject} />}>
+        <Show
+          when={subject()}
+          fallback={<PrincipalSearch org={props.org} onPick={setSubject} suggested={props.suggested} />}
+        >
           <div class="tok-life">
             <span class="tok-scope mono">{subject()}</span>
             <button class="btn btn-ghost btn-sm" type="button" onClick={() => setSubject("")}>
@@ -241,6 +306,104 @@ export function GrantRoleDialog(props: {
         </Select>
       </Field>
     </Modal>
+  );
+}
+
+/** The people who signed in and opened the org and hold no role in it:
+ *  name, when they last opened it, and Grant role. */
+function SignedInPeople(props: {
+  org: string;
+  loading: boolean;
+  failed: boolean;
+  /** `false` = no role or identity store (authorization off). */
+  available: boolean;
+  rows: OrgVisitor[];
+  onGrant: (p: Person) => void;
+}) {
+  return (
+    <Show when={!props.loading} fallback={<p class="empty">loading…</p>}>
+      <Show when={props.failed}>
+        <p class="error">Could not load who signed in.</p>
+      </Show>
+      <Show
+        when={props.failed || props.available}
+        fallback={
+          <p class="empty">
+            This deployment has no role store: authorization is off, so there is nobody to grant
+            anything to.
+          </p>
+        }
+      >
+        <Show
+          when={props.rows.length > 0}
+          fallback={
+            <Show when={!props.failed}>
+              <p class="empty">
+                Nobody yet. This lists people who signed in to Scarab and opened {props.org} in the
+                last 90 days, and hold no role in it.
+              </p>
+            </Show>
+          }
+        >
+          <p class="subtle">
+            People who signed in to Scarab and opened {props.org} in the last 90 days, and hold no
+            role in it. Times can be up to 15 minutes early.
+          </p>
+          <div class="table-scroll">
+            <table class="table lib-table person-table" aria-label="Signed in, no role">
+              <thead>
+                <tr>
+                  <th>Person</th>
+                  <th>Last opened</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <For each={props.rows}>
+                  {(r) => (
+                    <tr>
+                      <td class="keep">
+                        <PersonCell
+                          display={r.display_name || r.handle}
+                          handle={r.handle}
+                          pending={false}
+                          href={memberHref(props.org, r.id)}
+                        />
+                        <Show when={r.identities.length > 0}>
+                          <span class="person-line">
+                            <For each={r.identities}>
+                              {(i) => (
+                                <Pill tone="plain" look="dotted">
+                                  {i.provider}:{i.handle}
+                                </Pill>
+                              )}
+                            </For>
+                          </span>
+                        </Show>
+                      </td>
+                      <td>
+                        <span class="subtle" title={absTime(r.last_seen_at)}>
+                          last opened {relTime(r.last_seen_at)}
+                        </span>
+                      </td>
+                      <td class="acts keep">
+                        <button
+                          class="btn btn-ghost btn-sm"
+                          type="button"
+                          onClick={() => props.onGrant({ id: r.id, handle: r.handle })}
+                        >
+                          Grant role
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </Show>
+      </Show>
+    </Show>
   );
 }
 

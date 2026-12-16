@@ -484,6 +484,7 @@ pub(crate) async fn org_repos(
     if !caller.may_globally(Action::Read) && !caller.may(&st, Action::Read, &scope).await? {
         return Err(ApiError::Forbidden);
     }
+    st.note_org_visit(&caller, &org).await;
     let global_admin = caller.may_globally(Action::Administer);
     let can_administer = global_admin || caller.may(&st, Action::Administer, &scope).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
