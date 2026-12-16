@@ -586,6 +586,14 @@ machine, see <a href="/scarab-ci/v0.21/get-started/local-development/">Local Dev
 <td>Comma-separated entries granted <code dir="auto">Owner</code> at login (bootstrap until scoped RBAC); others log in as <code dir="auto">Viewer</code>. An entry matches the Principal subject <strong>or</strong> a provider-verified <code dir="auto">email</code> claim (<code dir="auto">email_verified</code>); unverified email never grants <code dir="auto">Owner</code>.</td>
 </tr>
 <tr>
+<td><code dir="auto">SCARAB_OAUTH_PROVIDERS</code> / <code dir="auto">_FILE</code></td>
+<td>More login providers, as a YAML or JSON list: <code dir="auto">{id, name, client_id, client_secret | client_secret_env, authorize_url, token_url, userinfo_url, issuer?, scopes?, forge_url?, unqualified_ids?, login?}</code>. <code dir="auto">login: false</code> (default <code dir="auto">true</code>) makes a provider link-only: people link an account on it under Account settings, and nobody signs in with it. Boot is refused when no provider has <code dir="auto">login: true</code>, or when an email owners entry is qualified by a link-only provider. See <a href="/scarab-ci/v0.21/usage/policies/#linking-a-forge-account-without-signing-in-with-it">Linking a forge account without signing in with it</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">SCARAB_OAUTH_LOGIN</code></td>
+<td><code dir="auto">true</code> (default) or <code dir="auto">false</code>: whether people sign in with the provider set by <code dir="auto">SCARAB_OAUTH_CLIENT_ID</code> and the rest. <code dir="auto">false</code> makes it link-only.</td>
+</tr>
+<tr>
 <td><code dir="auto">SCARAB_CLOUD_IDENTITY_ISSUER</code></td>
 <td>The <code dir="auto">iss</code> of every cloud identity token: an <code dir="auto">https://</code> URL naming the install, never fetched. Set all four <code dir="auto">SCARAB_CLOUD_IDENTITY_*</code> settings or none; with none, cloud identities are off. See <a href="/scarab-ci/v0.21/usage/cloud-identities/">Cloud identities</a>.</td>
 </tr>
