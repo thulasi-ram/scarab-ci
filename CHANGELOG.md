@@ -18,6 +18,18 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-16
+
+### Bug Fixes
+
+- The dash in a refused row's run number column is centered.
+- Org Environment, passkey and linked-account cards start their lines under the title, not under
+  the icon.
+- In Settings > Security > Fork Run approval, an option's long description wraps beside its radio
+  button instead of dropping below it. The forge picker in Connections had the same fault.
+- The Members page says who it lists: people with a role in the org, and members of its GitHub or
+  Forgejo org who have signed in. The empty state no longer says only people with a role appear.
+
 ## [0.20.1] - 2026-12-16
 
 ### Features
@@ -4441,7 +4453,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.2...HEAD
+[0.20.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.18.0...v0.19.0

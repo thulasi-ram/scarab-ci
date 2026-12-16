@@ -126,7 +126,7 @@ function EnvironmentRow(props: { org: string; env: OrgEnvironment }) {
   return (
     <li class="tok">
       <div class="tok-head">
-        <Icon icon="rocket" size={15} />
+        <Icon icon="rocket" size={15} class="tok-icon" />
         <A
           href={environmentHref(props.org, env().name)}
           class="tok-name oenv-link"

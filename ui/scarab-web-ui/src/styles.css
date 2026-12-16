@@ -1942,9 +1942,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 /* Run number column: the per-repo `#N` handle, sequential so it scans
    straight down the list. `.runnum` is the shared identity chip (list
-   column + run-detail bar). A refused trigger has no Run, so a dash. */
+   column + run-detail bar). A refused trigger has no Run, so a dash, centred
+   in the column so it reads as an empty cell rather than a short number. */
 .rr-num { min-width: 0; }
-.rr-nonum { font: var(--t-mono); color: var(--muted-sage); cursor: default; }
+.rr-nonum { display: block; text-align: center; font: var(--t-mono); color: var(--muted-sage); cursor: default; }
 .runnum { display: inline-flex; flex-direction: column; gap: 1px; cursor: pointer; }
 .runnum .cap { font: var(--t-body); color: var(--muted-sage); }
 .runnum .n { font: var(--t-label); color: var(--soft-white); line-height: 1.1; }
@@ -4116,7 +4117,12 @@ a.lgtog { text-decoration: none; }
   gap: 7px;
 }
 .tok-dead { opacity: 0.6; }
-.tok-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.tok { --tok-icon: 15px; --tok-head-gap: 9px; }
+.tok-head { display: flex; align-items: center; gap: var(--tok-head-gap); flex-wrap: wrap; }
+/* A block whose identity line leads with an icon hangs the icon in the
+   margin: the lines under it start where the name starts. */
+.tok-icon { width: var(--tok-icon); height: var(--tok-icon); flex: none; }
+.tok:has(> .tok-head > .tok-icon) > :not(.tok-head) { padding-left: calc(var(--tok-icon) + var(--tok-head-gap)); }
 .tok-name { color: var(--soft-white); font: var(--t-mono); }
 .tok-scope { color: var(--muted-sage); }
 /* The ceiling, edged not filled (§edges) — copper, because it is a grant and
@@ -4407,6 +4413,10 @@ a.lgtog { text-decoration: none; }
   font: var(--t-body); cursor: pointer;
 }
 .sec-pick label.on { border-color: var(--emerald); }
+/* A choice with a name and a line under it (`.conn-forge`) takes the rest of
+   the row and wraps its own text, so a long line never drops the block under
+   the radio. */
+.sec-pick label > .conn-forge { flex: 1 1 0; min-width: 0; }
 .sec-result { display: grid; gap: 10px; margin-top: 10px; }
 .sec-result-body {
   margin: 0; background: var(--terminal); color: var(--terminal-ink);

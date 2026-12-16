@@ -70,10 +70,17 @@ export default function Members(props: { org: string }) {
               when={rows().length > 0}
               fallback={
                 <Show when={!members.error}>
-                  <p class="empty">Nobody holds a role in {props.org} yet.</p>
+                  <p class="empty">
+                    Nobody yet. This lists people with a role in {props.org}, and members of its
+                    GitHub or Forgejo org who have signed in to Scarab.
+                  </p>
                 </Show>
               }
             >
+              <p class="subtle">
+                People with a role in {props.org}, and members of its GitHub or Forgejo org who have
+                signed in to Scarab.
+              </p>
               <div class="table-scroll">
                 <table class="table lib-table person-table" aria-label="Members">
                   <thead>
