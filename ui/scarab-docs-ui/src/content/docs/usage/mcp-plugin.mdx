@@ -94,6 +94,12 @@ the operations you ticked, so leave the writes unticked unless you need them.
    program on the person's computer. An org that listed `claude.ai` before Scarab accepted
    loopback redirects admits Claude Code after upgrading, with no admin action.
 
+   To keep apps on people's computers out while allowing claude.ai, turn the org's switch off
+   with `PUT /v1/orgs/{org}/oauth/loopback-redirects` and `{"allowed": false}` (on by default,
+   API only, no settings page yet). Turning it off disconnects every app in the org that returns
+   to a person's computer, Claude Code included, and once, every connection made before this
+   release. See [Apps on a person's computer](/scarab-ci/usage/connected-apps/#apps-on-a-persons-computer).
+
 The endpoint's URL is:
 
 ```
@@ -127,6 +133,9 @@ Give it to the people who will connect.
 Other native clients connect the same way when their description lists a loopback redirect
 (`http://localhost/...`, `http://127.0.0.1/...` or `http://[::1]/...`). Scarab accepts it on
 any port.
+
+If the consent page answers "This org does not allow apps on a person's computer (loopback
+redirects).", an org admin has turned the org's switch off.
 
 To disconnect, use **Account settings › Connected apps**. Uninstalling the plugin disconnects
 everyone.

@@ -43,6 +43,11 @@
 //!   grant. Every access token carries its grant's id, so revoking a grant
 //!   (disconnect, uninstall, a removed metadata host, a reused secret)
 //!   revokes all of its tokens in the same transaction.
+//! - **Apps on a person's computer** (an http or loopback redirect) may
+//!   connect while the org's loopback-redirect switch is on, the default.
+//!   Turned off, the authorization request, the code exchange and every
+//!   refresh refuse them, and the grants they hold are revoked
+//!   ([`is_loopback_or_http_redirect`]).
 //! - **A killed, held or delisted installation** keeps its grants: the
 //!   token endpoint answers 503 `temporarily_unavailable` until it runs
 //!   again. Only an installation that is gone ends them.
@@ -208,6 +213,40 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
+/// Whether `redirect_uri` returns the code to an app on a person's own
+/// computer: an http URL, or a URL on a host that names this computer
+/// ([`names_this_computer`]) whatever its scheme. What an org's
+/// loopback-redirect switch refuses when it is off. Wider than the hosts
+/// [`check_client_metadata`] accepts, so that no spelling of a loopback
+/// host slips past the switch. Text that is not a URL counts as one, so the
+/// switch fails closed.
+pub(crate) fn is_loopback_or_http_redirect(redirect_uri: &str) -> bool {
+    match reqwest::Url::parse(redirect_uri) {
+        Ok(url) => url.scheme() == "http" || url.host_str().is_some_and(names_this_computer),
+        Err(_) => true,
+    }
+}
+
+/// Whether `host`, as a parsed URL's `host_str` writes it, names the
+/// computer it is resolved on: `localhost` or a name under it (one trailing
+/// dot allowed, any case), or a loopback or unspecified IP address
+/// (`127.0.0.0/8`, `0.0.0.0`, `::1`, `::`, and those IPv4 addresses mapped
+/// into IPv6).
+fn names_this_computer(host: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return v6.parse::<Ipv6Addr>().is_ok_and(|ip| {
+            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(v4)
+        });
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return v4(ip);
+    }
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost")
+}
+
 /// Whether `listed`, one of a document's `redirect_uris`, admits the
 /// loopback redirect `requested`: an http URL with the same host (no
 /// aliasing between `localhost` and the addresses), path and query, and no
@@ -284,6 +323,45 @@ mod tests {
         assert_eq!(client_id_host("http://claude.ai/x"), None);
         assert_eq!(client_id_host("https://claude.ai/"), None);
         assert_eq!(client_id_host("https://u:p@claude.ai/x"), None);
+    }
+
+    /// An http redirect, or one on any spelling of a loopback host whatever
+    /// the scheme, is an app on a person's computer; an https redirect
+    /// elsewhere is not.
+    #[test]
+    fn a_loopback_or_http_redirect_is_any_http_url_or_a_loopback_host() {
+        for redirect in [
+            "http://example.com/callback",
+            "https://localhost:5/callback",
+            "https://LOCALHOST/callback",
+            "https://localhost./callback",
+            "https://app.localhost/callback",
+            "https://app.localhost./callback",
+            "https://127.0.0.1/callback",
+            "https://127.0.0.2/callback",
+            "https://127.1/callback",
+            "https://0.0.0.0/callback",
+            "https://[::1]/callback",
+            "https://[::]/callback",
+            "https://[::ffff:127.0.0.5]/callback",
+            "https://[::ffff:0.0.0.0]/callback",
+            "myapp://127.0.0.3/callback",
+            "myapp://localhost/callback",
+            "http://localhost:53682/callback",
+            "not a url",
+        ] {
+            assert!(is_loopback_or_http_redirect(redirect), "{redirect}");
+        }
+        for redirect in [
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://localhost.example.com/callback",
+            "https://notlocalhost/callback",
+            "https://128.0.0.1/callback",
+            "https://[::ffff:10.0.0.1]/callback",
+            "https://[::2]/callback",
+        ] {
+            assert!(!is_loopback_or_http_redirect(redirect), "{redirect}");
+        }
     }
 
     /// A native client's loopback redirect matches a listed one on any port,

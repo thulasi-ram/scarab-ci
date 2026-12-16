@@ -18,6 +18,52 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- The Grant role dialog's user search (`GET /v1/orgs/{org}/principals`) lists only the people the
+  org knows: those with a role in it, its forge members, and those who opened it in the last 90
+  days. Before, an org admin could find, by part of a name or handle, anyone who had used another
+  org on the same server. An exact handle still finds anyone, returned by id and handle only, so a
+  role can still be granted to someone who has signed in but not opened the org.
+
+### Features
+
+- **Linking a forge account records org memberships.** Linking an account on a login provider with
+  a `forge_url` asks the forge which of the server's orgs the person belongs to, as a sign-in with
+  it does, so someone who signs in through another provider is listed on Members. A refused link
+  records nothing. See
+  [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings).
+- **Members shows each person's forge account.** Each row of an org's Members list names the
+  person's linked account on the org's forge (`forge_accounts` on `GET /v1/orgs/{org}/members`,
+  absent when no login provider is the org's forge), or says it is not linked, and **No forge
+  account**, with a count, shows only the people with none. See
+  [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings).
+- **A per-org switch for apps on a person's computer.** An org admin can refuse OAuth clients
+  whose redirect is an http URL or goes to `localhost`, a name under it, or a loopback or
+  unspecified IP address, such as Claude Code, with
+  `PUT /v1/orgs/{org}/oauth/loopback-redirects` and `{"allowed": false}` (`GET` reads it). It is
+  on by default, as before; turning it on asks for a passkey. While it is off, such a client is
+  refused at the consent page before its description is fetched, and its code and refresh secret
+  at the token endpoint. Turning it off revokes the org's connections from apps on people's
+  computers, and once, every connection made before this release, since their redirect was not
+  recorded. Each change is recorded as `oauth.loopback_redirects.changed`. Turn it off only once
+  every replica runs this release. API only; no settings page yet. See
+  [Connected apps](https://thulasi-ram.github.io/scarab-ci/usage/connected-apps/#apps-on-a-persons-computer).
+
+### Enhancement
+
+- An external gate verdict without `attempt` (a release with no body included) is still
+  accepted, and every answer to it once its body is read (a 409, or a 400 for a fail without a
+  valid reason, included) now carries `Deprecation: @1797379200` (RFC 9745) and a
+  `Link` to the docs with `rel="deprecation"`; the server logs a warning for each one it accepts.
+  `attempt` becomes required at the next breaking release. See
+  [Releasing an external gate](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate).
+
+### Bug Fixes
+
+- Two unlinks at once could drop the imported roles of the one the server refused; the roles now
+  go only with an unlink that commits.
+
 ## [0.21.1] - 2026-12-16
 
 ### Features

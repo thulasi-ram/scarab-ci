@@ -1048,6 +1048,22 @@ pub static OAUTH_CLIENT_METADATA_HOST_REMOVE: Op = op(
     &["path:org", "path:host"],
 );
 
+pub static OAUTH_LOOPBACK_REDIRECTS_PUT: Op = op(
+    "oauth.loopback_redirects.put",
+    "Allow or refuse apps on a person's computer (OAuth loopback redirects)",
+    // Turning it on lets apps on people's computers connect, and asks for a
+    // step-up. Turning it off, or a request that changes nothing, is exempt.
+    Class::Conditional {
+        mode: W,
+        rule: "turning it on",
+    },
+    "ADR-0086 §7: allowing loopback redirects loosens",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org"],
+);
+
 pub static PLUGIN_FETCH: Op = op(
     "plugin.fetch",
     "Fetch a plugin manifest to review",
@@ -1592,7 +1608,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 122] = [
+pub static ALL: [&Op; 123] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1676,6 +1692,7 @@ pub static ALL: [&Op; 122] = [
     &OAUTH_GRANT_REVOKE_OWN,
     &OAUTH_CLIENT_METADATA_HOST_ADD,
     &OAUTH_CLIENT_METADATA_HOST_REMOVE,
+    &OAUTH_LOOPBACK_REDIRECTS_PUT,
     &PLUGIN_FETCH,
     &PLUGIN_UPGRADE_FETCH,
     &PLUGIN_INSTALL,

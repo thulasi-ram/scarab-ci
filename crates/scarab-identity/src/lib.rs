@@ -28,7 +28,7 @@ pub use leak_checks::{
 /// confirmations, requests and the OrgSecurityEventLog.
 mod oauth;
 pub use oauth::{
-    OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
+    LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
     OAUTH_ACCESS_TOKEN_LIFETIME_MS, OAUTH_AUTHORIZATION_CODE_LIFETIME_MS,
     OAUTH_GRANT_IDLE_LIFETIME_MS, OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
 };
@@ -275,10 +275,6 @@ pub trait RbacStore: Send + Sync {
         seeds: &[(String, Role)],
         prune: bool,
     ) -> Result<u64, IdentityError>;
-    /// Delete every `import` row for `subject` seeded through `via`, in every
-    /// scope (ADR-0069 §6 unlink): a forge account the person no longer holds
-    /// stops granting roles. Native rows are untouched. Returns how many.
-    async fn drop_imports(&self, subject: &str, via: &str) -> Result<u64, IdentityError>;
     /// Delete every `import` row for `subject` within `org`, Org- and
     /// Project-scoped, whichever provider seeded it (flow audit 0.14.0 M9):
     /// the person left the forge org. Native rows and native revokes are
@@ -1024,6 +1020,23 @@ pub trait IdentityStore: Send + Sync {
     }
     /// Every identity pinned to Principal `id`, ordered by provider.
     async fn identities_of(&self, id: &str) -> Result<Vec<ProviderIdentity>, IdentityError>;
+    /// [`identities_of`](Self::identities_of) for each of `ids`: a list of
+    /// people asks once, not once per row. An id with no identity (or no
+    /// Principal) has no entry. The default reads one id at a time; a store
+    /// that can read them in one query overrides it.
+    async fn identities_of_many(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<ProviderIdentity>>, IdentityError> {
+        let mut out = std::collections::HashMap::new();
+        for id in ids {
+            let held = self.identities_of(id).await?;
+            if !held.is_empty() {
+                out.insert(id.clone(), held);
+            }
+        }
+        Ok(out)
+    }
     /// Attach `identity` — just proven by an OAuth round-trip the signed-in
     /// `principal` completed — to `principal` (ADR-0069 §6). Held by another
     /// Principal whose only identity it is → merge that one into `principal`,
@@ -1040,12 +1053,20 @@ pub trait IdentityStore: Send + Sync {
         now_ms: i64,
         folded: &FoldedPasskey,
     ) -> Result<LinkOutcome, IdentityError>;
-    /// Detach `principal`'s identity on `provider`. Refuses (`Conflict`), in
-    /// the same transaction as the delete, what [`unlink_refusal`] refuses:
-    /// the last identity, or the last one on a provider in `keep_one_of`
-    /// (the providers people can sign in with) — either would leave a
-    /// Principal nobody can sign in as. The caller drops the roles imported
-    /// through it first ([`RbacStore::drop_imports`]).
+    /// Detach `principal`'s identity on `provider`, and with it the role
+    /// bindings imported through that account (`import` rows seeded via
+    /// `provider`, in every scope) and the org memberships its sign-ins
+    /// reported, all in one transaction (ADR-0069 §6): a forge account the
+    /// person no longer holds stops granting roles. Native bindings, and
+    /// bindings imported through another provider, stay.
+    ///
+    /// Refuses (`Conflict`), in that transaction and before anything is
+    /// deleted, what [`unlink_refusal`] refuses: the last identity, or the
+    /// last one on a provider in `keep_one_of` (the providers people can
+    /// sign in with) — either would leave a Principal nobody can sign in as.
+    /// A refused unlink keeps the imported bindings. A store that cannot
+    /// reach the role bindings refuses every unlink rather than leave the
+    /// roles behind.
     async fn unlink(
         &self,
         principal: &str,
@@ -1055,11 +1076,16 @@ pub trait IdentityStore: Send + Sync {
     /// Every Principal folded into `id`, transitively (ADR-0069 §6) — an
     /// owners entry naming one of their handles still means this Principal.
     async fn aliases_of(&self, id: &str) -> Result<Vec<PrincipalRecord>, IdentityError>;
-    /// Unmerged Principals whose handle or a provider handle starts with
-    /// `query`, or whose display name contains it (case-insensitive), ordered
-    /// by handle, at most `limit`.
-    async fn search(&self, query: &str, limit: usize)
-        -> Result<Vec<PrincipalMatch>, IdentityError>;
+    /// Unmerged Principals among the ids in `among` whose handle or a
+    /// provider handle starts with `query`, or whose display name contains
+    /// it (case-insensitive), ordered by handle, at most `limit`. `among`
+    /// filters before the limit: people outside it never take a place.
+    async fn search(
+        &self,
+        query: &str,
+        among: &[String],
+        limit: usize,
+    ) -> Result<Vec<PrincipalMatch>, IdentityError>;
     /// Replace the orgs `principal` belongs to through `provider` with
     /// `orgs`, each seen at `now_ms` (git-bug 205c39b). A sign-in records
     /// what the forge reported, so an org the person has left drops out at

@@ -727,6 +727,10 @@ pub mod security_event_kind {
     /// §9). The detail holds the old and the new setting (`off`,
     /// `agent_started` or `all`).
     pub const FORK_RUN_APPROVAL_CHANGED: &str = "fork_run_approval.changed";
+    /// An org admin turned the org's OAuth loopback-redirect switch on or
+    /// off. The detail holds the old and the new value (`allowed`) and how
+    /// many grants turning it off revoked (`grants_revoked`).
+    pub const OAUTH_LOOPBACK_REDIRECTS_CHANGED: &str = "oauth.loopback_redirects.changed";
     /// The forge said a person left the org (flow audit 0.14.0 M9), and the
     /// server deleted one role binding a forge import had seeded for them.
     /// The target is the binding's scope; the detail holds its role.

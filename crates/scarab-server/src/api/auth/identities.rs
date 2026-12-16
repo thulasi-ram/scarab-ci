@@ -139,7 +139,7 @@ pub(crate) async fn link_callback(
     }
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
     let provider = st.oauth_provider(&flow.provider)?;
-    let identity = provider
+    let proven = provider
         .exchange_identity(
             code,
             Some(&oauth_callback_url(st)),
@@ -151,16 +151,30 @@ pub(crate) async fn link_callback(
             tracing::warn!(provider = %flow.provider, error = %e, "OAuth link callback: code exchange failed");
             ApiError::Unauthorized
         })?;
+    let identity = proven.identity();
     let now = st.clock.now().await.0;
-    let location = match store
+    let linked = store
         .link(
             &principal.subject,
-            &identity,
+            identity,
             now,
             &scarab_identity::FoldedPasskey::Unproven,
         )
-        .await
-    {
+        .await;
+    // The account is the person's now (committed): record the org
+    // memberships it proves, as a sign-in with it does. Nothing for a
+    // refused link, or one waiting for a passkey.
+    if matches!(
+        linked,
+        Ok(scarab_identity::LinkOutcome::Merged { .. }
+            | scarab_identity::LinkOutcome::Attached
+            | scarab_identity::LinkOutcome::AlreadyLinked)
+    ) {
+        provider
+            .record_memberships(&proven, &principal.subject)
+            .await;
+    }
+    let location = match linked {
         Ok(scarab_identity::LinkOutcome::Merged {
             from,
             removed_passkeys,
@@ -176,7 +190,7 @@ pub(crate) async fn link_callback(
             )
         }
         Ok(scarab_identity::LinkOutcome::NeedsFoldedPasskey { from, .. }) => {
-            match start_identity_merge(st, &sid, &principal.subject, &from, &identity, now).await {
+            match start_identity_merge(st, &sid, &principal.subject, &from, identity, now).await {
                 Ok(id) => format!("/settings/profile?identity_merge={}", query_escape(&id)),
                 Err(why) => format!(
                     "/settings/profile?identity_link_error={}",
@@ -464,15 +478,23 @@ pub(crate) async fn confirm_identity_merge(
         .verify_assertion_of(&actor, &facts, &pending.from, &sent, req.credential, now)
         .await?;
     let sid = facts.id.0.clone();
-    match store
+    let linked = store
         .link(
             &caller.principal.subject,
             &pending.identity,
             now,
             &scarab_identity::FoldedPasskey::Proven(passkey.id),
         )
-        .await
-    {
+        .await;
+    if matches!(
+        linked,
+        Ok(scarab_identity::LinkOutcome::Merged { .. }
+            | scarab_identity::LinkOutcome::Attached
+            | scarab_identity::LinkOutcome::AlreadyLinked)
+    ) {
+        record_linked_memberships(&st, &caller.principal.subject, &pending.identity).await;
+    }
+    match linked {
         Ok(scarab_identity::LinkOutcome::Merged {
             from,
             from_handle,
@@ -511,6 +533,26 @@ pub(crate) async fn confirm_identity_merge(
     }
 }
 
+/// The org memberships `identity` proves, recorded once a merge confirmed
+/// with a passkey has committed. The access token of the link's round-trip
+/// was not kept (a pending merge stores only the identity), so GitHub is
+/// asked with the installation tokens and a Forgejo org keeps its rows.
+async fn record_linked_memberships(
+    st: &AppState,
+    principal: &str,
+    identity: &scarab_identity::ProviderIdentity,
+) {
+    let Ok(provider) = st.oauth_provider(&identity.provider) else {
+        return;
+    };
+    provider
+        .record_memberships(
+            &oauth::ProvenIdentity::without_token(identity.clone()),
+            principal,
+        )
+        .await;
+}
+
 /// Percent-encode a query value (everything but RFC 3986 unreserved).
 fn query_escape(v: &str) -> String {
     v.bytes()
@@ -523,11 +565,11 @@ fn query_escape(v: &str) -> String {
         .collect()
 }
 
-/// Unlink the signed-in Principal's account on `provider` (ADR-0069 §6). The
-/// roles imported through that account go FIRST, so a failure between the two
-/// steps leaves less authority, never more. Refuses (409) to remove the last
-/// way to sign in: what remains must hold an account on a provider people
-/// sign in with (a link-only account does not count).
+/// Unlink the signed-in Principal's account on `provider` (ADR-0069 §6).
+/// The roles imported through that account go with it, in the store's
+/// transaction. Refuses (409) to remove the last way to sign in: what
+/// remains must hold an account on a provider people sign in with (a
+/// link-only account does not count). A refused unlink changes nothing.
 #[utoipa::path(delete, path = "/v1/me/identities/{provider}", summary = "Unlink a sign-in account", responses((status = 204, description = "unlinked"), (status = 409, description = "not linked, or the only way to sign in")))]
 pub(crate) async fn unlink_identity(
     State(st): State<AppState>,
@@ -539,31 +581,7 @@ pub(crate) async fn unlink_identity(
     // Empty when no OAuth provider is configured (dev): then every unlink is
     // refused, which is the safe answer for a rule about who can sign in.
     let keep_one_of = st.sign_in_provider_ids();
-    // The store decides, in its transaction. Asked first too, with the same
-    // rule, so a refused unlink never drops the imported roles below.
-    //
-    // A race remains: two unlinks of the same person can both pass this
-    // check, both drop their provider's imported roles, and the store then
-    // refuses the second. That person keeps the account and loses the roles
-    // imported through it until the next re-sync — less authority, never
-    // more. Dropping the roles after the unlink instead would leave them in
-    // place whenever the drop failed, with the account they came through
-    // gone: more authority than the person should hold.
-    let held: Vec<String> = store
-        .identities_of(&principal.subject)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-        .into_iter()
-        .map(|i| i.provider)
-        .collect();
-    if let Some(why) = scarab_identity::unlink_refusal(&held, &provider, &keep_one_of) {
-        return Err(ApiError::Conflict(why));
-    }
-    if let Some(rbac) = st.rbac.as_ref() {
-        rbac.drop_imports(&principal.subject, &provider)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    }
+    // The store decides and drops the imported roles in one transaction.
     match store
         .unlink(&principal.subject, &provider, &keep_one_of)
         .await

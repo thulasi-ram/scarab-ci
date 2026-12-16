@@ -1,12 +1,13 @@
-//! [`OAuthStore`] on Postgres (ADR-0086 §7, migration 0113): client metadata
-//! hosts, authorization codes and grants.
+//! [`OAuthStore`] on Postgres (ADR-0086 §7, migrations 0113 and 0143): client
+//! metadata hosts, each org's loopback-redirect switch, authorization codes
+//! and grants.
 
 use async_trait::async_trait;
 use sqlx::Row;
 
 use scarab_identity::{
-    IdentityError, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
-    PrincipalToken,
+    IdentityError, LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost,
+    OAuthGrant, OAuthStore, PrincipalToken,
 };
 
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
@@ -17,7 +18,7 @@ const CODE_COLUMNS: &str = "org, installation_id, resource, client_id, client_ho
 
 const GRANT_COLUMNS: &str = "id, org, installation_id, resource, client_id, client_host, \
      principal_subject, operations, role, created_at, last_used_at, expires_at, generation, \
-     rotated_at, access_token_id, retried, revoked_at, revoked_reason";
+     rotated_at, access_token_id, retried, revoked_at, revoked_reason, loopback_redirect";
 
 /// Revoke, inside `tx`, every live access token minted for one of
 /// `grant_ids`.
@@ -86,7 +87,31 @@ fn grant_from_row(r: &sqlx::postgres::PgRow) -> Result<OAuthGrant, IdentityError
         retried: r.get("retried"),
         revoked_at: r.get("revoked_at"),
         revoked_reason: r.get("revoked_reason"),
+        loopback_redirect: r.get("loopback_redirect"),
     })
+}
+
+/// Lock `org`'s loopback-redirect row inside `tx`, writing the default (on)
+/// first when the org has none, and read it. Turning the switch off and
+/// storing a grant both take this lock, so whichever comes second sees the
+/// other's committed write.
+async fn lock_loopback_redirects(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+) -> Result<bool, IdentityError> {
+    sqlx::query(
+        "INSERT INTO oauth_loopback_redirects (org, allowed) VALUES ($1, true)
+         ON CONFLICT (org) DO NOTHING",
+    )
+    .bind(org)
+    .execute(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    sqlx::query_scalar("SELECT allowed FROM oauth_loopback_redirects WHERE org = $1 FOR UPDATE")
+        .bind(org)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(identity_err)
 }
 
 #[async_trait]
@@ -163,6 +188,65 @@ impl OAuthStore for PostgresDb {
         revoke_grant_tokens(&mut tx, &revoked, now_ms).await?;
         tx.commit().await.map_err(identity_err)?;
         Ok(true)
+    }
+
+    async fn loopback_redirects_allowed(&self, org: &str) -> Result<bool, IdentityError> {
+        let allowed: Option<bool> =
+            sqlx::query_scalar("SELECT allowed FROM oauth_loopback_redirects WHERE org = $1")
+                .bind(org)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(identity_err)?;
+        Ok(allowed.unwrap_or(true))
+    }
+
+    async fn set_loopback_redirects(
+        &self,
+        org: &str,
+        allowed: bool,
+        expected_old: bool,
+        by: &str,
+        now_ms: i64,
+    ) -> Result<LoopbackRedirectsSet, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        if lock_loopback_redirects(&mut tx, org).await? != expected_old {
+            return Ok(LoopbackRedirectsSet {
+                changed: false,
+                revoked_grants: 0,
+            });
+        }
+        sqlx::query(
+            "UPDATE oauth_loopback_redirects SET allowed = $2, updated_by = $3, updated_at = $4
+              WHERE org = $1",
+        )
+        .bind(org)
+        .bind(allowed)
+        .bind(by)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        let mut revoked: Vec<String> = Vec::new();
+        if expected_old && !allowed {
+            revoked = sqlx::query_scalar(
+                "UPDATE oauth_grants
+                    SET revoked_at = $2, revoked_reason = 'loopback redirects turned off'
+                  WHERE org = $1 AND revoked_at IS NULL
+                    AND loopback_redirect IS DISTINCT FROM false
+                  RETURNING id",
+            )
+            .bind(org)
+            .bind(now_ms)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+            revoke_grant_tokens(&mut tx, &revoked, now_ms).await?;
+        }
+        tx.commit().await.map_err(identity_err)?;
+        Ok(LoopbackRedirectsSet {
+            changed: true,
+            revoked_grants: revoked.len() as u64,
+        })
     }
 
     async fn put_authorization_code(
@@ -276,11 +360,17 @@ impl OAuthStore for PostgresDb {
         Ok(done.rows_affected())
     }
 
-    async fn put_oauth_grant(&self, grant: &OAuthGrant) -> Result<(), IdentityError> {
+    async fn put_oauth_grant(&self, grant: &OAuthGrant) -> Result<bool, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        if grant.loopback_redirect != Some(false)
+            && !lock_loopback_redirects(&mut tx, &grant.org).await?
+        {
+            return Ok(false);
+        }
         sqlx::query(&format!(
             "INSERT INTO oauth_grants ({GRANT_COLUMNS})
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                     $18)"
+                     $18, $19)"
         ))
         .bind(&grant.id)
         .bind(&grant.org)
@@ -300,10 +390,12 @@ impl OAuthStore for PostgresDb {
         .bind(grant.retried)
         .bind(grant.revoked_at)
         .bind(&grant.revoked_reason)
-        .execute(self.pool())
+        .bind(grant.loopback_redirect)
+        .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
-        Ok(())
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
     }
 
     async fn put_oauth_access_token(

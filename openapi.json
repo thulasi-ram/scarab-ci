@@ -5529,6 +5529,122 @@
         ]
       }
     },
+    "/v1/orgs/{org}/oauth/loopback-redirects": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Whether apps on a person's computer may connect (loopback redirects)",
+        "operationId": "get_loopback_redirects",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoopbackRedirectsDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such org, or the OAuth authorization server is off"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Allow or refuse apps on a person's computer (loopback redirects; step-up to allow)",
+        "operationId": "put_loopback_redirects",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoopbackRedirectsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoopbackRedirectsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a body that is not `{\"allowed\": true}` or `{\"allowed\": false}`"
+          },
+          "403": {
+            "description": "not an org admin, or `step_up_required` to turn it on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such org, or the OAuth authorization server is off"
+          },
+          "409": {
+            "description": "another admin changed it since this request read it"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/plugin-fetch": {
       "post": {
         "tags": [
@@ -7650,12 +7766,13 @@
           "Auth & Identity"
         ],
         "summary": "Search users for a grant or approver entry",
+        "description": "An exact handle (matched as a typed grant subject is, ignoring case when\nno handle matches exactly) still finds anyone, so an admin can grant a\nrole to someone who has signed in but never opened the org. Outside the\norg that person is returned by id and handle only: no display name and\nno linked accounts.",
         "operationId": "search_principals",
         "parameters": [
           {
             "name": "q",
             "in": "query",
-            "description": "handle prefix, or a display-name fragment",
+            "description": "handle prefix, or a display-name fragment, among the people the org knows; an exact handle finds anyone",
             "required": true,
             "schema": {
               "type": "string"
@@ -10528,7 +10645,7 @@
           "Runs"
         ],
         "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token, in `x-scarab-gate-token`, is\n`sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, \"{run}:{step}\")>`,\nwhere `{step}` is the gate's authored step id even when the path names\nit by its key; verified in constant time, before the step is looked up;\nno per-gate storage. The endpoint is 404 when no token secret is\nconfigured, and only releases gates of kind `external` (manual gates\nstay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
-        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body may name the wait it answers (`attempt`): a wait no longer open\nis 409 and changes nothing.\nA body without `passed`, or with a key other than `passed`, `reason`\nand `attempt`, is 400 and changes nothing, as is an empty body sent as\n`application/json` (a fail verdict a proxy dropped must not release).",
+        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body may name the wait it answers (`attempt`): a wait no longer open\nis 409 and changes nothing. A verdict that names no wait (no body\nincluded) is deprecated: every answer to it once the body is read, a 409\nor a 400 for a fail without a valid reason included, carries\n`Deprecation` (RFC 9745) and a `Link` to the docs.\nA body without `passed`, or with a key other than `passed`, `reason`\nand `attempt`, is 400 and changes nothing, as is an empty body sent as\n`application/json` (a fail verdict a proxy dropped must not release).",
         "operationId": "release_gate_external",
         "parameters": [
           {
@@ -10569,7 +10686,21 @@
         },
         "responses": {
           "202": {
-            "description": "gate released (or, with a fail body, failed)"
+            "description": "gate released (or, with a fail body, failed)",
+            "headers": {
+              "Deprecation": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`@1797379200` (RFC 9745) on every answer to a token verdict that names no `attempt` once its body is read: this one, a 409, or a 400 for a fail without a valid reason; not a 400 for a body that cannot be read"
+              },
+              "Link": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "with `Deprecation`: the docs on naming the wait, `rel=\"deprecation\"`"
+              }
+            }
           },
           "400": {
             "description": "malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason"
@@ -14803,7 +14934,7 @@
               "string",
               "null"
             ],
-            "description": "The wait this verdict answers: the id of the gate's open attempt, the\nlast entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,\nread once when the caller starts to decide and sent on every retry.\nA wait that is not the gate's open wait is 409 and changes nothing,\nexcept a repeat of the release that released the gate. Absent or\n`null`, the verdict answers whichever wait is open, so a retried or\nreplayed request can decide a later wait. It will be required in a\nlater breaking release."
+            "description": "The wait this verdict answers: the id of the gate's open attempt, the\nlast entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,\nread once when the caller starts to decide and sent on every retry.\nA wait that is not the gate's open wait is 409 and changes nothing,\nexcept a repeat of the release that released the gate. Absent or\n`null`, the verdict answers whichever wait is open, so a retried or\nreplayed request can decide a later wait. Leaving it out is\ndeprecated: every answer then carries `Deprecation` and `Link`\nheaders, and it becomes required at the next breaking release."
           },
           "passed": {
             "type": "boolean",
@@ -16358,6 +16489,20 @@
           }
         }
       },
+      "LoopbackRedirectsDto": {
+        "type": "object",
+        "description": "An org's loopback-redirect switch: `GET` and `PUT`\n`/v1/orgs/{org}/oauth/loopback-redirects`.",
+        "required": [
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "Whether apps on a person's computer may connect: a client whose\nredirect is http, or goes on any scheme to `localhost`, a name under\nit, or a loopback or unspecified IP address, such as Claude Code. On\nunless an admin turned it off."
+          }
+        },
+        "additionalProperties": false
+      },
       "ManifestDiffDto": {
         "type": "object",
         "description": "The installed manifest against the new one, group by group.",
@@ -17175,6 +17320,16 @@
               "string",
               "null"
             ]
+          },
+          "forge_accounts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PrincipalIdentityDto"
+            },
+            "description": "Their linked accounts on the forges that serve the org's\nconnections: the login providers whose forge URL is a connection's.\nEmpty = they have not linked one, so the forge's roles and member\nlists cannot reach them. Absent = no login provider is a forge of\nthis org's (or no identity store or registry is wired), so there is\nnothing to link."
           },
           "handle": {
             "type": "string",
@@ -21183,7 +21338,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [

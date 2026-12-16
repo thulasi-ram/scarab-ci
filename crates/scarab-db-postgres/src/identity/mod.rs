@@ -378,23 +378,6 @@ impl scarab_identity::RbacStore for PostgresDb {
         Ok(pruned)
     }
 
-    async fn drop_imports(
-        &self,
-        subject: &str,
-        via: &str,
-    ) -> Result<u64, scarab_identity::IdentityError> {
-        Ok(sqlx::query(
-            "DELETE FROM rbac_bindings
-             WHERE subject = $1 AND origin = 'import' AND imported_via = $2",
-        )
-        .bind(subject)
-        .bind(via)
-        .execute(self.pool())
-        .await
-        .map_err(identity_err)?
-        .rows_affected())
-    }
-
     async fn drop_org_imports(
         &self,
         subject: &str,
@@ -1102,6 +1085,20 @@ impl scarab_identity::IdentityStore for PostgresDb {
         if let Some(why) = scarab_identity::unlink_refusal(&providers, provider, keep_one_of) {
             return Err(scarab_identity::IdentityError::Conflict(why));
         }
+        // The roles imported through the account go with it, in this
+        // transaction: a refused unlink (above) keeps them, and a committed
+        // one cannot leave them behind. A row may be keyed by the handle
+        // (written before ADR-0080); LeftOrg deletes both too.
+        sqlx::query(
+            "DELETE FROM rbac_bindings
+             WHERE (subject = $1 OR subject = (SELECT handle FROM principals WHERE id = $1))
+               AND origin = 'import' AND imported_via = $2",
+        )
+        .bind(principal)
+        .bind(provider)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
         sqlx::query("DELETE FROM principal_identities WHERE principal_id = $1 AND provider = $2")
             .bind(principal)
             .bind(provider)
@@ -1199,39 +1196,65 @@ impl scarab_identity::IdentityStore for PostgresDb {
         &self,
         id: &str,
     ) -> Result<Vec<scarab_identity::ProviderIdentity>, scarab_identity::IdentityError> {
+        Ok(self
+            .identities_of_many(&[id.to_string()])
+            .await?
+            .remove(id)
+            .unwrap_or_default())
+    }
+
+    async fn identities_of_many(
+        &self,
+        ids: &[String],
+    ) -> Result<
+        std::collections::HashMap<String, Vec<scarab_identity::ProviderIdentity>>,
+        scarab_identity::IdentityError,
+    > {
+        let mut out: std::collections::HashMap<String, Vec<scarab_identity::ProviderIdentity>> =
+            std::collections::HashMap::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
         let rows = sqlx::query(
-            "SELECT i.provider, i.external_id, i.handle, i.email, i.email_verified,
-                    p.display_name
+            "SELECT i.principal_id, i.provider, i.external_id, i.handle, i.email,
+                    i.email_verified, p.display_name
              FROM principal_identities i JOIN principals p ON p.id = i.principal_id
-             WHERE i.principal_id = $1
-             ORDER BY i.provider",
+             WHERE i.principal_id = ANY($1)
+             ORDER BY i.principal_id, i.provider",
         )
-        .bind(id)
+        .bind(ids)
         .fetch_all(self.pool())
         .await
         .map_err(identity_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| scarab_identity::ProviderIdentity {
-                provider: r.get("provider"),
-                external_id: r.get("external_id"),
-                handle: r.get("handle"),
-                email: r.get("email"),
-                email_verified: r.get("email_verified"),
-                display_name: r.get("display_name"),
-            })
-            .collect())
+        for r in rows {
+            out.entry(r.get("principal_id"))
+                .or_default()
+                .push(scarab_identity::ProviderIdentity {
+                    provider: r.get("provider"),
+                    external_id: r.get("external_id"),
+                    handle: r.get("handle"),
+                    email: r.get("email"),
+                    email_verified: r.get("email_verified"),
+                    display_name: r.get("display_name"),
+                });
+        }
+        Ok(out)
     }
 
     async fn search(
         &self,
         query: &str,
+        among: &[String],
         limit: usize,
     ) -> Result<Vec<scarab_identity::PrincipalMatch>, scarab_identity::IdentityError> {
+        if among.is_empty() {
+            return Ok(Vec::new());
+        }
         let q = scarab_identity::like_literal(query);
         let rows = sqlx::query(
             "SELECT p.id, p.handle, p.display_name, p.claimed_at FROM principals p
              WHERE p.merged_into IS NULL
+               AND p.id = ANY($3)
                AND (p.handle ILIKE $1 || '%'
                     OR p.display_name ILIKE '%' || $1 || '%'
                     OR EXISTS (SELECT 1 FROM principal_identities i
@@ -1241,21 +1264,25 @@ impl scarab_identity::IdentityStore for PostgresDb {
         )
         .bind(&q)
         .bind(limit as i64)
+        .bind(among)
         .fetch_all(self.pool())
         .await
         .map_err(identity_err)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in rows {
-            let id: String = r.get("id");
-            out.push(scarab_identity::PrincipalMatch {
-                identities: self.identities_of(&id).await?,
-                handle: r.get("handle"),
-                display_name: r.get("display_name"),
-                claimed: r.get::<Option<i64>, _>("claimed_at").is_some(),
-                id,
-            });
-        }
-        Ok(out)
+        let ids: Vec<String> = rows.iter().map(|r| r.get("id")).collect();
+        let mut linked = self.identities_of_many(&ids).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let id: String = r.get("id");
+                scarab_identity::PrincipalMatch {
+                    identities: linked.remove(&id).unwrap_or_default(),
+                    handle: r.get("handle"),
+                    display_name: r.get("display_name"),
+                    claimed: r.get::<Option<i64>, _>("claimed_at").is_some(),
+                    id,
+                }
+            })
+            .collect())
     }
 
     async fn replace_forge_org_memberships(

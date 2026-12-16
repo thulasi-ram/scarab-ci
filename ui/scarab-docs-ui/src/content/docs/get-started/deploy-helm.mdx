@@ -447,8 +447,12 @@ Members lists one row per person: their org role, which applies to every reposit
 and how many repositories they hold a role in. Someone who holds roles on single repositories only
 is listed with no org role. So is someone with no role at all whom the forge reported as a member
 of the org's account when they last signed in, and their row has **Grant role**. Scarab asks at
-each sign-in through a login provider with a `forge_url`; linking an account records no org
-membership. On GitHub, each org's App installation
+each sign-in through a login provider with a `forge_url`, and when someone links an account on
+such a provider under Account settings, once the link is saved. A link Scarab refuses records
+nothing. A link confirmed with a passkey (the account was another user's only sign-in) asks
+GitHub as a sign-in does; on Forgejo it keeps the person's rows as they were, because the token
+the link was issued is not kept, and their next sign-in with that account records them. On
+GitHub, each org's App installation
 checks the person's login (`GET /orgs/{org}/members/{login}`), which needs the App's
 Organization permission **Members: read**; the login provider needs no extra scope. Until an
 installation approves that permission, GitHub answers `403`, sign-in still works, and whatever an
@@ -478,6 +482,13 @@ nothing is taken away. A connection to a user account lists its owner once it ha
 account's id. The row of someone with no role says when the forge last confirmed the
 membership ("last checked 3d ago"); a sign-in the forge did not answer for leaves that time as it
 was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing.
+
+Each row also shows the person's linked account on the org's forge (the login provider whose
+`forge_url` is the host of one of the org's connections), for example `default:alice`, or
+**not linked**. Someone who has not linked one gets no roles from a re-sync of collaborators and
+is not listed as a forge member. **No forge account**, above the table, with a count, shows only
+those people. When no login provider's `forge_url` is the host of one of the org's connections,
+the column and the switch are not shown.
 
 When a GitHub host has more than 5 org connections, sign-in does not ask about each org.
 Instead, every 6 hours one server replica lists each org's members with the org's installation
@@ -514,9 +525,13 @@ after the person last opened the org. An org admin sees the visits to their own 
 listed grants nothing; a role takes the person off the list.
 
 **Grant role**, at the right of the list's header,
-grants an org role to anyone in a dialog. Its user search lists the people who signed in with no
-role before you type, marked **no role**. While you type it lists the matches as before, the
-people with no role marked, then the people with no role whose name or account matches. **Manage** on a row opens the person's page
+grants an org role in a dialog. Its user search lists the people who signed in with no
+role before you type, marked **no role**. While you type it searches only the people the org
+knows: those who hold a role in it, those the forge listed as its members, and those who opened
+it in the last 90 days. Someone known only to another org on the same server is not found by part
+of a name. Typing their whole handle (`github:erin`) still finds them, by handle only, without
+their name or linked accounts, so you can grant a role to someone who has signed in but not yet
+opened the org. **Manage** on a row opens the person's page
 (`/orgs/<org>/settings/members/<subject>/manage`), where you change or revoke their org role
 (revoking asks you to type the subject) and see their repository roles, each linking to that
 repository's Access. A role on one repository

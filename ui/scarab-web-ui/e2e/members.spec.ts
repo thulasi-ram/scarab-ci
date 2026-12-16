@@ -32,10 +32,30 @@ test("Members lists one row per person, each managed on its own page", async ({ 
     "Person",
     "Org role",
     "Repositories",
+    "Forge account",
     "",
   ]);
   const jordan = table.getByRole("row").filter({ hasText: "Jordan Lee" });
-  await expect(jordan.getByRole("cell")).toHaveText([/^Jordan Lee\s*j\.lee$/, "member", "2 repositories", "Manage"]);
+  await expect(jordan.getByRole("cell")).toHaveText([
+    /^Jordan Lee\s*j\.lee$/,
+    "member",
+    "2 repositories",
+    "default:j.lee",
+    "Manage",
+  ]);
+  // Sam signed in with Okta only: no account on acme's forge.
+  const sam = table.getByRole("row").filter({ hasText: "Sam Patel" });
+  await expect(sam.getByRole("cell").nth(3)).toHaveText("not linked");
+  // "No forge account" shows only the people with none, with a count.
+  const noForge = page.getByRole("button", { name: /^No forge account/ });
+  await expect(noForge.locator(".tok-count")).toHaveText("1");
+  await expect(noForge).toHaveAttribute("aria-pressed", "false");
+  await noForge.click();
+  await expect(noForge).toHaveAttribute("aria-pressed", "true");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(sam).toHaveCount(1);
+  await noForge.click();
+  await expect(jordan).toHaveCount(1);
   // Repository roles only: listed, with no org role.
   const okafor = table.getByRole("row").filter({ hasText: "r.okafor" });
   await expect(okafor.getByRole("cell").nth(0)).toContainText("not signed in yet");
@@ -100,6 +120,7 @@ test("Members lists a signed-in person with no role, granted a role from their r
     /^Dana Okoye\s*d\.okoye$/,
     /^no org role\s*last checked 3d ago$/,
     "none",
+    "default:d.okoye",
     /^Grant role\s*Manage$/,
   ]);
   await expect(dana.getByRole("cell").nth(0)).not.toContainText("not signed in yet");

@@ -39,6 +39,31 @@ it picks each time, so Scarab accepts a loopback redirect its description lists 
 the same host, path and query. The consent page then says the app returns to a program on this
 computer and names the port.
 
+### Apps on a person's computer
+
+Each org has a switch for apps on a person's computer: an app whose redirect is an http URL, or
+goes, on any scheme, to `localhost` or a name under it, or to a loopback or unspecified IP address
+(`127.0.0.0/8`, `0.0.0.0`, `::1`, `::`). It is on by default, so Claude Code and
+other native apps can connect. There is no settings page for it yet; an org admin reads it with
+`GET /v1/orgs/{org}/oauth/loopback-redirects` and sets it with `PUT` on the same path and a body
+of `{"allowed": false}` or `{"allowed": true}`.
+
+While it is off, Scarab refuses such an app at the consent page, before it reads the app's
+description, and refuses its code and refresh secret at the token endpoint. Turning it off
+disconnects every app in the org that returns to a person's computer, with its tokens. It also
+disconnects, once, every connection made before this release, since Scarab did not record their
+redirect; their owners connect them again. Connections whose redirect is an https URL elsewhere,
+made since this release, stay.
+
+Turning it on asks for a passkey; turning it off does not. Each change is recorded in the org's
+security events as `oauth.loopback_redirects.changed`, with the old and the new value and how many
+connections it ended.
+
+During a rolling upgrade, a server replica still on the previous version ignores the switch and
+stores connections without recording their redirect. Their next refresh is refused and ends them,
+but an access token they already hold works for up to an hour. Turn the switch off once every
+replica runs this version.
+
 The app gets a token that lasts an hour and a refresh secret that changes each time it is used. A
 refresh secret used twice revokes the connection, except one retry within 30 seconds; a second
 retry in that time is refused and the connection stays. A connection ends 30 days after its last

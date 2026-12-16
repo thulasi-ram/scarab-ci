@@ -1577,6 +1577,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/oauth/loopback-redirects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether apps on a person's computer may connect (loopback redirects) */
+        get: operations["get_loopback_redirects"];
+        /** Allow or refuse apps on a person's computer (loopback redirects; step-up to allow) */
+        put: operations["put_loopback_redirects"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/plugin-fetch": {
         parameters: {
             query?: never;
@@ -2069,7 +2087,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Search users for a grant or approver entry */
+        /**
+         * Search users for a grant or approver entry
+         * @description An exact handle (matched as a typed grant subject is, ignoring case when
+         *     no handle matches exactly) still finds anyone, so an admin can grant a
+         *     role to someone who has signed in but never opened the org. Outside the
+         *     org that person is returned by id and handle only: no display name and
+         *     no linked accounts.
+         */
         get: operations["search_principals"];
         put?: never;
         post?: never;
@@ -2875,7 +2900,10 @@ export interface paths {
          *     external:{step}`). A fail is never held — it only stops the deploy — so it
          *     skips the Environment check. No body, or `"passed": true`, is a release.
          *     A body may name the wait it answers (`attempt`): a wait no longer open
-         *     is 409 and changes nothing.
+         *     is 409 and changes nothing. A verdict that names no wait (no body
+         *     included) is deprecated: every answer to it once the body is read, a 409
+         *     or a 400 for a fail without a valid reason included, carries
+         *     `Deprecation` (RFC 9745) and a `Link` to the docs.
          *     A body without `passed`, or with a key other than `passed`, `reason`
          *     and `attempt`, is 400 and changes nothing, as is an empty body sent as
          *     `application/json` (a fail verdict a proxy dropped must not release).
@@ -4833,8 +4861,9 @@ export interface components {
              *     A wait that is not the gate's open wait is 409 and changes nothing,
              *     except a repeat of the release that released the gate. Absent or
              *     `null`, the verdict answers whichever wait is open, so a retried or
-             *     replayed request can decide a later wait. It will be required in a
-             *     later breaking release.
+             *     replayed request can decide a later wait. Leaving it out is
+             *     deprecated: every answer then carries `Deprecation` and `Link`
+             *     headers, and it becomes required at the next breaking release.
              */
             attempt?: string | null;
             /** @description `false` fails the gate; `true` releases it. */
@@ -5658,6 +5687,19 @@ export interface components {
             /** @description The Principal's id. */
             subject: string;
         };
+        /**
+         * @description An org's loopback-redirect switch: `GET` and `PUT`
+         *     `/v1/orgs/{org}/oauth/loopback-redirects`.
+         */
+        LoopbackRedirectsDto: {
+            /**
+             * @description Whether apps on a person's computer may connect: a client whose
+             *     redirect is http, or goes on any scheme to `localhost`, a name under
+             *     it, or a loopback or unspecified IP address, such as Claude Code. On
+             *     unless an admin turned it off.
+             */
+            allowed: boolean;
+        };
         /** @description The installed manifest against the new one, group by group. */
         ManifestDiffDto: {
             /** @description `<slot>: <scheme>`. */
@@ -6124,6 +6166,15 @@ export interface components {
              */
             claimed?: boolean | null;
             display_name?: string | null;
+            /**
+             * @description Their linked accounts on the forges that serve the org's
+             *     connections: the login providers whose forge URL is a connection's.
+             *     Empty = they have not linked one, so the forge's roles and member
+             *     lists cannot reach them. Absent = no login provider is a forge of
+             *     this org's (or no identity store or registry is wired), so there is
+             *     nothing to link.
+             */
+            forge_accounts?: components["schemas"]["PrincipalIdentityDto"][] | null;
             /** @description What people read and type (`github:alice`). */
             handle: string;
             /** @description The Principal's id: what the member page's URL carries. */
@@ -8262,7 +8313,7 @@ export interface components {
              *     `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
-             *     `fork_run_approval.changed`,
+             *     `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
              *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked`,
              *     `diagnosis.move_requested`, `repair.applied|refused`.
              */
@@ -13406,6 +13457,105 @@ export interface operations {
             };
         };
     };
+    get_loopback_redirects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopbackRedirectsDto"];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such org, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_loopback_redirects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoopbackRedirectsDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopbackRedirectsDto"];
+                };
+            };
+            /** @description a body that is not `{"allowed": true}` or `{"allowed": false}` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or `step_up_required` to turn it on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such org, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another admin changed it since this request read it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     fetch_plugin_manifest: {
         parameters: {
             query?: never;
@@ -14989,7 +15139,7 @@ export interface operations {
     search_principals: {
         parameters: {
             query: {
-                /** @description handle prefix, or a display-name fragment */
+                /** @description handle prefix, or a display-name fragment, among the people the org knows; an exact handle finds anyone */
                 q: string;
             };
             header?: never;
@@ -16983,6 +17133,10 @@ export interface operations {
             /** @description gate released (or, with a fail body, failed) */
             202: {
                 headers: {
+                    /** @description `@1797379200` (RFC 9745) on every answer to a token verdict that names no `attempt` once its body is read: this one, a 409, or a 400 for a fail without a valid reason; not a 400 for a body that cannot be read */
+                    Deprecation?: string;
+                    /** @description with `Deprecation`: the docs on naming the wait, `rel="deprecation"` */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content?: never;

@@ -220,6 +220,10 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
 #[derive(Default)]
 pub struct InMemoryIdentities {
     inner: Mutex<IdentitiesState>,
+    /// The role bindings an unlink drops the imported rows of, as the
+    /// Postgres adapter does in its transaction (one database there). An
+    /// unlink with none wired is refused.
+    rbac: Option<Arc<InMemoryRbac>>,
     /// While set, reading a Principal or its aliases fails, as a store that
     /// cannot be reached does.
     reads_fail: std::sync::atomic::AtomicBool,
@@ -614,12 +618,29 @@ impl IdentitiesState {
         out
     }
 
-    fn search(&self, query: &str, limit: usize) -> Vec<scarab_identity::PrincipalMatch> {
+    fn identities_of_many(
+        &self,
+        ids: &[String],
+    ) -> HashMap<String, Vec<scarab_identity::ProviderIdentity>> {
+        ids.iter()
+            .filter_map(|id| {
+                let held = self.identities_of(id);
+                (!held.is_empty()).then(|| (id.clone(), held))
+            })
+            .collect()
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        among: &[String],
+        limit: usize,
+    ) -> Vec<scarab_identity::PrincipalMatch> {
         let q = query.to_lowercase();
         let mut found: Vec<(String, String)> = self
             .principals
             .values()
-            .filter(|p| p.merged_into.is_none())
+            .filter(|p| p.merged_into.is_none() && among.contains(&p.id))
             .filter(|p| {
                 p.handle.to_lowercase().starts_with(&q)
                     || p.display_name
@@ -653,6 +674,15 @@ impl IdentitiesState {
 impl InMemoryIdentities {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The store over `rbac`'s role bindings: an unlink drops the rows
+    /// imported through the account it removes, as Postgres does.
+    pub fn with_rbac(rbac: Arc<InMemoryRbac>) -> Self {
+        Self {
+            rbac: Some(rbac),
+            ..Self::default()
+        }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, IdentitiesState> {
@@ -744,7 +774,25 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         provider: &str,
         keep_one_of: &[&str],
     ) -> Result<(), IdentityError> {
-        self.state().unlink(principal, provider, keep_one_of)
+        // Lock order: identities, then the role bindings. The refusal is
+        // decided and the imported rows dropped under the identities lock,
+        // so a refused unlink keeps them and no other unlink interleaves.
+        let mut state = self.state();
+        let Some(rbac) = self.rbac.as_deref() else {
+            return Err(IdentityError::Conflict(
+                "this store has no role bindings to drop the imported roles from; \
+                 build it with `InMemoryIdentities::with_rbac`"
+                    .into(),
+            ));
+        };
+        state.unlink(principal, provider, keep_one_of)?;
+        // A row may be keyed by the handle (written before ADR-0080).
+        let handle = state.principal(principal).map(|p| p.handle);
+        rbac.drop_imports(principal, provider);
+        if let Some(handle) = handle {
+            rbac.drop_imports(&handle, provider);
+        }
+        Ok(())
     }
 
     async fn aliases_of(
@@ -777,12 +825,20 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         Ok(self.state().identities_of(id))
     }
 
+    async fn identities_of_many(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, Vec<scarab_identity::ProviderIdentity>>, IdentityError> {
+        Ok(self.state().identities_of_many(ids))
+    }
+
     async fn search(
         &self,
         query: &str,
+        among: &[String],
         limit: usize,
     ) -> Result<Vec<scarab_identity::PrincipalMatch>, IdentityError> {
-        Ok(self.state().search(query, limit))
+        Ok(self.state().search(query, among, limit))
     }
 
     async fn replace_forge_org_memberships(
@@ -888,6 +944,23 @@ fn rbac_key(subject: &str, scope: &scarab_identity::Scope) -> (String, String, S
 }
 
 impl InMemoryRbac {
+    /// Delete every `import` row for `subject` seeded through `via`, in
+    /// every scope: what an unlink of `subject`'s account on `via` drops
+    /// ([`InMemoryIdentities::with_rbac`]). Native rows are untouched.
+    fn drop_imports(&self, subject: &str, via: &str) {
+        let mut rows = self.rows.lock().unwrap();
+        let mut vias = self.via.lock().unwrap();
+        rows.retain(|key, (_, origin)| {
+            let doomed = key.0 == subject
+                && *origin == scarab_identity::BindingOrigin::Import
+                && vias.get(key).map(String::as_str) == Some(via);
+            if doomed {
+                vias.remove(key);
+            }
+            !doomed
+        });
+    }
+
     /// Record `scope`'s Project spelling for the row `key`.
     fn spell(&self, key: &(String, String, String), scope: &scarab_identity::Scope) {
         if let scarab_identity::Scope::Project { name, .. } = scope {
@@ -1092,28 +1165,6 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         Ok(pruned)
     }
 
-    async fn drop_imports(&self, subject: &str, via: &str) -> Result<u64, IdentityError> {
-        let mut rows = self.rows.lock().unwrap();
-        let mut vias = self.via.lock().unwrap();
-        let doomed: Vec<_> = rows
-            .iter()
-            .filter(|((s, o, p), (_, origin))| {
-                s == subject
-                    && *origin == scarab_identity::BindingOrigin::Import
-                    && vias
-                        .get(&(s.clone(), o.clone(), p.clone()))
-                        .map(String::as_str)
-                        == Some(via)
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in &doomed {
-            rows.remove(k);
-            vias.remove(k);
-        }
-        Ok(doomed.len() as u64)
-    }
-
     async fn drop_org_imports(
         &self,
         subject: &str,
@@ -1168,6 +1219,8 @@ pub struct InMemoryOAuth {
 #[derive(Default)]
 struct InMemoryOAuthState {
     hosts: Vec<scarab_identity::OAuthClientMetadataHost>,
+    /// org → its loopback-redirect switch; absent is on.
+    loopback_redirects: HashMap<String, bool>,
     /// code hash → (code, consumed).
     codes: HashMap<String, (scarab_identity::OAuthAuthorizationCode, bool)>,
     grants: HashMap<String, scarab_identity::OAuthGrant>,
@@ -1262,6 +1315,45 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
         Ok(true)
     }
 
+    async fn loopback_redirects_allowed(&self, org: &str) -> Result<bool, IdentityError> {
+        let st = self.state.lock().unwrap();
+        Ok(st.loopback_redirects.get(org).copied().unwrap_or(true))
+    }
+
+    async fn set_loopback_redirects(
+        &self,
+        org: &str,
+        allowed: bool,
+        expected_old: bool,
+        _by: &str,
+        now_ms: i64,
+    ) -> Result<scarab_identity::LoopbackRedirectsSet, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        let old = st.loopback_redirects.get(org).copied().unwrap_or(true);
+        if old != expected_old {
+            return Ok(scarab_identity::LoopbackRedirectsSet {
+                changed: false,
+                revoked_grants: 0,
+            });
+        }
+        st.loopback_redirects.insert(org.to_string(), allowed);
+        let mut revoked = Vec::new();
+        if old && !allowed {
+            for g in st.grants.values_mut() {
+                if g.org == org && g.revoked_at.is_none() && g.loopback_redirect != Some(false) {
+                    g.revoked_at = Some(now_ms);
+                    g.revoked_reason = Some("loopback redirects turned off".to_string());
+                    revoked.push(g.id.clone());
+                }
+            }
+            self.revoke_grant_tokens(&st, &revoked, now_ms);
+        }
+        Ok(scarab_identity::LoopbackRedirectsSet {
+            changed: true,
+            revoked_grants: revoked.len() as u64,
+        })
+    }
+
     async fn put_authorization_code(
         &self,
         code: &scarab_identity::OAuthAuthorizationCode,
@@ -1351,13 +1443,18 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
     async fn put_oauth_grant(
         &self,
         grant: &scarab_identity::OAuthGrant,
-    ) -> Result<(), IdentityError> {
-        self.state
-            .lock()
-            .unwrap()
-            .grants
-            .insert(grant.id.clone(), grant.clone());
-        Ok(())
+    ) -> Result<bool, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        let allowed = st
+            .loopback_redirects
+            .get(&grant.org)
+            .copied()
+            .unwrap_or(true);
+        if grant.loopback_redirect != Some(false) && !allowed {
+            return Ok(false);
+        }
+        st.grants.insert(grant.id.clone(), grant.clone());
+        Ok(true)
     }
 
     async fn put_oauth_access_token(

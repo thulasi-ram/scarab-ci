@@ -649,9 +649,18 @@ pub(super) struct Session {
 /// A browser sign-in as whoever the stub says; returns the session and the
 /// signed-in Principal's id.
 pub(super) async fn sign_in(app: &axum::Router) -> (Session, String) {
+    sign_in_with(app, "").await
+}
+
+/// [`sign_in`] through login provider `provider` (`""`: the default).
+async fn sign_in_with(app: &axum::Router, provider: &str) -> (Session, String) {
     let resp = app
         .clone()
-        .oneshot(Request::get("/v1/auth/login").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get(format!("/v1/auth/login?provider={provider}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FOUND);
@@ -1344,4 +1353,202 @@ async fn a_404_for_a_renamed_github_org_keeps_the_row() {
     f.signs_in(ada);
     sign_in(&app).await;
     assert_eq!(member_ids(&app, &boss, "acme").await, vec![id]);
+}
+
+/// The router over the stub forge with two login providers: `default`, the
+/// forge's (as [`oauth_config`]), and `sso`, which is no forge's. A person
+/// signs in with `sso` and links their forge account; `boss` signs in with
+/// `default`.
+async fn linking(
+    f: &Forge,
+    rbac: Arc<InMemoryRbac>,
+    connections: Vec<ForgeConnection>,
+) -> axum::Router {
+    let db = Arc::new(InMemoryDb::new());
+    for c in &connections {
+        db.put_connection(c).await.unwrap();
+    }
+    let adapters = Arc::new(RegistryForge::new(
+        db.clone(),
+        Arc::new(FakeSecrets::new()),
+        Some("4323648".into()),
+        Some(app_pem()),
+    ));
+    let identities = Arc::new(InMemoryIdentities::with_rbac(rbac.clone()));
+    let forge_login = Arc::new(
+        OAuthAuthenticator::new(oauth_config(f))
+            .with_identities(identities.clone())
+            .with_forge_org_memberships(db.clone(), adapters.clone()),
+    );
+    let sso = Arc::new(
+        OAuthAuthenticator::new(OAuthConfig {
+            provider_id: "sso".into(),
+            name: "SSO".into(),
+            unqualified_ids: false,
+            forge_url: None,
+            ..oauth_config(f)
+        })
+        .with_identities(identities.clone())
+        .with_forge_org_memberships(db.clone(), adapters),
+    );
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_public_url("https://scarab.example.com")
+            .with_auth(forge_login.clone(), Arc::new(InMemorySessions::new()))
+            .with_oauth_login(forge_login)
+            .with_oauth_login(sso)
+            .with_rbac(rbac)
+            .with_identities(identities)
+            .with_forge_connections(db.clone()),
+    )
+}
+
+/// Link the account the stub forge proves (provider `default`) to the
+/// person signed in as `session`; where the callback sends the browser.
+async fn link_forge_account(app: &axum::Router, session: &Session) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/me/identities/link")
+                .header(
+                    "cookie",
+                    format!(
+                        "scarab_session={}; scarab_csrf={}",
+                        session.cookie, session.csrf
+                    ),
+                )
+                .header("x-csrf-token", &session.csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "provider": "default" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "the link starts");
+    let flow = cookie(&resp, "scarab_oauth_state").unwrap();
+    let state = flow.split('.').next().unwrap().to_string();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v1/auth/callback?code=good-code&state={state}"))
+                .header(
+                    "cookie",
+                    format!(
+                        "scarab_session={}; scarab_oauth_state={flow}",
+                        session.cookie
+                    ),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FOUND);
+    resp.headers()[axum::http::header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Ada signs in with `sso`, which records no org, then links her Forgejo
+/// account: the link asks Forgejo with the token it was issued, as a
+/// sign-in does, and she is on acme's list and not on globex's.
+/// Kills: a link that records nothing, so a person who signs in with the
+/// company's provider is never listed; one that records for the wrong
+/// Principal.
+#[tokio::test]
+async fn a_forgejo_link_records_the_orgs_the_user_token_lists() {
+    let f = forge().await;
+    let app = linking(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        vec![
+            forgejo_connection(&f, "acme"),
+            forgejo_connection(&f, "globex"),
+        ],
+    )
+    .await;
+    let boss = boss(&f, &app).await;
+    f.forgejo_lists(serde_json::json!([{ "id": 7, "name": "acme" }]));
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (ada_session, ada) = sign_in_with(&app, "sso").await;
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+
+    let location = link_forge_account(&app, &ada_session).await;
+    assert_eq!(location, "/settings/profile?identity_linked=default");
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada]);
+    assert!(member_ids(&app, &boss, "globex").await.is_empty());
+}
+
+/// Ada signed in with her Forgejo account when Forgejo listed no org. She
+/// then tries to link a second Forgejo account, which Forgejo lists in
+/// acme: the link is refused, and nothing is recorded for her.
+/// Kills: memberships recorded before the link's outcome is known, which
+/// would list her through an account she does not hold.
+#[tokio::test]
+async fn a_refused_link_records_nothing() {
+    let f = forge().await;
+    let app = linking(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        vec![forgejo_connection(&f, "acme")],
+    )
+    .await;
+    let boss = boss(&f, &app).await;
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (ada_session, _) = sign_in_with(&app, "default").await;
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+
+    f.forgejo_lists(serde_json::json!([{ "id": 7, "name": "acme" }]));
+    f.signs_in(serde_json::json!({ "id": 21, "login": "ada-two" }));
+    let location = link_forge_account(&app, &ada_session).await;
+    assert!(
+        location.starts_with("/settings/profile?identity_link_error="),
+        "{location}"
+    );
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+}
+
+/// Members names each person's linked account on the org's forge. Ada
+/// linked her Forgejo account; Dan signed in with `sso` only and holds a
+/// role. Her `sso` account is not a forge account and is not listed.
+/// Kills: a field that lists every linked account, or none.
+#[tokio::test]
+async fn members_name_each_persons_forge_account() {
+    let f = forge().await;
+    let rbac = Arc::new(InMemoryRbac::new());
+    let app = linking(&f, rbac.clone(), vec![forgejo_connection(&f, "acme")]).await;
+    let boss = boss(&f, &app).await;
+    f.forgejo_lists(serde_json::json!([{ "id": 7, "name": "acme" }]));
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (ada_session, ada) = sign_in_with(&app, "sso").await;
+    link_forge_account(&app, &ada_session).await;
+    f.signs_in(serde_json::json!({ "id": 14, "login": "dan" }));
+    let (_, dan) = sign_in_with(&app, "sso").await;
+    rbac.grant(
+        &Binding {
+            subject: dan.clone(),
+            scope: Scope::Org("acme".into()),
+            role: Role::Viewer,
+        },
+        BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
+
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    let rows = list.as_array().unwrap();
+    let ada_row = rows.iter().find(|r| r["id"] == ada.as_str()).unwrap();
+    assert_eq!(
+        ada_row["forge_accounts"],
+        serde_json::json!([{ "provider": "default", "handle": "ada" }])
+    );
+    let dan_row = rows.iter().find(|r| r["id"] == dan.as_str()).unwrap();
+    assert_eq!(dan_row["forge_accounts"], serde_json::json!([]));
 }

@@ -8,10 +8,11 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::auth::org_people::OrgPeople;
 use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::{
-    note_org, refuse_reserved_org, resolve_typed_subject, stored_project_name,
+    canonical_org_of, note_org, refuse_reserved_org, resolve_typed_subject, stored_project_name,
 };
 use crate::base::people;
 use crate::state::AppState;
@@ -252,6 +253,15 @@ pub struct PrincipalIdentityDto {
     pub handle: String,
 }
 
+impl From<scarab_identity::ProviderIdentity> for PrincipalIdentityDto {
+    fn from(i: scarab_identity::ProviderIdentity) -> Self {
+        PrincipalIdentityDto {
+            provider: i.provider,
+            handle: i.handle,
+        }
+    }
+}
+
 /// A Principal, as the grant/approver typeahead offers it.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PrincipalDto {
@@ -266,28 +276,72 @@ pub struct PrincipalDto {
     pub identities: Vec<PrincipalIdentityDto>,
 }
 
-/// Search Principals for the grant/approver typeahead (ADR-0069 §3). Principals
-/// are install-wide, so this is Administer-gated and capped: an org admin needs
-/// to find someone who holds no role here yet, which no org-scoped list could
-/// contain.
-#[utoipa::path(get, path = "/v1/orgs/{org}/principals", summary = "Search users for a grant or approver entry", params(("q" = String, Query, description = "handle prefix, or a display-name fragment")), responses((status = 200, body = [PrincipalDto]), (status = 403, description = "not an org admin")))]
+/// Search Principals for the grant/approver typeahead (ADR-0069 §3).
+/// Administer-gated and capped. Only the people the org knows are searched:
+/// those who hold a role in it, whom the forge listed as its members, or who
+/// opened it in the last 90 days. A person known only to another org on the
+/// same server is not found by a prefix or a name fragment.
+///
+/// An exact handle (matched as a typed grant subject is, ignoring case when
+/// no handle matches exactly) still finds anyone, so an admin can grant a
+/// role to someone who has signed in but never opened the org. Outside the
+/// org that person is returned by id and handle only: no display name and
+/// no linked accounts.
+#[utoipa::path(get, path = "/v1/orgs/{org}/principals", summary = "Search users for a grant or approver entry", params(("q" = String, Query, description = "handle prefix, or a display-name fragment, among the people the org knows; an exact handle finds anyone")), responses((status = 200, body = [PrincipalDto]), (status = 403, description = "not an org admin")))]
 pub(crate) async fn search_principals(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     axum::extract::Query(q): axum::extract::Query<PrincipalQuery>,
 ) -> Result<Json<Vec<PrincipalDto>>, ApiError> {
-    let org_scope = scarab_identity::Scope::Org(org);
+    let org_scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
     let q = q.q.trim();
     if q.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let found = store
-        .search(q, PRINCIPAL_SEARCH_LIMIT)
+    let store_err = |e: scarab_identity::IdentityError| ApiError::BadRequest(e.to_string());
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
+    let among = OrgPeople::everyone(&st, &org).await?.ids();
+    let mut found = store
+        .search(q, &among, PRINCIPAL_SEARCH_LIMIT)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(store_err)?;
+    // An exact handle the prefix search left out: someone outside the org,
+    // or (rarely) one past the limit.
+    let exact: Vec<_> = store
+        .by_handle(q)
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .filter(|p| p.merged_into.is_none() && !found.iter().any(|m| m.id == p.id))
+        .collect();
+    let inside: Vec<String> = exact
+        .iter()
+        .filter(|p| among.contains(&p.id))
+        .map(|p| p.id.clone())
+        .collect();
+    let mut linked = store.identities_of_many(&inside).await.map_err(store_err)?;
+    let first: Vec<scarab_identity::PrincipalMatch> = exact
+        .into_iter()
+        .map(|p| {
+            let known = inside.contains(&p.id);
+            scarab_identity::PrincipalMatch {
+                identities: if known {
+                    linked.remove(&p.id).unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
+                display_name: if known { p.display_name } else { None },
+                claimed: p.claimed_at.is_some(),
+                handle: p.handle,
+                id: p.id,
+            }
+        })
+        .collect();
+    found.splice(0..0, first);
+    found.truncate(PRINCIPAL_SEARCH_LIMIT);
     Ok(Json(
         found
             .into_iter()
@@ -299,10 +353,7 @@ pub(crate) async fn search_principals(
                 identities: m
                     .identities
                     .into_iter()
-                    .map(|i| PrincipalIdentityDto {
-                        provider: i.provider,
-                        handle: i.handle,
-                    })
+                    .map(PrincipalIdentityDto::from)
                     .collect(),
             })
             .collect(),

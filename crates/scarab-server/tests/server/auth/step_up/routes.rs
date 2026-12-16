@@ -957,6 +957,18 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "oauth.client_metadata_host.remove",
         "EX",
     ),
+    (
+        "GET",
+        "/v1/orgs/{org}/oauth/loopback-redirects",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/oauth/loopback-redirects",
+        "oauth.loopback_redirects.put",
+        "COND-W",
+    ),
     ("POST", "/webhooks/github", "webhook.github", "NG"),
     ("POST", "/webhooks/forgejo", "webhook.forgejo", "NG"),
     (

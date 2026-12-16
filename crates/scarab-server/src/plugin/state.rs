@@ -54,6 +54,8 @@ pub(crate) struct PluginState {
     /// What a gate release checks: the Environment and library yanks.
     pub(crate) environment_governance: Option<Arc<dyn EnvironmentGovernanceStore>>,
     pub(crate) libraries: Option<Arc<dyn LibraryStore>>,
+    /// Where an org's setting changes are recorded.
+    pub(crate) security_events: Option<Arc<dyn scarab_identity::OrgSecurityEventLog>>,
     /// Scarab's public base URL.
     pub(crate) public_url: String,
     /// The UI's base URL without a trailing slash.

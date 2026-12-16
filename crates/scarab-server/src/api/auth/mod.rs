@@ -4,6 +4,7 @@ pub mod identities;
 pub mod login;
 pub mod me;
 pub mod members;
+pub(crate) mod org_people;
 pub mod rbac;
 pub mod session;
 pub mod tokens;

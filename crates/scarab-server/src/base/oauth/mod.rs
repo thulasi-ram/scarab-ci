@@ -302,6 +302,45 @@ impl LoginFlow {
     }
 }
 
+/// The account an OAuth round-trip proved, and the access token the
+/// provider issued with it, if any: what a link records org memberships
+/// with once it has committed. The token stays in this module: no accessor,
+/// not serialized, and redacted from `Debug`. A merge that waits for a
+/// passkey stores only the identity ([`ProvenIdentity::without_token`]).
+pub struct ProvenIdentity {
+    identity: ProviderIdentity,
+    access_token: Option<String>,
+}
+
+impl ProvenIdentity {
+    /// An identity proved earlier, whose token was not kept: Forgejo cannot
+    /// be asked for its orgs then, so their rows stay as they are; GitHub is
+    /// asked with the installation tokens.
+    pub fn without_token(identity: ProviderIdentity) -> Self {
+        ProvenIdentity {
+            identity,
+            access_token: None,
+        }
+    }
+
+    /// The proved account.
+    pub fn identity(&self) -> &ProviderIdentity {
+        &self.identity
+    }
+}
+
+impl std::fmt::Debug for ProvenIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProvenIdentity")
+            .field("identity", &self.identity)
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
 /// [`Authenticator`] over a configured OAuth/OIDC provider.
 pub struct OAuthAuthenticator {
     cfg: OAuthConfig,
@@ -461,20 +500,24 @@ impl OAuthAuthenticator {
             .await?;
         let (identity, legacy) = self.identity_from(&claims, from_id_token)?;
         let principal = self.principal_for(&identity, &legacy).await?;
-        self.record_org_memberships(&identity, &principal.subject, access_token.as_deref())
-            .await;
+        let proven = ProvenIdentity {
+            identity,
+            access_token,
+        };
+        self.record_memberships(&proven, &principal.subject).await;
         Ok(principal)
     }
 
-    /// Record the orgs the person belongs to on this provider's forge, when
-    /// this provider is a forge's and every part is wired. Never fails the
-    /// sign-in: [`ForgeOrgMemberships::record`] logs what goes wrong.
-    async fn record_org_memberships(
-        &self,
-        identity: &ProviderIdentity,
-        principal: &str,
-        access_token: Option<&str>,
-    ) {
+    /// Record the orgs `principal` belongs to on this provider's forge,
+    /// through the account `proven` proved: at a sign-in, and once a link
+    /// of that account has committed. Forgejo is asked with the proof's
+    /// access token, GitHub with each connection's installation token; a
+    /// forge that cannot be asked keeps the rows it holds. Only a provider
+    /// with a `forge_url`, an identity store and the forge check wired
+    /// records anything. Bounded by the forge check's deadline. Never fails
+    /// the caller:
+    /// [`ForgeOrgMemberships::record`] logs what goes wrong.
+    pub(crate) async fn record_memberships(&self, proven: &ProvenIdentity, principal: &str) {
         if let (Some(memberships), Some(store), Some(forge_url)) = (
             self.forge_org_memberships.as_ref(),
             self.identities.as_deref(),
@@ -485,9 +528,9 @@ impl OAuthAuthenticator {
                     store,
                     self.left_org.as_deref(),
                     forge_url,
-                    identity,
+                    &proven.identity,
                     principal,
-                    access_token,
+                    proven.access_token.as_deref(),
                     now_ms(),
                 )
                 .await;
@@ -503,11 +546,14 @@ impl OAuthAuthenticator {
         redirect_uri: Option<&str>,
         verifier: Option<&str>,
         expected_nonce: Option<&str>,
-    ) -> Result<ProviderIdentity, IdentityError> {
-        let (claims, from_id_token, _) = self
+    ) -> Result<ProvenIdentity, IdentityError> {
+        let (claims, from_id_token, access_token) = self
             .exchange_claims(code, redirect_uri, verifier, expected_nonce)
             .await?;
-        Ok(self.identity_from(&claims, from_id_token)?.0)
+        Ok(ProvenIdentity {
+            identity: self.identity_from(&claims, from_id_token)?.0,
+            access_token,
+        })
     }
 
     /// Code → verified claims, whether they came from a verified

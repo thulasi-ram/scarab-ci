@@ -306,6 +306,16 @@ fn route_list(routes: Routes) -> Routes {
             &ops::OAUTH_CLIENT_METADATA_HOST_REMOVE,
             crate::api::plugin::oauth_server::delete_client_metadata_host,
         )
+        .get(
+            "/v1/orgs/{org}/oauth/loopback-redirects",
+            &ops::SETTINGS_READ,
+            crate::api::plugin::oauth_server::get_loopback_redirects,
+        )
+        .put(
+            "/v1/orgs/{org}/oauth/loopback-redirects",
+            &ops::OAUTH_LOOPBACK_REDIRECTS_PUT,
+            crate::api::plugin::oauth_server::put_loopback_redirects,
+        )
         .post("/v1/auth/login", &ops::AUTH_LOGIN, login)
         .get("/v1/auth/login", &ops::SERVER_READ, oauth_login_redirect)
         .get("/v1/auth/callback", &ops::SERVER_READ, oauth_callback)

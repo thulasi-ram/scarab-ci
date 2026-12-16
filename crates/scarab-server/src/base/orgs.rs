@@ -190,10 +190,68 @@ pub(crate) async fn note_org(
     Ok(())
 }
 
+/// The org a typed `org` names among the `known` orgs: itself when it is
+/// known as spelled; else the one known org it equals ignoring ASCII case,
+/// when exactly one does; else `org` as typed. Org names are case-sensitive
+/// keys, so `Acme` and `acme` can both exist, and a URL that spells one of
+/// them must never read the other's records.
+pub(crate) fn canonical_org(known: &[String], org: &str) -> String {
+    if known.iter().any(|o| o == org) {
+        return org.to_string();
+    }
+    let mut folded = known.iter().filter(|o| o.eq_ignore_ascii_case(org));
+    match (folded.next(), folded.next()) {
+        (Some(one), None) => one.clone(),
+        _ => org.to_string(),
+    }
+}
+
+/// [`canonical_org`] over the server's Org list. No registry wired = no
+/// list: `org` as typed.
+pub(crate) async fn canonical_org_of(
+    connections: Option<&dyn scarab_forge::ForgeConnectionStore>,
+    org: &str,
+) -> Result<String, ApiError> {
+    let Some(connections) = connections else {
+        return Ok(org.to_string());
+    };
+    let known = connections
+        .list_orgs()
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(canonical_org(&known, org))
+}
+
 /// [`org_name_problem`] as a 400.
 pub(crate) fn validate_org_name(org: &str) -> Result<(), ApiError> {
     match org_name_problem(org) {
         Some(problem) => Err(ApiError::BadRequest(problem)),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod canonical_org_tests {
+    use super::canonical_org;
+
+    fn known(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn an_org_known_as_spelled_is_itself_even_beside_a_case_twin() {
+        assert_eq!(canonical_org(&known(&["Acme", "acme"]), "acme"), "acme");
+        assert_eq!(canonical_org(&known(&["Acme", "acme"]), "Acme"), "Acme");
+    }
+
+    #[test]
+    fn one_case_insensitive_match_is_the_orgs_own_spelling() {
+        assert_eq!(canonical_org(&known(&["Acme", "globex"]), "ACME"), "Acme");
+    }
+
+    #[test]
+    fn two_case_insensitive_matches_or_none_leave_the_org_as_typed() {
+        assert_eq!(canonical_org(&known(&["Acme", "acme"]), "ACME"), "ACME");
+        assert_eq!(canonical_org(&known(&["globex"]), "initech"), "initech");
     }
 }
