@@ -180,7 +180,7 @@ export default function LinkedAccounts() {
                 {(i) => (
                   <li class="tok">
                     <div class="tok-head">
-                      <Icon icon="user" size={15} />
+                      <Icon icon="user" size={15} class="tok-icon" />
                       <span class="tok-name">{providerName(providers() ?? [], i.provider)}</span>
                       <span class="tok-scope mono">{i.handle}</span>
                       <button

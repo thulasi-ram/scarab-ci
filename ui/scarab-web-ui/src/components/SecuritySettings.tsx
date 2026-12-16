@@ -202,7 +202,7 @@ export default function SecuritySettings() {
                       {(p) => (
                         <li class="tok" classList={{ "tok-dead": p.clone_suspected }}>
                           <div class="tok-head">
-                            <Icon icon="key-round" size={15} />
+                            <Icon icon="key-round" size={15} class="tok-icon" />
                             <span class="tok-name">{p.label}</span>
                             <For each={passkeyBadges(p)}>
                               {(b) => (

@@ -18,6 +18,16 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- The dash in a refused row's run number column is centered.
+- Org Environment, passkey and linked-account cards start their lines under the title, not under
+  the icon.
+- In Settings > Security > Fork Run approval, an option's long description wraps beside its radio
+  button instead of dropping below it. The forge picker in Connections had the same fault.
+- The Members page says who it lists: people with a role in the org, and members of its GitHub or
+  Forgejo org who have signed in. The empty state no longer says only people with a role appear.
+
 ## [0.20.1] - 2026-12-16
 
 ### Features
