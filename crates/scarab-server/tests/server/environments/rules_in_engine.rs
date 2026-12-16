@@ -476,7 +476,8 @@ async fn a_gate_resolve_policy_denies_what_the_release_rule_allows() {
 
 /// The rule `policies.mdx` gives against self-approval: the person who
 /// started the Run, or whose Rerun began its current Take, cannot approve.
-const NO_SELF_APPROVAL: &str = "actor != null && ((has(run.started_by_id) && actor.principal_id == run.started_by_id) \
+const NO_SELF_APPROVAL: &str =
+    "actor != null && ((has(run.started_by_id) && actor.principal_id == run.started_by_id) \
      || (has(run.restarted_by_id) && actor.principal_id == run.restarted_by_id))";
 
 /// The same rule for a deploy gate, closed: a Run that names no starter is
