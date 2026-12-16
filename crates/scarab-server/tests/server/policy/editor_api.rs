@@ -106,6 +106,10 @@ fn gate_resolve_input(actor: &str) -> Value {
             id: "run-1".into(),
             r#ref: None,
             environment: None,
+            started_by: None,
+            started_by_id: None,
+            restarted_by: None,
+            restarted_by_id: None,
         },
         time: Timestamp::from_unix_millis(1_000).unwrap(),
     })

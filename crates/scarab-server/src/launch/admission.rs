@@ -14,8 +14,8 @@ use crate::base::run_facts::trigger_is_fork_code;
 use crate::exec::forge_token;
 use crate::govern::libraries;
 use crate::launch::governance::{
-    admission_refusal_message, resolve_governance, run_cache_scope, ActorLinks, Admission,
-    AdmissionPorts, AdmissionRefusal, AdmittedFacts, RunGovernance,
+    admission_refusal_message, resolve_governance, run_cache_scope, Admission, AdmissionPorts,
+    AdmissionRefusal, AdmittedFacts, RunGovernance,
 };
 use crate::launch::origin::{
     forge_read_retried, origin_sha, repo_page_path, run_id_for, TriggerError,
@@ -534,6 +534,19 @@ async fn admit_unrecorded(
         Ok(gov) => gov,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
+    // Who starts the Run, as a Principal: the `run.create` Policies read it,
+    // and the Run keeps it for the `gate.resolve` Policies. A follow-up
+    // names no one of its own to `run.create`, and keeps the starter of the
+    // Run that finished, so a chain is started by whoever started its first
+    // Run. A store failure is an error, so no Policy is evaluated as if the
+    // Run had no starter.
+    let linked = ports.links.principal_of(event, repo).await?;
+    let started_by = match event {
+        scarab_forge::Event::Upstream { run, .. } => {
+            policy_checkpoints::run_started_by(db, &RunId(run.clone())).await?
+        }
+        _ => linked.clone(),
+    };
     // ADR-0078 §1-3: the Environment adds its approval gate (or refuses the
     // Run), and every `manual` gate is marked an Environment approval gate
     // or not — before anything below reads the Run's Steps, so the Policies
@@ -552,7 +565,7 @@ async fn admit_unrecorded(
                 // `ApprovalGate`, not a Policy refusal.
                 let _denied = consult_run_create(
                     policies,
-                    &ports.links,
+                    linked.clone(),
                     event,
                     ir,
                     path,
@@ -610,6 +623,7 @@ async fn admit_unrecorded(
         author_overlay: ports.author_overlay.unwrap_or(&shipped_overlay_keys),
         placement: ports.placement,
         registry_auth_off: &registry_auth_off,
+        started_by: started_by.as_ref(),
     };
     // Rendered before the Policies are consulted: a key that cannot be
     // rendered refuses the Run before an allow decision naming it is
@@ -627,7 +641,7 @@ async fn admit_unrecorded(
     if let Some(policies) = ports.policies {
         match consult_run_create(
             policies,
-            &ports.links,
+            linked.clone(),
             event,
             ir,
             path,
@@ -1020,7 +1034,7 @@ fn policy_store_err(e: scarab_policy::store::PolicyStoreError) -> TriggerError {
 /// handler passes `principal.handle()`, ADR-0080 §4), so it is both
 /// `trigger.principal` and the input's `principal`, with the id beside each. A webhook actor is a forge login: its `principal`
 /// is `linked`, the Principal its immutable account id is pinned to through
-/// identity links (ADR-0069, [`ActorLinks::principal_of`]), or none.
+/// identity links (ADR-0069, [`ActorLinks::principal_of`](crate::launch::governance::ActorLinks::principal_of)), or none.
 fn run_create_trigger(
     event: &scarab_forge::Event,
     linked: Option<policy_checkpoints::Named>,
@@ -1145,7 +1159,7 @@ pub(crate) fn run_create_input(
 #[allow(clippy::too_many_arguments)]
 async fn consult_run_create(
     policies: &dyn scarab_policy::store::PolicyStore,
-    links: &ActorLinks<'_>,
+    linked: Option<policy_checkpoints::Named>,
     event: &scarab_forge::Event,
     ir: &scarab_pipeline::PipelineIr,
     path: &str,
@@ -1173,7 +1187,6 @@ async fn consult_run_create(
         return Ok(Ok(RunRow::NotWritten));
     }
 
-    let linked = links.principal_of(event, repo).await?;
     let (facts, ctx) = run_create_facts(event, linked, path, repo, gov, now.0, params);
     let facts = facts.map(|mut f| {
         f.event = event_facts.clone();

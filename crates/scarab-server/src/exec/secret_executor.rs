@@ -1023,6 +1023,7 @@ impl SecretInjectingExecutor {
         let other = |e: &dyn std::fmt::Display| ExecError::Other(e.to_string());
         let Some(facts) = crate::base::policy_checkpoints::GateResolveFacts::load(
             self.db.as_ref(),
+            self.identities.as_deref(),
             Some(policies),
             &gate.run,
             &gate.step,
@@ -1309,6 +1310,7 @@ impl Executor for SecretInjectingExecutor {
                 .map_err(|e| other(&e))?;
             let facts = crate::base::policy_checkpoints::GateResolveFacts::load(
                 self.db.as_ref(),
+                self.identities.as_deref(),
                 Some(policies),
                 &gate.run,
                 &gate.step,

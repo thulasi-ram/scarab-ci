@@ -213,6 +213,78 @@ fn gate_resolve_decides_an_approval_by_condition() {
     assert!(!guarded.is_denied(), "{guarded:?}");
 }
 
+/// Who started the Run (flow audit 0.21.0 L3): `run.started_by_id` and
+/// `run.restarted_by_id` beside `actor.principal_id` let a Policy refuse
+/// the starter's own approval. The documented rule denies the starter and
+/// the person whose Rerun began the current Take, allows another approver,
+/// and allows when the Run names neither, as an input recorded before the
+/// fields existed does: such an input still evaluates, with no error.
+/// Kills: a field the schema does not list (the rule would not compile),
+/// and one an old input must carry (the old input would error, and deny).
+#[test]
+fn gate_resolve_can_refuse_the_starters_own_approval() {
+    let input = |approver: &str, started_by: Option<&str>, restarted_by: Option<&str>| {
+        let mut run = json!({ "id": "r1" });
+        if let Some(handle) = started_by {
+            run["started_by_id"] = json!(format!("id-{handle}"));
+            run["started_by"] = json!(handle);
+        }
+        if let Some(handle) = restarted_by {
+            run["restarted_by_id"] = json!(format!("id-{handle}"));
+            run["restarted_by"] = json!(handle);
+        }
+        json!({
+            "org": { "name": "acme" },
+            "project": { "name": "api" },
+            "gate": { "id": "approve", "kind": "manual", "origin": [],
+                      "environment_approval_gate": true, "dependents": ["deploy"] },
+            "verdict": "release",
+            "actor": { "principal": approver, "principal_id": format!("id-{approver}") },
+            "approvals": [approver],
+            "approval_ids": [format!("id-{approver}")],
+            "run": run,
+            "time": "2026-12-12T00:00:00Z"
+        })
+    };
+    let rule = |when: &str| {
+        org_ir(
+            json!({ "name": "no-self-approval", "checkpoint": "gate.resolve", "rules": [
+            { "when": when, "effect": "deny", "message": "you started this Run" }] }),
+        )
+    };
+    let documented = rule(
+        "actor != null && ((has(run.started_by_id) && actor.principal_id == run.started_by_id) \
+         || (has(run.restarted_by_id) && actor.principal_id == run.restarted_by_id))",
+    );
+    let closed = rule(
+        "actor != null && gate.environment_approval_gate \
+         && (!has(run.started_by_id) || actor.principal_id == run.started_by_id \
+         || (has(run.restarted_by_id) && actor.principal_id == run.restarted_by_id))",
+    );
+    let decide = |p: &PolicyIr, input: Value| {
+        evaluate(
+            Checkpoint::GateResolve,
+            scarab_policy::gate_resolve::SCHEMA_VERSION,
+            &input,
+            &ctx("api", None),
+            std::slice::from_ref(p),
+        )
+    };
+    let own = decide(&documented, input("amy", Some("amy"), None));
+    assert!(own.is_denied(), "{own:?}");
+    assert_eq!(own.messages(), ["you started this Run"]);
+    let reran = decide(&documented, input("bob", Some("amy"), Some("bob")));
+    assert!(reran.is_denied(), "{reran:?}");
+    let other = decide(&documented, input("bob", Some("amy"), None));
+    assert!(!other.is_denied(), "{other:?}");
+    let old = decide(&documented, input("amy", None, None));
+    assert!(!old.is_denied(), "an error would deny: {old:?}");
+    let unknown = decide(&closed, input("amy", None, None));
+    assert!(unknown.is_denied(), "{unknown:?}");
+    let known = decide(&closed, input("bob", Some("amy"), None));
+    assert!(!known.is_denied(), "{known:?}");
+}
+
 #[test]
 fn malformed_policies_are_refused_with_every_finding() {
     let both = Policy::from_json(
