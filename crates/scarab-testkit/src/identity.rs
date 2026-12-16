@@ -618,18 +618,6 @@ impl IdentitiesState {
         out
     }
 
-    fn identities_of_many(
-        &self,
-        ids: &[String],
-    ) -> HashMap<String, Vec<scarab_identity::ProviderIdentity>> {
-        ids.iter()
-            .filter_map(|id| {
-                let held = self.identities_of(id);
-                (!held.is_empty()).then(|| (id.clone(), held))
-            })
-            .collect()
-    }
-
     fn search(
         &self,
         query: &str,
@@ -825,12 +813,9 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         Ok(self.state().identities_of(id))
     }
 
-    async fn identities_of_many(
-        &self,
-        ids: &[String],
-    ) -> Result<HashMap<String, Vec<scarab_identity::ProviderIdentity>>, IdentityError> {
-        Ok(self.state().identities_of_many(ids))
-    }
+    // `identities_of_many` keeps the trait's default (one `identities_of` per
+    // id), so the in-memory contract runs cover it; Postgres overrides it
+    // with one query.
 
     async fn search(
         &self,
