@@ -64,6 +64,7 @@ import {
   orgEventsPage,
   orgMembers,
   orgSecuritySummary,
+  orgVisitors,
   principals,
   securityEvents,
   sortMockTokens,
@@ -184,6 +185,8 @@ export function route(pathname: string, search: string, method: string, body = "
   }
   const membersOf = method === "GET" ? p.match(/^\/v1\/orgs\/([^/]+)\/members$/) : null;
   if (membersOf) return json(orgMembers(decodeURIComponent(membersOf[1]!)));
+  const visitorsOf = method === "GET" ? p.match(/^\/v1\/orgs\/([^/]+)\/visitors$/) : null;
+  if (visitorsOf) return json(orgVisitors(decodeURIComponent(visitorsOf[1]!)));
   // One member by id: who they are and their roles in the org.
   const member = method === "GET" ? p.match(/^\/v1\/orgs\/[^/]+\/members\/([^/]+)$/) : null;
   if (member) {

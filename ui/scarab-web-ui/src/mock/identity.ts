@@ -1,7 +1,7 @@
 // People in the mock: /v1/me, sign-in providers, identity links, members,
 // API tokens, and the step-up and security settings.
 import type { components } from "../api/schema";
-import type { OrgMember } from "../api/identity";
+import type { OrgMember, OrgVisitor } from "../api/identity";
 import { ago, json, min, now, pid } from "./base";
 import { RICH_RUN_ID } from "./runs";
 
@@ -150,7 +150,57 @@ export const principals = [
     claimed: true,
     identities: [{ provider: "default", handle: "d.okoye" }],
   },
+  {
+    id: pid("k.osei"),
+    handle: "k.osei",
+    display_name: "Kofi Osei",
+    claimed: true,
+    identities: [{ provider: "default", handle: "k.osei" }],
+  },
+  {
+    id: pid("l.chen"),
+    handle: "l.chen",
+    display_name: "Lin Chen",
+    claimed: true,
+    identities: [{ provider: "default", handle: "l.chen" }],
+  },
+  {
+    id: pid("okta:a.romero@acme.example"),
+    handle: "okta:a.romero@acme.example",
+    display_name: null,
+    claimed: true,
+    identities: [{ provider: "okta", handle: "a.romero@acme.example" }],
+  },
 ];
+
+// Kofi, Lin and A. Romero signed in and opened acme, and hold no role in it.
+const visits: Record<string, { id: string; first: number; last: number }[]> = {
+  acme: [
+    { id: pid("k.osei"), first: ago(9 * 24 * 60 * min), last: ago(20 * min) },
+    { id: pid("l.chen"), first: ago(2 * 24 * 60 * min), last: ago(5 * 60 * min) },
+    { id: pid("okta:a.romero@acme.example"), first: ago(40 * 24 * 60 * min), last: ago(12 * 24 * 60 * min) },
+  ],
+};
+
+/** `GET /v1/orgs/{org}/visitors`: who opened the org and holds no role in
+ * it, newest first. A grant takes the person off the list, as on the server. */
+export function orgVisitors(org: string): OrgVisitor[] {
+  const held = new Set(bindings.map((b) => b.id));
+  return (visits[org] ?? [])
+    .filter((v) => !held.has(v.id))
+    .sort((a, b) => b.last - a.last)
+    .map((v) => {
+      const who = principals.find((x) => x.id === v.id);
+      return {
+        id: v.id,
+        handle: who?.handle ?? v.id,
+        display_name: who?.display_name ?? null,
+        identities: who?.identities ?? [],
+        first_seen_at: v.first,
+        last_seen_at: v.last,
+      };
+    });
+}
 
 // Dana holds no role: she is on acme's Members list because the forge listed
 // her as a member of acme's account when she signed in, three days ago.

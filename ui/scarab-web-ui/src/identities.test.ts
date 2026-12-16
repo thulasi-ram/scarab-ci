@@ -12,6 +12,7 @@ import {
   memberHref,
   memberRepoRoles,
   memberRows,
+  pickerHits,
   repoAccessHref,
   repoCountLabel,
   providerName,
@@ -287,5 +288,65 @@ describe("a member's page", () => {
       { repo: "api", role: "viewer", source: "forge" },
       { repo: "web", role: "member", source: "scarab" },
     ]);
+  });
+});
+
+describe("pickerHits", () => {
+  const kofi = {
+    id: "p_k",
+    handle: "k.osei",
+    display_name: "Kofi Osei",
+    identities: [{ provider: "default", handle: "k.osei" }],
+  };
+  const lin = {
+    id: "p_l",
+    handle: "l.chen",
+    display_name: null,
+    identities: [{ provider: "okta", handle: "lin@acme.example" }],
+  };
+  const hit = (id: string, handle: string, display_name: string | null = null) => ({
+    id,
+    handle,
+    display_name,
+    claimed: true,
+    identities: [{ provider: "default", handle }],
+  });
+  const rows = (listed: ReturnType<typeof pickerHits>) => listed.map((h) => [h.id, h.suggested]);
+
+  it("lists every suggested person, in order, with their linked accounts, before anything is typed", () => {
+    const listed = pickerHits("  ", [kofi, lin], [hit("p_x", "x")]);
+    expect(rows(listed)).toEqual([
+      ["p_k", true],
+      ["p_l", true],
+    ]);
+    expect(listed[1]!.identities).toEqual([{ provider: "okta", handle: "lin@acme.example" }]);
+  });
+
+  it("puts the server's matches first, then suggested people that match only here", () => {
+    const listed = pickerHits("osei", [kofi, lin], [hit("p_o", "osei2")]);
+    expect(rows(listed)).toEqual([
+      ["p_o", false],
+      ["p_k", true],
+    ]);
+  });
+
+  it("shows a suggested person the server found once, with the server's data and the tag", () => {
+    const server = hit("p_k", "k.osei", "Kofi O. (server)");
+    const listed = pickerHits("k.o", [kofi], [hit("p_z", "k.ozawa"), server]);
+    expect(rows(listed)).toEqual([
+      ["p_z", false],
+      ["p_k", true],
+    ]);
+    expect(listed[1]!.display_name).toBe("Kofi O. (server)");
+  });
+
+  it("matches a suggested person by name or linked account, ignoring case", () => {
+    expect(rows(pickerHits("KOFI", [kofi, lin], []))).toEqual([["p_k", true]]);
+    expect(rows(pickerHits("okta:lin", [kofi, lin], []))).toEqual([["p_l", true]]);
+    expect(pickerHits("nobody", [kofi, lin], [])).toEqual([]);
+  });
+
+  it("is the server's matches alone with no suggestions", () => {
+    expect(rows(pickerHits("x", [], [hit("p_x", "x")]))).toEqual([["p_x", false]]);
   });
 });

@@ -7,6 +7,7 @@ pub mod members;
 pub mod rbac;
 pub mod session;
 pub mod tokens;
+pub mod visitors;
 
 /// A role named in a request body, or 400 naming the four.
 pub(crate) fn parse_role_name(

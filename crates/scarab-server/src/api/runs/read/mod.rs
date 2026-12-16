@@ -23,7 +23,7 @@ use std::convert::Infallible;
 use utoipa::ToSchema;
 
 use crate::api::runs::run_origin;
-use crate::auth::{authenticate, authorize_scoped};
+use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
@@ -886,7 +886,10 @@ pub(crate) async fn get_run(
 ) -> Result<Json<RunStatusResponse>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
+    if let Some(scarab_identity::Scope::Project { org, .. }) = scope.as_ref() {
+        st.note_org_visit(&caller, org).await;
+    }
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let steps = st.db.steps_of_run(&run).await?;
     let params = st.db.run_params(&run).await?;
@@ -1220,7 +1223,8 @@ pub(crate) async fn list_repo_runs(
         org: org.clone(),
         name: repo.clone(),
     };
-    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
+    st.note_org_visit(&caller, &org).await;
     if q.environment.as_deref() == Some("") {
         return Err(ApiError::BadRequest(
             "`environment` must name an Environment; omit it to list every run".into(),

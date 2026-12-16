@@ -214,6 +214,7 @@ fn route_list(routes: Routes) -> Routes {
         list_api_tokens, list_own_api_tokens, mint_api_token, mint_own_api_token, revoke_api_token,
         revoke_own_api_token,
     };
+    use crate::api::auth::visitors::list_visitors;
     use crate::api::forge::connections::{
         assign_connection_org, connection_preflight, create_connection, delete_connection,
         github_app_info, list_connections, resync_connection,
@@ -473,6 +474,7 @@ fn route_list(routes: Routes) -> Routes {
         )
         .get("/v1/orgs/{org}/members", &ops::ACCESS_READ, list_members)
         .get("/v1/orgs/{org}/members/{id}", &ops::ACCESS_READ, get_member)
+        .get("/v1/orgs/{org}/visitors", &ops::ACCESS_READ, list_visitors)
         .get("/v1/orgs/{org}/tokens", &ops::ACCESS_READ, list_api_tokens)
         .post("/v1/orgs/{org}/tokens", &ops::TOKEN_MINT, mint_api_token)
         .strict_body::<crate::api::auth::tokens::MintTokenRequest>()

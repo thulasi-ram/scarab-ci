@@ -5,6 +5,7 @@ mod left_org;
 mod login;
 mod oauth_flow;
 mod org_members;
+mod org_visitors;
 mod rbac;
 mod redteam_open_bugs;
 mod step_up;

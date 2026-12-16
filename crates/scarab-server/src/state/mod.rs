@@ -29,6 +29,7 @@ use crate::{auth, plugin, step_up};
 mod delivery_turns;
 pub mod health;
 mod hook_secrets;
+mod org_visits;
 pub mod step_path;
 
 pub(crate) use delivery_turns::{DeliveryTurns, Turn};
@@ -37,6 +38,7 @@ pub use delivery_turns::{
     WEBHOOK_DELIVERY_SLOT_WAIT,
 };
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
+use org_visits::OrgVisits;
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -337,6 +339,9 @@ pub struct AppState {
     pub github_api_base: String,
     /// The registered Apps' webhook secrets this replica read lately.
     pub(crate) app_hook_secrets: AppHookSecretCache,
+    /// Who this replica recorded opening which org lately. Written only by
+    /// [`AppState::note_org_visit`].
+    pub(crate) org_visits: Arc<OrgVisits>,
 }
 
 /// Wait, at most `wait`, for every webhook delivery task to end, and return
@@ -421,6 +426,7 @@ impl AppState {
             server_github_app_id: None,
             github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
             app_hook_secrets: Default::default(),
+            org_visits: Arc::default(),
         }
     }
 

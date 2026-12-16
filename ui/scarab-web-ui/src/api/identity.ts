@@ -231,6 +231,22 @@ export async function listMembers(org: string): Promise<OrgMember[] | null> {
   return (await res.json()) as OrgMember[];
 }
 
+/** A person who signed in and opened the org and holds no role in it, nor
+ * is listed by the forge as its member (`GET /v1/orgs/{org}/visitors`). */
+export type OrgVisitor = components["schemas"]["OrgVisitorDto"];
+
+/** The org's signed-in people with no role, newest visit first; `null` when
+ * the deployment has no role or identity store (authorization off). */
+export async function listVisitors(org: string): Promise<OrgVisitor[] | null> {
+  const res = await fetch(`/v1/orgs/${encodeURIComponent(org)}/visitors`, {
+    headers: csrfToken() ? { "x-csrf-token": csrfToken()! } : {},
+  });
+  if (res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error((await res.text()).trim() || "failed to load who signed in");
+  return (await res.json()) as OrgVisitor[];
+}
+
 /** An org's role bindings (`GET /v1/orgs/{org}/bindings`); `null` when the
  * deployment has no RBAC store (dev). */
 export async function listBindings(org: string): Promise<Binding[] | null> {

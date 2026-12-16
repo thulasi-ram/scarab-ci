@@ -4129,6 +4129,22 @@ a.lgtog { text-decoration: none; }
    not a status. Reads "up to admin" in the markup; the box is only the frame. */
 .tok-revoke { margin-left: auto; }
 .tok-count { font: var(--t-mono); color: var(--sage); }
+/* Members › the switch between the org's members and the people who signed
+   in with no role, in the panel header. */
+.mem-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.mem-switch {
+  display: flex; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
+}
+.mem-switch-opt {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 4px 12px; background: none; border: 0; border-left: 1px solid var(--border);
+  color: var(--sage); font: var(--t-body); cursor: pointer;
+}
+.mem-switch-opt:first-child { border-left: 0; }
+.mem-switch-opt:hover { color: var(--soft-white); }
+.mem-switch-opt.on { background: color-mix(in srgb, var(--emerald) 18%, transparent); color: var(--soft-white); }
+.mem-switch-opt:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
 .tok-facts {
   display: flex; gap: 18px; flex-wrap: wrap;
   align-items: center; color: var(--muted-sage);

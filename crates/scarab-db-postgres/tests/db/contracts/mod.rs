@@ -8,6 +8,7 @@ mod github_apps;
 mod last_delivery;
 mod libraries;
 mod oauth;
+mod org_visits;
 mod policies;
 mod project_named;
 mod schedules;

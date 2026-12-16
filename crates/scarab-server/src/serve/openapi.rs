@@ -15,6 +15,7 @@ use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
 use crate::api::auth::tokens::{
     ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
 };
+use crate::api::auth::visitors::OrgVisitorDto;
 use crate::api::cloud_identities::plugins::{
     CloudIdentityPluginDto, CloudIdentityPluginSettingDto, CloudIdentityPluginStateDto,
 };
@@ -176,6 +177,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("/principals")
         || path.contains("/members/")
         || path.ends_with("/members")
+        || path.ends_with("/visitors")
         || path.contains("/tokens")
     {
         "Auth & Identity"
@@ -463,6 +465,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::tokens::revoke_own_api_token,
         api::auth::rbac::list_bindings,
         api::auth::members::list_members,
+        api::auth::visitors::list_visitors,
         api::auth::rbac::get_member,
         api::auth::rbac::put_binding,
         api::auth::rbac::delete_binding,
@@ -759,6 +762,7 @@ impl utoipa::Modify for StepUpResponses {
         PrincipalDto,
         MemberDto,
         OrgMemberDto,
+        OrgVisitorDto,
         MemberVia,
         people::PersonDto,
         PrincipalIdentityDto,

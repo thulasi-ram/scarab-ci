@@ -808,6 +808,20 @@ pub struct ForgeOrgMembership {
     pub seen_at: i64,
 }
 
+/// How long an org keeps a visit: 90 days after the person last opened it.
+pub const ORG_VISIT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
+/// A person who signed in and opened an org's pages: the first and the
+/// latest time the server recorded it, in milliseconds. Opening an org
+/// grants nothing; it lists the person for the org's admins to give a role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgVisit {
+    /// The Principal's id.
+    pub principal: String,
+    pub first_seen_at: i64,
+    pub last_seen_at: i64,
+}
+
 /// The prefix of every Principal id (ADR-0080).
 pub const PRINCIPAL_ID_PREFIX: &str = "p_";
 
@@ -1075,6 +1089,19 @@ pub trait IdentityStore: Send + Sync {
         external_ids: &[String],
         now_ms: i64,
     ) -> Result<(), IdentityError>;
+    /// Record that `principal` opened `org` at `at_ms`: the first time is
+    /// kept, the latest is moved forward and never back. The org's rows last
+    /// seen more than [`ORG_VISIT_RETENTION_MS`] before `at_ms` are deleted.
+    async fn record_org_visit(
+        &self,
+        org: &str,
+        principal: &str,
+        at_ms: i64,
+    ) -> Result<(), IdentityError>;
+    /// Every person who opened `org` at or after `since_ms`, by Principal id.
+    /// A Principal merged into another is left out, as in
+    /// [`forge_org_memberships`](Self::forge_org_memberships).
+    async fn org_visits(&self, org: &str, since_ms: i64) -> Result<Vec<OrgVisit>, IdentityError>;
     /// Whether `principal` has a membership through `provider` in any of
     /// `orgs` (git-bug 14e1dd0): a sign-in that finds none asks the forge
     /// itself rather than wait for the background listing.

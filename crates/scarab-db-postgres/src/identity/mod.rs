@@ -647,6 +647,26 @@ async fn merge_principal(
         .execute(&mut **tx)
         .await
         .map_err(identity_err)?;
+    // The orgs `from` opened move with it, so the person stays on each
+    // org's list of people who signed in and hold no role. A row `into`
+    // holds already keeps the earlier first visit and the later last one.
+    sqlx::query(
+        "INSERT INTO org_visits (org, principal_id, first_seen_at, last_seen_at)
+         SELECT org, $2, first_seen_at, last_seen_at FROM org_visits WHERE principal_id = $1
+         ON CONFLICT (org, principal_id)
+         DO UPDATE SET first_seen_at = LEAST(org_visits.first_seen_at, EXCLUDED.first_seen_at),
+                       last_seen_at = GREATEST(org_visits.last_seen_at, EXCLUDED.last_seen_at)",
+    )
+    .bind(from)
+    .bind(into)
+    .execute(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    sqlx::query("DELETE FROM org_visits WHERE principal_id = $1")
+        .bind(from)
+        .execute(&mut **tx)
+        .await
+        .map_err(identity_err)?;
     sqlx::query("UPDATE principals SET merged_into = $2 WHERE id = $1 OR merged_into = $1")
         .bind(from)
         .bind(into)
@@ -1331,6 +1351,61 @@ impl scarab_identity::IdentityStore for PostgresDb {
                 principal: r.get("principal_id"),
                 provider: r.get("provider"),
                 seen_at: r.get("seen_at"),
+            })
+            .collect())
+    }
+
+    async fn record_org_visit(
+        &self,
+        org: &str,
+        principal: &str,
+        at_ms: i64,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        sqlx::query(
+            "INSERT INTO org_visits (org, principal_id, first_seen_at, last_seen_at)
+             VALUES ($1, $2, $3, $3)
+             ON CONFLICT (org, principal_id)
+             DO UPDATE SET last_seen_at = GREATEST(org_visits.last_seen_at, EXCLUDED.last_seen_at)",
+        )
+        .bind(org)
+        .bind(principal)
+        .bind(at_ms)
+        .execute(self.pool())
+        .await
+        .map_err(identity_err)?;
+        // After the upsert, so the row just written is never the one that
+        // goes.
+        sqlx::query("DELETE FROM org_visits WHERE org = $1 AND last_seen_at < $2")
+            .bind(org)
+            .bind(at_ms - scarab_identity::ORG_VISIT_RETENTION_MS)
+            .execute(self.pool())
+            .await
+            .map_err(identity_err)?;
+        Ok(())
+    }
+
+    async fn org_visits(
+        &self,
+        org: &str,
+        since_ms: i64,
+    ) -> Result<Vec<scarab_identity::OrgVisit>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(
+            "SELECT v.principal_id, v.first_seen_at, v.last_seen_at
+             FROM org_visits v JOIN principals p ON p.id = v.principal_id
+             WHERE v.org = $1 AND v.last_seen_at >= $2 AND p.merged_into IS NULL
+             ORDER BY v.principal_id",
+        )
+        .bind(org)
+        .bind(since_ms)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| scarab_identity::OrgVisit {
+                principal: r.get("principal_id"),
+                first_seen_at: r.get("first_seen_at"),
+                last_seen_at: r.get("last_seen_at"),
             })
             .collect())
     }
