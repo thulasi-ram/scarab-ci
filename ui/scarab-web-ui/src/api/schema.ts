@@ -13567,6 +13567,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the switch changed, and its security event could not be recorded after three tries */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     fetch_plugin_manifest: {
@@ -17827,6 +17834,13 @@ export interface operations {
             };
             /** @description no such run or step */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

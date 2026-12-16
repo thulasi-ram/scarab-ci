@@ -127,8 +127,13 @@ impl RerunPlan {
 /// because a preview of a blocked rerun is still a useful thing to render (the
 /// UI already knows the prerequisite rule and the POST still enforces it).
 ///
-/// It plans a Rerun: in a Run with a Fork Run approval gate the plan holds the [`PlanReason::ForkRunApproval`] members, which a Retry
-/// leaves out, so a client previewing a Retry drops them.
+/// It does reject what the POST always refuses and the UI cannot tell
+/// apart: a guarded-off target, or one skipped behind a guarded-off Step
+/// ([`refuse_guarded_off`], ADR 0093).
+///
+/// It plans a Rerun: in a Run with a Fork Run approval gate the plan holds
+/// the [`PlanReason::ForkRunApproval`] members, which a Retry leaves out, so
+/// a client previewing a Retry drops them.
 pub async fn plan_rerun(
     db: &dyn Db,
     snapshots: Option<&dyn WorkspaceSnapshots>,
@@ -136,10 +141,38 @@ pub async fn plan_rerun(
     target: &StepId,
 ) -> Result<RerunPlan, RerunError> {
     let steps = db.steps_of_run(run).await?;
-    if !steps.iter().any(|s| &s.step == target) {
+    let Some(target_step) = steps.iter().find(|s| &s.step == target) else {
         return Err(RerunError::StepNotFound(target.clone()));
-    }
+    };
+    refuse_guarded_off(db, run, target_step, &steps).await?;
     plan_rerun_over(db, snapshots, run, target, &steps, true).await
+}
+
+/// ADR 0093: a Rerun of a guarded-off Step is refused, since it is not
+/// brought back in its Run, and so is a Rerun of a Step skipped behind one,
+/// which can never run in it. The preview ([`plan_rerun`]) and the Rerun
+/// both check it here. Only a `Skipped` target can be either, so for any
+/// other the journal is not read.
+async fn refuse_guarded_off(
+    db: &dyn Db,
+    run: &RunId,
+    target: &StepRun,
+    steps: &[StepRun],
+) -> Result<(), RerunError> {
+    if target.status != StepStatus::Skipped {
+        return Ok(());
+    }
+    let guarded_off = guarded_off_steps(&db.events(run).await?);
+    if guarded_off.contains(&target.step) {
+        return Err(RerunError::GuardedOff(target.step.clone()));
+    }
+    if let Some(need) = guarded_off_need(&target.step, steps, &guarded_off) {
+        return Err(RerunError::BehindGuardedOff {
+            step: target.step.clone(),
+            guarded_off: need,
+        });
+    }
+    Ok(())
 }
 
 /// What a Rerun re-arms besides `base` (the target's cascade, widened for
@@ -655,25 +688,12 @@ impl Intervention<'_> {
             });
         }
         // ADR-0086 §9: the Run's Fork Run approval gates; empty for a Run
-        // without one, which reruns exactly as before.
+        // without one, which re-arms no gate.
         let fork_gates: Vec<StepId> = match db.run_ir(run).await? {
             Some(ir) => fork_run_approval_gate_ids(&ir),
             None => Vec::new(),
         };
-        // ADR 0093: a guarded-off Step is not brought back in its Run, and
-        // a Step behind one can never run in it either.
-        if target_step.status == StepStatus::Skipped {
-            let guarded_off = guarded_off_steps(&db.events(run).await?);
-            if guarded_off.contains(target) {
-                return Err(RerunError::GuardedOff(target.clone()));
-            }
-            if let Some(need) = guarded_off_need(target, &steps, &guarded_off) {
-                return Err(RerunError::BehindGuardedOff {
-                    step: target.clone(),
-                    guarded_off: need,
-                });
-            }
-        }
+        refuse_guarded_off(db, run, target_step, &steps).await?;
         let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, true).await?;
 
         // The Take boundary (ADR-0056) comes first in the journal, so a Take

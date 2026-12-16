@@ -41,19 +41,21 @@ pub struct OrgVisitorDto {
 /// `GET /v1/orgs/{org}/visitors`: the people who signed in and opened the
 /// org in the last 90 days, hold no org or repository role in it and are
 /// not listed by the forge as its members. Newest visit first, at most 200.
-/// Administer, as the Members list. The org is matched ignoring case, as a
-/// role binding is: visits are stored under the org's own spelling.
+/// Administer, as the Members list. A URL that spells the org in another
+/// case names the org the server knows by it ([`canonical_org_of`]), whose
+/// spelling visits are stored under, and the caller needs Administer on that
+/// org.
 #[utoipa::path(get, path = "/v1/orgs/{org}/visitors", summary = "People who opened an org and hold no role in it", params(("org" = String, Path, description = "org")), responses((status = 200, body = [OrgVisitorDto]), (status = 403, description = "not an org admin"), (status = 404, description = "no role or identity store (authorization off)")))]
 pub(crate) async fn list_visitors(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<OrgVisitorDto>>, ApiError> {
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     st.rbac.as_ref().ok_or(ApiError::NotFound)?;
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
-    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let mut out: Vec<OrgVisitorDto> = OrgPeople::everyone(&st, &org)
         .await?
         .visitors()

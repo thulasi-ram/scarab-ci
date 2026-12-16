@@ -1552,3 +1552,89 @@ async fn members_name_each_persons_forge_account() {
     let dan_row = rows.iter().find(|r| r["id"] == dan.as_str()).unwrap();
     assert_eq!(dan_row["forge_accounts"], serde_json::json!([]));
 }
+
+/// Org names are case-sensitive keys: `Acme`'s Members list names forge
+/// accounts on `Acme`'s own forges only, never on those of its case twin
+/// `acme`. `Acme`'s only connection is on a forge no login provider is, so
+/// its rows have no `forge_accounts` at all.
+/// Kills: a connection's org compared ignoring case.
+#[tokio::test]
+async fn members_read_forge_accounts_from_the_orgs_own_connections_only() {
+    let f = forge().await;
+    let rbac = Arc::new(InMemoryRbac::new());
+    let twin = ForgeConnection {
+        id: "forgejo-Acme".into(),
+        base_url: "https://other-forge.example".into(),
+        credential_ref: "forgejo-Acme".into(),
+        ..forgejo_connection(&f, "Acme")
+    };
+    let app = linking(&f, rbac.clone(), vec![forgejo_connection(&f, "acme"), twin]).await;
+    let boss = boss(&f, &app).await;
+    f.signs_in(serde_json::json!({ "id": 14, "login": "dan" }));
+    let (_, dan) = sign_in(&app).await;
+    rbac.grant(
+        &Binding {
+            subject: dan.clone(),
+            scope: Scope::Org("Acme".into()),
+            role: Role::Viewer,
+        },
+        BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
+
+    let list = get_json(&app, &boss, "/v1/orgs/Acme/members").await;
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == dan.as_str())
+        .unwrap_or_else(|| panic!("dan is listed: {list}"));
+    assert!(
+        row.get("forge_accounts")
+            .is_none_or(serde_json::Value::is_null),
+        "{row}"
+    );
+}
+
+/// A URL that spells an org in another case reads the org the server knows
+/// by it, and the caller needs Administer on that org as the server spells
+/// it: an admin binding on `ACME`, a spelling the server does not know,
+/// reads none of `Acme`'s people, on any of the three lists.
+/// Kills: authorizing the org as typed, then reading the org it folds to.
+#[tokio::test]
+async fn an_admin_binding_on_another_spelling_reads_nothing_of_the_org() {
+    let f = forge().await;
+    let rbac = Arc::new(InMemoryRbac::new());
+    let app = linking(&f, rbac.clone(), vec![forgejo_connection(&f, "Acme")]).await;
+    f.signs_in(serde_json::json!({ "id": 15, "login": "eve" }));
+    let (eve_session, eve) = sign_in(&app).await;
+    rbac.grant(
+        &Binding {
+            subject: eve.clone(),
+            scope: Scope::Org("ACME".into()),
+            role: Role::Admin,
+        },
+        BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
+    for uri in [
+        "/v1/orgs/ACME/members",
+        "/v1/orgs/ACME/visitors",
+        "/v1/orgs/ACME/principals?q=eve",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(uri)
+                    .header("cookie", format!("scarab_session={}", eve_session.cookie))
+                    .header("x-csrf-token", &eve_session.csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+}

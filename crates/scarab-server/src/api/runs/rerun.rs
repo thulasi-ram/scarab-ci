@@ -314,7 +314,8 @@ pub struct ExpiredInputDto {
     ),
     responses(
         (status = 200, body = RerunPlanResponse),
-        (status = 404, description = "no such run or step")
+        (status = 404, description = "no such run or step"),
+        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused")
     )
 )]
 pub(crate) async fn rerun_plan(

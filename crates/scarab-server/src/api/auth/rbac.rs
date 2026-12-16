@@ -294,6 +294,9 @@ pub(crate) async fn search_principals(
     Path(org): Path<String>,
     axum::extract::Query(q): axum::extract::Query<PrincipalQuery>,
 ) -> Result<Json<Vec<PrincipalDto>>, ApiError> {
+    // The org the server knows by this spelling, before the authority is
+    // checked on it, so a binding on another spelling of it reads nothing.
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let org_scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
@@ -302,7 +305,6 @@ pub(crate) async fn search_principals(
         return Ok(Json(Vec::new()));
     }
     let store_err = |e: scarab_identity::IdentityError| ApiError::BadRequest(e.to_string());
-    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let among = OrgPeople::everyone(&st, &org).await?.ids();
     let mut found = store
         .search(q, &among, PRINCIPAL_SEARCH_LIMIT)

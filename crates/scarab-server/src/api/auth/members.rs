@@ -64,19 +64,21 @@ pub struct OrgMemberDto {
 /// org, or whom the forge listed as a member at their last sign-in or, on a
 /// host listed in the background, at the org's last listing.
 /// Administer, as the bindings it reads are. Nobody else is listed: a person
-/// who only opened the org is not a member of it. The org is matched
-/// ignoring case, as a role binding is. Each row names the person's linked
-/// accounts on the org's forges. By handle.
+/// who only opened the org is not a member of it. A URL that spells the org
+/// in another case names the org the server knows by it
+/// ([`canonical_org_of`]), and the caller needs Administer on that org, as
+/// spelled there. Each row names the person's linked accounts on the org's
+/// forges. By handle.
 #[utoipa::path(get, path = "/v1/orgs/{org}/members", summary = "List an org's members", params(("org" = String, Path, description = "org")), responses((status = 200, body = [OrgMemberDto]), (status = 403, description = "not an org admin"), (status = 404, description = "no role store (authorization off)")))]
 pub(crate) async fn list_members(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<OrgMemberDto>>, ApiError> {
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     st.rbac.as_ref().ok_or(ApiError::NotFound)?;
-    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let mut out: Vec<OrgMemberDto> = OrgPeople::members(&st, &org)
         .await?
         .member_rows()
@@ -123,11 +125,7 @@ async fn fill_forge_accounts(
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?
         .into_iter()
-        .filter(|c| {
-            c.org
-                .as_deref()
-                .is_some_and(|o| o.eq_ignore_ascii_case(org))
-        })
+        .filter(|c| c.org.as_deref() == Some(org))
         .map(|c| c.base_url.trim_end_matches('/').to_string())
         .collect();
     let providers: BTreeSet<&str> = st

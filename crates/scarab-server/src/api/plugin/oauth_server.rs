@@ -1336,6 +1336,10 @@ async fn switch_org(
     Ok((org, caller))
 }
 
+/// How many times a loopback switch change tries to record its security
+/// event before answering 500.
+const LOOPBACK_EVENT_TRIES: usize = 3;
+
 /// Whether this org lets apps on a person's computer connect to its plugin
 /// endpoints. Administer on the org.
 #[utoipa::path(
@@ -1384,7 +1388,8 @@ pub(crate) async fn get_loopback_redirects(
         (status = 400, description = "a body that is not `{\"allowed\": true}` or `{\"allowed\": false}`"),
         (status = 403, description = "not an org admin, or `step_up_required` to turn it on"),
         (status = 404, description = "no such org, or the OAuth authorization server is off"),
-        (status = 409, description = "another admin changed it since this request read it")
+        (status = 409, description = "another admin changed it since this request read it"),
+        (status = 500, description = "the switch changed, and its security event could not be recorded after three tries")
     )
 )]
 pub(crate) async fn put_loopback_redirects(
@@ -1443,11 +1448,32 @@ pub(crate) async fn put_loopback_redirects(
             "new": update.allowed,
             "grants_revoked": set.revoked_grants,
         });
-        // The change is stored; `op.authorised`, written before it when a
-        // confirmation was asked for, already records turning it on. This
-        // record is best-effort.
-        if let Err(e) = log.append(&ev).await {
-            tracing::error!(error = %e, org, "oauth.loopback_redirects.changed could not be recorded");
+        // The change is stored, and turning the switch off revoked grants,
+        // so the record must not be lost quietly. The switch and the event
+        // log are separate stores, so the two cannot share a transaction:
+        // the append is tried up to three times, and if it still fails the
+        // caller gets a 500 saying the switch was changed but not recorded.
+        // (`op.authorised`, written before the change when a confirmation
+        // was asked for, already records turning it on.)
+        let mut recorded = log.append(&ev).await;
+        for _ in 1..LOOPBACK_EVENT_TRIES {
+            if recorded.is_ok() {
+                break;
+            }
+            recorded = log.append(&ev).await;
+        }
+        if let Err(e) = recorded {
+            tracing::error!(
+                error = %e,
+                org,
+                grants_revoked = set.revoked_grants,
+                "oauth.loopback_redirects.changed could not be recorded; the switch is changed"
+            );
+            return Err(ApiError::Internal(format!(
+                "the loopback-redirect switch is now {}, and the change could not be recorded \
+                 in the org's security events: {e}",
+                if update.allowed { "on" } else { "off" }
+            )));
         }
     }
     Ok(Json(LoopbackRedirectsDto {

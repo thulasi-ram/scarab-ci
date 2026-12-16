@@ -550,6 +550,27 @@ async fn a_rerun_of_a_step_behind_a_guarded_off_step_is_refused() {
         let db = InMemoryDb::new();
         let run = RunId("run-1".into());
         seed_below(&db, &run, origin, Succeeded).await;
+        // The preview refuses what the Rerun refuses, for the guarded-off
+        // Step and for the Step behind it.
+        let preview = |step: &'static str| {
+            let (db, run) = (&db, &run);
+            async move { scarab_engine::plan_rerun(db, None, run, &id(step)).await }
+        };
+        assert!(
+            matches!(preview("docs").await, Err(RerunError::GuardedOff(s)) if s.0 == "docs"),
+            "{origin:?}"
+        );
+        assert!(
+            matches!(
+                preview("report").await,
+                Err(RerunError::BehindGuardedOff { step, guarded_off })
+                    if step.0 == "report" && guarded_off.0 == "docs"
+            ),
+            "{origin:?}"
+        );
+        preview("build")
+            .await
+            .expect("a Step that ran is previewed");
         let before = db.events(&run).await.unwrap().len();
         let clock = FakeClock::new(1_000);
         let res = rerun_step_widened(

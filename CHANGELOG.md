@@ -26,12 +26,16 @@ release.yml uses that version's section as the GitHub Release text. See
   page disables **Rerun from here** on both. To run it, start a new Run whose event or inputs make
   its `when:` true. Forcing a step that a changed-paths filter skipped by rerunning it is no longer
   possible either. The run detail marks such a step `guarded_off` and a step behind one with
-  `guarded_off_need`, and each step of the `run.create` Policy input has `guarded_off`. See [Guarded-off steps](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
+  `guarded_off_need`, and each step of the `run.create` Policy input has `guarded_off`. The rule
+  holds once every replica runs 0.22.0: during a rolling upgrade a 0.21.1 replica can still re-arm
+  such a step, which then runs without the forge token, sandbox, registry credential, cloud
+  identity and grants that Run creation no longer stores for it. See [Guarded-off steps](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
 - An external gate's release and fail must name `attempt` (the wait), or get 400; a release with
   no body is refused too. Tools that post verdicts with the gate token must read it from the Run
   (the `id` of the last entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`, read once
   with an API token when the tool starts to decide) and send the same id on every retry, as
-  `{"passed": true, "attempt": "<id>"}`. See
+  `{"passed": true, "attempt": "<id>"}`. Such a tool now needs an API token that can read the Run,
+  as well as the gate token: the gate token does not grant that read. See
   [Releasing an external gate](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate).
 
 ### Security

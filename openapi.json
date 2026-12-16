@@ -5633,6 +5633,9 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "500": {
+            "description": "the switch changed, and its security event could not be recorded after three tries"
           }
         },
         "security": [
@@ -11662,6 +11665,9 @@
           },
           "404": {
             "description": "no such run or step"
+          },
+          "409": {
+            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused"
           }
         },
         "security": [
