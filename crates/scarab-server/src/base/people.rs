@@ -405,6 +405,16 @@ impl ShowsPeople for scarab_engine::EventKind {
                     people.show_one(by);
                 }
             }
+            // The trigger record keeps who started the Run, id and handle,
+            // for the `gate.resolve` Policies; a reader sees the handle.
+            P::Raw(record) => {
+                if let Some(started_by) = record
+                    .get_mut("started_by")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    started_by.remove("id");
+                }
+            }
             _ => {}
         }
     }

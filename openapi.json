@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.20.2"
+    "version": "0.21.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -10528,7 +10528,7 @@
           "Runs"
         ],
         "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token, in `x-scarab-gate-token`, is\n`sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, \"{run}:{step}\")>`,\nwhere `{step}` is the gate's authored step id even when the path names\nit by its key; verified in constant time, before the step is looked up;\nno per-gate storage. The endpoint is 404 when no token secret is\nconfigured, and only releases gates of kind `external` (manual gates\nstay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
-        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body without `passed`, or with a key other than `passed` and `reason`,\nis 400 and changes nothing, as is an empty body sent as\n`application/json` (a fail verdict a proxy dropped must not release).",
+        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body may name the wait it answers (`attempt`): a wait no longer open\nis 409 and changes nothing.\nA body without `passed`, or with a key other than `passed`, `reason`\nand `attempt`, is 400 and changes nothing, as is an empty body sent as\n`application/json` (a fail verdict a proxy dropped must not release).",
         "operationId": "release_gate_external",
         "parameters": [
           {
@@ -10551,7 +10551,7 @@
           }
         ],
         "requestBody": {
-          "description": "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`",
+          "description": "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed`, `reason` and `attempt`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it; `attempt` names the wait the verdict answers. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`",
           "content": {
             "application/json": {
               "schema": {
@@ -10581,7 +10581,7 @@
             "description": "no such external gate, or token release disabled"
           },
           "409": {
-            "description": "the gate is not pending or not reached yet, or (a release) the run's Environment no longer exists or no longer admits its project"
+            "description": "the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project"
           }
         },
         "security": [
@@ -14788,11 +14788,18 @@
       },
       "ExternalGateVerdict": {
         "type": "object",
-        "description": "Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's\nverdict. No body, or `passed: true`, releases the gate; `passed: false`\nfails it with `reason`. A body must name `passed`, and a key other than\nthese two is 400 (flow audit B1): a misspelt `pass` must not release.",
+        "description": "Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's\nverdict. No body, or `passed: true`, releases the gate; `passed: false`\nfails it with `reason`. A body must name `passed`, and a key other than\nthese three is 400 (flow audit B1): a misspelt `pass` must not release.",
         "required": [
           "passed"
         ],
         "properties": {
+          "attempt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The wait this verdict answers: the id of the gate's open attempt, the\nlast entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,\nread once when the caller starts to decide and sent on every retry.\nA wait that is not the gate's open wait is 409 and changes nothing,\nexcept a repeat of the release that released the gate. Absent or\n`null`, the verdict answers whichever wait is open, so a retried or\nreplayed request can decide a later wait. It will be required in a\nlater breaking release."
+          },
           "passed": {
             "type": "boolean",
             "description": "`false` fails the gate; `true` releases it."

@@ -84,6 +84,21 @@ policy_struct! {
         pub r#ref: Option<String>,
         /// The Run's Environment, when its Pipeline names one.
         pub environment: Option<String>,
+        /// The handle of the Principal who started the Run: who dispatched
+        /// it, or the Principal the forge account that pushed or opened the
+        /// pull request is linked to. Absent when the Run names no
+        /// Principal (a cron or follow-up Run, a forge account linked to
+        /// none), and from Runs and inputs recorded before it existed.
+        pub started_by: Option<String>,
+        /// Its id, as `actor.principal_id` names the approver's.
+        pub started_by_id: Option<String>,
+        /// The handle of the Principal whose Rerun began the Run's current
+        /// Take: the latest Rerun. Absent when no person has rerun the Run,
+        /// when authentication is off, and from inputs recorded before it
+        /// existed. A Retry does not change it.
+        pub restarted_by: Option<String>,
+        /// Its id.
+        pub restarted_by_id: Option<String>,
     }
 }
 

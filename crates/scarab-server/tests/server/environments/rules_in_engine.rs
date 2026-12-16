@@ -155,6 +155,11 @@ impl Stack {
     }
 
     async fn dispatch(&self, yaml: &str) -> Result<RunId, DispatchError> {
+        self.dispatch_as("bob", yaml).await
+    }
+
+    /// [`Stack::dispatch`], started by `actor`.
+    async fn dispatch_as(&self, actor: &str, yaml: &str) -> Result<RunId, DispatchError> {
         dispatch_run(
             &FakeForge::new()
                 .with_file(".scarab/deploy.yaml", yaml)
@@ -166,7 +171,7 @@ impl Stack {
             self.clock.as_ref(),
             AdmissionPorts::governance(Some(self.governance.as_ref()))
                 .with_policies(self.policies.as_ref()),
-            "bob".into(),
+            actor.into(),
             RepoRef {
                 owner: "acme".into(),
                 name: "web".into(),
@@ -467,6 +472,104 @@ async fn a_gate_resolve_policy_denies_what_the_release_rule_allows() {
         &PolicyOutcome::Passed,
         "the release rule alone would release"
     );
+}
+
+/// The rule `policies.mdx` gives against self-approval: the person who
+/// started the Run, or whose Rerun began its current Take, cannot approve.
+const NO_SELF_APPROVAL: &str =
+    "actor != null && ((has(run.started_by_id) && actor.principal_id == run.started_by_id) \
+     || (has(run.restarted_by_id) && actor.principal_id == run.restarted_by_id))";
+
+/// The same rule for a deploy gate, closed: a Run that names no starter is
+/// refused too.
+const NO_SELF_APPROVAL_CLOSED: &str = "actor != null && gate.environment_approval_gate \
+     && (!has(run.started_by_id) || actor.principal_id == run.started_by_id \
+     || (has(run.restarted_by_id) && actor.principal_id == run.restarted_by_id))";
+
+/// `gate.resolve` reads who started the Run (flow audit 0.21.0 L3): the
+/// documented rule refuses the starter's own approval, before it is
+/// recorded, and lets another person approve. Kills: an input with no
+/// starter, under which the rule never matches.
+#[tokio::test]
+async fn a_gate_resolve_policy_can_refuse_the_starters_own_approval() {
+    let s = Stack::new(rules(&[ME])).await;
+    s.deny_policy("gate.resolve", NO_SELF_APPROVAL).await;
+
+    let own = s.dispatch_as(ME, GATED).await.expect("admitted");
+    s.tick(&own, 4).await;
+    let (status, body) = s.approve(&own, "approve").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(s.status(&own, "approve").await, StepStatus::Pending);
+    let input = &s.decisions(&own, Checkpoint::GateResolve).await[0]
+        .decision
+        .input;
+    assert_eq!(input["run"]["started_by"], json!(ME), "{input}");
+
+    let bobs = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&bobs, 4).await;
+    let (status, body) = s.approve(&bobs, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let input = &s.decisions(&bobs, Checkpoint::GateResolve).await[0]
+        .decision
+        .input;
+    assert_eq!(input["run"]["started_by_id"], json!("bob"), "{input}");
+    assert!(input["run"]["restarted_by_id"].is_null(), "{input}");
+}
+
+/// Bob starts the Run; the approver reruns the gate, which begins a new
+/// Take, and then cannot approve it under the documented rule. Kills: a
+/// starter read from the trigger alone, which lets a person rerun someone
+/// else's Run and approve their own Take.
+#[tokio::test]
+async fn a_person_who_reran_the_run_cannot_approve_it() {
+    let s = Stack::new(rules(&[ME])).await;
+    s.deny_policy("gate.resolve", NO_SELF_APPROVAL).await;
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 4).await;
+    scarab_engine::rerun_step(
+        s.db.as_ref(),
+        s.clock.as_ref(),
+        &run,
+        &scarab_engine::StepId("approve".into()),
+        Some(ME.into()),
+    )
+    .await
+    .expect("rerun");
+    s.tick(&run, 2).await;
+
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
+    let input = &s.decisions(&run, Checkpoint::GateResolve).await[0]
+        .decision
+        .input;
+    assert_eq!(input["run"]["started_by_id"], json!("bob"), "{input}");
+    assert_eq!(input["run"]["restarted_by_id"], json!(ME), "{input}");
+}
+
+/// A Run that names no starter (here a dispatch recorded with no actor):
+/// the documented rule lets the approval through, and the closed form for
+/// deploy gates refuses it. Kills: a closed form that a missing starter
+/// slips past.
+#[tokio::test]
+async fn the_closed_rule_refuses_a_run_with_no_starter() {
+    for (when, refused) in [(NO_SELF_APPROVAL, false), (NO_SELF_APPROVAL_CLOSED, true)] {
+        let s = Stack::new(rules(&[ME])).await;
+        s.deny_policy("gate.resolve", when).await;
+        let run = s.dispatch_as("", GATED).await.expect("admitted");
+        s.tick(&run, 4).await;
+        let (status, body) = s.approve(&run, "approve").await;
+        let expected = if refused {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::ACCEPTED
+        };
+        assert_eq!(status, expected, "{when}: {body}");
+        let input = &s.decisions(&run, Checkpoint::GateResolve).await[0]
+            .decision
+            .input;
+        assert!(input["run"]["started_by_id"].is_null(), "{input}");
+    }
 }
 
 /// `gate.resolve` (C-05): an approval recorded between this approval's

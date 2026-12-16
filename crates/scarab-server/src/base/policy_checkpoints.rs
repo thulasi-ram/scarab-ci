@@ -50,6 +50,30 @@ pub(crate) struct GateResolveFacts {
     stored: Vec<StoredPolicy>,
 }
 
+/// The Principal who started `run`, as Run creation recorded it beside the
+/// trigger context: who dispatched it, or the Principal the forge account
+/// that triggered it is linked to. `None` when it named none, and for a Run
+/// created before it was recorded.
+pub(crate) async fn run_started_by(db: &dyn Db, run: &RunId) -> Result<Option<Named>, DbError> {
+    Ok(db.run_trigger_record(run).await?.and_then(|v| {
+        let p = &v["started_by"];
+        Some(Named {
+            id: p["id"].as_str()?.to_string(),
+            handle: p["handle"].as_str()?.to_string(),
+        })
+    }))
+}
+
+/// Who asked for the latest Rerun in `events`, the one that began the
+/// current Take (an id, or a handle in history recorded before ids).
+/// `None` with no Rerun, or one recorded with authentication off.
+fn latest_rerun_by(events: &[scarab_engine::EventKind]) -> Option<String> {
+    events.iter().rev().find_map(|e| match &e.kind {
+        scarab_engine::EventPayload::RunRerunRequested { by, .. } => Some(by.clone()),
+        _ => None,
+    })?
+}
+
 fn other(e: impl std::fmt::Display) -> DbError {
     DbError::Other(e.to_string())
 }
@@ -57,9 +81,11 @@ fn other(e: impl std::fmt::Display) -> DbError {
 impl GateResolveFacts {
     /// The facts for gate `step` of `run`, and the effective `gate.resolve`
     /// Policies of the Run's org and Project when `policies` is wired.
-    /// `None` for a Run with no Project, which no Policy can match.
+    /// `None` for a Run with no Project, which no Policy can match. Whoever
+    /// reran the Run is named through `identities`.
     pub(crate) async fn load(
         db: &dyn Db,
+        identities: Option<&dyn scarab_identity::IdentityStore>,
         policies: Option<&dyn PolicyStore>,
         run: &RunId,
         step: &StepId,
@@ -92,6 +118,17 @@ impl GateResolveFacts {
             )),
             Some((ir, spec)) => gate_of(ir, spec, approval_gate).map_err(|e| e.to_string()),
         };
+        let started_by = run_started_by(db, run).await?;
+        let restarted_by = match latest_rerun_by(&db.events(run).await?) {
+            Some(by) => {
+                let people = crate::base::people::People::lookup(identities, [by.as_str()]).await;
+                Some(Named {
+                    id: people.id(&by),
+                    handle: people.handle(&by),
+                })
+            }
+            None => None,
+        };
         Ok(Some(GateResolveFacts {
             org,
             project,
@@ -100,6 +137,10 @@ impl GateResolveFacts {
                 id: run.0.clone(),
                 r#ref: deploy.map(|c| c.git_ref.clone()),
                 environment: deploy.map(|c| c.environment.clone()),
+                started_by: started_by.as_ref().map(|p| p.handle.clone()),
+                started_by_id: started_by.map(|p| p.id),
+                restarted_by: restarted_by.as_ref().map(|p| p.handle.clone()),
+                restarted_by_id: restarted_by.map(|p| p.id),
             },
             stored,
         }))

@@ -262,6 +262,10 @@ pub(crate) struct AdmittedFacts<'a> {
     /// The library Steps whose `registry_auth` Run creation decided `false`
     /// from an input ([`registry_auth_ir`](super::admission::registry_auth_ir)).
     pub(crate) registry_auth_off: &'a [String],
+    /// The Principal who starts the Run ([`ActorLinks::principal_of`]):
+    /// recorded with its trigger context, where the `gate.resolve`
+    /// Policies read it.
+    pub(crate) started_by: Option<&'a policy_checkpoints::Named>,
 }
 
 /// The cache scope a new Run gets (git-bug efcec77, 31a2533): its symbolic

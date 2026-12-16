@@ -18,6 +18,17 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-16
+
+### Security
+
+- An external gate's verdict can name the wait it answers: send `attempt`, the id of the gate's
+  open attempt, with `passed`. Read the id once, with an API credential, when your tool starts to
+  decide, and send it on every retry. A verdict naming a wait that is not open is refused with
+  409, except a repeat of the release that released the gate, so a tool's retried or replayed
+  request cannot decide a later wait. `attempt` is optional for now and will be required in a later breaking release. See
+  [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate).
+
 ### Features
 
 - **Members shows who opened the org without a role.** A switch on an org's Members page,
@@ -26,6 +37,16 @@ release.yml uses that version's section as the GitHub Release text. See
   last opened it (up to 15 minutes early) and **Grant role**. The Grant role dialog's user search
   lists them before you type. A visit is deleted 90 days after the person last opened the org. See
   [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings).
+
+### Enhancement
+
+- A `gate.resolve` Policy can refuse an approval from the person who started or reran the Run.
+  Its input has `run.started_by` and `run.started_by_id` (who dispatched the Run, or the person
+  the forge account that triggered it is linked to; a follow-up Run keeps the starter of its
+  chain) and `run.restarted_by` and `run.restarted_by_id` (whose Rerun began the current Take).
+  The Policies page gives the rule, a closed form for deploy gates, and the cases with no starter.
+  See
+  [Policies](https://thulasi-ram.github.io/scarab-ci/usage/policies/#where-a-policy-is-checked).
 
 ## [0.20.2] - 2026-12-16
 
@@ -4462,7 +4483,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.2...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.2...v0.21.0
 [0.20.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.19.0...v0.20.0

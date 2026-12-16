@@ -2874,8 +2874,10 @@ export interface paths {
          *     `{"passed": false, "reason": "…"}` rejects it (journalled `by
          *     external:{step}`). A fail is never held — it only stops the deploy — so it
          *     skips the Environment check. No body, or `"passed": true`, is a release.
-         *     A body without `passed`, or with a key other than `passed` and `reason`,
-         *     is 400 and changes nothing, as is an empty body sent as
+         *     A body may name the wait it answers (`attempt`): a wait no longer open
+         *     is 409 and changes nothing.
+         *     A body without `passed`, or with a key other than `passed`, `reason`
+         *     and `attempt`, is 400 and changes nothing, as is an empty body sent as
          *     `application/json` (a fail verdict a proxy dropped must not release).
          */
         post: operations["release_gate_external"];
@@ -4813,9 +4815,20 @@ export interface components {
          * @description Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
          *     verdict. No body, or `passed: true`, releases the gate; `passed: false`
          *     fails it with `reason`. A body must name `passed`, and a key other than
-         *     these two is 400 (flow audit B1): a misspelt `pass` must not release.
+         *     these three is 400 (flow audit B1): a misspelt `pass` must not release.
          */
         ExternalGateVerdict: {
+            /**
+             * @description The wait this verdict answers: the id of the gate's open attempt, the
+             *     last entry of the gate step's `attempt_list` in `GET /v1/runs/{id}`,
+             *     read once when the caller starts to decide and sent on every retry.
+             *     A wait that is not the gate's open wait is 409 and changes nothing,
+             *     except a repeat of the release that released the gate. Absent or
+             *     `null`, the verdict answers whichever wait is open, so a retried or
+             *     replayed request can decide a later wait. It will be required in a
+             *     later breaking release.
+             */
+            attempt?: string | null;
             /** @description `false` fails the gate; `true` releases it. */
             passed: boolean;
             /**
@@ -16945,7 +16958,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{"passed": false, "reason": "…"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
+        /** @description external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed`, `reason` and `attempt`. `{"passed": false, "reason": "…"}` fails the gate instead of releasing it; `attempt` names the wait the verdict answers. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
         requestBody?: {
             content: {
                 "application/json": null | components["schemas"]["ExternalGateVerdict"];
@@ -16980,7 +16993,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the gate is not pending or not reached yet, or (a release) the run's Environment no longer exists or no longer admits its project */
+            /** @description the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project */
             409: {
                 headers: {
                     [name: string]: unknown;

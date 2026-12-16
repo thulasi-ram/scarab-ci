@@ -1467,6 +1467,19 @@ curl -X POST "$SCARAB_URL/v1/runs/$RUN/gates/approve/release" \
 A request with `content-type: application/json` and an empty body is refused with 400, so a fail
 verdict a proxy dropped does not release the gate.
 
+The token names the Run and the gate, not one wait of the gate. A Rerun or a retry opens a new
+wait, and the same token releases it, so a request your tool retries, or one sent again from a
+log, can decide a wait it never saw. Send `attempt` in the body to tie the verdict to one wait:
+`{"passed": true, "attempt": "<id>"}`. The id is the gate's open attempt, the last entry of the
+gate step's `attempt_list` in `GET /v1/runs/<run>`. Read it once, when your tool starts to decide,
+and send the same id on every retry of the verdict: an id read when the request is sent names
+whichever wait is open then, which is what `attempt` guards against. That read needs an API
+credential that can read the Run; the gate token does not grant it. A verdict naming a wait that
+is not the gate's open wait is refused with 409 and the gate does not change, except a repeat of
+the release that released the gate, which is accepted and changes nothing. `"attempt": null` is
+the same as leaving it out. `attempt` is optional for now and will be required in a later breaking
+release.
+
 ### Plugin gates
 
 A plugin installed in your org with the `resolve_gates` capability declares gates in its manifest.

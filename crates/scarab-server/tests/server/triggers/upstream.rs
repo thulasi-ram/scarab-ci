@@ -879,3 +879,48 @@ steps:
     assert!(!db.interleave_armed(), "the Retry ran before the read");
     assert_eq!(started, 0, "the ending the Retry reopened starts nothing");
 }
+
+/// A follow-up keeps who started its chain (flow audit 0.21.0 L3): alice
+/// dispatches ci, and the deploy Run ci's ending starts records alice as
+/// its starter, where a `gate.resolve` Policy reads it. Kills: a follow-up
+/// with no starter, on whose gates a rule against self-approval never
+/// matches.
+#[tokio::test]
+async fn a_follow_up_keeps_the_starter_of_its_chain() {
+    const ON_MANUAL: &str = r#"
+on:
+  manual: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    let mut w = World::new(&[
+        (".scarab/ci.yaml", ON_MANUAL),
+        (".scarab/deploy.yaml", DEPLOY),
+    ]);
+    w.forge = w.forge.with_commit("refs/heads/main", SHA);
+    let ci = scarab_server::dispatch_run(
+        &w.forge,
+        &w.db,
+        &w.clock,
+        AdmissionPorts::governance(None),
+        "alice".into(),
+        repo(),
+        "refs/heads/main".into(),
+        "ci".into(),
+        Default::default(),
+        scarab_server::DispatchKind::Manual,
+        None,
+    )
+    .await
+    .expect("dispatched");
+    w.finish(&ci, ExecState::Succeeded).await;
+    assert_eq!(w.drain().await, 1);
+
+    let deploy = w.runs_of("deploy").await.remove(0).run;
+    let record = w.db.run_trigger_record(&deploy).await.unwrap().unwrap();
+    assert_eq!(
+        record["started_by"],
+        serde_json::json!({ "id": "alice", "handle": "alice" }),
+        "{record}"
+    );
+}

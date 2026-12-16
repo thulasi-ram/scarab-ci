@@ -298,6 +298,23 @@ where
     ended
 }
 
+/// The Run's trigger record: the trigger context, and beside it the actor
+/// and the Principal who started the Run (`started_by`, its id and handle)
+/// when there is one.
+fn trigger_record(
+    event: &scarab_forge::Event,
+    started_by: Option<&crate::base::policy_checkpoints::Named>,
+) -> serde_json::Value {
+    let mut record = serde_json::json!({ "trigger": event.context() });
+    if let Some(actor) = event.actor() {
+        record["actor"] = serde_json::json!(actor);
+    }
+    if let Some(p) = started_by {
+        record["started_by"] = serde_json::json!({ "id": p.id, "handle": p.handle });
+    }
+    record
+}
+
 /// Every write of [`persist_run_from_ir`] after the run row exists.
 #[allow(clippy::too_many_arguments)] // a cohesive persist routine; splitting hides the flow
 async fn write_run_from_ir(
@@ -523,11 +540,10 @@ async fn write_run_from_ir(
         run: run.clone(),
         // The actor rides beside the trigger context, never in it (a login
         // is not matching or template data); a follow-up reads it back to
-        // keep who started the chain (git-bug 149b4db).
-        kind: EventPayload::Raw(match event.actor() {
-            Some(actor) => serde_json::json!({ "trigger": event.context(), "actor": actor }),
-            None => serde_json::json!({ "trigger": event.context() }),
-        }),
+        // keep who started the chain (git-bug 149b4db). So does the
+        // Principal who started the Run, which the `gate.resolve` Policies
+        // read.
+        kind: EventPayload::Raw(trigger_record(event, admitted.started_by)),
         at: now,
     })
     .await?;

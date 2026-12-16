@@ -412,6 +412,96 @@ async fn a_decision_about_a_closed_wait_does_not_move_the_open_one() {
     tdb.cleanup().await;
 }
 
+/// An external gate's verdict may name the wait it answers (flow audit
+/// 0.21.0 L2): a fail naming the open wait a1 fails it; once a retry opened
+/// a2, a release or a fail naming a1, as a tool's retried request would
+/// send, is a 409 and moves nothing; a release naming a2 releases the gate.
+/// Afterwards only a repeat of that release is accepted.
+/// Kills: a token verdict that decides whichever wait is open, and a
+/// verdict naming an old wait that a released gate accepts.
+#[tokio::test]
+async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let app = app(pg.clone());
+    let run = RunId("r-ext-wait".into());
+    seed(&pg, &run, "external", true).await;
+    let token = scarab_forge_github::sign_hex(SECRET, b"r-ext-wait:gate");
+    let release = "/v1/runs/r-ext-wait/gates/gate/release";
+
+    let (status, body) = post(
+        &app,
+        release,
+        Some(serde_json::json!({ "passed": false, "reason": "CAB said no", "attempt": "a1" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    drive(&pg, &run).await;
+    let (status, body) = post(&app, "/v1/runs/r-ext-wait/steps/gate/retry", None, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    drive(&pg, &run).await;
+    assert_eq!(
+        step_of(&pg, &run, "gate").await.attempts[1].id,
+        AttemptId("a2".into())
+    );
+
+    for stale in [
+        serde_json::json!({ "passed": true, "attempt": "a1" }),
+        serde_json::json!({ "passed": false, "reason": "again", "attempt": "a1" }),
+    ] {
+        let (status, body) = post(&app, release, Some(stale.clone()), Some(&token)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{stale}: {body}");
+        assert!(body.contains("no longer waiting on `a1`"), "{body}");
+        let gate = step_of(&pg, &run, "gate").await;
+        assert_eq!(gate.status, StepStatus::Pending, "{stale}");
+        assert_eq!(gate.attempts[1].outcome, AttemptOutcome::Running);
+    }
+
+    let (status, body) = post(
+        &app,
+        release,
+        Some(serde_json::json!({ "passed": true, "attempt": "a2" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        step_of(&pg, &run, "gate").await.status,
+        StepStatus::Succeeded
+    );
+
+    // Once the gate is released: a repeat of that release changes nothing
+    // and is accepted; a release or a fail naming a1, or a fail naming a2,
+    // is a 409.
+    let (status, body) = post(
+        &app,
+        release,
+        Some(serde_json::json!({ "passed": true, "attempt": "a2" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    for stale in [
+        serde_json::json!({ "passed": true, "attempt": "a1" }),
+        serde_json::json!({ "passed": false, "reason": "late", "attempt": "a1" }),
+        serde_json::json!({ "passed": false, "reason": "late", "attempt": "a2" }),
+    ] {
+        let (status, body) = post(&app, release, Some(stale.clone()), Some(&token)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{stale}: {body}");
+    }
+    assert_eq!(
+        step_of(&pg, &run, "gate").await.status,
+        StepStatus::Succeeded
+    );
+
+    tdb.cleanup().await;
+}
+
 #[tokio::test]
 async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     let Some(tdb) = fresh_db().await else {

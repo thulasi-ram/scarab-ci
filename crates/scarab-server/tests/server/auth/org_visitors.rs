@@ -362,3 +362,26 @@ async fn the_list_matches_the_org_ignoring_case_and_names_linked_accounts() {
         serde_json::json!([{ "provider": "default", "handle": "ada" }])
     );
 }
+
+/// An org added after the replica read the org list is recorded once the
+/// replica's copy is a minute old: Ada opens initech before it exists,
+/// again right after it is added (nothing yet), and a minute later.
+/// Kills: a copy of the org list that is never read again; a turn held for
+/// an org the server did not know, which would skip the later visit.
+#[tokio::test]
+async fn an_org_added_later_is_recorded_after_a_minute() {
+    let w = world().await;
+    let (ada_session, ada) = w.signs_in(11, "ada").await;
+    w.opens(&ada_session, "/v1/repos/initech/widgets/runs")
+        .await;
+
+    w.db.record_org("initech").await.unwrap();
+    w.opens(&ada_session, "/v1/repos/initech/widgets/runs")
+        .await;
+    assert!(w.recorded("initech").await.is_empty());
+
+    w.clock.advance(60 * 1000);
+    w.opens(&ada_session, "/v1/repos/initech/widgets/runs")
+        .await;
+    assert_eq!(w.recorded("initech").await, vec![ada]);
+}

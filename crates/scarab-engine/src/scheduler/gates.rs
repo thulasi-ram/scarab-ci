@@ -40,6 +40,8 @@ pub async fn release_gate(
     }
     if gate.status == StepStatus::Pending {
         ensure_waiting_on(gate, wait)?;
+    } else {
+        ensure_released_by(gate, wait)?;
     }
 
     let verdict = GateVerdict {
@@ -51,12 +53,13 @@ pub async fn release_gate(
     // Fenced on `wait` when one is named: a wait closed since is not
     // released, and the gate's next wait is not either.
     if !resolve_gate(db, clock, run, gate, &verdict, None, None, wait.cloned()).await? {
-        return match wait {
-            Some(w) if !gate_succeeded(db, run, step).await? => Err(RerunError::StaleWait {
-                step: step.clone(),
-                wait: w.clone(),
-            }),
-            _ => Ok(()),
+        if wait.is_none() {
+            return Ok(());
+        }
+        let steps = db.steps_of_run(run).await?;
+        return match steps.iter().find(|s| &s.step == step) {
+            Some(now) => ensure_released_by(now, wait),
+            None => Err(RerunError::StepNotFound(step.clone())),
         };
     }
     reopen_if_runnable(db, clock, run).await
@@ -77,13 +80,24 @@ fn ensure_waiting_on(gate: &StepRun, wait: Option<&AttemptId>) -> Result<(), Rer
     }
 }
 
-/// Whether gate `step` of `run` is `Succeeded` now.
-async fn gate_succeeded(db: &dyn Db, run: &RunId, step: &StepId) -> Result<bool, DbError> {
-    Ok(db
-        .steps_of_run(run)
-        .await?
-        .iter()
-        .any(|s| &s.step == step && s.status == StepStatus::Succeeded))
+/// Refuse a release naming wait `wait` of `gate` (a gate that no longer
+/// waits) unless that wait released it: a repeat of the release that
+/// decided it is a no-op, and a release naming any other wait, or a gate
+/// that failed, is [`RerunError::StaleWait`]. `None` names no wait and is
+/// not checked.
+fn ensure_released_by(gate: &StepRun, wait: Option<&AttemptId>) -> Result<(), RerunError> {
+    match wait {
+        Some(w)
+            if gate.status != StepStatus::Succeeded
+                || gate.attempts.last().map(|a| &a.id) != Some(w) =>
+        {
+            Err(RerunError::StaleWait {
+                step: gate.step.clone(),
+                wait: w.clone(),
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Reject gate `step`: fail its wait **with a reason** (slice b, criterion 3;
