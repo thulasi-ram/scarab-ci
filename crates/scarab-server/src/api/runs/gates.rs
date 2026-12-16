@@ -636,8 +636,9 @@ pub struct ExternalGateVerdict {
     /// A wait that is not the gate's open wait is 409 and changes nothing,
     /// except a repeat of the release that released the gate. Absent or
     /// `null`, the verdict answers whichever wait is open, so a retried or
-    /// replayed request can decide a later wait. It will be required in a
-    /// later breaking release.
+    /// replayed request can decide a later wait. Leaving it out is
+    /// deprecated: every answer then carries `Deprecation` and `Link`
+    /// headers, and it becomes required at the next breaking release.
     #[serde(default)]
     pub attempt: Option<String>,
 }
@@ -660,7 +661,10 @@ pub struct ExternalGateVerdict {
 /// external:{step}`). A fail is never held — it only stops the deploy — so it
 /// skips the Environment check. No body, or `"passed": true`, is a release.
 /// A body may name the wait it answers (`attempt`): a wait no longer open
-/// is 409 and changes nothing.
+/// is 409 and changes nothing. A verdict that names no wait (no body
+/// included) is deprecated: every answer to it once the body is read, a 409
+/// or a 400 for a fail without a valid reason included, carries
+/// `Deprecation` (RFC 9745) and a `Link` to the docs.
 /// A body without `passed`, or with a key other than `passed`, `reason`
 /// and `attempt`, is 400 and changes nothing, as is an empty body sent as
 /// `application/json` (a fail verdict a proxy dropped must not release).
@@ -673,7 +677,10 @@ pub struct ExternalGateVerdict {
     ),
     request_body(content = Option<ExternalGateVerdict>, description = "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed`, `reason` and `attempt`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it; `attempt` names the wait the verdict answers. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`"),
     responses(
-        (status = 202, description = "gate released (or, with a fail body, failed)"),
+        (status = 202, description = "gate released (or, with a fail body, failed)", headers(
+            ("Deprecation" = String, description = "`@1797379200` (RFC 9745) on every answer to a token verdict that names no `attempt` once its body is read: this one, a 409, or a 400 for a fail without a valid reason; not a 400 for a body that cannot be read"),
+            ("Link" = String, description = "with `Deprecation`: the docs on naming the wait, `rel=\"deprecation\"`")
+        )),
         (status = 400, description = "malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason"),
         (status = 401, description = "bad or missing token (checked before the step is looked up)"),
         (status = 404, description = "no such external gate, or token release disabled"),
@@ -685,19 +692,79 @@ pub(crate) async fn release_gate_external(
     headers: HeaderMap,
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: Bytes,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     // A plugin answering one of its own gates (ADR-0076 §7) presents its
     // `scarab-api` token, never a gate token.
     if crate::api::plugin::gates::is_plugin_call(&headers) {
         let st = crate::plugin::state::PluginState::from_ref(&st);
-        return crate::api::plugin::gates::release(&st, &headers, &id, &step, &body).await;
+        return crate::api::plugin::gates::release(&st, &headers, &id, &step, &body)
+            .await
+            .map(IntoResponse::into_response);
     }
+    let (deprecated, outcome) =
+        external_verdict(&st, &headers, RunId(id), StepId(step), &body).await;
+    if !deprecated {
+        return outcome.map(IntoResponse::into_response);
+    }
+    let mut response = outcome.into_response();
+    let h = response.headers_mut();
+    h.insert(
+        axum::http::HeaderName::from_static("deprecation"),
+        axum::http::HeaderValue::from_static(ATTEMPTLESS_VERDICT_DEPRECATION),
+    );
+    h.insert(
+        axum::http::header::LINK,
+        axum::http::HeaderValue::from_static(ATTEMPTLESS_VERDICT_LINK),
+    );
+    Ok(response)
+}
+
+/// `Deprecation` (RFC 9745) on every answer to a token verdict that names
+/// no `attempt`: deprecated since 2026-12-16T00:00:00Z.
+const ATTEMPTLESS_VERDICT_DEPRECATION: &str = "@1797379200";
+
+/// The `Link` to the docs on naming the wait, sent with
+/// [`ATTEMPTLESS_VERDICT_DEPRECATION`].
+const ATTEMPTLESS_VERDICT_LINK: &str = "<https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate>; rel=\"deprecation\"";
+
+/// A token verdict on an external gate: whether it named no `attempt`
+/// (deprecated; `false` until the body is read), and its outcome.
+async fn external_verdict(
+    st: &AppState,
+    headers: &HeaderMap,
+    run: RunId,
+    step: StepId,
+    body: &[u8],
+) -> (bool, Result<StatusCode, ApiError>) {
+    let verdict = match read_external_verdict(st, headers, &run, &step, body).await {
+        Ok(v) => v,
+        Err(e) => return (false, Err(e)),
+    };
+    let deprecated = verdict.attempt.is_none();
+    let outcome = decide_external_verdict(st, &run, &step, verdict).await;
+    if deprecated && outcome.is_ok() {
+        tracing::warn!(
+            run = %run.0,
+            step = %step.0,
+            "external gate verdict names no `attempt`: deprecated, and required at the next breaking release"
+        );
+    }
+    (deprecated, outcome)
+}
+
+/// Check the gate token, that the step is an external gate, and read the
+/// verdict body.
+async fn read_external_verdict(
+    st: &AppState,
+    headers: &HeaderMap,
+    run: &RunId,
+    step: &StepId,
+    body: &[u8],
+) -> Result<ExternalGateVerdict, ApiError> {
     // Token release is opt-in: without a configured secret the endpoint 404s.
     let Some(secret) = st.gate_token_secret.as_ref() else {
         return Err(ApiError::NotFound);
     };
-    let run = RunId(id);
-    let step = StepId(step);
 
     // Verify the token = HMAC(secret, "{run}:{authored step id}"),
     // constant-time, before anything about the step is answered: without a
@@ -712,48 +779,56 @@ pub(crate) async fn release_gate_external(
     // Only external gates are token-releasable; manual/timer are not.
     let is_external = st
         .db
-        .steps_of_run(&run)
+        .steps_of_run(run)
         .await?
         .iter()
-        .any(|s| s.step == step && s.gate_kind.as_deref() == Some("external"));
+        .any(|s| &s.step == step && s.gate_kind.as_deref() == Some("external"));
     if !is_external {
         return Err(ApiError::NotFound);
     }
 
-    // A fail verdict (only read once the token verifies): reject with the
-    // reason. Never held by the Environment — it only stops the deploy.
     // No body is a release; a body must say `passed`. A request that says
     // it carries JSON and carries none is refused: a fail verdict whose
     // body a proxy dropped must not release the gate.
     let empty = body.iter().all(u8::is_ascii_whitespace);
-    if empty && declares_json(&headers) {
+    if empty && declares_json(headers) {
         return Err(ApiError::BadRequest(
             "the request says it carries JSON and has no body: send `{\"passed\": true}`, \
              or no body and no JSON content type, to release the gate"
                 .into(),
         ));
     }
-    let verdict: ExternalGateVerdict = if empty {
-        ExternalGateVerdict {
+    if empty {
+        return Ok(ExternalGateVerdict {
             passed: true,
             reason: None,
             attempt: None,
-        }
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::BadRequest(format!("bad gate verdict body: {e}")))?
-    };
+        });
+    }
+    serde_json::from_slice(body)
+        .map_err(|e| ApiError::BadRequest(format!("bad gate verdict body: {e}")))
+}
+
+/// Act on a token verdict that [`read_external_verdict`] accepted.
+async fn decide_external_verdict(
+    st: &AppState,
+    run: &RunId,
+    step: &StepId,
+    verdict: ExternalGateVerdict,
+) -> Result<StatusCode, ApiError> {
     // The wait the verdict answers, when it names one: a stale one is the
     // engine's StaleWait, a 409.
     let wait = verdict.attempt.map(AttemptId);
+    // A fail verdict: reject with the reason. Never held by the
+    // Environment — it only stops the deploy.
     if !verdict.passed {
         let reason = gate_reject_reason(verdict.reason.as_deref().unwrap_or_default())?;
         gate_reject_outcome(
             scarab_engine::reject_gate(
                 st.db.as_ref(),
                 st.clock.as_ref(),
-                &run,
-                &step,
+                run,
+                step,
                 &format!("external:{}", step.0),
                 reason,
                 None,
@@ -768,14 +843,14 @@ pub(crate) async fn release_gate_external(
     // about the Environment. The rules themselves are not evaluated — the
     // token IS this gate's approval (ADR-0034) — only whether the deploy may
     // still proceed at all.
-    let ctx = st.db.run_deploy_context(&run).await?;
+    let ctx = st.db.run_deploy_context(run).await?;
     let release = GateRelease::check(
         st.db.as_ref(),
         st.environment_governance.as_deref(),
         st.libraries.as_deref(),
         ctx.as_ref(),
-        &run,
-        &step,
+        run,
+        step,
         "the gate cannot release",
     )
     .await;
@@ -784,14 +859,8 @@ pub(crate) async fn release_gate_external(
     release.step?;
 
     rerun_outcome(
-        scarab_engine::release_gate(
-            st.db.as_ref(),
-            st.clock.as_ref(),
-            &run,
-            &step,
-            wait.as_ref(),
-        )
-        .await,
+        scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), run, step, wait.as_ref())
+            .await,
     )?;
     Ok(StatusCode::ACCEPTED)
 }

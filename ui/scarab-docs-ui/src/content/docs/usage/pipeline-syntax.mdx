@@ -1477,8 +1477,21 @@ whichever wait is open then, which is what `attempt` guards against. That read n
 credential that can read the Run; the gate token does not grant it. A verdict naming a wait that
 is not the gate's open wait is refused with 409 and the gate does not change, except a repeat of
 the release that released the gate, which is accepted and changes nothing. `"attempt": null` is
-the same as leaving it out. `attempt` is optional for now and will be required in a later breaking
-release.
+the same as leaving it out.
+
+A verdict without `attempt`, a release with no body included, is deprecated. Scarab still accepts
+it, and every answer to it once Scarab has read the body, a 409 or a 400 for a fail without a valid
+reason included, carries two headers:
+
+```
+Deprecation: @1797379200
+Link: <https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate>; rel="deprecation"
+```
+
+`Deprecation` (RFC 9745) gives the date it was deprecated, 2026-12-16, in Unix seconds. A 400 for
+a body Scarab cannot read (not JSON, an unknown key, an empty body sent as JSON) carries neither. The server
+also logs a warning for each such verdict it accepts. `attempt` becomes required at the next
+breaking release.
 
 ### Plugin gates
 

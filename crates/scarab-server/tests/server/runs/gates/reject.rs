@@ -10,7 +10,9 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
+
+use super::release::deprecated;
 use tower::ServiceExt;
 
 use crate::common::fresh_db;
@@ -97,6 +99,17 @@ async fn post(
     body: Option<serde_json::Value>,
     token: Option<&str>,
 ) -> (StatusCode, String) {
+    let (status, _, body) = post_with_headers(app, uri, body, token).await;
+    (status, body)
+}
+
+/// [`post`], keeping the answer's headers.
+async fn post_with_headers(
+    app: &axum::Router,
+    uri: &str,
+    body: Option<serde_json::Value>,
+    token: Option<&str>,
+) -> (StatusCode, HeaderMap, String) {
     let mut req = Request::builder().method("POST").uri(uri);
     // A JSON content type only with a body: an empty body that says it is
     // JSON is refused (flow audit 0.14.0 L12).
@@ -111,10 +124,15 @@ async fn post(
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
+    let headers = resp.headers().clone();
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
 }
 
 fn reject_uri(run: &str, step: &str) -> String {
@@ -454,15 +472,17 @@ async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
         serde_json::json!({ "passed": true, "attempt": "a1" }),
         serde_json::json!({ "passed": false, "reason": "again", "attempt": "a1" }),
     ] {
-        let (status, body) = post(&app, release, Some(stale.clone()), Some(&token)).await;
+        let (status, headers, body) =
+            post_with_headers(&app, release, Some(stale.clone()), Some(&token)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{stale}: {body}");
         assert!(body.contains("no longer waiting on `a1`"), "{body}");
+        assert!(!deprecated(&headers), "{stale}: names its wait");
         let gate = step_of(&pg, &run, "gate").await;
         assert_eq!(gate.status, StepStatus::Pending, "{stale}");
         assert_eq!(gate.attempts[1].outcome, AttemptOutcome::Running);
     }
 
-    let (status, body) = post(
+    let (status, headers, body) = post_with_headers(
         &app,
         release,
         Some(serde_json::json!({ "passed": true, "attempt": "a2" })),
@@ -470,6 +490,7 @@ async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert!(!deprecated(&headers), "a release naming its wait");
     assert_eq!(
         step_of(&pg, &run, "gate").await.status,
         StepStatus::Succeeded
@@ -494,6 +515,16 @@ async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
         let (status, body) = post(&app, release, Some(stale.clone()), Some(&token)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{stale}: {body}");
     }
+    // A fail naming no wait is a 409 too, and is answered as deprecated.
+    let (status, headers, body) = post_with_headers(
+        &app,
+        release,
+        Some(serde_json::json!({ "passed": false, "reason": "late" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(deprecated(&headers), "a 409 to a verdict naming no wait");
     assert_eq!(
         step_of(&pg, &run, "gate").await.status,
         StepStatus::Succeeded
@@ -516,8 +547,9 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     let token = scarab_forge_github::sign_hex(SECRET, b"r-ext:gate");
     let release = "/v1/runs/r-ext/gates/gate/release";
 
-    // A fail body with no reason is refused, and changes nothing.
-    let (status, _) = post(
+    // A fail body with no reason is refused, and changes nothing. It names
+    // no wait, so it is answered as deprecated, as is the fail below.
+    let (status, headers, _) = post_with_headers(
         &app,
         release,
         Some(serde_json::json!({ "passed": false })),
@@ -525,9 +557,10 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(deprecated(&headers));
     assert_eq!(step_of(&pg, &run, "gate").await.status, StepStatus::Pending);
 
-    let (status, body) = post(
+    let (status, headers, body) = post_with_headers(
         &app,
         release,
         Some(serde_json::json!({ "passed": false, "reason": "change CHG-42 rejected" })),
@@ -535,6 +568,7 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert!(deprecated(&headers), "a fail naming no wait");
     let gate = step_of(&pg, &run, "gate").await;
     assert_eq!(gate.status, StepStatus::Failed);
     assert_eq!(gate.attempts[0].failure, Some(FailureKind::Gate));

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use tower::ServiceExt;
 
 use scarab_engine::stores::*;
@@ -143,4 +143,102 @@ async fn a_manual_gate_is_not_token_releasable() {
         db.run_status(&run).await.unwrap(),
         Some(RunStatus::Suspended)
     );
+}
+
+/// Whether `headers` carry the deprecation of a verdict without `attempt`
+/// (RFC 9745 `Deprecation` and its `Link`), asserting both or neither.
+pub(super) fn deprecated(headers: &HeaderMap) -> bool {
+    let deprecation = headers.get("deprecation").map(|v| v.to_str().unwrap());
+    let link = headers.get("link").map(|v| v.to_str().unwrap());
+    match (deprecation, link) {
+        (Some(d), Some(l)) => {
+            assert_eq!(d, "@1797379200", "2026-12-16T00:00:00Z");
+            assert_eq!(
+                l,
+                "<https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#releasing-an-external-gate>; rel=\"deprecation\""
+            );
+            true
+        }
+        (None, None) => false,
+        other => panic!("one deprecation header without the other: {other:?}"),
+    }
+}
+
+fn verdict_req(run: &str, step: &str, token: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(format!("/v1/runs/{run}/gates/{step}/release"))
+        .header("x-scarab-gate-token", token)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// A token verdict that names no `attempt` is accepted as before, and
+/// every answer once its body is read, a 409 included, carries the
+/// deprecation headers. One that names its wait carries neither, nor does
+/// a refusal before the body is read.
+#[tokio::test]
+async fn a_verdict_without_attempt_is_answered_with_deprecation_headers() {
+    let db = Arc::new(InMemoryDb::new());
+    for run in ["r1", "r2", "r3"] {
+        suspended_on_external_gate(&db, &RunId(run.into()), &StepId("ship".into())).await;
+    }
+    let app = router(state(db.clone(), Some(SECRET)));
+    let token = |run: &str| scarab_forge_github::sign_hex(SECRET, format!("{run}:ship").as_bytes());
+
+    // No body: a release.
+    let resp = app
+        .clone()
+        .oneshot(release_req("r1", "ship", Some(&token("r1"))))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    assert!(deprecated(resp.headers()));
+
+    let resp = app
+        .clone()
+        .oneshot(verdict_req(
+            "r2",
+            "ship",
+            &token("r2"),
+            serde_json::json!({ "passed": true }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    assert!(deprecated(resp.headers()));
+    assert_eq!(
+        db.run_status(&RunId("r2".into())).await.unwrap(),
+        Some(RunStatus::Running)
+    );
+
+    // A fail of the released gate is a 409, still with the headers.
+    let late = serde_json::json!({ "passed": false, "reason": "late" });
+    let resp = app
+        .clone()
+        .oneshot(verdict_req("r1", "ship", &token("r1"), late))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert!(deprecated(resp.headers()));
+
+    // Naming a wait: no headers, whatever the answer (no wait is open yet,
+    // so `a1` is not the open one).
+    let named = serde_json::json!({ "passed": true, "attempt": "a1" });
+    let resp = app
+        .clone()
+        .oneshot(verdict_req("r3", "ship", &token("r3"), named))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert!(!deprecated(resp.headers()));
+
+    // A refusal before the body is read carries none either.
+    let resp = app
+        .oneshot(release_req("r3", "ship", Some(&token("r1"))))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(!deprecated(resp.headers()));
 }
