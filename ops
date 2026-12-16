@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797436415,"nonce":"OF6vemN4HJ4bcGHGG06fM2O90wk=","message":"Shipped in Scarab 0.22.0 (PR #311 / #312, release PR #313, tag v0.22.0; see ADR 0093 for bb19af6).","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1797436415,"nonce":"dGRpIi7hLx/CsUL/KtMqJ+95dgs=","status":2}]}
