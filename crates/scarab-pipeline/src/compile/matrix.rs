@@ -475,12 +475,21 @@ pub(crate) fn matrix_skip_when_needed(step: &StepSpec, steps: &[StepSpec]) -> Op
     ))
 }
 
+/// What to do about a need that runs no Step, for the messages of
+/// [`needs_on_no_instances`] and [`needs_on_no_steps`].
+const RUNS_NOTHING_FIX: &str = "change the `exclude` or remove the need, and to run nothing for \
+                                some callers of a library, put a `when:` on their invoke";
+
 /// Why each Step among `steps` that needs a matrix Step whose `exclude`
 /// removes every combination is refused (ADR-0095 §2), given the instance
 /// ids each authored Step expanded into. The need would fan in to nothing:
 /// the Step would be reached when the Run starts, and a condition over the
 /// matrix Step's instances would read an empty list. A matrix Step with no
 /// instances that no Step needs runs nothing, and is left as it is.
+///
+/// The message names the need as it was written beside the Step: a Step
+/// of the Pipeline file that needs invoke `app` names `app`, and the
+/// library Step `app/plan` its need was rewritten to.
 pub(crate) fn needs_on_no_instances(
     steps: &[StepSpec],
     instances: &BTreeMap<String, Vec<String>>,
@@ -491,13 +500,83 @@ pub(crate) fn needs_on_no_instances(
             if !instances.get(need).is_some_and(Vec::is_empty) {
                 continue;
             }
+            let written = as_written(&step.id, need);
+            out.push(match written == need.as_str() {
+                true => format!(
+                    "step `{}` needs `{need}`, whose matrix keeps no combination (its `exclude` \
+                     removes every one); {RUNS_NOTHING_FIX}",
+                    step.id
+                ),
+                false => format!(
+                    "step `{}` needs `{written}`, whose step `{need}` has a matrix that keeps no \
+                     combination (its `exclude` removes every one), so `{written}` runs no Step; \
+                     {RUNS_NOTHING_FIX}",
+                    step.id
+                ),
+            });
+        }
+    }
+    out
+}
+
+/// Why each Step among `steps` that needs an invoke Step which inlines no
+/// Step is refused (ADR-0095 §2), given each invoke's Steps (`seam`, empty
+/// for one that inlines none): its matrix keeps no combination, or every
+/// Step of its library is left out by a matrix of its own. The need would
+/// vanish, and the Step start with the Run. `matrixed` are the ids of the
+/// invoke Steps with a matrix.
+pub(crate) fn needs_on_no_steps(
+    steps: &[StepSpec],
+    seam: &BTreeMap<String, Vec<String>>,
+    matrixed: &BTreeSet<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for step in steps {
+        for need in &step.needs.0 {
+            if !seam.get(need).is_some_and(Vec::is_empty) {
+                continue;
+            }
+            let why = match matrixed.contains(need.as_str()) {
+                true => "its matrix keeps no combination (its `exclude` removes every one)",
+                false => "a matrix in its library keeps no combination, so it inlines no Step",
+            };
             out.push(format!(
-                "step `{}` needs `{need}`, whose matrix keeps no combination (its `exclude` \
-                 removes every one); change the `exclude` or remove the need, and to run \
-                 nothing for some callers of a library, put a `when:` on their invoke",
+                "step `{}` needs `{need}`, which runs no Step: {why}; {RUNS_NOTHING_FIX}",
                 step.id
             ));
         }
     }
     out
+}
+
+/// `need` as it was written beside the Step `reader`: the compiled ids
+/// share the invoke prefixes of the scope both were written in, and the
+/// next segment of `need` is the Step or invoke written there.
+fn as_written<'a>(reader: &str, need: &'a str) -> &'a str {
+    let (reader_at, need_at) = (segment_ends(reader), segment_ends(need));
+    // The invoke prefixes `reader` was written under.
+    let scope = &reader_at[..reader_at.len().saturating_sub(1)];
+    let shared = scope
+        .iter()
+        .zip(&need_at)
+        .take_while(|(r, n)| r == n && reader[..**r] == need[..**n])
+        .count();
+    need_at.get(shared).map_or(need, |&end| &need[..end])
+}
+
+/// The end of each `/`-separated segment of a compiled id, a `/` inside
+/// `[…]` (a matrix value) not counting.
+fn segment_ends(id: &str) -> Vec<usize> {
+    let mut depth = 0usize;
+    let mut ends = Vec::new();
+    for (i, c) in id.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => ends.push(i),
+            _ => {}
+        }
+    }
+    ends.push(id.len());
+    ends
 }

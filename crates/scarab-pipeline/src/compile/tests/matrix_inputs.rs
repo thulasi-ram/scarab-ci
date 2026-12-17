@@ -1261,8 +1261,47 @@ fn a_need_on_a_matrix_with_no_instances_is_refused() {
         &lib("env == 'x'"),
     );
     assert!(
-        e.iter()
-            .any(|d| d.starts_with("step `after` needs `app`, whose matrix keeps no combination")),
+        e.iter().any(|d| d.starts_with(
+            "step `after` needs `app`, which runs no Step: its matrix keeps no combination"
+        )),
+        "{e:?}"
+    );
+    // A library whose only Step is such an invoke inlines no Step at all.
+    let mut nested = lib("env == 'x'");
+    nested.extend(libs(&[(
+        ".scarab/lib/mid.yaml",
+        "steps:\n  - { id: x, invoke: file:.scarab/lib/m.yaml, matrix: { dimensions: { r: [a] }, exclude: [\"r == 'a'\"] } }\n",
+    )]));
+    let e = errors_with(
+        "steps:\n  - { id: deploy, invoke: file:.scarab/lib/mid.yaml }\n  - { id: after, image: alpine, needs: [deploy] }\n",
+        &nested,
+    );
+    assert_eq!(
+        e,
+        [format!(
+            "step `after` needs `deploy`, which runs no Step: a matrix in its library keeps no \
+             combination, so it inlines no Step; {}",
+            &tail[tail.find("change").unwrap()..]
+        )]
+    );
+    // A Pipeline Step that needs the invoke is told the need it wrote.
+    let e = errors_with(
+        &format!(
+            "{}\n  - {{ id: after, image: alpine, needs: [app] }}\n",
+            invoke_m(r#"{ p: "prod" }"#)
+                .replace("steps: [", "steps:\n  - ")
+                .trim_end_matches(']')
+        ),
+        &libs(&[(
+            ".scarab/lib/m.yaml",
+            "interface:\n  inputs:\n    - { name: p, type: string, required: false, default: \"dev\" }\nsteps:\n  - id: plan\n    image: alpine\n    matrix:\n      dimensions: { env: \"${{ inputs.p }}\" }\n      exclude: [\"env == 'prod'\"]\n",
+        )]),
+    );
+    assert!(
+        e.iter().any(|d| d.starts_with(
+            "step `after` needs `app`, whose step `app/plan` has a matrix that keeps no \
+             combination (its `exclude` removes every one), so `app` runs no Step"
+        )),
         "{e:?}"
     );
     // No Step needs it: nothing runs for it.
