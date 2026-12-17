@@ -763,7 +763,7 @@ pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
     /// The fields that render (or, for `when` and `registry_auth`, are
     /// decided at Run creation, and for `skip_when` when the Step is
     /// reached), and what the compiler writes.
-    const RENDERED: [&str; 10] = [
+    const RENDERED: [&str; 11] = [
         "image",
         "command",
         "env",
@@ -772,6 +772,7 @@ pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
         "skip_when",
         "registry_auth",
         "scope",
+        "skip_scope",
         "guards",
         "origin",
     ];

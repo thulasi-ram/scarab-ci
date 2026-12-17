@@ -232,6 +232,13 @@ pub struct StepSpec {
     /// that uses it is stored with [`IR_VERSION_SKIP_WHEN`](crate::IR_VERSION_SKIP_WHEN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_when: Option<String>,
+    /// The scope [`skip_when`](Self::skip_when) alone reads, when it differs
+    /// from the one its templates read: in the Pipeline file, a `skip_when`
+    /// reads a matrix need as the list of its instances (ADR-0094 §3), and
+    /// the Step's other templates and its `approve_when` keep reading it as
+    /// before. Written only by the compiler, like [`scope`](Self::scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_scope: Option<Scope>,
     /// Placement targeting (ADR-0055): the names of the [`PlacementProfile`]s this
     /// step runs on, whose admin-defined k8s overlays are merged (in listed order)
     /// onto the step's Pod. Empty = the operator's `default` profile. The author

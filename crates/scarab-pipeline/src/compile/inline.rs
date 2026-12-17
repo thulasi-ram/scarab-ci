@@ -313,6 +313,7 @@ fn inline_level(
         // authored one would let a library read the Run's parameters.
         for (field, set) in [
             ("scope", step.scope.is_some()),
+            ("skip_scope", step.skip_scope.is_some()),
             ("guards", !step.guards.is_empty()),
             ("plugin_gate", step.plugin_gate.is_some()),
             (

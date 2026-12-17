@@ -457,12 +457,16 @@ pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
             ..own("gate.approve_when".to_string(), expr)
         });
     }
-    // A plugin gate's `skip_when` was written on its invoke Step, and reads
-    // that Step's scope.
+    // A `skip_when` reads its own scope when the compiler wrote one, and a
+    // plugin gate's was written on its invoke Step, and reads that Step's.
     if let Some(expr) = &t.skip_when {
         out.push(Template {
             bare: true,
-            scope: crate::skip_when_scope(t.scope.as_ref(), t.plugin_gate.is_some()),
+            scope: crate::skip_when_scope(
+                t.skip_scope.as_ref(),
+                t.scope.as_ref(),
+                t.plugin_gate.is_some(),
+            ),
             ..own("skip_when".to_string(), expr)
         });
     }

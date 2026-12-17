@@ -488,16 +488,21 @@ impl SkipDecision {
     }
 }
 
-/// The scope a Step's `skip_when` reads, given the Step's own `scope` and
-/// whether it is a plugin gate (its `plugin_gate` is set): a plugin gate's
-/// condition was written on the `invoke:` Step, so it reads that Step's
-/// scope, the gate's caller; any other Step's reads its own. Pass the
-/// result to [`decide_skip_when`].
-pub fn skip_when_scope(scope: Option<&Scope>, plugin_gate: bool) -> Option<&Scope> {
-    match plugin_gate {
+/// The scope a Step's `skip_when` reads, given its `skip_scope`, its own
+/// `scope` and whether it is a plugin gate (its `plugin_gate` is set): the
+/// `skip_scope` the compiler wrote for the condition alone, when there is
+/// one; else, for a plugin gate, whose condition was written on the
+/// `invoke:` Step, that Step's scope, the gate's caller; else its own. Pass
+/// the result to [`decide_skip_when`].
+pub fn skip_when_scope<'a>(
+    skip_scope: Option<&'a Scope>,
+    scope: Option<&'a Scope>,
+    plugin_gate: bool,
+) -> Option<&'a Scope> {
+    skip_scope.or(match plugin_gate {
         true => scope.and_then(|s| s.caller.as_deref()),
         false => scope,
-    }
+    })
 }
 
 /// Decide Step condition `skip_when` `expr` once, when its Step is reached

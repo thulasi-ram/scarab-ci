@@ -379,13 +379,16 @@ pub(crate) async fn decide_skip_when(
         return Ok(no_value(why));
     }
     let spec = ir.as_ref().and_then(|ir| ir_step(ir, &step.step));
-    let scope = match spec.and_then(|s| s.get("scope")) {
-        Some(raw) => match serde_json::from_value::<scarab_pipeline::Scope>(raw.clone()) {
-            Ok(s) => Some(s),
-            Err(e) => return Ok(no_value(format!("its scope cannot be read: {e}"))),
-        },
-        None => None,
-    };
+    let mut scopes = [None, None];
+    for (slot, key) in scopes.iter_mut().zip(["skip_scope", "scope"]) {
+        if let Some(raw) = spec.and_then(|s| s.get(key)) {
+            match serde_json::from_value::<scarab_pipeline::Scope>(raw.clone()) {
+                Ok(s) => *slot = Some(s),
+                Err(e) => return Ok(no_value(format!("its scope cannot be read: {e}"))),
+            }
+        }
+    }
+    let [skip_scope, scope] = scopes;
     let plugin_gate = spec.is_some_and(|s| s.get("plugin_gate").is_some_and(|g| !g.is_null()));
     let matrix_values: BTreeMap<String, String> = spec
         .and_then(|s| s.get("matrix_values"))
@@ -397,7 +400,7 @@ pub(crate) async fn decide_skip_when(
     let statuses = upstream_statuses(&step.step, steps);
     Ok(scarab_pipeline::decide_skip_when(
         expr,
-        scarab_pipeline::skip_when_scope(scope.as_ref(), plugin_gate),
+        scarab_pipeline::skip_when_scope(skip_scope.as_ref(), scope.as_ref(), plugin_gate),
         &matrix_values,
         &params,
         &results,

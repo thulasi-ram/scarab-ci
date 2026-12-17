@@ -13,6 +13,7 @@ use crate::ir::{IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN};
 use crate::params::Interface;
 use crate::render::{decide_condition, ConditionDecision, Results, StepStatuses};
 use crate::render::{decide_skip_when, skip_when_scope, SkipDecision};
+use crate::scope::OutputSource;
 use crate::step::Gate;
 use crate::step::{AllowFailure, ExitCodes, PluginGateDef, Retry, RetryOn, StepSpec};
 use crate::validate::validate;
@@ -357,6 +358,8 @@ fn a_gate_is_stored_in_the_shape_0_18_reads() {
         "deployment_requests",
         "origin",
         "scope",
+        "skip_when",
+        "skip_scope",
         "guards",
         "plugin_gate",
         "environment_approval_gate",
@@ -1322,7 +1325,11 @@ fn decide_skip(step: &StepSpec, results: serde_json::Value) -> SkipDecision {
         .collect();
     decide_skip_when(
         step.skip_when.as_deref().expect("a condition"),
-        skip_when_scope(step.scope.as_ref(), step.plugin_gate.is_some()),
+        skip_when_scope(
+            step.skip_scope.as_ref(),
+            step.scope.as_ref(),
+            step.plugin_gate.is_some(),
+        ),
         &step.matrix_values,
         &BTreeMap::new(),
         &results,
@@ -1440,6 +1447,42 @@ fn a_matrix_need_is_the_list_of_its_instances() {
         }),
         "{e:?}"
     );
+}
+
+#[test]
+fn only_the_skip_when_reads_a_matrix_need_as_a_list() {
+    // A container Step whose other templates read the matrix need: they
+    // keep the reading they have without `skip_when`.
+    let yaml = r#"
+steps:
+  - { id: plan, image: busybox, matrix: { dimensions: { phase: [base, app] } }, results: [changes] }
+  - id: apply
+    needs: [plan]
+    image: busybox
+    env: [[CHANGES, "${{ outputs['plan[phase=app]'].changes }}"]]
+    skip_when: "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)"
+"#;
+    let ir = compile(yaml);
+    let without = compile(&yaml.replace(
+        "    skip_when: \"outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)\"\n",
+        "",
+    ));
+    let apply = step_by_id(&ir, "apply");
+    assert_eq!(apply.scope, step_by_id(&without, "apply").scope);
+    assert!(apply.scope.is_none(), "{:?}", apply.scope);
+    let skip_scope = apply.skip_scope.as_ref().expect("a scope of its own");
+    assert!(matches!(
+        skip_scope.outputs.get("plan"),
+        Some(OutputSource::Instances(list)) if list.len() == 2
+    ));
+    // The approve gate of the ADR's example keeps no scope either.
+    let ir = compile(MATRIX_PLAN);
+    assert!(step_by_id(&ir, "approve").scope.is_none());
+    assert!(decide_skip(
+        step_by_id(&ir, "approve"),
+        json!({ "plan[phase=app]": { "changes": 0 }, "plan[phase=base]": { "changes": 0 } }),
+    )
+    .skips());
 }
 
 #[test]
