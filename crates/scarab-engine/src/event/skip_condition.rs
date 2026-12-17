@@ -107,7 +107,7 @@ pub fn skipped_by_condition_cascade(events: &[EventKind], steps: &[StepRun]) -> 
     if carriers.is_empty() {
         return Vec::new();
     }
-    let guarded_off = crate::guarded_off_steps(events);
+    let guarded_off = super::guarded_off_steps(events);
     let mut listed: std::collections::HashSet<&StepId> = carriers.iter().collect();
     let mut behind: Vec<StepId> = Vec::new();
     loop {

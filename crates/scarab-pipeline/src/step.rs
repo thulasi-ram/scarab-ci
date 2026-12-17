@@ -222,21 +222,17 @@ pub struct StepSpec {
     pub when: Option<When>,
     /// `skip_when` (ADR-0094): a CEL condition decided once, when the Step
     /// is reached, before it launches or opens a wait. True skips it
-    /// (**Skipped by condition**), and the Steps after it are Skipped as for
-    /// any Skipped Step. It reads what a gate's `approve_when` reads, and
-    /// must read `outputs` or `run.steps`. Allowed on a gate of any kind, a
-    /// container Step and a plugin-gate `invoke:`; refused on a library
-    /// `invoke:` and on a matrix Step that another Step needs. A plugin
-    /// gate's condition is read in the scope of the invoke Step it was
-    /// written on ([`skip_when_scope`](crate::skip_when_scope)). A Pipeline
-    /// that uses it is stored with [`IR_VERSION_SKIP_WHEN`](crate::IR_VERSION_SKIP_WHEN).
+    /// (**Skipped by condition**) and the Steps after it. It reads what a
+    /// gate's `approve_when` reads, and must read `outputs` or `run.steps`.
+    /// Refused on a library `invoke:` and on a matrix Step that another
+    /// Step needs. It reads the scope [`skip_when_scope`](crate::skip_when_scope)
+    /// gives. A Pipeline that uses it is stored with
+    /// [`IR_VERSION_SKIP_WHEN`](crate::IR_VERSION_SKIP_WHEN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_when: Option<String>,
-    /// The scope [`skip_when`](Self::skip_when) alone reads, when it differs
-    /// from the one its templates read: in the Pipeline file, a `skip_when`
-    /// reads a matrix need as the list of its instances (ADR-0094 §3), and
-    /// the Step's other templates and its `approve_when` keep reading it as
-    /// before. Written only by the compiler, like [`scope`](Self::scope).
+    /// The scope [`skip_when`](Self::skip_when) alone reads, where a matrix
+    /// need is the list of its instances (ADR-0094 §3); the Step's other
+    /// templates read [`scope`](Self::scope). Written only by the compiler.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_scope: Option<Scope>,
     /// Placement targeting (ADR-0055): the names of the [`PlacementProfile`]s this

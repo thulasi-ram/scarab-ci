@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, FailureKind, RunId, RunStatus, StepId, StepStatus, Timestamp};
 
+mod guarded_off;
 mod skip_condition;
 
+pub use guarded_off::guarded_off_steps;
 pub(crate) use skip_condition::skip_when_refusal;
 pub use skip_condition::{
     skip_when_reach, skipped_by_condition, skipped_by_condition_cascade, SkipWhenReach,

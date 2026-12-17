@@ -47,9 +47,9 @@ pub use self::gates::{
 };
 pub use self::reach_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::rerun::{
-    ask_anyway, guarded_off_need, guarded_off_steps, pin_run_snapshots, plan_rerun, rerun_step,
-    rerun_step_widened, retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput,
-    PlanReason, PlannedStep, RerunPlan,
+    ask_anyway, guarded_off_need, pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened,
+    retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput, PlanReason, PlannedStep,
+    RerunPlan,
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
