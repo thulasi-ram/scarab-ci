@@ -737,6 +737,14 @@ describe("a gate approved by condition", () => {
     });
     expect(gateConditionLines(gate("approve", "pending"))).toBeNull();
   });
+
+  it("a gate asked anyway, or asked again after a rejection, says its condition is not decided", () => {
+    const waits = { status: "pending", gate: "manual", approve_when: "inputs.fast", attempt_list: [{ id: "a1" }] };
+    for (const state of ["asked_anyway", "asked_again"] as const) {
+      const asked = { ...waits, skip_condition: { state, expression: "", values: {}, by: "a.kim" } };
+      expect(gateConditionLines(asked)?.verdict).toBe("not decided for this wait: a person was asked");
+    }
+  });
 });
 
 describe("a step skipped by condition", () => {

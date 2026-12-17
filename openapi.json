@@ -21529,7 +21529,7 @@
       },
       "SkipConditionDto": {
         "type": "object",
-        "description": "How a Step's `skip_when` decided its current reach. Absent before the\nStep is reached (again, after a Rerun or Retry).",
+        "description": "How a Step's `skip_when` decided its current reach. Absent before the\nStep is reached (again, after a Rerun or Retry). An `asked_again` gate\nhas it even without a `skip_when`, with an empty `expression`: its\n`approve_when` is not decided for that reach either.",
         "required": [
           "state",
           "expression",

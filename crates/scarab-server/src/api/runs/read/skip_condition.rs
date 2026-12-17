@@ -33,7 +33,9 @@ pub enum SkipConditionState {
 }
 
 /// How a Step's `skip_when` decided its current reach. Absent before the
-/// Step is reached (again, after a Rerun or Retry).
+/// Step is reached (again, after a Rerun or Retry). An `asked_again` gate
+/// has it even without a `skip_when`, with an empty `expression`: its
+/// `approve_when` is not decided for that reach either.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SkipConditionDto {
     pub state: SkipConditionState,
@@ -73,14 +75,13 @@ const ASKED_AGAIN_REASON: &str = "a person rejected its last wait";
 
 /// `reach` as the API shows it. `skip_when` is the Step's condition as the
 /// stored Pipeline has it, the expression an Ask anyway shows; `people`
-/// names who asked. `None` for a gate with no `skip_when` retried after a
-/// rejection: it has no `skip_when` to show.
+/// names who asked.
 pub(crate) fn skip_condition_dto(
     reach: SkipWhenReach,
     skip_when: Option<&str>,
     people: &People,
-) -> Option<SkipConditionDto> {
-    Some(match reach {
+) -> SkipConditionDto {
+    match reach {
         SkipWhenReach::Skipped { condition } => SkipConditionDto {
             state: SkipConditionState::Skipped,
             expression: condition.expression,
@@ -111,11 +112,11 @@ pub(crate) fn skip_condition_dto(
         },
         SkipWhenReach::AskedAgain { by } => SkipConditionDto {
             state: SkipConditionState::AskedAgain,
-            expression: skip_when?.to_string(),
+            expression: skip_when.unwrap_or_default().to_string(),
             values: BTreeMap::new(),
             reason: Some(ASKED_AGAIN_REASON.to_string()),
             error: false,
             by: people.handle_opt(by.as_deref()),
         },
-    })
+    }
 }

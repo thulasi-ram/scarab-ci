@@ -8416,7 +8416,9 @@ export interface components {
         };
         /**
          * @description How a Step's `skip_when` decided its current reach. Absent before the
-         *     Step is reached (again, after a Rerun or Retry).
+         *     Step is reached (again, after a Rerun or Retry). An `asked_again` gate
+         *     has it even without a `skip_when`, with an empty `expression`: its
+         *     `approve_when` is not decided for that reach either.
          */
         SkipConditionDto: {
             /**

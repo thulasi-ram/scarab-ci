@@ -127,6 +127,9 @@ export type GateStatusLike = GateLike & {
   approve_when?: string | null;
   /** How `approve_when` decided the gate's current reach. */
   gate_condition?: GateConditionLike | null;
+  /** How `skip_when` decided it: a gate asked anyway, or asked again after a
+   *  person rejected it, waits for a person without its `approve_when`. */
+  skip_condition?: SkipConditionLike | null;
 };
 
 // --- Approved by condition ---------------------------------------------------
@@ -189,8 +192,10 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
   const c = s.gate_condition;
   const expression = c?.expression ?? s.approve_when;
   if (!expression) return null;
+  const asked = s.skip_condition?.state === "asked_anyway" || s.skip_condition?.state === "asked_again";
   let verdict: string | null = null;
   if (c && !c.approved) verdict = conditionVerdictText(c);
+  else if (!c && asked) verdict = "not decided for this wait: a person was asked";
   else if (!c && isGateOpen(s)) verdict = "decided when the gate is reached";
   return { expression, reads: conditionReads(c?.values), verdict };
 }
