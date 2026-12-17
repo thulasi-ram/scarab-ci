@@ -95,19 +95,6 @@ pub async fn render_launch_spec(
     if let Err(why) = known_ir_version(ir.as_ref()) {
         return Ok(Err(why));
     }
-    // A Step with a `skip_when` launches only once its reach was decided
-    // and did not skip it (ADR-0094 §4, §9): a condition with no value
-    // fails it here, before any Pod, and so does a launch whose reach the
-    // scheduler never decided.
-    if let Some(expr) = ir
-        .as_ref()
-        .and_then(|ir| ir_step(ir, step))
-        .and_then(|s| s.get("skip_when")?.as_str())
-    {
-        if let Some(why) = crate::event::skip_when_refusal(&db.events(run).await?, step, expr) {
-            return Ok(Err(why));
-        }
-    }
     // A spec stored as a `build` Step, a kind the ADR-0018 amendment of
     // 2026-11-12 removed, keeps its old fields only to be refused here, with
     // the replacement the Pipeline check suggests for it. A launch, a retry
@@ -353,6 +340,33 @@ async fn retired_build_at_launch(
     Ok(format!(
         "{answer}\nThis Run was created before the `build` step kind was removed, so its \
          retries and reruns fail the same way; start a new Run once the Pipeline is changed."
+    ))
+}
+
+/// Why the scheduler may not launch `step` of `run` now because of its
+/// `skip_when` (ADR-0094 §4, §9): its reach was never decided, or it
+/// skipped the Step, or it had no value. `None` for a Step with no
+/// `skip_when`, and for one whose reach was decided and did not skip it.
+/// Only the scheduler's launch asks: the Origin panel and a debug attach
+/// render a Step whose re-armed reach is not decided yet, and launch
+/// nothing.
+pub(crate) async fn skip_when_launch_refusal(
+    db: &dyn Db,
+    run: &RunId,
+    step: &StepId,
+) -> Result<Option<String>, DbError> {
+    let ir = db.run_ir(run).await?;
+    let Some(expr) = ir
+        .as_ref()
+        .and_then(|ir| ir_step(ir, step))
+        .and_then(|s| s.get("skip_when")?.as_str())
+    else {
+        return Ok(None);
+    };
+    Ok(crate::event::skip_when_refusal(
+        &db.events(run).await?,
+        step,
+        expr,
     ))
 }
 
