@@ -94,7 +94,7 @@ A `skip_when` that reads neither `outputs` nor `run.steps` is a compile error th
   not skip and is decided as it would be without the key (its `approve_when`, then a wait for a
   person). The reason is shown on the gate.
 - **On a container Step:** false runs the Step. An error or a missing Result fails the Step with
-  failure class `config`, not retried, and the reason names the expression. A container Step
+  failure class `config`, not retried, before it launches, and the reason names the expression. A container Step
   with `skip_when` usually guards work the author wanted to avoid, so a typo must not run it.
 
 Write `has(...)` to turn a missing Result into false.
@@ -117,9 +117,11 @@ When a gate has both `skip_when` and `approve_when`, `skip_when` is decided firs
 ### 6. Policies
 
 A skip resolves nothing, so it does not pass through `gate.resolve`. The `run.create` Policy
-input gains optional fields: `skip_when` on each Step and gate, and on each gate whether it is
-an Environment approval gate. An org that wants a person on every prod gate refuses
-`skip_when` there.
+input gains optional fields: `skip_when` on each Step and gate; on each gate whether it is an
+Environment approval gate, and `upstream_skip_when`, the Steps upstream of it through `needs`
+that carry `skip_when`. A skip on a Step in front of a gate skips the gate by the cascade, so an
+org that wants a person on every prod gate refuses both `skip_when` on the gate and a non-empty
+`upstream_skip_when`.
 
 ### 7. Rerun, Retry and "Ask anyway"
 
@@ -128,10 +130,13 @@ an Environment approval gate. An org that wants a person on every prod gate refu
 - A Rerun or Retry of a Step behind a Step skipped by condition is refused. It would be
   skipped again and still count as an intervention and a new Take. The refusal names the
   skipped Step.
-- **Ask anyway** on a gate skipped by condition re-arms the gate without deciding `skip_when`
-  for that reach. The gate is then decided as without the key, and the Steps after it come
-  back. It only adds a person: an approval still needs the approvers, the step-up and the
-  `gate.resolve` Policies. It is a Rerun of the gate, recorded with who asked.
+- **Ask anyway** on a `manual` gate skipped by condition re-arms the gate for one reach without
+  deciding `skip_when` or `approve_when`: the gate waits for a person, and the Steps after it
+  come back. It only adds a person: an approval still needs the approvers, the step-up and the
+  `gate.resolve` Policies. Other gate kinds refuse it, because a timer, an external token or a
+  plugin would then release the gate with no person. It is a Rerun of the gate, recorded with
+  who asked, and it needs the same permission and step-up as a Rerun. Like any Rerun in a Fork
+  Run, it re-arms the Fork Run approval gate too.
 
 A matrix Step without dependents decides per instance, from that instance's values.
 
@@ -142,15 +147,19 @@ A matrix Step without dependents decides per instance, from that instance's valu
 - The Run page shows the Step as Skipped by condition, with the expression and the values it
   read, and offers Ask anyway on a gate.
 - The forge commit status of a Run that settles `Succeeded` names how many Steps were skipped
-  by condition, and the `on: upstream` event carries their ids in an optional field, so a
-  follower can tell a skipped deploy from a finished one.
+  by condition or behind one, and the `on: upstream` event carries their ids in an optional
+  `skipped_by_condition` list (the Steps carrying the condition first, then the Steps skipped
+  behind them; `skipped_by_condition_truncated` says when the list was cut), so a follower can
+  tell a skipped deploy from a finished one.
 - `scarab validate` shows the condition.
 
 ### 9. Older servers
 
 A Run whose Pipeline uses `skip_when` is stored with a new IR version. A server that does not
-know it refuses to advance the Run (the existing IR version check), so no server runs a Step
-whose skip it cannot decide.
+know it refuses to launch the Run's container Steps (the existing IR version check). It can still
+open a gate's wait, ignoring `skip_when`, so a manual gate asks a person and a timer gate passes;
+the container Steps behind either are refused. No server launches a container Step whose skip it
+cannot decide.
 
 ## Considered options
 
