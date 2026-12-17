@@ -10580,6 +10580,64 @@
         ]
       }
     },
+    "/v1/runs/{id}/gates/{step}/ask-anyway": {
+      "post": {
+        "tags": [
+          "Runs"
+        ],
+        "summary": "**Ask anyway** on a gate that is Skipped by condition: re-arm it without\nits `skip_when` for the reach this starts, so it is decided as it would\nbe without the key (its `approve_when`, then a wait for a person, with its\napprovers, step-up and `gate.resolve` Policies), and the Steps after it\ncome back. It adds a person and grants nothing, so it is authorized as a\nRerun is: recorded as a Rerun of the gate (a new Take) with who asked.",
+        "operationId": "ask_anyway",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "run id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "step",
+            "in": "path",
+            "description": "the gate step's key (preferred) or its authored step id, percent-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "the gate is re-armed: the body is the EXECUTED plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RerunPlanResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a body was sent; the route takes none"
+          },
+          "404": {
+            "description": "no such run or step"
+          },
+          "409": {
+            "description": "the step is not a gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again)"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/runs/{id}/gates/{step}/reject": {
       "post": {
         "tags": [
@@ -21469,6 +21527,59 @@
         },
         "additionalProperties": false
       },
+      "SkipConditionDto": {
+        "type": "object",
+        "description": "How a Step's `skip_when` decided its current reach. Absent before the\nStep is reached (again, after a Rerun or Retry).",
+        "required": [
+          "state",
+          "expression",
+          "values"
+        ],
+        "properties": {
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who asked for the gate anyway, by handle. Absent unless\n`asked_anyway`."
+          },
+          "error": {
+            "type": "boolean",
+            "description": "The condition had no value, rather than being false. Omitted when\nfalse."
+          },
+          "expression": {
+            "type": "string",
+            "description": "The condition as written."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it did not skip: the condition is false, or why it has no value\n(a missing Result, a value that is not a boolean, an error). Absent\nunless `not_skipped`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SkipConditionState"
+          },
+          "values": {
+            "type": "object",
+            "description": "The values the condition read, by the path it read them at\n(`outputs.plan`). A read with no value is absent. Empty for\n`asked_anyway`.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SkipConditionState": {
+        "type": "string",
+        "description": "How a `skip_when` decided a Step's current reach.",
+        "enum": [
+          "skipped",
+          "not_skipped",
+          "asked_anyway"
+        ]
+      },
       "SnapshotRetentionDto": {
         "type": "object",
         "description": "The cold-tier retention promise over one Run's **Workspace Snapshots**.\n\nWorkspace Snapshots have two tiers with two policies. The warm\nworkspace service is bounded by **space** (LRU) and promises nothing — a miss\nthere is slower, never wrong. Object storage is the cold tier, bounded by\n**time**, and *that* is the guarantee a user is given. Everything in this DTO\ndescribes the cold tier only; nothing here can or should say anything about\nthe warm tier.",
@@ -21888,6 +21999,31 @@
               "$ref": "#/components/schemas/StepServiceDto"
             },
             "description": "Co-located sidecar services this step declares — rendered as\nsidecar nodes attached to the step, each with its own log stream (fetched\nvia `?sidecar=<index>` on the step-logs endpoint). Empty for a step with\nno `services:`."
+          },
+          "skip_condition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SkipConditionDto",
+                "description": "How that condition decided the step's current reach: skipped by\ncondition with the values it read, not skipped and why, or asked for\nanyway. Absent before the step is reached (again, after a Rerun or\nRetry)."
+              }
+            ]
+          },
+          "skip_when": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The step's `skip_when` as written: a condition decided once when the\nstep is reached, which skips it when true. Absent for a step without\none."
+          },
+          "skipped_by_condition_need": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A step behind a step that is **skipped by condition**: the id of\nthat step, which it needs directly or through other steps. A Rerun\nor Retry of it is refused: it would be skipped again. Rerun the\nskipped step, or Ask anyway on a gate. Absent otherwise."
           },
           "status": {
             "type": "string"

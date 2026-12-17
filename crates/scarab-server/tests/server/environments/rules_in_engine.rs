@@ -1037,3 +1037,101 @@ async fn a_gate_resolve_policy_can_refuse_approvals_by_condition() {
     s.tick(&run, 4).await;
     assert_eq!(s.status(&run, "test").await, StepStatus::Succeeded);
 }
+
+/// A gate with a `skip_when` that reads its need's status (ADR-0094).
+const SKIPPABLE: &str = r#"
+on:
+  manual: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - id: qa
+    needs: [build]
+    gate: manual
+    skip_when: "run.steps.build.status == 'succeeded'"
+  - { id: test, image: alpine, command: ["true"], needs: [qa] }
+"#;
+
+impl Stack {
+    /// `POST /v1/runs/{id}/gates/{gate}/ask-anyway`.
+    async fn ask_anyway(&self, run: &RunId, gate: &str) -> (StatusCode, Value) {
+        let resp = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/runs/{}/gates/{gate}/ask-anyway", run.0))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+        (status, body)
+    }
+}
+
+/// A gate its `skip_when` skipped shows on the Run page as skipped by
+/// condition, with the values it read, and the Step behind it names it.
+/// Ask anyway re-arms the gate without the condition: it waits for a
+/// person, and the page says who asked.
+#[tokio::test]
+async fn a_gate_skipped_by_condition_shows_why_and_ask_anyway_brings_it_back() {
+    let s = Stack::new(rules(&[ME])).await;
+    let run = s.dispatch(SKIPPABLE).await.expect("admitted");
+    s.tick(&run, 6).await;
+
+    assert_eq!(s.status(&run, "qa").await, StepStatus::Skipped);
+    assert_eq!(s.status(&run, "test").await, StepStatus::Skipped);
+    let qa = s.step_json(&run, "qa").await;
+    assert_eq!(qa["skip_when"], "run.steps.build.status == 'succeeded'");
+    assert_eq!(
+        qa["skip_condition"],
+        json!({
+            "state": "skipped",
+            "expression": "run.steps.build.status == 'succeeded'",
+            "values": { "run.steps.build.status": "succeeded" },
+        }),
+        "{qa}"
+    );
+    let test = s.step_json(&run, "test").await;
+    assert_eq!(test["skipped_by_condition_need"], "qa", "{test}");
+
+    let (status, body) = s.ask_anyway(&run, "qa").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["target"], "qa", "{body}");
+    s.tick(&run, 4).await;
+
+    assert_eq!(s.status(&run, "qa").await, StepStatus::Pending);
+    let qa = s.step_json(&run, "qa").await;
+    assert_eq!(qa["gate_state"], "open", "{qa}");
+    assert_eq!(qa["skip_condition"]["state"], "asked_anyway", "{qa}");
+    assert_eq!(qa["skip_condition"]["by"], ME, "{qa}");
+    let test = s.step_json(&run, "test").await;
+    assert!(test.get("skipped_by_condition_need").is_none(), "{test}");
+}
+
+/// Ask anyway on a gate its condition did not skip is a 409, and the Run
+/// page shows the reason the gate was not skipped.
+#[tokio::test]
+async fn ask_anyway_on_a_gate_not_skipped_is_a_conflict() {
+    let s = Stack::new(rules(&[ME])).await;
+    let run = s
+        .dispatch(&SKIPPABLE.replace("== 'succeeded'", "== 'failed'"))
+        .await
+        .expect("admitted");
+    s.tick(&run, 6).await;
+
+    assert_eq!(s.status(&run, "qa").await, StepStatus::Pending);
+    let qa = s.step_json(&run, "qa").await;
+    assert_eq!(qa["skip_condition"]["state"], "not_skipped", "{qa}");
+    assert!(qa["skip_condition"]["reason"].is_string(), "{qa}");
+
+    let (status, body) = s.ask_anyway(&run, "qa").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}

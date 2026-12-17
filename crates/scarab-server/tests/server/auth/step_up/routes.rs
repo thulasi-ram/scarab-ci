@@ -286,6 +286,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/v1/runs/{id}/gates/{step}/ask-anyway",
+        "step.rerun",
+        "NG",
+    ),
+    (
+        "POST",
         "/v1/runs/{id}/gates/{step}/release",
         "gate.release_external",
         "NG",

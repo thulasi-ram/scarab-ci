@@ -324,6 +324,7 @@ async fn the_same_upstream_event_twice_starts_one_run() {
         actor: String::new(),
         chain: vec!["ci".into()],
         allowed_failures: Vec::new(),
+        skipped_by_condition: Vec::new(),
     };
     assert_eq!(w.start(&event).await.len(), 1);
     assert!(w.start(&event).await.is_empty(), "already started");
@@ -469,6 +470,7 @@ steps:
         actor: String::new(),
         chain: vec!["ci".into()],
         allowed_failures: Vec::new(),
+        skipped_by_condition: Vec::new(),
     };
     let older = w
         .start(&event("0190a1b2-c3d4-7e5f-8a9b-000000000001"))

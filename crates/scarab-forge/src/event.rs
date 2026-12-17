@@ -269,6 +269,14 @@ pub enum Event {
         /// first by step id, so a test for one id past them is false.
         #[serde(default)]
         allowed_failures: Vec<String>,
+        /// The ids of the upstream Run's Steps skipped by condition: their
+        /// `skip_when` was true when they were reached (ADR-0094 §8), so a
+        /// follower can tell a skipped deploy from a finished one. Empty
+        /// when there were none, and on events recorded before it existed.
+        /// At most [`ALLOWED_FAILURES_MAX`](crate::ALLOWED_FAILURES_MAX)
+        /// ids, the first by step id.
+        #[serde(default)]
+        skipped_by_condition: Vec<String>,
     },
 }
 
@@ -667,6 +675,7 @@ impl Event {
                 sha,
                 chain,
                 allowed_failures,
+                skipped_by_condition,
                 ..
             } => {
                 e.insert("run".into(), json!(run));
@@ -680,6 +689,7 @@ impl Event {
                 e.insert("sha".into(), json!(sha));
                 e.insert("chain".into(), json!(chain));
                 e.insert("allowed_failures".into(), json!(allowed_failures));
+                e.insert("skipped_by_condition".into(), json!(skipped_by_condition));
             }
         }
         json!({ "event": serde_json::Value::Object(e) })
@@ -805,6 +815,7 @@ mod tests {
                     actor: "octocat".into(),
                     chain: vec!["ci".into()],
                     allowed_failures: Vec::new(),
+                    skipped_by_condition: Vec::new(),
                 },
                 TriggerKind::Upstream,
             ),
@@ -1081,6 +1092,7 @@ mod tests {
             actor: String::new(),
             chain: Vec::new(),
             allowed_failures: Vec::new(),
+            skipped_by_condition: Vec::new(),
         };
         assert_eq!(
             upstream("refs/heads/main").protection_ref().as_deref(),

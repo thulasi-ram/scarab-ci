@@ -81,6 +81,9 @@ struct IrStep {
     plugin_gate: Option<IrPluginGate>,
     #[serde(default)]
     scope: Option<serde_json::Value>,
+    /// The Step's `skip_when` (ADR-0094).
+    #[serde(default)]
+    skip_when: Option<String>,
     /// The gate with its settings, read from the keys a stored IR holds
     /// them in ([`scarab_pipeline::StoredGateKeys`]).
     #[serde(flatten, deserialize_with = "stored_gate")]
@@ -257,6 +260,8 @@ pub(crate) struct StepOriginView {
     pub environment_approval_gate: bool,
     /// A `manual` gate's `gate.approve_when` (ADR-0091 §2).
     pub approve_when: Option<String>,
+    /// The Step's `skip_when` (ADR-0094), on a gate or a container Step.
+    pub skip_when: Option<String>,
 }
 
 /// One input in the scope of a Step's invocation.
@@ -433,10 +438,12 @@ pub(crate) async fn step_views(
             .as_ref()
             .filter(|g| g.kind() == Some("manual"))
             .and_then(|g| g.approve_when.clone());
+        let skip_when = s.skip_when.clone();
         if !origin.is_empty()
             || plugin_gate.is_some()
             || environment_approval_gate
             || approve_when.is_some()
+            || skip_when.is_some()
         {
             views.insert(
                 s.id.clone(),
@@ -445,6 +452,7 @@ pub(crate) async fn step_views(
                     plugin_gate,
                     environment_approval_gate,
                     approve_when,
+                    skip_when,
                 },
             );
         }
