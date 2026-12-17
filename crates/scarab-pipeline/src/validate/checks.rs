@@ -506,6 +506,23 @@ pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
     out
 }
 
+/// The Results each compiled Step declares, by id: its `results:`, or a
+/// plugin gate's declared outputs (ADR-0076 §7), even when it declares
+/// none. A Step that declares nothing is absent: it keeps the open ADR-0041
+/// map, any name it publishes.
+pub(crate) fn declared_results(ir: &PipelineIr) -> BTreeMap<&str, Vec<String>> {
+    ir.steps
+        .iter()
+        .filter_map(|s| match &s.plugin_gate {
+            Some(g) => Some((
+                s.id.as_str(),
+                g.outputs.iter().map(|o| o.name.clone()).collect(),
+            )),
+            None => (!s.results.is_empty()).then(|| (s.id.as_str(), s.results.clone())),
+        })
+        .collect()
+}
+
 /// Every `${{ outputs.<step>.<name> }}` read names a Step among the
 /// reader's own `needs` (the only results a Step reads at launch, git-bug
 /// 4c2d1f6), and a read of a Step that declares `results:` must name a
@@ -515,19 +532,7 @@ pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
 /// library Step's `outputs.b` is its own library's `b`, never a Step of the
 /// same name elsewhere.
 pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
-    // A plugin gate's results are its declared outputs (ADR-0076 §7), even
-    // when it declares none.
-    let declared: BTreeMap<&str, Vec<String>> = ir
-        .steps
-        .iter()
-        .filter_map(|s| match &s.plugin_gate {
-            Some(g) => Some((
-                s.id.as_str(),
-                g.outputs.iter().map(|o| o.name.clone()).collect(),
-            )),
-            None => (!s.results.is_empty()).then(|| (s.id.as_str(), s.results.clone())),
-        })
-        .collect();
+    let declared = declared_results(ir);
     // A `with:` template already checked, by the invoke Step that wrote it:
     // every Step a library inlines carries its invocation's bindings.
     let mut seen: BTreeSet<(&str, String, &str)> = BTreeSet::new();
@@ -541,6 +546,9 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 let Ok(reads) = cel::reads(expr) else {
                     continue;
                 };
+                if let Some(view) = view {
+                    loop_read_problems(expr, view, &declared, reader, diagnostics);
+                }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
                     let (Some(name), Some(field)) = (r.first, r.second) else {
                         continue;
@@ -605,6 +613,51 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                     }
                 }
             }
+        }
+    }
+}
+
+/// Each `i.results.<name>` of `expr` (ADR-0095 §4), where a macro binds `i`
+/// to the instances of a matrix Step in `view`, names a Result that Step
+/// declares, as `outputs.<id>.<name>` of a plain need must; a Step that
+/// declares nothing keeps the open map. Each `i.matrix.<name>` names one of
+/// its dimensions.
+fn loop_read_problems(
+    expr: &str,
+    view: &BTreeMap<String, OutputSource>,
+    declared: &BTreeMap<&str, Vec<String>>,
+    reader: &str,
+    diagnostics: &mut Vec<String>,
+) {
+    for r in cel::loop_reads(expr).unwrap_or_default() {
+        let Some(OutputSource::Instances(list)) = view.get(&r.list) else {
+            continue;
+        };
+        let Some(first) = list.first() else {
+            continue;
+        };
+        let (var, part, name, list_name) = (&r.var, r.part, &r.name, &r.list);
+        let d = match part {
+            // Every instance has the matrix Step's dimensions.
+            "matrix" if !first.matrix.contains_key(name) => format!(
+                "step `{reader}`: reads `{var}.matrix.{name}` of `outputs.{list_name}`, but \
+                 step `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
+                first.matrix.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+            // Every instance declares the Results its matrix Step does.
+            "results" => match declared.get(first.step.as_str()) {
+                Some(results) if !results.contains(name) => format!(
+                    "step `{reader}`: reads `{var}.results.{name}` of `outputs.{list_name}`, \
+                     which step `{list_name}` does not declare (it declares results: [{}])",
+                    results.join(", ")
+                ),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        // `has(i.results.x) && i.results.x == 0` reads it twice.
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
         }
     }
 }

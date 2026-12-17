@@ -16,14 +16,16 @@ use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_SOURCE_BYTES,
 };
-use crate::compile::matrix::{expand_step, matrix_skip_when_needed, MatrixWork};
+use crate::compile::matrix::{
+    expand_step, matrix_skip_when_needed, needs_on_no_instances, MatrixWork,
+};
 use crate::diagnostic::PipelineError;
 use crate::ir::{
-    requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES,
-    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
+    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
-use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
+use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
 use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
 use crate::validate::checks::validate_allow_failure;
 use crate::validate::validate_with;
@@ -403,6 +405,8 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
             .filter(|s| s.matrix.is_some() && s.skip_when.is_some())
             .filter_map(|s| matrix_skip_when_needed(s, &authored_steps)),
     );
+    // A need on a matrix Step that keeps no combination (ADR-0095 §2).
+    diagnostics.extend(needs_on_no_instances(&authored_steps, &instances));
 
     if !diagnostics.is_empty() {
         return Err(PipelineError::Validation(diagnostics));
@@ -506,8 +510,26 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     if ir.steps.iter().any(|s| s.skip_when.is_some()) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_SKIP_WHEN);
     }
+    // Nor may a server that would approve from a Step that did not succeed
+    // (ADR-0095 §7).
+    if ir.steps.iter().any(approve_when_reads_outputs) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_APPROVE_WHEN_OUTPUTS);
+    }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
+}
+
+/// Whether `step` is a gate whose `approve_when` reads `outputs`, itself or
+/// through an input a caller's `with:` binds to a template that does
+/// ([`condition_exprs`]). One that does not parse counts: the check refuses
+/// it later.
+fn approve_when_reads_outputs(step: &StepSpec) -> bool {
+    let Some(expr) = step.gate.as_ref().and_then(|g| g.approve_when.as_deref()) else {
+        return false;
+    };
+    condition_exprs(expr, step.scope.as_ref())
+        .iter()
+        .any(|e| cel::reads(e.expr).map_or(true, |reads| reads.iter().any(|r| r.var == "outputs")))
 }
 
 /// Give a `skip_when` of the Pipeline file that reads a matrix Step among

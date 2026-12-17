@@ -3,6 +3,7 @@
 
 pub(crate) mod approve_when;
 pub(crate) mod checks;
+mod condition_reads;
 pub(crate) mod interface;
 pub(crate) mod lint;
 pub(crate) mod skip_when;
@@ -863,6 +864,7 @@ pub(crate) fn validate_with(
     // reads `run`.
     validate_status_reads(ir, &mut diagnostics);
     approve_when::validate_approve_when(ir, &mut diagnostics);
+    condition_reads::validate_declared_reads(ir, &mut diagnostics);
     skip_when::validate_skip_when(ir, &mut diagnostics);
     refuse_status_in_guards(ir, &mut diagnostics);
 

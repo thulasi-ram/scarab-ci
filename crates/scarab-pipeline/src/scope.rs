@@ -210,6 +210,42 @@ impl Scope {
         }
     }
 
+    /// The compiled ids of the Steps whose Results a read of
+    /// `outputs.<name>.<field>` takes in this scope (ADR-0095 §3): the Step
+    /// `name` maps to, every instance of a matrix Step, or the Step an
+    /// invoke's exposed output `field` comes from. `name` or `field` is
+    /// `None` when the read does not name it as a constant, and then every
+    /// Step it could be counts. A name the scope has no view of is returned
+    /// as it is: a compiled id in a scope whose `inputs` are the Run's, and
+    /// in a library scope a name the compiler refuses, which then names no
+    /// Step that succeeded.
+    pub(crate) fn output_steps<'a>(
+        &'a self,
+        name: Option<&'a str>,
+        field: Option<&str>,
+    ) -> Vec<&'a str> {
+        let sources: Vec<&OutputSource> = match name {
+            Some(n) => match self.outputs.get(n) {
+                Some(source) => vec![source],
+                None => return vec![n],
+            },
+            None => self.outputs.values().collect(),
+        };
+        sources
+            .into_iter()
+            .flat_map(|source| -> Vec<&str> {
+                match source {
+                    OutputSource::Step(id) => vec![id],
+                    OutputSource::Invoke(exposed) => match field.and_then(|f| exposed.get(f)) {
+                        Some(id) => vec![id],
+                        None => exposed.values().map(String::as_str).collect(),
+                    },
+                    OutputSource::Instances(list) => list.iter().map(|i| i.step.as_str()).collect(),
+                }
+            })
+            .collect()
+    }
+
     /// This scope and each scope it was called from, innermost first.
     pub fn chain(&self) -> impl Iterator<Item = &Scope> {
         std::iter::successors(Some(self), |s| s.caller.as_deref())
@@ -228,6 +264,72 @@ impl Scope {
         }
         cur
     }
+}
+
+/// One CEL expression a condition evaluates, and the scope it reads in:
+/// the condition itself, or a `${{ … }}` of a caller's `with:` template
+/// bound to an input it reads ([`condition_exprs`]).
+#[derive(Clone, Copy)]
+pub(crate) struct ConditionExpr<'a> {
+    pub expr: &'a str,
+    pub scope: Option<&'a Scope>,
+    /// Read through an input that a caller's `with:` binds to a template.
+    pub through_with: bool,
+}
+
+/// Every expression a condition `expr`, read in `scope`, evaluates: `expr`
+/// itself, then for each input it reads that a caller's `with:` binds to a
+/// template, each `${{ … }}` of that template in the caller's scope, and so
+/// on out through every caller. A read of `inputs` whole, with a computed
+/// key, or in an expression that does not parse reaches every binding. A
+/// read of `outputs` in any of them is a read of the condition's: a gate
+/// whose `approve_when` reads `inputs.clean`, bound to
+/// `${{ !has(outputs.scan.vulns) }}`, decides from `scan` (ADR-0095 §3).
+pub(crate) fn condition_exprs<'a>(
+    expr: &'a str,
+    scope: Option<&'a Scope>,
+) -> Vec<ConditionExpr<'a>> {
+    let mut out = vec![ConditionExpr {
+        expr,
+        scope,
+        through_with: false,
+    }];
+    let mut next = 0;
+    while let Some(&ConditionExpr { expr, scope, .. }) = out.get(next) {
+        next += 1;
+        let Some(Scope {
+            inputs: ScopeInputs::Bound(bindings),
+            caller: Some(caller),
+            ..
+        }) = scope
+        else {
+            continue;
+        };
+        let reads = cel::reads(expr).ok();
+        let reads_input = |name: &str| {
+            reads.as_ref().is_none_or(|reads| {
+                reads
+                    .iter()
+                    .any(|r| r.var == "inputs" && r.first.as_deref().is_none_or(|n| n == name))
+            })
+        };
+        for (name, binding) in bindings {
+            let BoundValue::Template(template) = &binding.value else {
+                continue;
+            };
+            if !reads_input(name) {
+                continue;
+            }
+            for i in cel::scan_interpolations(template).0 {
+                out.push(ConditionExpr {
+                    expr: template[i.inner].trim(),
+                    scope: Some(caller),
+                    through_with: true,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// What a read of the template root `run` names: the Step id in

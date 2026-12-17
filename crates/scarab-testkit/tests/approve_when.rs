@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use scarab_engine::ports::ExecState;
+use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
     release_gate, rerun_step, waiting_gates, AttemptOutcome, Clock, Db, EventKind, EventPayload,
@@ -43,6 +43,15 @@ impl World {
     /// `build` publishes `results`. Each gate of `gates` is a further copy
     /// of `approve` (a matrix's instances), with its coordinate.
     async fn new(condition: &str, gates: &[(&str, &[(&str, &str)])]) -> World {
+        World::with_build(condition, gates, spec()).await
+    }
+
+    /// [`World::new`] with `build` launched from `build_spec`.
+    async fn with_build(
+        condition: &str,
+        gates: &[(&str, &[(&str, &str)])],
+        build_spec: StepSpec,
+    ) -> World {
         let w = World {
             db: InMemoryDb::new(),
             clock: FakeClock::new(1_000),
@@ -50,7 +59,7 @@ impl World {
         };
         let (db, run) = (&w.db, run_id());
         db.create_run(&run, 1, 1, Timestamp(1_000)).await.unwrap();
-        db.create_step_run(&run, &id("build"), Some(&spec()), &[], Timestamp(1_000))
+        db.create_step_run(&run, &id("build"), Some(&build_spec), &[], Timestamp(1_000))
             .await
             .unwrap();
         let mut ir_steps = vec![json!({ "id": "build", "image": "img" })];
@@ -249,6 +258,67 @@ async fn a_result_the_step_did_not_publish_waits_with_the_reason() {
         Some("`outputs.build.percent` has no value")
     );
     assert!(condition.values.is_empty());
+}
+
+/// A Run stored before the declared-Results check (its IR names no
+/// version, so it predates every one) whose need succeeded and published
+/// nothing: `!has(...)` of it has no value, as it did when the Run was
+/// created, and the gate waits (ADR-0095 §3).
+#[tokio::test]
+async fn an_older_run_whose_need_published_nothing_waits() {
+    let w = World::new("!has(outputs.build.percent)", &approve()).await;
+    w.build_publishes(json!({})).await;
+
+    assert_eq!(w.step("build").await.status, StepStatus::Succeeded);
+    assert_eq!(w.step("approve").await.status, StepStatus::Pending);
+    let decided = w.decisions("approve").await;
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    let (_, reason) = decided[0].clone().expect_err("waits");
+    assert_eq!(
+        reason.as_deref(),
+        Some("`outputs.build.percent` has no value")
+    );
+    assert_eq!(w.step("deploy-approve").await.status, StepStatus::Pending);
+}
+
+/// The same older Run reading `outputs` whole: `size(outputs) == 0` is
+/// true of a need that published nothing, and has no value there.
+#[tokio::test]
+async fn an_older_run_reading_outputs_whole_waits() {
+    let w = World::new("size(outputs) == 0", &approve()).await;
+    w.build_publishes(json!({})).await;
+
+    assert_eq!(w.step("approve").await.status, StepStatus::Pending);
+    let decided = w.decisions("approve").await;
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    let (_, reason) = decided[0].clone().expect_err("waits");
+    assert_eq!(reason.as_deref(), Some("`build` published no Result"));
+}
+
+/// An allowed failure publishes no Results, so `!has(...)` of one is true;
+/// the gate waits anyway, naming the Step (ADR-0095 §3).
+#[tokio::test]
+async fn a_condition_over_an_allowed_failure_waits_with_the_step_named() {
+    let build: StepSpec = serde_json::from_value(json!({
+        "image": "img", "command": ["x"], "env": [],
+        "allow_failure": { "exit_codes": [1] },
+    }))
+    .unwrap();
+    let w = World::with_build("!has(outputs.build.percent)", &approve(), build).await;
+    w.exec.script_outcome(ExecState::Failed {
+        exit_code: Some(1),
+        class: FailureClass::Step,
+        cause: None,
+    });
+    w.settle().await;
+
+    assert!(w.step("build").await.is_allowed_failure());
+    assert_eq!(w.step("approve").await.status, StepStatus::Pending);
+    let decided = w.decisions("approve").await;
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    let (_, reason) = decided[0].clone().expect_err("waits");
+    assert_eq!(reason.as_deref(), Some("`build` was an allowed failure"));
+    assert_eq!(w.step("deploy-approve").await.status, StepStatus::Pending);
 }
 
 #[tokio::test]

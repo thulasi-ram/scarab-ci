@@ -13,7 +13,7 @@ use crate::compile::limits::{
     MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_INVOKE_DEPTH, MAX_INVOKE_EXPANSIONS,
     MAX_SOURCE_BYTES,
 };
-use crate::compile::matrix::{matrix_skip_when_needed, resolve_matrix_inputs};
+use crate::compile::matrix::{matrix_skip_when_needed, needs_on_no_steps, resolve_matrix_inputs};
 use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
@@ -863,6 +863,14 @@ fn inline_level(
             ));
         }
     }
+
+    // A need on an invoke that inlines no Step would vanish (ADR-0095 §2).
+    let matrixed: BTreeSet<&str> = steps
+        .iter()
+        .filter(|s| s.matrix.is_some())
+        .map(|s| s.id.as_str())
+        .collect();
+    diagnostics.extend(needs_on_no_steps(&out, &seam, &matrixed));
 
     // Second pass: rewrite every reference to an invoke-step id onto its leaves.
     for step in &mut out {

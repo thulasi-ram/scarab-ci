@@ -274,6 +274,13 @@ pub(crate) async fn decide_gate_condition(
     let event = db.run_event_facts(run).await?;
     let results = needs_results(db, run, &gate.needs, steps).await?;
     let statuses = upstream_statuses(&gate.step, steps);
+    // An IR without the field predates it; a known version fits in `u32`.
+    let ir_version = ir
+        .as_ref()
+        .and_then(|ir| ir.get("ir_version")?.as_u64())
+        .map_or(scarab_pipeline::IR_VERSION, |v| {
+            u32::try_from(v).unwrap_or(u32::MAX)
+        });
     Ok(scarab_pipeline::decide_condition(
         expr,
         scope.as_ref(),
@@ -282,6 +289,7 @@ pub(crate) async fn decide_gate_condition(
         &results,
         &statuses,
         &event,
+        ir_version,
     ))
 }
 

@@ -1221,6 +1221,96 @@ fn exclude_over_input_values() {
     assert_eq!(ids, ["app/build[arch=a]", "app/build[arch=c]"]);
 }
 
+/// A need on a matrix Step whose `exclude` removes every combination is
+/// refused, naming both Steps: it would fan in to nothing, and a condition
+/// over the list would read `[]` (ADR-0095 §2). With no Step needing it,
+/// such a matrix Step runs nothing and compiles.
+#[test]
+fn a_need_on_a_matrix_with_no_instances_is_refused() {
+    let tail = "(its `exclude` removes every one); change the `exclude` or remove the need, \
+                and to run nothing for some callers of a library, put a `when:` on their invoke";
+    let gate = "{ id: approve, needs: [plan], gate: { kind: manual, approve_when: \"outputs['plan[phase=base]'].n == 0\" } }";
+    let plan = "{ id: plan, image: alpine, results: [n], matrix: { dimensions: { phase: [base, app] }, exclude: [\"phase != ''\"] } }";
+    let e = errors(&format!("steps:\n  - {plan}\n  - {gate}\n"));
+    assert_eq!(
+        e,
+        [format!(
+            "step `approve` needs `plan`, whose matrix keeps no combination {tail}"
+        )]
+    );
+    // A library matrix from the caller's `with:`.
+    let lib = |exclude: &str| {
+        libs(&[(
+            ".scarab/lib/m.yaml",
+            &format!(
+                "interface:\n  inputs:\n    - {{ name: p, type: string, required: false, default: \"dev,prod\" }}\nsteps:\n  - id: plan\n    image: alpine\n    results: [n]\n    matrix:\n      dimensions: {{ env: \"${{{{ inputs.p }}}}\" }}\n      exclude: [\"{exclude}\"]\n  - {{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"outputs.plan.all(i, i.results.n == 0)\" }} }}\n"
+            ),
+        )])
+    };
+    let e = errors_with(&invoke_m(r#"{ p: "prod" }"#), &lib("env == 'prod'"));
+    assert_eq!(
+        e,
+        [format!(
+            "step `app/approve` needs `app/plan`, whose matrix keeps no combination {tail}"
+        )]
+    );
+    compile_with(&invoke_m(r#"{ p: "dev,prod" }"#), &lib("env == 'prod'"));
+    // A matrix on an invoke whose `exclude` removes every copy.
+    let e = errors_with(
+        "steps:\n  - { id: app, invoke: file:.scarab/lib/m.yaml, matrix: { dimensions: { r: [a] }, exclude: [\"r == 'a'\"] } }\n  - { id: after, image: alpine, needs: [app] }\n",
+        &lib("env == 'x'"),
+    );
+    assert!(
+        e.iter().any(|d| d.starts_with(
+            "step `after` needs `app`, which runs no Step: its matrix keeps no combination"
+        )),
+        "{e:?}"
+    );
+    // A library whose only Step is such an invoke inlines no Step at all.
+    let mut nested = lib("env == 'x'");
+    nested.extend(libs(&[(
+        ".scarab/lib/mid.yaml",
+        "steps:\n  - { id: x, invoke: file:.scarab/lib/m.yaml, matrix: { dimensions: { r: [a] }, exclude: [\"r == 'a'\"] } }\n",
+    )]));
+    let e = errors_with(
+        "steps:\n  - { id: deploy, invoke: file:.scarab/lib/mid.yaml }\n  - { id: after, image: alpine, needs: [deploy] }\n",
+        &nested,
+    );
+    assert_eq!(
+        e,
+        [format!(
+            "step `after` needs `deploy`, which runs no Step: a matrix in its library keeps no \
+             combination, so it inlines no Step; {}",
+            &tail[tail.find("change").unwrap()..]
+        )]
+    );
+    // A Pipeline Step that needs the invoke is told the need it wrote.
+    let e = errors_with(
+        &format!(
+            "{}\n  - {{ id: after, image: alpine, needs: [app] }}\n",
+            invoke_m(r#"{ p: "prod" }"#)
+                .replace("steps: [", "steps:\n  - ")
+                .trim_end_matches(']')
+        ),
+        &libs(&[(
+            ".scarab/lib/m.yaml",
+            "interface:\n  inputs:\n    - { name: p, type: string, required: false, default: \"dev\" }\nsteps:\n  - id: plan\n    image: alpine\n    matrix:\n      dimensions: { env: \"${{ inputs.p }}\" }\n      exclude: [\"env == 'prod'\"]\n",
+        )]),
+    );
+    assert!(
+        e.iter().any(|d| d.starts_with(
+            "step `after` needs `app`, whose step `app/plan` has a matrix that keeps no \
+             combination (its `exclude` removes every one), so `app` runs no Step"
+        )),
+        "{e:?}"
+    );
+    // No Step needs it: nothing runs for it.
+    let ir = compile(&format!(
+        "steps:\n  - {plan}\n  - {{ id: other, image: alpine }}\n"
+    ));
+    assert_eq!(ir.steps.len(), 1);
+}
+
 /// A coordinate key may name a subset of the dimensions: it places
 /// every instance with those values.
 #[test]
