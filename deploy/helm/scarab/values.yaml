@@ -5,6 +5,10 @@ image:
   repository: ghcr.io/thulasi-ram/scarab-server
   # Pin to a digest or immutable tag in production; `edge` tracks main.
   tag: ""          # defaults to .Chart.AppVersion when empty
+  # The helper images (scarab.sidecarImage, workspace.fetcherImage,
+  # scarab.credentialServerImage) follow this tag when they are empty. A
+  # digest here (`0.23.1@sha256:...`) pins the server only: the helpers take
+  # the tag without it.
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

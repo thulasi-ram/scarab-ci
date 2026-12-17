@@ -35,14 +35,18 @@ release.yml uses that version's section as the GitHub Release text. See
   holds, the sweep ignores it and logs a warning. A filesystem with no fixed inode table has no
   floor. When free inodes are under the floor, or a warm write was refused for space, content
   durable in a committed pack is evicted whatever its age (reads fall back to the pack); a burst
-  of cache-only content within the hour can still fill a volume that is too small. The sweep no
-  longer evicts the objects of a drain still in progress on the replica. See the chart README's
-  Data Depot section.
+  of cache-only content within the hour can still fill a volume that is too small. A write
+  refused for space when neither bound asks for anything (a quota smaller than the volume, a
+  budget above the real capacity) makes the next pass evict a fifth of the warm tier's files. The
+  sweep does not evict the objects of a drain in progress on the replica (a pack session that
+  appended within the hour). See the chart README's Data Depot section.
 - A full warm tier no longer makes the Data Depot unready. `/readyz` wrote a probe file and
   failed when it could not, which took the Depot out of its Service for reads too, and held the
   StatefulSet's rolling update, so the upgrade that could fix it waited. A probe refused for space
   now leaves the Depot ready, with a warning in its log and on `scarab_workspace_warm_full_total`;
-  any other warm write failure still makes it unready.
+  any other warm write failure still makes it unready. Since readiness stays green on a full
+  replica, alert on `rate(scarab_workspace_warm_full_total[5m]) > 0` and on
+  `scarab_workspace_warm_inodes_free / scarab_workspace_warm_inodes_total` below the floor.
 - The Data Depot reports its warm tier's inodes on `/metrics`:
   `scarab_workspace_warm_inodes_free`, `scarab_workspace_warm_inodes_total` and
   `scarab_workspace_warm_inodes_floor`, for an alert before the volume runs out.
@@ -60,13 +64,15 @@ release.yml uses that version's section as the GitHub Release text. See
   lost: the Data Depot's warm tier is out of space (no space left on device); see the Depot's log
   and `scarab_workspace_warm_*` metrics". It said the step's egress sidecar died, and the
   "no space left on device" showed only in the Depot's log. The Depot answers such a write with
-  `507` and logs an error naming its warm directory. It is still an infrastructure failure, and
-  the message describes the Pod's latest drain failure. The full message needs the server, the
+  `507` and logs an error naming its warm directory. It is still an infrastructure failure. The
+  message follows the Depot's latest answer to the Pod's drain; a sidecar stopped while the Depot
+  is still full keeps it. The full message needs the server, the
   Depot and the wsfetch image from this release; an older wsfetch image gives the old message.
   The Depot reads "out of space" only from the operating system's own words for `ENOSPC` and
   `EDQUOT`, not from any message that contains "quota".
 - The chart's `scarab.sidecarImage`, `workspace.fetcherImage` and `scarab.credentialServerImage`
-  follow the server image's tag (`image.tag`, else the chart's appVersion). The first two pulled
+  follow the server image's tag (`image.tag`, else the chart's appVersion), without a digest
+  `image.tag` carries (that digest is the server's). The first two pulled
   the floating `:edge` tag, and the credential server took the appVersion even when `image.tag`
   named another build. An install that set any of the three sees no change.
 - If your Depot's warm tier is full on 0.23.0 or earlier: upgrade to this release, or lower

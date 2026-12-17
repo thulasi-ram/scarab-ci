@@ -56,7 +56,8 @@
 #  11. scarab.sidecarImage, workspace.fetcherImage and
 #      scarab.credentialServerImage (git-bug 6daae1d): empty, the helper
 #      images take the server image's tag (image.tag, else the chart's
-#      appVersion), never a floating :edge; a set value wins.
+#      appVersion), never a floating :edge, and without a digest image.tag
+#      carries (the server's own); a set value wins.
 #  12. workspace.warmMinFreeInodesPercent: 0 renders "0", and null or ""
 #      render nothing (never "<nil>", which the Depot refuses).
 #
@@ -365,6 +366,15 @@ for pair in "SCARAB_SIDECAR_IMAGE scarab-results-sidecar" "SCARAB_WSFETCH_IMAGE 
   got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$tagged")
   [ "$got" = "ghcr.io/thulasi-ram/$image:sha-abc123" ] \
     || fail "$key is '$got' with image.tag=sha-abc123, want the server's tag"
+done
+digested=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x \
+  --set image.tag=0.23.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
+for pair in "SCARAB_SIDECAR_IMAGE scarab-results-sidecar" "SCARAB_WSFETCH_IMAGE scarab-wsfetch" \
+  "SCARAB_CREDENTIAL_SERVER_IMAGE scarab-credential-server"; do
+  read -r key image <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$digested")
+  [ "$got" = "ghcr.io/thulasi-ram/$image:0.23.1" ] \
+    || fail "$key is '$got' with a digest-pinned image.tag, want the tag without the server's digest"
 done
 pinned=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x \
   --set scarab.sidecarImage=ghcr.io/x/sidecar:pinned --set workspace.fetcherImage=ghcr.io/x/wsfetch:pinned)

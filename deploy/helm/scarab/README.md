@@ -653,7 +653,11 @@ Operating it: `/readyz` is *warm writable + cold reachable*, not the
 control plane's database check. A warm tier that is out of space stays ready:
 reads still work (a warm miss reads from the packs), and the Depot logs a
 warning and counts `scarab_workspace_warm_full_total` instead. Any other warm
-write failure (a read-only or failing volume) makes it unready.
+write failure (a read-only or failing volume) makes it unready. Because
+readiness stays green on a full replica, alert on the metrics instead:
+`rate(scarab_workspace_warm_full_total[5m]) > 0` (writes refused for space),
+and `scarab_workspace_warm_inodes_free / scarab_workspace_warm_inodes_total`
+below the floor's share (inodes running out).
 
 The warm tier is bounded by **space** and by **inodes**. An LRU sweep runs
 every 60 seconds and, once `scarab_workspace_warm_used_bytes` passes
@@ -672,14 +676,17 @@ the floor asks for more than the warm tier holds, the sweep ignores it and
 logs a warning.
 
 It evicts content that is already durable in the packs first, then everything
-else (cache-only content, and content whose drain hasn't committed yet). It
-never evicts the objects of a drain still in progress on that replica. The
+else (cache-only content, and content whose drain hasn't committed yet). The
 sweep does not evict a file whose mtime is under an hour old (a write sets it,
 and a read refreshes it at most once an hour), with one exception: when free
 inodes are under the floor, or a warm write was refused for space since the
 last pass, content durable in a committed pack goes whatever its age. A burst
 of cache-only or not-yet-committed content within the hour can still fill a
-volume that is too small. `scarab_workspace_warm_full_total` counts the
+volume that is too small. A write refused for space when neither bound asks
+for anything (a quota smaller than the volume, a budget above the real
+capacity) makes the next pass evict a fifth of the warm tier's files, and
+each pass after a new refusal does it again. The objects of a drain in
+progress (a pack session that appended within the hour) are never evicted. `scarab_workspace_warm_full_total` counts the
 refused writes. The Depot answers them with `507`, and a Step whose drain gets
 one fails with "workspace snapshot lost: the Data Depot's warm tier is out of
 space". `scarab_workspace_warm_evicted_bytes_total{class="cache_only"}`
