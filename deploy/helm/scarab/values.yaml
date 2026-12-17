@@ -497,10 +497,12 @@ scarab:
 
   # Results-egress sidecar image injected into step Pods (ADR-0042). Only used
   # once the results token is set — `secrets.resultsTokenSecret`, or a
-  # SCARAB_RESULTS_TOKEN_SECRET key in `secrets.existingSecret`. Pin it (a tag or
-  # digest) in production: the default floats. The sidecar has fixed
-  # resources: a 10m CPU request, a 16Mi memory request and a 64Mi memory limit.
-  sidecarImage: "ghcr.io/thulasi-ram/scarab-results-sidecar:edge"
+  # SCARAB_RESULTS_TOKEN_SECRET key in `secrets.existingSecret`. Empty is
+  # ghcr.io/thulasi-ram/scarab-results-sidecar:<the chart's appVersion>, the
+  # release the server image is from; set a whole reference (a tag or digest)
+  # to use another. The sidecar has fixed resources: a 10m CPU request, a 16Mi
+  # memory request and a 64Mi memory limit.
+  sidecarImage: ""                   # defaults to the chart's appVersion when empty
   # Base URL step-Pod sidecars POST results back to. Empty => the in-cluster
   # Service DNS name derived from the release.
   resultsApiUrl: ""
@@ -676,7 +678,11 @@ workspace:
   # image feeds /workspace before the step and provides the drain helper
   # after it. While the eager feed is live, `eager_fetch_total` on the
   # server is climbing.
-  fetcherImage: ghcr.io/thulasi-ram/scarab-wsfetch:edge
+  #
+  # Empty is ghcr.io/thulasi-ram/scarab-wsfetch:<the chart's appVersion>, the
+  # release the server image is from; set a whole reference (a tag or digest)
+  # to use another.
+  fetcherImage: ""                   # defaults to the chart's appVersion when empty
   # Resources for BOTH wsfetch helper containers in every workspace Step Pod
   # (the fetcher init container and the egress hold/drain sidecar), applied
   # requests==limits (ticket 16a7768). Without them the helper was invisible

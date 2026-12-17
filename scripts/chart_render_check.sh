@@ -53,6 +53,9 @@
 #  10. A provider's `login` (issue 308): `login: false` reaches
 #      SCARAB_OAUTH_PROVIDERS as "login":false, and an entry without it
 #      renders no `login` key (the server's default, true).
+#  11. scarab.sidecarImage and workspace.fetcherImage (git-bug 6daae1d):
+#      empty, SCARAB_SIDECAR_IMAGE and SCARAB_WSFETCH_IMAGE are the images at
+#      the chart's appVersion, not a floating :edge; a set value wins.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -345,4 +348,19 @@ got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.
 want='[{"id":"github","login":false},{"id":"my-idp","login":"unset"}]'
 [ "$got" = "$want" ] || fail "the providers' login keys are '$got', want '$want'"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image and the providers' login render as expected"
+# 11. The results sidecar and wsfetch images default to the chart's release.
+for pair in "SCARAB_SIDECAR_IMAGE scarab-results-sidecar" "SCARAB_WSFETCH_IMAGE scarab-wsfetch"; do
+  read -r key image <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$plain")
+  [ "$got" = "ghcr.io/thulasi-ram/$image:$app_version" ] \
+    || fail "$key is '$got' by default, want ghcr.io/thulasi-ram/$image:$app_version"
+done
+pinned=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x \
+  --set scarab.sidecarImage=ghcr.io/x/sidecar:pinned --set workspace.fetcherImage=ghcr.io/x/wsfetch:pinned)
+for pair in "SCARAB_SIDECAR_IMAGE ghcr.io/x/sidecar:pinned" "SCARAB_WSFETCH_IMAGE ghcr.io/x/wsfetch:pinned"; do
+  read -r key want <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$pinned")
+  [ "$got" = "$want" ] || fail "$key is '$got', want the pinned $want"
+done
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login and the sidecar and wsfetch images render as expected"

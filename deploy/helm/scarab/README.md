@@ -650,18 +650,36 @@ Why it is built this way:
   the chart renders nothing rather than an open service.
 
 Operating it: `/readyz` is *warm writable + cold reachable*, not the
-control plane's database check. The warm tier is bounded by **space**: an LRU
-sweep runs every 60 seconds and, once `scarab_workspace_warm_used_bytes` passes
-`scarab_workspace_warm_budget_bytes` (`workspace.warmBudgetBytes`, default 90%
-of the volume), evicts down to 80% of the budget. It evicts content that is
-already durable in the packs first, then everything else (cache-only content, and
-content whose drain hasn't committed yet). Both gauges are on
+control plane's database check. The warm tier is bounded by **space** and by
+**inodes**: an LRU sweep runs every 60 seconds and, once
+`scarab_workspace_warm_used_bytes` passes `scarab_workspace_warm_budget_bytes`
+(`workspace.warmBudgetBytes`, default 90% of the volume), evicts down to 80% of
+the budget. Used bytes are bytes on disk (allocated blocks), so a 600-byte tree
+object counts as the 4 KiB block it takes on ext4. The sweep also evicts when
+`scarab_workspace_warm_inodes_free` falls under
+`scarab_workspace_warm_inodes_floor` (`workspace.warmMinFreeInodesPercent`,
+default 10% of the volume's inodes): the warm tier is mostly small tree
+objects, one inode each, and a 20Gi ext4 volume has 1,310,720 inodes, which a
+busy install used up at 12 GB. Under the floor it evicts to 80% of the inode
+bound (28% free with the default). It evicts content that is already durable
+in the packs first, then everything else (cache-only content, and content
+whose drain hasn't committed yet), and it starts unlinking after its first
+pack-index query rather than after classifying every file. The gauges are on
 `/metrics`. `scarab_workspace_warm_evicted_bytes_total{class="cache_only"}`
 climbing means the volume is too small for the working set and future reads
 will miss. The sweep never evicts a file whose mtime is under an hour old (a
 write sets it, and a read refreshes it at most once an hour), so a volume that
 fills within an hour still runs out of space:
-`scarab_workspace_warm_full_total` counts those failed writes. `scarab_workspace_warm_write_failed_total`
+`scarab_workspace_warm_full_total` counts those failed writes. The Depot answers
+them with `507`, and a Step whose drain gets one fails with "workspace snapshot
+lost: the Data Depot's warm tier is out of space".
+
+A warm tier that is out of space fails `/readyz`, so a rolling update of the
+Depot waits for a Pod that cannot become Ready. Upgrade the release (or lower
+`workspace.warmBudgetBytes`), then delete the Depot Pod
+(`kubectl delete pod <release>-scarab-workspace-0`, or `scarab-workspace-0`
+when the release is named `scarab`) so the StatefulSet starts it from the new
+spec and its sweep frees space. `scarab_workspace_warm_write_failed_total`
 climbing means snapshots are still durable (cold succeeded) but the cache is
 not being filled.
 
@@ -1226,6 +1244,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.s3.*` | — | object store; set `bucket` to enable S3/MinIO |
 | `scarab.oauth.*` | — | OAuth/OIDC login: `clientId`, `authorizeUrl`, `tokenUrl`, `userinfoUrl`, `scopes`, `owners`, `issuer` (above) |
 | `scarab.cloudIdentity.issuer` / `.keysSecret` | `""` = off | cloud identities: the `https://` issuer and the Secret holding `token-key.pem`, `ca.pem` and `ca-key.pem` (above) |
+| `scarab.sidecarImage` | `""` (`ghcr.io/thulasi-ram/scarab-results-sidecar:<appVersion>`) | the results sidecar in step Pods (`SCARAB_SIDECAR_IMAGE`); a whole image reference to use another |
 | `scarab.credentialServerImage` | `""` (`ghcr.io/thulasi-ram/scarab-credential-server:<appVersion>`) | the credential server a Step Pod runs for a certificate identity read through it (`SCARAB_CREDENTIAL_SERVER_IMAGE`); a whole image reference to use another |
 | `scarab.clientIpHeader` | `""` = the connection's address | a header your proxy writes the client's address into (`SCARAB_CLIENT_IP_HEADER`), e.g. `X-Real-IP` or `X-Forwarded-For`; per-client limits (the plugin frame routes) read its last entry on a connection from `scarab.trustedProxies`. Only name a header your proxy overwrites or appends to; `Forwarded:` is not read. Needs `scarab.trustedProxies`, else the server does not start. Empty: behind a proxy every viewer shares one count |
 | `scarab.trustedProxies` | `[]` | the address ranges (CIDR) your ingress controller connects to the server from (`SCARAB_TRUSTED_PROXIES`), as a list or one comma-separated string; `scarab.clientIpHeader` is read only on connections from them. List the ingress controller's range only: a range that also holds step Pods lets a step write the header and pick its own address |
@@ -1240,7 +1259,9 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |
 | `workspace.dataDir` | `/var/lib/scarab/cas` | where the warm tier's PVC is mounted (`SCARAB_WORKSPACE_DATA_DIR`) |
 | `workspace.persistence.size` / `.storageClass` | `20Gi` / cluster default | the warm tier's volume — bounded by SPACE via the LRU sweep (git-bug cba7165); prefer local disk (above) |
-| `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
+| `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes on disk (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
+| `workspace.warmMinFreeInodesPercent` | `""` = 10 | share of the warm volume's inodes the sweep keeps free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, 0 to 99); under it the sweep evicts even with bytes under budget. `0` turns it off; a filesystem with no fixed inode table has no floor |
+| `workspace.fetcherImage` | `""` (`ghcr.io/thulasi-ram/scarab-wsfetch:<appVersion>`) | the fetch init container and drain helper in every workspace Step Pod (`SCARAB_WSFETCH_IMAGE`); a whole image reference to use another |
 | `workspace.blobAuthz` | `""` = `log` | blob-read authorization mode (`SCARAB_DEPOT_BLOB_AUTHZ`, ticket 52ef3aa): `off`/`log`/`enforce`; flip to `enforce` after `scarab_depot_blob_authz_would_deny_total` stays zero over a representative window. Caveat: `log` runs the real closure walk, so a roots claim holding an unwalkable root (absent from warm+packs+cold) 500s blob reads that miss the allowlist where `off` would have served them — intended fail-closed-on-availability behavior |
 | `workspace.replicaCount` | `1` | one per failure domain; above 1, one Service per replica carries each Cache to its home replica (above) |
 | `workspace.podAnnotations` | `{}` | annotations on the workspace Pods only, over the shared `podAnnotations` (above) |
