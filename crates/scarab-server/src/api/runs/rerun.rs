@@ -131,8 +131,10 @@ pub(crate) async fn rerun_step(
 /// its `skip_when` for the reach this starts, so it waits for a person, with
 /// its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
 /// not decided for that reach), and the Steps after it come back. Only a
-/// `manual` gate asks a person, so only one can be asked anyway. It adds a person and grants nothing, so it is authorized as a
-/// Rerun is: recorded as a Rerun of the gate (a new Take) with who asked.
+/// `manual` gate asks a person, so only one can be asked anyway. It adds a
+/// person and grants nothing, so it is authorized as a Rerun is: recorded
+/// as a Rerun of the gate (a new Take) with who asked. In a Fork Run it
+/// re-arms the Fork Run approval gate too, as any Rerun does.
 #[utoipa::path(
     post,
     path = "/v1/runs/{id}/gates/{step}/ask-anyway",

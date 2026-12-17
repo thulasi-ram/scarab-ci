@@ -2850,11 +2850,13 @@ export interface paths {
         put?: never;
         /**
          * **Ask anyway** on a gate that is Skipped by condition: re-arm it without
-         *     its `skip_when` for the reach this starts, so it is decided as it would
-         *     be without the key (its `approve_when`, then a wait for a person, with its
-         *     approvers, step-up and `gate.resolve` Policies), and the Steps after it
-         *     come back. It adds a person and grants nothing, so it is authorized as a
-         *     Rerun is: recorded as a Rerun of the gate (a new Take) with who asked.
+         *     its `skip_when` for the reach this starts, so it waits for a person, with
+         *     its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
+         *     not decided for that reach), and the Steps after it come back. Only a
+         *     `manual` gate asks a person, so only one can be asked anyway. It adds a
+         *     person and grants nothing, so it is authorized as a Rerun is: recorded
+         *     as a Rerun of the gate (a new Take) with who asked. In a Fork Run it
+         *     re-arms the Fork Run approval gate too, as any Rerun does.
          */
         post: operations["ask_anyway"];
         delete?: never;
@@ -17196,7 +17198,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the step is not a gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again) */
+            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again) */
             409: {
                 headers: {
                     [name: string]: unknown;
