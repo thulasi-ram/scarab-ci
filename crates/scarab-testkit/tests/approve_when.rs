@@ -260,6 +260,27 @@ async fn a_result_the_step_did_not_publish_waits_with_the_reason() {
     assert!(condition.values.is_empty());
 }
 
+/// A Run stored before the declared-Results check (its IR names no
+/// version, so it predates every one) whose need succeeded and published
+/// nothing: `!has(...)` of it has no value, as it did when the Run was
+/// created, and the gate waits (ADR-0095 §3).
+#[tokio::test]
+async fn an_older_run_whose_need_published_nothing_waits() {
+    let w = World::new("!has(outputs.build.percent)", &approve()).await;
+    w.build_publishes(json!({})).await;
+
+    assert_eq!(w.step("build").await.status, StepStatus::Succeeded);
+    assert_eq!(w.step("approve").await.status, StepStatus::Pending);
+    let decided = w.decisions("approve").await;
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    let (_, reason) = decided[0].clone().expect_err("waits");
+    assert_eq!(
+        reason.as_deref(),
+        Some("`outputs.build.percent` has no value")
+    );
+    assert_eq!(w.step("deploy-approve").await.status, StepStatus::Pending);
+}
+
 /// An allowed failure publishes no Results, so `!has(...)` of one is true;
 /// the gate waits anyway, naming the Step (ADR-0095 §3).
 #[tokio::test]

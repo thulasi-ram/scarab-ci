@@ -9,7 +9,9 @@ use crate::compile::{compile_with_libraries, compile_yaml, Libraries};
 use crate::diagnostic::PipelineError;
 use crate::ir::stored_gate;
 use crate::ir::PipelineIr;
-use crate::ir::{IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN};
+use crate::ir::{
+    IR_VERSION, IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+};
 use crate::params::Interface;
 use crate::render::{decide_condition, ConditionDecision, Results, StepStatuses};
 use crate::render::{decide_skip_when, skip_when_scope, SkipDecision};
@@ -1025,11 +1027,22 @@ fn a_library_steps_allow_failure_is_kept_through_nested_invokes() {
 
 // --- a `manual` gate's `approve_when` (ADR-0091 §2) ---------------------
 
-/// Decide `gate`'s condition as the engine does when it is reached.
+/// Decide `gate`'s condition as the engine does when it is reached, in a
+/// Run compiled at this version.
 fn decide(
     gate: &StepSpec,
     results: serde_json::Value,
     statuses: serde_json::Value,
+) -> ConditionDecision {
+    decide_at(gate, results, statuses, IR_VERSION_APPROVE_WHEN_OUTPUTS)
+}
+
+/// [`decide`] in a Run stored at `ir_version`.
+fn decide_at(
+    gate: &StepSpec,
+    results: serde_json::Value,
+    statuses: serde_json::Value,
+    ir_version: u32,
 ) -> ConditionDecision {
     let results: Results = serde_json::from_value(results).unwrap();
     let statuses: StepStatuses = serde_json::from_value(statuses).unwrap();
@@ -1046,6 +1059,7 @@ fn decide(
         &results,
         &statuses,
         &serde_json::Map::new(),
+        ir_version,
     )
 }
 
@@ -1124,6 +1138,47 @@ fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_valu
     assert!(!text.approved);
     assert!(text.reason.is_some(), "{text:?}");
     assert_eq!(text.values["outputs.coverage.percent"], json!("91"));
+}
+
+/// A Run stored before the declared-Results check (below
+/// [`IR_VERSION_APPROVE_WHEN_OUTPUTS`]) may read a Step that declares no
+/// `results:` and published nothing: there a read through `outputs` with no
+/// value leaves the condition with no value, as it did then, so `!has(...)`
+/// waits. Its compile today would declare `x`; the stored Run did not.
+#[test]
+fn a_condition_on_a_need_that_published_nothing_waits_in_an_older_run() {
+    let ir = compile(
+        r#"
+steps:
+  - { id: scan, image: busybox, results: [x] }
+  - { id: g, needs: [scan], gate: { kind: manual, approve_when: "!has(outputs.scan.x)" } }
+"#,
+    );
+    let g = step_by_id(&ir, "g");
+    let ok = json!({ "scan": "succeeded" });
+    for older in [IR_VERSION, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN] {
+        let d = decide_at(g, json!({}), ok.clone(), older);
+        assert!(!d.approved, "{older}: {d:?}");
+        assert_eq!(d.reason.as_deref(), Some("`outputs.scan.x` has no value"));
+        // A Result it did not publish, beside one it did.
+        let d = decide_at(g, json!({ "scan": { "y": 1 } }), ok.clone(), older);
+        assert!(!d.approved, "{older}: {d:?}");
+    }
+    // An invoke's exposed output its Step did not publish.
+    let lib =
+        "interface: { outputs: [url] }\nsteps:\n  - { id: url, image: busybox, results: [url] }\n";
+    let ir = compile_with(
+        "steps:\n  - { id: d, invoke: file:.scarab/lib/o.yaml }\n  - { id: g, needs: [d], gate: { kind: manual, approve_when: \"!has(outputs.d.url)\" } }\n",
+        &libs(&[(".scarab/lib/o.yaml", lib)]),
+    );
+    let d = decide_at(
+        step_by_id(&ir, "g"),
+        json!({}),
+        json!({ "d/url": "succeeded" }),
+        IR_VERSION_SKIP_WHEN,
+    );
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(d.reason.as_deref(), Some("`outputs.d.url` has no value"));
 }
 
 #[test]
@@ -1238,6 +1293,7 @@ fn a_condition_over_a_matrix_need_with_no_instances_decides_no_value() {
         &Results::new(),
         &StepStatuses::new(),
         &serde_json::Map::new(),
+        IR_VERSION_SKIP_WHEN,
     );
     assert!(!d.approved, "{d:?}");
     let why = "`outputs.plan` lists no instances: its matrix keeps no combination";

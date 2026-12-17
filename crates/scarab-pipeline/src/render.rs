@@ -421,6 +421,14 @@ pub struct ConditionDecision {
 /// this rule, not the reading, keeps it from approving, whatever form the
 /// condition is written in. A read of `run.steps.<id>.status` is not a read
 /// of Results and is not covered.
+///
+/// `ir_version` is the stored Run's. The `{}` reading is safe only with the
+/// compile check that came with it ([`crate::IR_VERSION_APPROVE_WHEN_OUTPUTS`]):
+/// a Step read through `outputs` declares the Results the condition reads,
+/// and a declared Result must arrive. A Run compiled before it may read a
+/// Step that declares none and published nothing, so there a read through
+/// `outputs` with no value leaves the condition with no value, as before.
+#[allow(clippy::too_many_arguments)]
 pub fn decide_condition(
     expr: &str,
     scope: Option<&Scope>,
@@ -429,9 +437,22 @@ pub fn decide_condition(
     results: &Results,
     statuses: &StepStatuses,
     event: &Map<String, Value>,
+    ir_version: u32,
 ) -> ConditionDecision {
-    let (value, values) =
-        evaluate_condition(expr, scope, matrix_values, params, results, statuses, event);
+    let unpublished = match ir_version >= crate::IR_VERSION_APPROVE_WHEN_OUTPUTS {
+        true => Unpublished::Empty,
+        false => Unpublished::NoValue,
+    };
+    let (value, values) = evaluate_condition(
+        expr,
+        scope,
+        matrix_values,
+        params,
+        results,
+        statuses,
+        event,
+        unpublished,
+    );
     if let Some(reason) = unsucceeded_read(expr, scope, statuses) {
         return ConditionDecision {
             approved: false,
@@ -528,8 +549,16 @@ pub fn decide_skip_when(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> SkipDecision {
-    let (value, values) =
-        evaluate_condition(expr, scope, matrix_values, params, results, statuses, event);
+    let (value, values) = evaluate_condition(
+        expr,
+        scope,
+        matrix_values,
+        params,
+        results,
+        statuses,
+        event,
+        Unpublished::Empty,
+    );
     match value {
         Ok(true) => SkipDecision::Skip { values },
         Ok(false) => SkipDecision::NoSkip {
@@ -571,6 +600,21 @@ fn unsucceeded_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) 
         })
 }
 
+/// How a condition reads `outputs.<id>` of a need that published no Result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unpublished {
+    /// It reads as `{}`, so `has(outputs.<id>.<name>)` is false instead of
+    /// an error (ADR-0094 §3). `skip_when` reads it so, and `approve_when`
+    /// of a Run compiled with the check that every Result it reads is
+    /// declared (ADR-0095 §3).
+    Empty,
+    /// A read through `outputs` with no value leaves the condition with no
+    /// value, whatever form it is in: `approve_when` of a Run compiled
+    /// before that check, where `!has(...)` of a need that published
+    /// nothing must not release the gate (ADR-0091 §2).
+    NoValue,
+}
+
 /// Evaluate a condition decided when its Step is reached (`approve_when`,
 /// `skip_when`): its value, or why it has none (a read with no value, a
 /// value that is not `true` or `false`, an error), and the values it read.
@@ -583,6 +627,7 @@ fn evaluate_condition(
     results: &Results,
     statuses: &StepStatuses,
     event: &Map<String, Value>,
+    unpublished: Unpublished,
 ) -> (Result<bool, String>, BTreeMap<String, Value>) {
     let bound = match bind_inputs(
         scope,
@@ -598,11 +643,12 @@ fn evaluate_condition(
     };
     let mut ctx = bound.ctx;
     let reads = cel::reads(expr).unwrap_or_default();
-    // A need that published no Result reads as `{}`, so
-    // `has(outputs.<id>.<name>)` is false instead of an error (ADR-0094 §3,
-    // ADR-0095 §3). The compiler allows an `outputs.<id>` read only of a
-    // Step the condition may read.
-    if let Some(Value::Object(outputs)) = ctx.get_mut("outputs") {
+    // A need that published no Result reads as `{}` ([`Unpublished`]). The
+    // compiler allows an `outputs.<id>` read only of a Step the condition
+    // may read.
+    if let (Unpublished::Empty, Some(Value::Object(outputs))) =
+        (unpublished, ctx.get_mut("outputs"))
+    {
         for name in reads
             .iter()
             .filter(|r| r.var == "outputs")
@@ -626,6 +672,11 @@ fn evaluate_condition(
             values,
         );
     }
+    if unpublished == Unpublished::NoValue {
+        if let Some(path) = unread_output(&reads, &ctx) {
+            return (Err(format!("`{path}` has no value")), values);
+        }
+    }
     let value = match cel::eval(expr, &ctx) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("the condition is `{other}`, not `true` or `false`")),
@@ -635,6 +686,28 @@ fn evaluate_condition(
         },
     };
     (value, values)
+}
+
+/// The path of the first read among `reads` through `outputs` that has no
+/// value in `ctx`: a need that published nothing, a Result it did not
+/// publish, an invoke's exposed output its Step did not publish.
+fn unread_output(reads: &[cel::Read], ctx: &Value) -> Option<String> {
+    reads.iter().filter(|r| r.var == "outputs").find_map(|r| {
+        let keys: Vec<&str> = [&r.first, &r.second, &r.third]
+            .into_iter()
+            .map_while(|k| k.as_deref())
+            .collect();
+        let mut value = ctx.get("outputs");
+        for k in &keys {
+            value = value.and_then(|v| v.get(*k));
+        }
+        value.is_none().then(|| {
+            std::iter::once("outputs")
+                .chain(keys)
+                .collect::<Vec<_>>()
+                .join(".")
+        })
+    })
 }
 
 /// The name of the first `outputs.<name>` among `reads` that is an empty
