@@ -102,7 +102,7 @@ pub(super) struct PackSession {
     next_seq: u32,
     pub(super) open: Option<PackWriter>,
     pub(super) sealed: Vec<FinishedPack>,
-    pub(super) packed: HashSet<String>,
+    packed: HashSet<String>,
     /// Unix milliseconds of the last append — what the abandoned-session
     /// sweep compares against [`FENCE_RESIDUE_TTL_SECS`] (a session that old
     /// belongs to a fence no live token can extend) and what the linger
@@ -118,6 +118,16 @@ pub(super) struct PackSession {
 }
 
 impl PackSession {
+    /// The bare hex of every object this session has packed: the drain in
+    /// progress needs them until its record commits, so the warm sweep
+    /// spares them (git-bug 6daae1d).
+    pub(super) fn held_objects(&self) -> impl Iterator<Item = &str> {
+        self.packed
+            .iter()
+            .filter_map(|tagged| scarab_storage::parse_address(tagged).ok())
+            .map(|(_, hex)| hex)
+    }
+
     /// Abort the pack being written, if one is open: its multipart upload
     /// is dropped and nothing of it is staged.
     pub(super) async fn abort_open_pack(&mut self) {

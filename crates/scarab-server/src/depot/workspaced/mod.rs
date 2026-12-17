@@ -983,13 +983,7 @@ async fn in_flight_objects(state: &WorkspaceState) -> HashSet<String> {
         else {
             continue;
         };
-        held.extend(
-            session
-                .packed
-                .iter()
-                .filter_map(|tagged| scarab_storage::parse_address(tagged).ok())
-                .map(|(_, hex)| hex.to_string()),
-        );
+        held.extend(session.held_objects().map(str::to_string));
     }
     held
 }

@@ -194,15 +194,11 @@ async fn the_durability_matrix_splits_by_fence_and_refuses_fenceless_durable() {
     };
     let session = session.lock().await;
     assert!(
-        session
-            .packed
-            .contains(&tagged_address(HashAlgo::Sha256, &hash)),
+        session.held_objects().any(|h| h == hash),
         "the fenced absent-header blob must be in the fence's pack"
     );
     assert!(
-        !session
-            .packed
-            .contains(&tagged_address(HashAlgo::Sha256, &scratch_hash)),
+        !session.held_objects().any(|h| h == scratch_hash),
         "the fenced cache-only blob must NOT be in the fence's pack"
     );
 }
