@@ -39,7 +39,7 @@ fn gates_upstream_dependents_and_environment_authority() {
 environment: prod
 steps:
   - { id: build, image: busybox }
-  - { id: approve, gate: manual, needs: [build] }
+  - { id: approve, gate: manual, needs: [build], skip_when: "run.steps.build.status == 'failed'" }
   - { id: migrate, image: busybox, needs: [approve], secrets: [DB_URL] }
   - { id: ship, image: "busybox@sha256:abc", needs: [migrate], deploy: true }
 "#,
@@ -59,12 +59,14 @@ steps:
     assert_eq!(
         input["gates"],
         serde_json::json!([{
-            "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"]
+            "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"],
+            "skip_when": "run.steps.build.status == 'failed'", "environment_approval_gate": true
         }])
     );
     let step = |i: usize| &input["steps"][i];
     assert_eq!(step(0)["upstream_gates"], serde_json::json!([]));
     assert_eq!(step(0)["uses_environment_authority"], false);
+    assert_eq!(step(0)["skip_when"], serde_json::Value::Null);
     // Transitive: `ship` is behind the gate through `migrate`.
     assert_eq!(
         step(2)["upstream_gates"],

@@ -256,6 +256,11 @@ policy_struct! {
         /// it existed, so a rule reads it as
         /// `has(step.guarded_off) && step.guarded_off`.
         pub guarded_off: Option<bool>,
+        /// The Step's `skip_when`, the condition that skips it
+        /// when it is reached. Absent when it has none, and from inputs
+        /// recorded before it existed, so a rule reads it as
+        /// `has(step.skip_when)`. As long as an expression may be.
+        pub skip_when: Option<FreeText>,
     }
 }
 
@@ -266,6 +271,16 @@ policy_struct! {
         pub origin: Capped<Origin, MAX_ORIGIN>,
         /// The ids of the Steps that depend on this gate.
         pub dependents: Capped<String, MAX_STEPS>,
+        /// The gate's `skip_when`: a skip resolves nothing, so it never
+        /// passes through `gate.resolve`. Absent when it has none, and from
+        /// inputs recorded before it existed, so a rule refusing it on a
+        /// prod gate reads `has(g.skip_when)`.
+        pub skip_when: Option<FreeText>,
+        /// The gate is an Environment approval gate: the Environment's
+        /// approvers release it. Absent from inputs recorded before it
+        /// existed, so a rule reads it as
+        /// `has(g.environment_approval_gate) && g.environment_approval_gate`.
+        pub environment_approval_gate: Option<bool>,
     }
 }
 
@@ -570,6 +585,10 @@ pub fn input_from_pipeline(
                     &gate_what,
                     "dependent Steps",
                 )?,
+                skip_when: s.skip_when.clone().map(FreeText),
+                environment_approval_gate: Some(
+                    ir.environment.is_some() && s.counts_as_environment_approval_gate(),
+                ),
             });
             continue;
         }
@@ -678,6 +697,7 @@ pub fn input_from_pipeline(
             origin: origin_of(&s.origin, &what)?,
             upstream_gates: capped(upstream_gates, &what, "gates upstream of it")?,
             guarded_off: Some(facts.guarded_off.contains(&s.id)),
+            skip_when: s.skip_when.clone().map(FreeText),
         });
     }
     let shared = ir
