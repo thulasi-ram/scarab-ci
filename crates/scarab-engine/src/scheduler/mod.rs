@@ -31,6 +31,7 @@ mod replace;
 mod rerun;
 mod run_status;
 mod services;
+mod skip_when;
 mod steps;
 mod teardown;
 
@@ -47,13 +48,15 @@ pub use self::gates::{
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{
-    guarded_off_need, guarded_off_steps, pin_run_snapshots, plan_rerun, rerun_step,
+    ask_anyway, guarded_off_need, guarded_off_steps, pin_run_snapshots, plan_rerun, rerun_step,
     rerun_step_widened, retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput,
     PlanReason, PlannedStep, RerunPlan,
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
 pub use self::services::ending_outbox_message;
+pub(crate) use self::skip_when::skip_when_refusal;
+pub use self::skip_when::{skip_when_reach, skipped_by_condition, SkipWhenReach};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -326,6 +329,28 @@ pub enum RerunError {
         .guarded_off.0
     )]
     BehindGuardedOff { step: StepId, guarded_off: StepId },
+    /// Rerun or Retry refused (ADR-0094 §7): the Step is behind `skipped`, a
+    /// Step Skipped by condition, directly or through other Steps. It would
+    /// be skipped again, and still count as an intervention and a new Take.
+    /// A Rerun of `skipped`, or of a Step upstream of it, decides its
+    /// condition again. Mapped to 409.
+    #[error(
+        "`{}` is behind `{}`, which was skipped by its `skip_when`; rerun `{}` or a step \
+         before it to decide it again",
+        .step.0,
+        .skipped.0,
+        .skipped.0
+    )]
+    BehindSkippedByCondition { step: StepId, skipped: StepId },
+    /// Ask anyway refused (ADR-0094 §7): the Step is not a gate. Only a gate
+    /// can be asked anyway; a container Step skipped by its condition is
+    /// rerun from a Step before it. Mapped to 409.
+    #[error("`{}` is not a gate; only a gate skipped by its `skip_when` can be asked anyway", .0 .0)]
+    AskAnywayNotAGate(StepId),
+    /// Ask anyway refused (ADR-0094 §7): the gate is not Skipped by
+    /// condition now. Mapped to 409.
+    #[error("gate `{}` was not skipped by its `skip_when`; there is nothing to ask anyway", .0 .0)]
+    NotSkippedByCondition(StepId),
     /// Retry refused: the Run ended and tore down its shared services, and
     /// `step`, which the Retry would run again, uses `services`. A Retry
     /// stays in its Take, whose services are gone, so `step` would wait for

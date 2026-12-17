@@ -3,6 +3,7 @@
 use super::gate_wait::open_gate_attempt;
 use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
 use super::run_status::{ensure_creation_finished, run_transition_writes};
+use super::skip_when::skipped_by_condition;
 use super::*;
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
@@ -128,8 +129,9 @@ impl RerunPlan {
 /// UI already knows the prerequisite rule and the POST still enforces it).
 ///
 /// It does reject what the POST always refuses and the UI cannot tell
-/// apart: a guarded-off target, or one skipped behind a guarded-off Step
-/// ([`refuse_guarded_off`], ADR 0093).
+/// apart: a guarded-off target, one skipped behind a guarded-off Step, or
+/// one behind a Step Skipped by condition ([`refuse_kept_skipped`], ADR 0093,
+/// ADR-0094 §7).
 ///
 /// It plans a Rerun: in a Run with a Fork Run approval gate the plan holds
 /// the [`PlanReason::ForkRunApproval`] members, which a Retry leaves out, so
@@ -144,25 +146,39 @@ pub async fn plan_rerun(
     let Some(target_step) = steps.iter().find(|s| &s.step == target) else {
         return Err(RerunError::StepNotFound(target.clone()));
     };
-    refuse_guarded_off(db, run, target_step, &steps).await?;
+    refuse_kept_skipped(db, run, target_step, &steps).await?;
     plan_rerun_over(db, snapshots, run, target, &steps, true).await
 }
 
 /// ADR 0093: a Rerun of a guarded-off Step is refused, since it is not
 /// brought back in its Run, and so is a Rerun of a Step skipped behind one,
-/// which can never run in it. The preview ([`plan_rerun`]) and the Rerun
-/// both check it here. Only a `Skipped` target can be either, so for any
-/// other the journal is not read.
-async fn refuse_guarded_off(
+/// which can never run in it. ADR-0094 §7: a Rerun or Retry of a Step
+/// behind a Step Skipped by condition is refused too, since it would be
+/// skipped again; a Rerun of that Step, or of one upstream of it, decides
+/// its condition again. The preview ([`plan_rerun`]), the Rerun and the
+/// Retry check it here. With no `Skipped` Step in the Run, none of these
+/// can hold, and the journal is not read.
+async fn refuse_kept_skipped(
     db: &dyn Db,
     run: &RunId,
     target: &StepRun,
     steps: &[StepRun],
 ) -> Result<(), RerunError> {
+    if !steps.iter().any(|s| s.status == StepStatus::Skipped) {
+        return Ok(());
+    }
+    let events = db.events(run).await?;
+    let by_condition = skipped_by_condition(&events, steps);
+    if let Some(skipped) = guarded_off_need(&target.step, steps, &by_condition) {
+        return Err(RerunError::BehindSkippedByCondition {
+            step: target.step.clone(),
+            skipped,
+        });
+    }
     if target.status != StepStatus::Skipped {
         return Ok(());
     }
-    let guarded_off = guarded_off_steps(&db.events(run).await?);
+    let guarded_off = guarded_off_steps(&events);
     if guarded_off.contains(&target.step) {
         return Err(RerunError::GuardedOff(target.step.clone()));
     }
@@ -343,8 +359,19 @@ async fn plan_rerun_over(
     // approval gate: the gate re-arms only in front of a Step that can run.
     // Only a `Skipped` Step can stay Skipped, so with none the journal is not
     // read.
+    //
+    // A Step Skipped by condition (ADR-0094) that the plan does not re-arm
+    // stays Skipped likewise, with every Step skipped behind it: only a
+    // Rerun that reaches it again decides its condition again.
     let stays_skipped = if steps.iter().any(|s| s.status == StepStatus::Skipped) {
-        skipped_by_when(steps, &guarded_off_steps(&db.events(run).await?))
+        let events = db.events(run).await?;
+        let mut kept = guarded_off_steps(&events);
+        kept.extend(
+            skipped_by_condition(&events, steps)
+                .into_iter()
+                .filter(|s| !invalid.contains(s)),
+        );
+        skipped_by_when(steps, &kept)
     } else {
         std::collections::HashSet::new()
     };
@@ -625,19 +652,62 @@ pub async fn rerun_step_widened(
         target,
         by: by.as_deref(),
         via: via.as_ref(),
+        ask_anyway: false,
     };
-    // Read the guard, plan, commit; a commit that finds the Run changed
-    // since the guard was read plans again on the Run as it is now
-    // (git-bug 05a9dc5). The executed plan is the winning one.
-    for _ in 0..REPLAN_LIMIT {
-        let (plan, intervention) = ask.plan_rerun().await?;
-        match db.commit_intervention(None, &intervention).await {
-            Ok(()) => return Ok(plan),
-            Err(DbError::Conflict) => continue,
-            Err(e) => return Err(e.into()),
+    ask.commit_rerun().await
+}
+
+/// **Ask anyway** (ADR-0094 §7): a Rerun of gate `gate`, which is Skipped by
+/// condition now, that re-arms it without deciding its `skip_when` for the
+/// reach it starts. The gate is then decided as without the key (its
+/// `approve_when`, then a wait for a person, with its approvers, step-up
+/// and `gate.resolve` Policies), and the Steps after it come back. Recorded
+/// as a Rerun (`RunRerunRequested`, a new Take) followed by
+/// [`SkipWhenAskedAnyway`](crate::SkipWhenAskedAnyway) naming `by`.
+///
+/// Refused on a Step that is not a gate ([`RerunError::AskAnywayNotAGate`])
+/// and on a gate that is not Skipped by condition now
+/// ([`RerunError::NotSkippedByCondition`]); otherwise as
+/// [`rerun_step_widened`].
+pub async fn ask_anyway(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    snapshots: Option<&dyn WorkspaceSnapshots>,
+    run: &RunId,
+    gate: &StepId,
+    by: Option<String>,
+    via: Option<DelegationTrail>,
+) -> Result<RerunPlan, RerunError> {
+    ensure_creation_finished(db, run).await?;
+    let ask = Intervention {
+        db,
+        clock,
+        snapshots,
+        run,
+        target: gate,
+        by: by.as_deref(),
+        via: via.as_ref(),
+        ask_anyway: true,
+    };
+    ask.commit_rerun().await
+}
+
+impl Intervention<'_> {
+    /// Read the guard, plan, commit; a commit that finds the Run changed
+    /// since the guard was read plans again on the Run as it is now
+    /// (git-bug 05a9dc5). The executed plan is the winning one.
+    async fn commit_rerun(&self) -> Result<RerunPlan, RerunError> {
+        let db = self.db;
+        for _ in 0..REPLAN_LIMIT {
+            let (plan, intervention) = self.plan_rerun().await?;
+            match db.commit_intervention(None, &intervention).await {
+                Ok(()) => return Ok(plan),
+                Err(DbError::Conflict) => continue,
+                Err(e) => return Err(e.into()),
+            }
         }
+        Err(RerunError::Contended)
     }
-    Err(RerunError::Contended)
 }
 
 /// One Rerun or Retry request: what it reads and plans each time it plans
@@ -650,6 +720,9 @@ struct Intervention<'a> {
     target: &'a StepId,
     by: Option<&'a str>,
     via: Option<&'a DelegationTrail>,
+    /// **Ask anyway** (ADR-0094 §7): the target is a gate Skipped by
+    /// condition, re-armed without its `skip_when` for the next reach.
+    ask_anyway: bool,
 }
 
 impl Intervention<'_> {
@@ -681,6 +754,17 @@ impl Intervention<'_> {
         // does not block (a skipped upstream is a resolved, non-failing outcome; the
         // rerun replays and re-skips as needed). The gate never inspects the
         // target's own status.
+        if self.ask_anyway {
+            if !target_step.is_gate() {
+                return Err(RerunError::AskAnywayNotAGate(target.clone()));
+            }
+            let skipped = target_step.status == StepStatus::Skipped
+                && skipped_by_condition(&db.events(run).await?, std::slice::from_ref(target_step))
+                    .contains(target);
+            if !skipped {
+                return Err(RerunError::NotSkippedByCondition(target.clone()));
+            }
+        }
         if let Some(blocker) = blocking_dep(target_step, &steps) {
             return Err(RerunError::DependencyNotSatisfied {
                 step: target.clone(),
@@ -693,7 +777,7 @@ impl Intervention<'_> {
             Some(ir) => fork_run_approval_gate_ids(&ir),
             None => Vec::new(),
         };
-        refuse_guarded_off(db, run, target_step, &steps).await?;
+        refuse_kept_skipped(db, run, target_step, &steps).await?;
         let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, true).await?;
 
         // The Take boundary (ADR-0056) comes first in the journal, so a Take
@@ -711,6 +795,20 @@ impl Intervention<'_> {
         };
         let grouped = db.run_concurrency(run).await?.is_some();
         let mut writes = self.rearm_writes(&guard, head, &plan, &steps, grouped, now);
+        // Ask anyway: after the gate's re-arm, so the reach it starts reads
+        // it and is decided as without the gate's `skip_when`.
+        if self.ask_anyway {
+            writes.push(InterventionWrite::Journal(event(
+                run,
+                crate::SkipWhenAskedAnyway {
+                    step: target.clone(),
+                    by: self.by.map(str::to_string),
+                    via: self.via.cloned(),
+                }
+                .payload(),
+                now,
+            )));
+        }
 
         // Fresh service instance per Take (ADR-0058): a Rerun opens a new Take, so
         // birth a new generation of every shared service keyed by the new take,
@@ -779,6 +877,7 @@ impl Intervention<'_> {
                 blocker,
             });
         }
+        refuse_kept_skipped(db, run, target_step, &steps).await?;
         // A Retry stays in its Take: a released Fork Run approval gate stays
         // released (ADR-0086 §9).
         let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, false).await?;
@@ -994,6 +1093,7 @@ pub async fn retry_step_widened(
         target,
         by: by.as_deref(),
         via: via.as_ref(),
+        ask_anyway: false,
     };
     for _ in 0..REPLAN_LIMIT {
         let (plan, intervention) = ask.plan_retry().await?;
@@ -1100,11 +1200,21 @@ fn skipped_by_when(
 /// or at any other event (a launch, a failure), whichever comes first. A
 /// Step the scheduler skips because a need failed or was cancelled comes
 /// after that need's own events, so after that stretch, even in a Run whose
-/// admission was not journalled. The result is the union of the two.
+/// admission was not journalled. A `skip_when` decision (ADR-0094) is the
+/// scheduler's, never Run creation's, so it ends the stretch too: a Step
+/// with no needs Skipped by condition on the first pass journals its
+/// [`StepSkippedByCondition`](crate::StepSkippedByCondition) right before
+/// its transition, and is never read as guarded off. The result is the
+/// union of the two.
 pub fn guarded_off_steps(events: &[EventKind]) -> std::collections::HashSet<StepId> {
     let marked = events
         .iter()
         .filter_map(|e| crate::StepGuardedOff::from_payload(&e.kind).map(|m| m.step));
+    let decided_at_reach = |kind: &EventPayload| {
+        crate::StepSkippedByCondition::from_payload(kind).is_some()
+            || crate::SkipWhenNotSkipped::from_payload(kind).is_some()
+            || crate::SkipWhenAskedAnyway::from_payload(kind).is_some()
+    };
     let by_position = events
         .iter()
         .map_while(|e| match &e.kind {
@@ -1113,6 +1223,7 @@ pub fn guarded_off_steps(events: &[EventKind]) -> std::collections::HashSet<Step
                 from: StepStatus::Pending,
                 to: StepStatus::Skipped,
             } => Some(Some(step.clone())),
+            kind @ EventPayload::Raw(_) if decided_at_reach(kind) => None,
             EventPayload::RunCreated | EventPayload::Raw(_) => Some(None),
             _ => None,
         })
@@ -1295,9 +1406,26 @@ mod tests {
         let mut with_start = created.clone();
         with_start.extend([started, skipped("report")]);
         assert_eq!(names(&with_start), vec!["docs"]);
-        let mut without_start = created;
+        let mut without_start = created.clone();
         without_start.extend([launched, skipped("test")]);
         assert_eq!(names(&without_start), vec!["docs"]);
+        // ADR-0094: a Step with no needs Skipped by condition on a first
+        // pass whose start was not journalled is not guarded off, nor is
+        // any skip after it.
+        let mut by_condition = created;
+        by_condition.extend([
+            ev(crate::StepSkippedByCondition {
+                step: StepId("apply".into()),
+                condition: crate::GateCondition {
+                    expression: "true".into(),
+                    values: Default::default(),
+                },
+            }
+            .payload()),
+            skipped("apply"),
+            skipped("after"),
+        ]);
+        assert_eq!(names(&by_condition), vec!["docs"]);
     }
 
     /// ADR-0086 §9: a Rerun of `test` re-arms the Fork Run approval gate and

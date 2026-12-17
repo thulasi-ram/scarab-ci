@@ -290,6 +290,45 @@ impl StepStore for PostgresDb {
         tx.commit().await.map_err(db_err)
     }
 
+    async fn decide_skip_when(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        frontier: Option<&AttemptId>,
+        to: StepStatus,
+        events: &[EventKind],
+    ) -> Result<bool, DbError> {
+        let mut tx = self.begin_fenced(leader).await?;
+        // FOR SHARE, as `decide_gate_reach`: an intervention's FOR NO KEY
+        // UPDATE waits for this decision, or this sees its count and writes
+        // nothing.
+        let seq: Option<i64> =
+            sqlx::query_scalar("SELECT rearm_seq FROM runs WHERE id = $1 FOR SHARE")
+                .bind(&run.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if seq != Some(rearm_seq as i64) || !lock_pending_step(&mut tx, run, step).await? {
+            return Ok(false);
+        }
+        let latest = latest_attempt_on(&mut tx, run, step).await?;
+        if latest.as_deref() != frontier.map(|a| a.0.as_str()) {
+            return Ok(false);
+        }
+        if to != StepStatus::Pending
+            && !cas_step_status(&mut *tx, run, step, StepStatus::Pending, to).await?
+        {
+            return Ok(false);
+        }
+        for event in events {
+            insert_event(&mut *tx, event).await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
     async fn record_attempt(
         &self,
         run: &RunId,

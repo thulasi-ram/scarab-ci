@@ -3,6 +3,7 @@
 
 use super::gates::{only_gate_waits, ForkGates, ForkHold, GateHolds};
 use super::services::{current_service_take, shared_service_failures};
+use super::skip_when::SkipWhenStep;
 use super::*;
 
 impl<'a> Scheduler<'a> {
@@ -247,6 +248,9 @@ impl<'a> Scheduler<'a> {
         // and at most once per pass.
         let mut journal: Option<Vec<EventKind>> = None;
         let pass_at = self.clock.now().await;
+        // Each Step's `skip_when`, from the IR: read the first time a Step
+        // is reached, and at most once per pass.
+        let mut skip_whens: Option<HashMap<StepId, String>> = None;
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -266,6 +270,24 @@ impl<'a> Scheduler<'a> {
             }
             let gate_waits = hold == ForkHold::Waits;
             if deps_satisfied(step) && !gate_waits {
+                // Its `skip_when` first (ADR-0094 §1), once per reach: before
+                // the Data Depot wait, the shared-service check and
+                // skip-if-unchanged. A condition with no value admits the
+                // Step past those, and its launch fails it (`config`).
+                let skip_when = match &skip_whens {
+                    Some(m) => m,
+                    None => skip_whens.insert(crate::render::skip_when_conditions(
+                        self.db.run_ir(run).await?.as_ref(),
+                    )),
+                };
+                let mut fails = false;
+                if let Some(expr) = skip_when.get(&step.step) {
+                    match self.reach_skip_when(leader, run, &step.step, expr).await? {
+                        SkipWhenStep::Proceeds => {}
+                        SkipWhenStep::Fails => fails = true,
+                        SkipWhenStep::Leaves => continue,
+                    }
+                }
                 // A step waiting for the Data Depot stays Pending until its
                 // not-before time (GH 298). The time is in the journal, so
                 // a restarted server keeps it; each pass checks it, as a
@@ -276,7 +298,7 @@ impl<'a> Scheduler<'a> {
                             never_started: true,
                         })
                 });
-                if never_started {
+                if never_started && !fails {
                     if journal.is_none() {
                         journal = Some(self.db.events(run).await?);
                     }
@@ -301,7 +323,7 @@ impl<'a> Scheduler<'a> {
                     .await?
                     .map(|s| s.uses)
                     .unwrap_or_default();
-                if !uses.is_empty() {
+                if !uses.is_empty() && !fails {
                     let named = |status: crate::ServiceStatus| {
                         uses.iter()
                             .filter(|n| service_status.get(n.as_str()) == Some(&status))
@@ -410,6 +432,7 @@ impl<'a> Scheduler<'a> {
                     .last()
                     .is_some_and(|a| a.outcome == AttemptOutcome::Succeeded);
                 let unchanged = last_succeeded
+                    && !fails
                     && signature_of.contains_key(&step.step)
                     && prev.as_deref() == Some(cur.as_str());
                 if let Some(prev) = prev.as_deref().filter(|_| unchanged) {

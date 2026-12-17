@@ -850,6 +850,28 @@ pub trait StepStore: Send + Sync {
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError>;
 
+    /// Write how `step`'s `skip_when` decided its reach (ADR-0094 §1), in
+    /// ONE transaction: nothing written, and `false`, unless the Run's
+    /// intervention count is still `rearm_seq` (a Rerun, Retry or cancel
+    /// committed since the decision's reads wins), the step is `Pending`,
+    /// and its latest Attempt is still `frontier` (a wait opened or a launch
+    /// claimed since is a miss). Then the step moves `Pending → to` (`to ==
+    /// Pending` moves nothing: a decision that did not skip) and `events`
+    /// are appended in order. `true` when it was written.
+    ///
+    /// Leader-only: fenced on `leader` in its own transaction.
+    #[allow(clippy::too_many_arguments)] // the decision, its guard and its fence
+    async fn decide_skip_when(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        frontier: Option<&AttemptId>,
+        to: StepStatus,
+        events: &[EventKind],
+    ) -> Result<bool, DbError>;
+
     /// Persist an attempt (idempotent on its id — restart-safe). Serialized
     /// against [`commit_step_transition`](Self::commit_step_transition) on the
     /// same step (Postgres: it holds the step row `FOR SHARE`), so a
