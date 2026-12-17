@@ -18,6 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **`skip_when`: a Step skipped by condition when it is reached.** A CEL condition on a gate or a
+  container Step, decided once when the Step is reached from the results and statuses before it.
+  True skips the Step and the Steps after it, and a Run with no other failure succeeds, so a
+  deploy Run whose plan found no change no longer waits at its approval gate. Only `true` skips: a
+  gate whose condition errors waits for a person, and a container Step whose condition errors
+  fails. It is allowed on an Environment approval gate, because a skip grants nothing. **Ask
+  anyway** (`POST /v1/runs/{id}/gates/{step}/ask-anyway`, a button on the Run page) puts a skipped
+  gate back in front of a person. The run detail has `skip_when`, `skip_condition` and
+  `skipped_by_condition_need` on each step, the commit status of a Run that succeeded counts the
+  Steps skipped by condition, and the `on: upstream` event lists them in `skipped_by_condition`. A
+  Run whose Pipeline uses `skip_when` is stored with IR version 5, which a server before this one
+  refuses to advance. See
+  [Skipping by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#skipping-by-condition-skip_when).
+
 ## [0.22.0] - 2026-12-16
 
 ### Breaking changes

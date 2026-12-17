@@ -292,8 +292,10 @@ The follow-up Run:
   has the ref `refs/pull/<n>/head`; the `when:` above keeps `deploy` to the `main` branch.
 - has the upstream Run's actor, and the Headline `<pipeline> <status>`, such as `ci succeeded`.
 - sees `event.pipeline`, `event.status`, `event.run`, `event.ref`, `event.branch`, `event.sha`,
-  `event.chain` (the pipeline names that led to it) and `event.allowed_failures` (the ids of the
-  upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure), at most 100) in `when:`. A template may read
+  `event.chain` (the pipeline names that led to it), `event.allowed_failures` (the ids of the
+  upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure), at most 100) and
+  `event.skipped_by_condition` (the ids of its Steps
+  [skipped by condition](#skipping-by-condition-skip_when), at most 100) in `when:`. A template may read
   `event.run`, `event.ref`, `event.branch` and `event.sha` ([Trigger values](#trigger-values-event)).
 - is cancelled by newest-wins as a push is: a newer follow-up of the same pipeline on the same
   branch or pull request cancels an older one still running, unless it is a Deploy Run or names
@@ -320,6 +322,11 @@ can point it at any commit, a pull request's head included, and such a Run must 
 the rule requires of that pipeline. A deploy pipeline whose Environment does not exist or does not admit the
 Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
+
+A Run that succeeded with Steps [skipped by condition](#skipping-by-condition-skip_when) posts
+its `success` with their count: `Succeeded, 1 skipped by condition`, or
+`Succeeded, 1 allowed failure, 2 skipped by condition` beside
+[allowed failures](#allowing-a-step-to-fail-allow_failure).
 
 A Run that failed because someone rejected a gate, and failed no other step, posts its `failure`
 with who rejected it and why as the description: `Rejected by a.kim: the change window is closed`
@@ -1497,6 +1504,91 @@ get the Environment's authority without its approvers. A step counts even when i
 it out of a given Run, so a gate in front of a deploy that runs only on `main` makes every Run
 refused, pull request Runs included. When the gate comes from a library, put a `gate: manual` of
 the pipeline's own before that step. `scarab validate` reports the refusal and fails.
+
+### Skipping by condition: `skip_when`
+
+Most Runs of a deploy pipeline plan no change, and each of them still waits at the approval gate
+until someone approves a no-op or the gate expires. `skip_when` on a Step ends such a Run early: it
+is a CEL condition, decided once when the Step is reached. When it is true, the Step is **skipped
+by condition**, the Steps after it are skipped, and a Run with no other failure succeeds.
+
+```yaml
+- id: plan
+  matrix: { phase: [base, app] }
+  image: planner                 # writes /scarab/results/changes.json
+  results: [changes]
+
+- id: approve
+  needs: [plan]
+  gate: { kind: manual, expires_after: 86400 }
+  skip_when: "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)"
+
+- id: apply
+  needs: [approve]
+  image: deployer
+  deploy: true
+```
+
+When both `plan` instances publish `changes: 0`, `approve` and `apply` are skipped and the Run
+succeeds. When either one plans a change, or does not publish `changes`, the gate waits for a
+person as any `manual` gate does.
+
+The condition reads what [`approve_when`](#approving-by-condition-approve_when) reads:
+`outputs.<id>.<name>` of the Step's direct `needs`, `run.steps.<id>.status` of any Step upstream
+of it, `event`, `inputs` and `matrix`. For `skip_when`, `outputs` of a matrix need is the list of
+its instances, each `{matrix, results, status}`, as inside a library; an instance with no results
+reads as `{}`, so `has()` works on it. A `skip_when` that reads neither `outputs` nor `run.steps`
+is a compile error that says to use [`when:`](#conditions-when), which is decided when the Run is
+created.
+
+Only `true` skips:
+
+- **On a gate**, a condition that is false, reads a result its step did not publish, reads a
+  value of the wrong type or does not evaluate leaves the gate as it would be without
+  `skip_when`: its `approve_when` is decided next, then it waits for a person. The Run page shows
+  the reason on the gate. Write `has(...)` to turn a missing result into `false`.
+- **On a container Step**, `false` runs the Step. A condition that errors or reads a missing
+  result fails the Step with failure class `config`, not retried, and the reason names the
+  expression. The condition usually guards work you wanted to avoid, so a typo does not run it.
+
+Where it is allowed:
+
+- `manual`, `timer`, `external` and plugin gates, and container Steps. A plugin gate's `invoke:`
+  is one Step and takes it.
+- An Environment approval gate. A skip grants nothing: the Steps after the gate, which hold the
+  Environment's authority, are skipped with it. A push can suppress a deploy by forging a result,
+  and can already do that by editing the pipeline. It cannot make any Step run. An org that wants
+  a person on every prod gate can refuse it with a `run.create` Policy:
+  `gates.exists(g, has(g.skip_when) && has(g.environment_approval_gate) && g.environment_approval_gate)`.
+- Not on a library `invoke:`: it has no Step when the Run runs, and none of the Steps copied from
+  the library owns the condition. Put it on a Step of the library, or on a gate in front of the
+  invoke.
+- Not on a `matrix` Step that another Step needs: a need on a matrix Step waits for every
+  instance, and one skipped instance would skip the Step after it while the others ran. A matrix
+  Step with no dependents decides per instance, from that instance's values.
+
+When a gate has both, `skip_when` is decided first. A gate skipped by condition opens no wait, so
+it is not listed in the approvals inbox and the Run does not wait on it. A skip resolves nothing,
+so it does not pass through the `gate.resolve` Policies.
+
+Reruns and Ask anyway:
+
+- A Rerun that reaches the Step again, a Rerun of the Step itself included, decides again from the
+  new results.
+- A Rerun or Retry of a Step behind a Step skipped by condition is refused with 409, naming the
+  skipped Step: it would be skipped again. The Run page disables Rerun there and says why.
+- **Ask anyway** on a gate skipped by condition (the Run page's button, or
+  `POST /v1/runs/<run>/gates/<step>/ask-anyway`) re-arms the gate without deciding `skip_when`
+  for that reach. The gate is then decided as without the key, and the Steps after it come back.
+  It only adds a person: an approval still needs the approvers, the step-up and the
+  `gate.resolve` Policies. It is recorded as a Rerun of the gate, with who asked, and needs the
+  same permission as a Rerun.
+
+Where it shows: the Run page marks the Step skipped by condition, with the expression and the
+values it read. The [commit status](#commit-statuses) of a Run that succeeds counts the Steps
+skipped by condition, and the [`on: upstream`](#after-another-pipeline-on-upstream) event lists
+them, so a follower can tell a skipped deploy from a finished one. `scarab validate` shows each
+Step's condition.
 
 ### Releasing an external gate
 

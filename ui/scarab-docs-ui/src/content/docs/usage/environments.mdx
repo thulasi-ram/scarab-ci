@@ -197,6 +197,13 @@ steps:
 To keep every wait in the YAML, set the Environment's missing-gate mode to **refuse**: a Run with
 such a Step is refused, and the refusal names the Steps and the gate to add.
 
+An approval gate may have a [`skip_when`](/scarab-ci/usage/pipeline-syntax/#skipping-by-condition-skip_when),
+for a deploy that most Runs plan no change for. When it is true the gate opens no wait and the
+Steps after it, the ones that use the authority, are skipped, so the skip grants nothing. Unlike
+`approve_when`, which is refused on an approval gate, it can only stop a deploy. Ask anyway on the
+Run page puts the gate back in front of the approvers. An org that wants an approver on every
+gate refuses `skip_when` on approval gates with a `run.create` Policy.
+
 The setting **Newer runs in a replace-waiting group** decides whether a newer Run of a
 `replace-waiting` concurrency group may cancel a Run of this Environment that is queued or waiting
 for approval. It defaults to allowing it. Set it to **Wait their turn** and the newer Run waits
