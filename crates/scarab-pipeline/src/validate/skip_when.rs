@@ -16,7 +16,7 @@ use crate::validate::approve_when::condition_problems;
 use std::collections::BTreeSet;
 
 /// Every `skip_when` parses within the expression limits, reads neither
-/// `secrets` nor `env`, and reads `outputs` or `run`: a condition that reads
+/// `secrets` nor `env`, and reads `outputs` or `run.steps`: a condition that reads
 /// neither has the same value at Run creation, where `when:` decides it. A
 /// matrix's copies of one Step are reported once.
 pub(crate) fn validate_skip_when(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
@@ -28,7 +28,13 @@ pub(crate) fn validate_skip_when(ir: &PipelineIr, diagnostics: &mut Vec<String>)
         let id = step.id.split('[').next().unwrap_or(&step.id);
         let at = format!("step `{id}`: `skip_when`");
         let problems = match condition_problems(&at, expr) {
-            Ok(reads) if reads.iter().any(|r| r.var == "outputs" || r.var == "run") => continue,
+            Ok(reads)
+                if reads.iter().any(|r| {
+                    r.var == "outputs" || (r.var == "run" && r.first.as_deref() == Some("steps"))
+                }) =>
+            {
+                continue
+            }
             Ok(_) => vec![format!(
                 "{at} reads neither `outputs` nor `run.steps`, so it has the same value when the \
                  Run is created; write it as `when:`, which is decided then"

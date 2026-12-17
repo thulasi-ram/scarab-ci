@@ -1579,6 +1579,11 @@ fn each_misplaced_or_misread_skip_when_is_refused() {
             "step `g`: `skip_when` reads neither `outputs` nor `run.steps`, so it has the same \
              value when the Run is created; write it as `when:`",
         ),
+        // A `run` read that is not `run.steps` reads nothing a Step's end sets.
+        (
+            "{ id: g, needs: [a], gate: manual, skip_when: \"has(run.id)\" }".to_string(),
+            "step `g`: `skip_when` reads neither `outputs` nor `run.steps`",
+        ),
         (
             "{ id: g, needs: [a], gate: manual, skip_when: 'outputs.a.n == 0 && secrets.T == \"x\"' }"
                 .to_string(),
