@@ -777,6 +777,16 @@ describe("a step skipped by condition", () => {
     const asked = { ...skipped, status: "pending", skip_condition: { state: "asked_anyway" as const, expression, values: {}, by: "a.kim" } };
     expect(skipConditionLines(asked)).toEqual({ expression, reads: [], verdict: "asked anyway by a.kim" });
     expect(canAskAnyway(asked)).toBe(false);
+    // A Retry of the gate after a person rejected it.
+    const again = {
+      ...asked,
+      skip_condition: { state: "asked_again" as const, expression, values: {}, reason: "a person rejected its last wait", by: "d.ross" },
+    };
+    expect(skipConditionLines(again)).toEqual({
+      expression,
+      reads: [],
+      verdict: "asked again by d.ross: a person rejected its last wait",
+    });
   });
 
   it("a step not reached yet shows its condition, undecided", () => {

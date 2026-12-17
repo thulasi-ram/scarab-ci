@@ -200,11 +200,12 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
 // it, and the Steps after it are skipped. On a gate, anything else leaves the
 // gate to be decided as without the key; on a container Step, a condition
 // with no value fails the Step. Ask anyway re-arms a skipped manual gate
-// without the condition, so a person decides.
+// without the condition, so a person decides; a Retry or Rerun of a manual
+// gate a person rejected asks a person again the same way.
 
 /** How a Step's `skip_when` decided its current reach (`SkipConditionDto`). */
 export type SkipConditionLike = {
-  state: "skipped" | "not_skipped" | "asked_anyway";
+  state: "skipped" | "not_skipped" | "asked_anyway" | "asked_again";
   expression: string;
   values: Record<string, unknown>;
   reason?: string | null;
@@ -234,8 +235,11 @@ export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines
     verdict = `failed (config) before it started: ${c.reason?.trim() || "the condition has no value"}`;
   else if (c?.state === "not_skipped") verdict = `not skipped: ${c.reason?.trim() || "it is false"}`;
   else if (c?.state === "asked_anyway") verdict = c.by ? `asked anyway by ${c.by}` : "asked anyway";
+  else if (c?.state === "asked_again")
+    verdict = `${c.by ? `asked again by ${c.by}` : "asked again"}: ${c.reason?.trim() || "a person rejected its last wait"}`;
   else if (s.status === "pending") verdict = "decided when the step is reached";
-  return { expression, reads: c?.state === "asked_anyway" ? [] : conditionReads(c?.values), verdict };
+  const asked = c?.state === "asked_anyway" || c?.state === "asked_again";
+  return { expression, reads: asked ? [] : conditionReads(c?.values), verdict };
 }
 
 /** Can a person Ask anyway on this Step now? A `manual` gate its

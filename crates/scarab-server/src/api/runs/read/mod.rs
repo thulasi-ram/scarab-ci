@@ -1140,7 +1140,7 @@ pub(crate) async fn get_run(
             s.status == scarab_engine::StepStatus::Skipped && guarded_off.contains(&s.step);
         let step_guarded_off_need = guarded_off_needs.get(&s.step).cloned();
         let skipped_by_condition_need = skipped_by_condition_needs.get(&s.step).cloned();
-        let skip_condition = skip_reaches.remove(&s.step.0).map(|r| {
+        let skip_condition = skip_reaches.remove(&s.step.0).and_then(|r| {
             skip_condition::skip_condition_dto(r, origin_view.skip_when.as_deref(), &skip_people)
         });
         step_dtos.push(StepStatusDto {

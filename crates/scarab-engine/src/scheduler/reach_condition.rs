@@ -29,7 +29,10 @@
 //! `gate.resolve` Policies' decision when they were asked. A pass
 //! that finds the wait open does not decide again, so a crash or a new
 //! leader never evaluates it twice for one reach. A Rerun or Retry that
-//! re-arms the gate starts a new reach, decided from the new Results.
+//! re-arms the gate starts a new reach, decided from the new Results;
+//! except a Retry or Rerun of a `manual` gate a person rejected, whose reach
+//! waits for a person with neither condition decided
+//! ([`GateAskedAgain`](crate::GateAskedAgain)).
 //!
 //! [`StepStore::decide_skip_when`]: crate::stores::StepStore::decide_skip_when
 //! [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
@@ -45,10 +48,11 @@ pub(super) enum SkipWhenStep {
     /// Go on as without the key: a gate to its `approve_when` and wait, a
     /// container Step to admission.
     Proceeds,
-    /// A gate someone asked anyway (ADR-0094 §7): it waits for a person.
-    /// Its `approve_when` is not decided for this reach, so no condition
-    /// can release the gate in place of the person who was asked for.
-    AskedAnyway,
+    /// A gate someone asked anyway (ADR-0094 §7), or retried or reran after
+    /// a person rejected it: it waits for a person. Its `approve_when` is
+    /// not decided for this reach, so no condition can release the gate in
+    /// place of the person who was asked for.
+    AsksAPerson,
     /// Leave it this pass: it was Skipped by condition, a container Step
     /// failed on a condition with no value, or nothing was written (the
     /// Step moved, or an intervention landed since the reads), and the next
@@ -86,7 +90,9 @@ impl Scheduler<'_> {
             // A container Step's error moved it to `Failed` with the
             // decision, so a `Pending` one here is a gate's, or `false`.
             Some(SkipWhenReach::NotSkipped { .. }) => return Ok(SkipWhenStep::Proceeds),
-            Some(SkipWhenReach::AskedAnyway { .. }) => return Ok(SkipWhenStep::AskedAnyway),
+            Some(SkipWhenReach::AskedAnyway { .. } | SkipWhenReach::AskedAgain { .. }) => {
+                return Ok(SkipWhenStep::AsksAPerson)
+            }
             Some(SkipWhenReach::Skipped { .. }) => return Ok(SkipWhenStep::Leaves),
             None => {}
         }

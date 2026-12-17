@@ -21541,7 +21541,7 @@
               "string",
               "null"
             ],
-            "description": "Who asked for the gate anyway, by handle. Absent unless\n`asked_anyway`."
+            "description": "Who asked for the gate anyway, or retried it after the rejection\n(`asked_again`), by handle. Absent otherwise."
           },
           "error": {
             "type": "boolean",
@@ -21556,7 +21556,7 @@
               "string",
               "null"
             ],
-            "description": "Why it did not skip: the condition is false, or why it has no value\n(a missing Result, a value that is not a boolean, an error). Absent\nunless `not_skipped`."
+            "description": "Why it did not skip: the condition is false, or why it has no value\n(a missing Result, a value that is not a boolean, an error); for\n`asked_again`, that a person rejected the gate's last wait. Absent\notherwise."
           },
           "state": {
             "$ref": "#/components/schemas/SkipConditionState"
@@ -21577,7 +21577,8 @@
         "enum": [
           "skipped",
           "not_skipped",
-          "asked_anyway"
+          "asked_anyway",
+          "asked_again"
         ]
       },
       "SnapshotRetentionDto": {

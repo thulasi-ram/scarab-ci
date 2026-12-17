@@ -4,13 +4,14 @@
 //!
 //! A reach starts at the Step's latest re-arm ([`is_skip_when_rearm`]): a
 //! Rerun or Retry that re-arms it decides again. Within a reach the latest
-//! of [`StepSkippedByCondition`], [`SkipWhenNotSkipped`] and
+//! of [`StepSkippedByCondition`], [`SkipWhenNotSkipped`],
 //! [`SkipWhenAskedAnyway`] (**Ask anyway**, a gate re-armed with the reach
-//! decided as not skipped) says how it was decided.
+//! decided as not skipped) and [`GateAskedAgain`] (a Retry or Rerun of a
+//! gate a person rejected) says how it was decided.
 
 use super::{
-    EventKind, EventPayload, GateCondition, SkipWhenAskedAnyway, SkipWhenNotSkipped,
-    StepSkippedByCondition,
+    EventKind, EventPayload, GateAskedAgain, GateCondition, SkipWhenAskedAnyway,
+    SkipWhenNotSkipped, StepSkippedByCondition, GATE_NO_LONGER_NEEDED,
 };
 use crate::{StepId, StepRun, StepStatus};
 
@@ -28,20 +29,28 @@ pub enum SkipWhenReach {
     },
     /// **Ask anyway**: a person re-armed the gate without its condition.
     AskedAnyway { by: Option<String> },
+    /// `by` retried or reran a `manual` gate a person rejected: it waits
+    /// for a person again, its conditions not decided ([`GateAskedAgain`]).
+    /// Also read for a gate with no `skip_when`, whose `approve_when` it
+    /// keeps from being decided.
+    AskedAgain { by: Option<String> },
 }
 
-/// Is `kind` a **re-arm** of Step `step` for its `skip_when`, the start of
-/// a new reach? A Rerun or Retry that names it, its move back to `Pending`
-/// out of a terminal status, or its open Attempt superseded. A Step that
-/// waits for the Data Depot goes back to `Pending` from `Running`, and an
-/// auto-retry re-arms it to `Ready`: neither is a new reach.
-fn is_skip_when_rearm(kind: &EventPayload, step: &StepId) -> bool {
-    match kind {
+/// Is the event at `i` of `events` a **re-arm** of Step `step` for its
+/// `skip_when`, the start of a new reach? A Rerun or Retry that names it,
+/// its move back to `Pending` out of a terminal status, or its open Attempt
+/// superseded. A Step that waits for the Data Depot goes back to `Pending`
+/// from `Running`, and an auto-retry re-arms it to `Ready`: neither is a new
+/// reach. Nor is the scheduler moving a gate back to `Pending` out of its
+/// "no longer needed" skip ([`is_unneeded_unskip`]): the Results it read are
+/// the same, so its reach's decision stands, an Ask anyway included.
+fn is_skip_when_rearm(events: &[EventKind], i: usize, step: &StepId) -> bool {
+    match &events[i].kind {
         EventPayload::StepTransitioned {
             step: s,
             from,
             to: StepStatus::Pending,
-        } => s == step && from.is_terminal(),
+        } => s == step && from.is_terminal() && !is_unneeded_unskip(&events[..i], step),
         EventPayload::AttemptSuperseded { step: s, .. } => s == step,
         EventPayload::RunRerunRequested { invalidated, .. }
         | EventPayload::StepRetryRequested { invalidated, .. } => invalidated.contains(step),
@@ -49,13 +58,31 @@ fn is_skip_when_rearm(kind: &EventPayload, step: &StepId) -> bool {
     }
 }
 
+/// Is gate `step` Skipped as no longer needed at the end of `before`, the
+/// events before its move back to `Pending`? Its latest move is to
+/// `Skipped`, right after a `StepSkipped` with [`GATE_NO_LONGER_NEEDED`].
+/// Only the scheduler moves it back from there without a Rerun or Retry,
+/// and one that does re-arm it is read at its own request.
+fn is_unneeded_unskip(before: &[EventKind], step: &StepId) -> bool {
+    let mut mine = before.iter().rev().filter_map(|e| match &e.kind {
+        EventPayload::StepTransitioned { step: s, to, .. } if s == step => Some(Ok(*to)),
+        EventPayload::StepSkipped { step: s, reason } if s == step => Some(Err(reason)),
+        _ => None,
+    });
+    matches!(
+        (mine.next(), mine.next()),
+        (Some(Ok(StepStatus::Skipped)), Some(Err(reason))) if reason == GATE_NO_LONGER_NEEDED
+    )
+}
+
 /// How Step `step`'s `skip_when` decided its reach since its latest re-arm,
 /// by event position: `None` before it is reached again, and for a Step
-/// with no `skip_when`. `events` are its Run's, in append order.
+/// with no `skip_when` (unless a Retry or Rerun asked a person again,
+/// [`SkipWhenReach::AskedAgain`]). `events` are its Run's, in append order.
 pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenReach> {
-    let from = events
-        .iter()
-        .rposition(|e| is_skip_when_rearm(&e.kind, step))
+    let from = (0..events.len())
+        .rev()
+        .find(|&i| is_skip_when_rearm(events, i, step))
         .map_or(0, |i| i + 1);
     events[from..].iter().rev().find_map(|e| {
         if let Some(r) = StepSkippedByCondition::from_payload(&e.kind) {
@@ -70,10 +97,23 @@ pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenRe
                 error: r.error,
             });
         }
+        if let Some(r) = GateAskedAgain::from_payload(&e.kind) {
+            return (&r.step == step).then_some(SkipWhenReach::AskedAgain { by: r.by });
+        }
         SkipWhenAskedAnyway::from_payload(&e.kind)
             .filter(|r| &r.step == step)
             .map(|r| SkipWhenReach::AskedAnyway { by: r.by })
     })
+}
+
+/// Does gate `step`'s current reach wait for a person, its `skip_when` and
+/// `approve_when` not decided: an Ask anyway, or a Retry or Rerun of a gate
+/// a person rejected?
+pub fn reach_asks_a_person(events: &[EventKind], step: &StepId) -> bool {
+    matches!(
+        skip_when_reach(events, step),
+        Some(SkipWhenReach::AskedAnyway { .. } | SkipWhenReach::AskedAgain { .. })
+    )
 }
 
 /// The Steps of `steps` that are **Skipped by condition** now: `Skipped`,
@@ -140,7 +180,8 @@ pub fn skipped_by_condition_cascade(events: &[EventKind], steps: &[StepRun]) -> 
 pub(crate) fn skip_when_refusal(events: &[EventKind], step: &StepId, expr: &str) -> Option<String> {
     match skip_when_reach(events, step) {
         Some(SkipWhenReach::NotSkipped { error: false, .. })
-        | Some(SkipWhenReach::AskedAnyway { .. }) => None,
+        | Some(SkipWhenReach::AskedAnyway { .. })
+        | Some(SkipWhenReach::AskedAgain { .. }) => None,
         Some(SkipWhenReach::NotSkipped {
             reason,
             error: true,

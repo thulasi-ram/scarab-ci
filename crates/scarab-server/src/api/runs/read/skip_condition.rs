@@ -1,6 +1,7 @@
 //! How a Step's `skip_when` decided its current reach, as `GET /v1/runs/{id}`
 //! shows it ([`scarab_engine::skip_when_reach`]): skipped by condition, not
-//! skipped and why, or re-armed by **Ask anyway**.
+//! skipped and why, re-armed by **Ask anyway**, or asked again after a
+//! person rejected the gate.
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -25,6 +26,10 @@ pub enum SkipConditionState {
     /// A person asked for the gate anyway: it was re-armed without its
     /// condition for this reach.
     AskedAnyway,
+    /// A person rejected the gate's last wait, and a Retry or Rerun of the
+    /// gate re-armed it: it waits for a person again, without its
+    /// condition for this reach.
+    AskedAgain,
 }
 
 /// How a Step's `skip_when` decided its current reach. Absent before the
@@ -39,16 +44,17 @@ pub struct SkipConditionDto {
     /// `asked_anyway`.
     pub values: BTreeMap<String, serde_json::Value>,
     /// Why it did not skip: the condition is false, or why it has no value
-    /// (a missing Result, a value that is not a boolean, an error). Absent
-    /// unless `not_skipped`.
+    /// (a missing Result, a value that is not a boolean, an error); for
+    /// `asked_again`, that a person rejected the gate's last wait. Absent
+    /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The condition had no value, rather than being false. Omitted when
     /// false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub error: bool,
-    /// Who asked for the gate anyway, by handle. Absent unless
-    /// `asked_anyway`.
+    /// Who asked for the gate anyway, or retried it after the rejection
+    /// (`asked_again`), by handle. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
 }
@@ -57,20 +63,24 @@ pub struct SkipConditionDto {
 /// over every Step.
 pub(crate) fn asked_by(reach: &SkipWhenReach) -> Option<&str> {
     match reach {
-        SkipWhenReach::AskedAnyway { by } => by.as_deref(),
+        SkipWhenReach::AskedAnyway { by } | SkipWhenReach::AskedAgain { by } => by.as_deref(),
         _ => None,
     }
 }
 
+/// The reason an `asked_again` reach shows.
+const ASKED_AGAIN_REASON: &str = "a person rejected its last wait";
+
 /// `reach` as the API shows it. `skip_when` is the Step's condition as the
 /// stored Pipeline has it, the expression an Ask anyway shows; `people`
-/// names who asked.
+/// names who asked. `None` for a gate with no `skip_when` retried after a
+/// rejection: it has no `skip_when` to show.
 pub(crate) fn skip_condition_dto(
     reach: SkipWhenReach,
     skip_when: Option<&str>,
     people: &People,
-) -> SkipConditionDto {
-    match reach {
+) -> Option<SkipConditionDto> {
+    Some(match reach {
         SkipWhenReach::Skipped { condition } => SkipConditionDto {
             state: SkipConditionState::Skipped,
             expression: condition.expression,
@@ -99,5 +109,13 @@ pub(crate) fn skip_condition_dto(
             error: false,
             by: people.handle_opt(by.as_deref()),
         },
-    }
+        SkipWhenReach::AskedAgain { by } => SkipConditionDto {
+            state: SkipConditionState::AskedAgain,
+            expression: skip_when?.to_string(),
+            values: BTreeMap::new(),
+            reason: Some(ASKED_AGAIN_REASON.to_string()),
+            error: false,
+            by: people.handle_opt(by.as_deref()),
+        },
+    })
 }

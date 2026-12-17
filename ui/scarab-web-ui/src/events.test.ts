@@ -565,4 +565,13 @@ describe("a gate's approve_when on the rail", () => {
     });
     expect(eventCategory(e)).toBe("gate");
   });
+
+  it("a Retry of a gate a person rejected says it waits for a person again", () => {
+    const e = ev(1, { Raw: { event: "GateAskedAgain", step: "approve", by: "u-dave", rejected_by: "u-carol" } });
+    expect(eventParts(e)).toEqual({
+      step: "approve",
+      text: "u-carol rejected its last wait, so its conditions are not decided again — waits for a person",
+    });
+    expect(eventCategory(e)).toBe("gate");
+  });
 });

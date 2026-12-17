@@ -810,6 +810,8 @@ impl Intervention<'_> {
                 .payload(),
                 now,
             )));
+        } else {
+            writes.extend(self.asked_again(target_step, now).await?);
         }
 
         // Fresh service instance per Take (ADR-0058): a Rerun opens a new Take, so
@@ -897,7 +899,8 @@ impl Intervention<'_> {
             via: self.via.cloned(),
         };
         let grouped = self.db.run_concurrency(run).await?.is_some();
-        let writes = self.rearm_writes(&guard, head, &plan, &steps, grouped, now);
+        let mut writes = self.rearm_writes(&guard, head, &plan, &steps, grouped, now);
+        writes.extend(self.asked_again(target_step, now).await?);
         let intervention = RunIntervention {
             run: run.clone(),
             guard,
@@ -905,6 +908,38 @@ impl Intervention<'_> {
             writes,
         };
         Ok((plan, intervention))
+    }
+
+    /// The [`GateAskedAgain`](crate::GateAskedAgain) a Retry or Rerun of
+    /// `target` writes after its re-arm when `target` is a `manual` gate a
+    /// person rejected: the person saw the Results its conditions would read
+    /// again, and said no, so the reach it starts waits for a person and
+    /// neither `skip_when` nor `approve_when` is decided again. The commit
+    /// is fenced on the gate's status and Attempt as read, so a gate that
+    /// moved since plans again.
+    async fn asked_again(
+        &self,
+        target: &StepRun,
+        now: Timestamp,
+    ) -> Result<Option<InterventionWrite>, DbError> {
+        if target.gate_kind.as_deref() != Some("manual") || target.status != StepStatus::Failed {
+            return Ok(None);
+        }
+        let events = self.db.events(self.run).await?;
+        let Some(rejected_by) = rejected_by_a_person(&events, &target.step) else {
+            return Ok(None);
+        };
+        Ok(Some(InterventionWrite::Journal(event(
+            self.run,
+            crate::GateAskedAgain {
+                step: target.step.clone(),
+                by: self.by.map(str::to_string),
+                rejected_by: Some(rejected_by),
+                via: self.via.cloned(),
+            }
+            .payload(),
+            now,
+        ))))
     }
 
     /// The writes a Rerun and a Retry share, in journal order: the request
@@ -1051,6 +1086,21 @@ impl Intervention<'_> {
     }
 }
 
+/// Who rejected gate `step`'s last wait: its latest `GateResolved` failed
+/// it and names a principal. An expired wait names none, and a `manual`
+/// gate takes no plugin's answer. `None` otherwise.
+fn rejected_by_a_person(events: &[EventKind], step: &StepId) -> Option<String> {
+    events.iter().rev().find_map(|e| match &e.kind {
+        EventPayload::GateResolved {
+            step: s,
+            passed,
+            by,
+            ..
+        } if s == step => Some(by.clone().filter(|_| !passed)),
+        _ => None,
+    })?
+}
+
 /// Retry a **Failed** step (ADR-0056 amendment 2026-07-22): re-execute it (and
 /// its dependent cascade) as fresh Attempts **within the current Take** — NOT a
 /// Take fork. Unlike [`rerun_step`] it emits `StepRetryRequested` (an
@@ -1060,7 +1110,9 @@ impl Intervention<'_> {
 /// non-failed step is *reran* (a fork), not retried. Refused
 /// ([`RerunError::ServicesTornDown`]) when a Step it would run uses a shared
 /// service the Run tore down when it ended: the Take's services are gone,
-/// and only a Rerun brings up new ones.
+/// and only a Rerun brings up new ones. A Retry (or a Rerun) of a `manual`
+/// gate a person rejected waits for a person again, its `skip_when` and
+/// `approve_when` not decided ([`GateAskedAgain`](crate::GateAskedAgain)).
 pub async fn retry_step(
     db: &dyn Db,
     clock: &dyn Clock,

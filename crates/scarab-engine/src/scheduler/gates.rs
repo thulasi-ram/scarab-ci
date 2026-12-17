@@ -5,6 +5,7 @@ use super::gate_wait::{gate_reached, is_gate_rearm, open_gate_attempt, wait_bega
 use super::reach_condition::SkipWhenStep;
 use super::run_status::{ensure_creation_finished, reopen};
 use super::*;
+pub use crate::event::GATE_NO_LONGER_NEEDED;
 use crate::stores::{GateStore, JournalStore, StepStore};
 
 /// Release a gate `step`: mark it Succeeded and resume its suspended run so the
@@ -898,10 +899,6 @@ pub(super) async fn supersede_gate_attempt(
         .await
 }
 
-/// The reason journalled on `StepSkipped` for a gate whose dependents have all
-/// finished, so its verdict can no longer change the Run (git-bug 2c37802).
-pub const GATE_NO_LONGER_NEEDED: &str = "no longer needed: every step that needs it has finished";
-
 /// Whether gate `step`'s current `Skipped` is the "no longer needed" skip:
 /// its latest move to `Skipped` is the one journalled with a `StepSkipped`
 /// carrying [`GATE_NO_LONGER_NEEDED`], and no re-arm follows it. A re-arm is
@@ -1152,9 +1149,10 @@ impl<'a> Scheduler<'a> {
             }
             // Its `skip_when` first (ADR-0094 §1, §5), once per reach: a
             // gate Skipped by condition opens no wait, and one it did not
-            // skip is decided as without the key. One someone asked anyway
-            // waits for a person: its `approve_when` is not decided.
-            let mut asked_anyway = false;
+            // skip is decided as without the key. One someone asked anyway,
+            // or retried after a person rejected it, waits for a person: its
+            // `approve_when` is not decided.
+            let mut asks_a_person = false;
             if open_gate_attempt(gate).is_none() {
                 if settings.is_none() {
                     settings = Some(self.gate_settings(run).await?);
@@ -1166,22 +1164,33 @@ impl<'a> Scheduler<'a> {
                 if let Some(expr) = skip_when {
                     match self.reach_skip_when(leader, run, &gate.step, &expr).await? {
                         SkipWhenStep::Proceeds => {}
-                        SkipWhenStep::AskedAnyway => asked_anyway = true,
+                        SkipWhenStep::AsksAPerson => asks_a_person = true,
                         SkipWhenStep::Leaves => continue,
                     }
                 }
             }
             // A `manual` gate's condition is decided when it is reached,
-            // before its wait opens (ADR-0091 §2).
+            // before its wait opens (ADR-0091 §2), unless the reach asks a
+            // person: a gate with no `skip_when` retried after a person
+            // rejected it is read here.
             let condition = match (open_gate_attempt(gate), gate.gate_kind.as_deref()) {
-                (None, Some("manual")) if !asked_anyway => {
+                (None, Some("manual")) if !asks_a_person => {
                     if settings.is_none() {
                         settings = Some(self.gate_settings(run).await?);
                     }
-                    settings
+                    let approve_when = settings
                         .as_ref()
                         .and_then(|m| m.get(gate.step.0.as_str()))
-                        .and_then(|s| s.approve_when.clone())
+                        .and_then(|s| s.approve_when.clone());
+                    if approve_when.is_some() && events.is_none() {
+                        events = Some(self.db.events(run).await?);
+                    }
+                    approve_when.filter(|_| {
+                        !crate::reach_asks_a_person(
+                            events.as_deref().unwrap_or_default(),
+                            &gate.step,
+                        )
+                    })
                 }
                 _ => None,
             };
@@ -1423,7 +1432,9 @@ impl<'a> Scheduler<'a> {
                 // count; one that read after it sees that dependent not
                 // terminal and does not settle. A Rerun or Retry that planned
                 // on the gate `Skipped` requires it `Skipped` in its own
-                // commit, and plans again.
+                // commit, and plans again. This move is not a new reach for
+                // the gate's `skip_when`: its decision stands, so a gate
+                // someone asked anyway waits for a person again.
                 StepStatus::Skipped if !all_finished => {
                     if events.is_none() {
                         events = Some(self.db.events(run).await?);
