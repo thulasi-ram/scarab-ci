@@ -255,6 +255,46 @@ mod tests {
         (store, ada, bob, protection)
     }
 
+    /// The journal records of a gate asked anyway, and of one asked again
+    /// after a person rejected it, show each person by handle.
+    #[tokio::test]
+    async fn the_people_a_gate_record_names_show_by_handle() {
+        let store = scarab_testkit::InMemoryIdentities::new();
+        let ada = store
+            .sign_in(&ident("1", "ada"), "github:ada", Placeholder::Never, 0)
+            .await
+            .unwrap();
+        let record = |kind: scarab_engine::EventPayload| scarab_engine::EventKind {
+            version: scarab_engine::EVENT_VERSION,
+            run: scarab_engine::RunId("r".into()),
+            kind,
+            at: scarab_engine::Timestamp(0),
+        };
+        let asked = record(
+            scarab_engine::SkipWhenAskedAnyway {
+                step: scarab_engine::StepId("approve".into()),
+                by: Some(ada.id.clone()),
+                via: None,
+            }
+            .payload(),
+        );
+        let again = record(
+            scarab_engine::GateAskedAgain {
+                step: scarab_engine::StepId("approve".into()),
+                rejected_by: ada.id.clone(),
+                rejected_at: scarab_engine::Timestamp(0),
+            }
+            .payload(),
+        );
+        for (e, field) in [(asked, "by"), (again, "rejected_by")] {
+            let shown = shown(Some(&store as &dyn IdentityStore), e).await;
+            let scarab_engine::EventPayload::Raw(v) = shown.kind else {
+                panic!("a Raw record");
+            };
+            assert_eq!(v[field], "github:ada", "{field}");
+        }
+    }
+
     #[tokio::test]
     async fn approvals_count_whichever_form_they_were_recorded_in() {
         let (store, ada, bob, protection) = ada_and_bob().await;
@@ -360,6 +400,17 @@ impl People {
     }
 }
 
+/// The field of a journal record (an [`scarab_engine::EventPayload::Raw`]
+/// entry) that names a person: who asked for a gate anyway, or who rejected
+/// a gate that is asked again.
+fn raw_person_field(record: &serde_json::Value) -> Option<&'static str> {
+    match record.get("event")?.as_str()? {
+        scarab_engine::SKIP_WHEN_ASKED_ANYWAY => Some("by"),
+        scarab_engine::GATE_ASKED_AGAIN => Some("rejected_by"),
+        _ => None,
+    }
+}
+
 /// `value` with every person it names shown by handle: one lookup for all
 /// of them.
 pub async fn shown<T: ShowsPeople>(store: Option<&dyn IdentityStore>, mut value: T) -> T {
@@ -383,6 +434,10 @@ impl ShowsPeople for scarab_engine::EventKind {
             | P::AttemptSuperseded { by, .. }
             | P::RunSnapshotsPinned { by, .. }
             | P::RunSnapshotsUnpinned { by, .. } => by.as_deref().into_iter().collect(),
+            P::Raw(record) => raw_person_field(record)
+                .and_then(|f| record.get(f)?.as_str())
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -408,6 +463,12 @@ impl ShowsPeople for scarab_engine::EventKind {
             // The trigger record keeps who started the Run, id and handle,
             // for the `gate.resolve` Policies; a reader sees the handle.
             P::Raw(record) => {
+                if let Some(field) = raw_person_field(record) {
+                    if let Some(r) = record.get(field).and_then(serde_json::Value::as_str) {
+                        let handle = people.handle(r);
+                        record[field] = handle.into();
+                    }
+                }
                 if let Some(started_by) = record
                     .get_mut("started_by")
                     .and_then(serde_json::Value::as_object_mut)

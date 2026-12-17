@@ -738,12 +738,15 @@ describe("a gate approved by condition", () => {
     expect(gateConditionLines(gate("approve", "pending"))).toBeNull();
   });
 
-  it("a gate asked anyway, or asked again after a rejection, says its condition is not decided", () => {
+  it("a gate asked anyway, or one a person rejected earlier, says its condition is not decided", () => {
     const waits = { status: "pending", gate: "manual", approve_when: "inputs.fast", attempt_list: [{ id: "a1" }] };
-    for (const state of ["asked_anyway", "asked_again"] as const) {
-      const asked = { ...waits, skip_condition: { state, expression: "", values: {}, by: "a.kim" } };
-      expect(gateConditionLines(asked)?.verdict).toBe("not decided for this wait: a person was asked");
-    }
+    const asked = { ...waits, skip_condition: { state: "asked_anyway" as const, expression: "", values: {}, by: "a.kim" } };
+    expect(gateConditionLines(asked)?.verdict).toBe("not decided for this wait: a person was asked");
+    // A gate with no skip_when: the run detail still says who rejected it.
+    const again = { ...waits, skip_condition: { state: "asked_again" as const, expression: "", values: {}, by: "c.lee" } };
+    expect(gateConditionLines(again)?.verdict).toBe(
+      "not decided for this wait: asks a person: c.lee rejected it earlier in this run",
+    );
   });
 });
 
@@ -785,15 +788,15 @@ describe("a step skipped by condition", () => {
     const asked = { ...skipped, status: "pending", skip_condition: { state: "asked_anyway" as const, expression, values: {}, by: "a.kim" } };
     expect(skipConditionLines(asked)).toEqual({ expression, reads: [], verdict: "asked anyway by a.kim" });
     expect(canAskAnyway(asked)).toBe(false);
-    // A Retry of the gate after a person rejected it.
+    // A gate a person rejected earlier in the run.
     const again = {
       ...asked,
-      skip_condition: { state: "asked_again" as const, expression, values: {}, reason: "a person rejected its last wait", by: "d.ross" },
+      skip_condition: { state: "asked_again" as const, expression, values: {}, reason: "rejected by a person earlier in this run", by: "c.lee" },
     };
     expect(skipConditionLines(again)).toEqual({
       expression,
       reads: [],
-      verdict: "asked again by d.ross: a person rejected its last wait",
+      verdict: "asks a person: c.lee rejected it earlier in this run",
     });
   });
 

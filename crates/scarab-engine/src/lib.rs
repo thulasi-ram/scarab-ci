@@ -54,7 +54,7 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{
-    guarded_off_steps, reach_asks_a_person, skip_when_reach, skipped_by_condition,
+    guarded_off_steps, person_rejection, skip_when_reach, skipped_by_condition,
     skipped_by_condition_cascade, DelegationTrail, EventKind, EventPayload, GateAskedAgain,
     GateCondition, GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped,
     SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_ASKED_AGAIN,

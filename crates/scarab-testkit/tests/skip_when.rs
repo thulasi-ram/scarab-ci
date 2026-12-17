@@ -5,8 +5,8 @@
 //! without the key, a container Step runs, and one whose condition has no
 //! value fails with failure class `config`. A Rerun that reaches it again
 //! decides again; one behind it is refused; Ask anyway re-arms a gate
-//! without it, and a Retry or Rerun of a gate a person rejected asks a
-//! person again.
+//! without it, and a gate a person rejected asks a person for the rest of
+//! the Run.
 //!
 //! Classical: the real scheduler over the in-memory Db, a fake clock and a
 //! fake executor.
@@ -54,14 +54,20 @@ impl World {
             clock: FakeClock::new(1_000),
             exec: FakeExecutor::new(),
         };
-        let (db, run) = (&w.db, run_id());
-        db.create_run(&run, 1, 1, Timestamp(1_000)).await.unwrap();
+        w.create_run(&run_id(), steps).await;
+        w
+    }
+
+    /// Run `run` of `steps`, beside the others of this World.
+    async fn create_run(&self, run: &RunId, steps: &[S<'_>]) {
+        let db = &self.db;
+        db.create_run(run, 1, 1, Timestamp(1_000)).await.unwrap();
         let mut ir_steps = Vec::new();
         for S(step, needs, gate, skip_when) in steps {
             let needs_ids: Vec<StepId> = needs.iter().map(|n| id(n)).collect();
             let stored = (!gate).then(spec);
             db.create_step_run(
-                &run,
+                run,
                 &id(step),
                 stored.as_ref(),
                 &needs_ids,
@@ -71,7 +77,7 @@ impl World {
             .unwrap();
             let mut ir = json!({ "id": step, "needs": needs });
             if *gate {
-                db.set_step_gate(&run, &id(step), "manual", None)
+                db.set_step_gate(run, &id(step), "manual", None)
                     .await
                     .unwrap();
                 ir["gate"] = json!({ "kind": "manual" });
@@ -83,10 +89,9 @@ impl World {
             }
             ir_steps.push(ir);
         }
-        db.store_run_ir(&run, &json!({ "ir_version": 5, "steps": ir_steps }))
+        db.store_run_ir(run, &json!({ "ir_version": 5, "steps": ir_steps }))
             .await
             .unwrap();
-        w
     }
 
     /// `build` → `approve` (a `manual` gate with `skip_when`) → `deploy`.
@@ -100,6 +105,10 @@ impl World {
     }
 
     async fn tick(&self) {
+        self.tick_run(&run_id()).await;
+    }
+
+    async fn tick_run(&self, run: &RunId) {
         Scheduler::new(
             &self.db as &dyn Db,
             &self.clock as &dyn Clock,
@@ -107,7 +116,7 @@ impl World {
             "sched",
         )
         .with_outbox_visibility_ms(0)
-        .tick(&run_id())
+        .tick(run)
         .await
         .unwrap();
     }
@@ -443,11 +452,27 @@ async fn a_gate_asked_anyway_still_waits_when_the_scheduler_brings_it_back() {
     assert_eq!(w.run_status().await, Some(RunStatus::Suspended));
 }
 
-/// A person rejected a gate asked anyway: a Retry of the gate, and then a
-/// Rerun of it, wait for a person again instead of deciding `skip_when`
-/// from the Results the person saw, so the Run does not go green.
+impl World {
+    /// The reach of `approve` asks a person, naming carol, who rejected it.
+    async fn asks_carol_again(&self) {
+        self.assert_waits("approve").await;
+        assert_eq!(
+            self.reach("approve").await,
+            Some(SkipWhenReach::AskedAgain {
+                rejected_by: "carol".into()
+            })
+        );
+        assert_eq!(self.step("deploy").await.status, StepStatus::Pending);
+        assert_eq!(self.run_status().await, Some(RunStatus::Suspended));
+    }
+}
+
+/// A person's rejection holds for the rest of the Run: whatever re-arms
+/// the gate (a Retry, a Rerun of it while it waits, a Rerun of `build` with
+/// the same Results or with others), it waits for a person and its
+/// `skip_when` is not decided again. A new Run decides afresh.
 #[tokio::test]
-async fn a_retry_or_rerun_of_a_gate_a_person_rejected_asks_a_person_again() {
+async fn a_gate_a_person_rejected_asks_a_person_for_the_rest_of_the_run() {
     let w = World::deploy_pipeline().await;
     w.asked_anyway().await;
     w.reject("approve", "carol").await;
@@ -464,31 +489,30 @@ async fn a_retry_or_rerun_of_a_gate_a_person_rejected_asks_a_person_again() {
     .await
     .unwrap();
     w.settle().await;
-    w.assert_waits("approve").await;
-    assert_eq!(
-        w.reach("approve").await,
-        Some(SkipWhenReach::AskedAgain {
-            by: Some("dave".into())
-        })
-    );
-    assert_eq!(w.step("deploy").await.status, StepStatus::Pending);
-    assert_eq!(w.run_status().await, Some(RunStatus::Suspended));
-    let asked: Vec<_> = w
-        .events()
-        .await
-        .iter()
-        .filter_map(|e| scarab_engine::GateAskedAgain::from_payload(&e.kind))
-        .collect();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].rejected_by.as_deref(), Some("carol"));
+    w.asks_carol_again().await;
 
-    w.reject("approve", "carol").await;
+    // A Rerun of the gate while it waits.
     rerun_step(&w.db, &w.clock, &run_id(), &id("approve"), None)
         .await
         .unwrap();
     w.settle().await;
-    w.assert_waits("approve").await;
-    assert_eq!(w.run_status().await, Some(RunStatus::Suspended));
+    w.asks_carol_again().await;
+
+    // A Rerun of `build` with the same Results, then with others.
+    for changes in [0, 5] {
+        rerun_step(&w.db, &w.clock, &run_id(), &id("build"), None)
+            .await
+            .unwrap();
+        w.build_publishes(json!({ "changes": changes })).await;
+        w.asks_carol_again().await;
+    }
+    let asked = w
+        .events()
+        .await
+        .iter()
+        .filter(|e| scarab_engine::GateAskedAgain::from_payload(&e.kind).is_some())
+        .count();
+    assert_eq!(asked, 4, "one record per reach");
 
     release_gate(&w.db, &w.clock, &run_id(), &id("approve"), None)
         .await
@@ -496,26 +520,61 @@ async fn a_retry_or_rerun_of_a_gate_a_person_rejected_asks_a_person_again() {
     w.settle().await;
     assert_eq!(w.step("deploy").await.status, StepStatus::Succeeded);
     assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
-}
 
-/// After a person rejected the gate, a Rerun of the Step before it brings
-/// new Results: a new reach, decided again.
-#[tokio::test]
-async fn a_rerun_of_the_upstream_after_a_rejection_decides_again() {
-    let w = World::deploy_pipeline().await;
-    w.asked_anyway().await;
-    w.reject("approve", "carol").await;
-
-    rerun_step(&w.db, &w.clock, &run_id(), &id("build"), None)
-        .await
-        .unwrap();
-    w.build_publishes(json!({ "changes": 0 })).await;
-    assert_eq!(w.step("approve").await.status, StepStatus::Skipped);
+    // A new Run of the same Pipeline decides by condition.
+    let next = RunId("r2".into());
+    w.create_run(
+        &next,
+        &[
+            S("build", &[], false, None),
+            S("approve", &["build"], true, Some(NO_CHANGES)),
+            S("deploy", &["approve"], false, None),
+        ],
+    )
+    .await;
+    w.exec.set_results(
+        "build",
+        serde_json::from_value(json!({ "changes": 0 })).unwrap(),
+    );
+    for _ in 0..8 {
+        w.exec.script_outcome(ExecState::Succeeded);
+        w.tick_run(&next).await;
+    }
+    let events = w.db.events(&next).await.unwrap();
     assert!(matches!(
-        w.reach("approve").await,
+        skip_when_reach(&events, &id("approve")),
         Some(SkipWhenReach::Skipped { .. })
     ));
-    assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
+    assert_eq!(
+        w.db.run_status(&next).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}
+
+/// A wait that expires is not a rejection, and it does not clear an
+/// earlier one: the Retry after it still asks a person.
+#[tokio::test]
+async fn a_retry_after_an_expiry_still_asks_the_person_who_rejected_it() {
+    let w = World::deploy_pipeline().await;
+    let mut ir = w.db.run_ir(&run_id()).await.unwrap().unwrap();
+    ir["steps"][1]["gate"]["expires_after"] = json!(300);
+    w.db.store_run_ir(&run_id(), &ir).await.unwrap();
+    w.asked_anyway().await;
+    w.reject("approve", "carol").await;
+    retry_step(&w.db, &w.clock, &run_id(), &id("approve"), None)
+        .await
+        .unwrap();
+    w.settle().await;
+    w.asks_carol_again().await;
+
+    w.clock.advance(301_000);
+    w.settle().await;
+    assert_eq!(w.step("approve").await.status, StepStatus::Failed);
+    retry_step(&w.db, &w.clock, &run_id(), &id("approve"), None)
+        .await
+        .unwrap();
+    w.settle().await;
+    w.asks_carol_again().await;
 }
 
 /// Only a `manual` gate asks a person: a timer, external or plugin gate

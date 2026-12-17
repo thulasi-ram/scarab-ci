@@ -1147,13 +1147,21 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
-            // Its `skip_when` first (ADR-0094 §1, §5), once per reach: a
+            // A `manual` gate a person rejected earlier in the Run waits for
+            // a person, whatever re-armed it: neither condition is decided.
+            // Then its `skip_when` (ADR-0094 §1, §5), once per reach: a
             // gate Skipped by condition opens no wait, and one it did not
-            // skip is decided as without the key. One someone asked anyway,
-            // or retried after a person rejected it, waits for a person: its
-            // `approve_when` is not decided.
+            // skip is decided as without the key. One someone asked anyway
+            // waits for a person: its `approve_when` is not decided.
             let mut asks_a_person = false;
-            if open_gate_attempt(gate).is_none() {
+            if open_gate_attempt(gate).is_none() && gate.gate_kind.as_deref() == Some("manual") {
+                match self.reach_after_rejection(leader, run, &gate.step).await? {
+                    SkipWhenStep::Proceeds => {}
+                    SkipWhenStep::AsksAPerson => asks_a_person = true,
+                    SkipWhenStep::Leaves => continue,
+                }
+            }
+            if open_gate_attempt(gate).is_none() && !asks_a_person {
                 if settings.is_none() {
                     settings = Some(self.gate_settings(run).await?);
                 }
@@ -1171,26 +1179,16 @@ impl<'a> Scheduler<'a> {
             }
             // A `manual` gate's condition is decided when it is reached,
             // before its wait opens (ADR-0091 §2), unless the reach asks a
-            // person: a gate with no `skip_when` retried after a person
-            // rejected it is read here.
+            // person.
             let condition = match (open_gate_attempt(gate), gate.gate_kind.as_deref()) {
                 (None, Some("manual")) if !asks_a_person => {
                     if settings.is_none() {
                         settings = Some(self.gate_settings(run).await?);
                     }
-                    let approve_when = settings
+                    settings
                         .as_ref()
                         .and_then(|m| m.get(gate.step.0.as_str()))
-                        .and_then(|s| s.approve_when.clone());
-                    if approve_when.is_some() && events.is_none() {
-                        events = Some(self.db.events(run).await?);
-                    }
-                    approve_when.filter(|_| {
-                        !crate::reach_asks_a_person(
-                            events.as_deref().unwrap_or_default(),
-                            &gate.step,
-                        )
-                    })
+                        .and_then(|s| s.approve_when.clone())
                 }
                 _ => None,
             };

@@ -10,7 +10,7 @@ mod skip_condition;
 pub use guarded_off::guarded_off_steps;
 pub(crate) use skip_condition::skip_when_refusal;
 pub use skip_condition::{
-    reach_asks_a_person, skip_when_reach, skipped_by_condition, skipped_by_condition_cascade,
+    person_rejection, skip_when_reach, skipped_by_condition, skipped_by_condition_cascade,
     SkipWhenReach,
 };
 
@@ -315,37 +315,30 @@ impl SkipWhenAskedAnyway {
 /// The `event` of the [`EventPayload::Raw`] entry a [`GateAskedAgain`] is.
 pub const GATE_ASKED_AGAIN: &str = "GateAskedAgain";
 
-/// `by` retried or reran `manual` gate `step`, whose last wait a person
-/// (`rejected_by`) rejected: the reach it starts waits for a person, and
-/// neither its `skip_when` nor its `approve_when` is decided again from the
-/// Results the person already saw. Journaled in the Retry's or Rerun's
-/// commit, after the gate's re-arm, as a [`SkipWhenAskedAnyway`] is. A Rerun
-/// of a Step before the gate re-arms it with new Results and decides again.
+/// `manual` gate `step` was reached again in a Run in which a person,
+/// `rejected_by`, rejected it (at `rejected_at`): the reach waits for a
+/// person, and neither its `skip_when` nor its `approve_when` is decided.
+/// A person's rejection is never overturned by a condition within the Run,
+/// whatever re-arms the gate: a Retry, a Rerun of it or of a Step before
+/// it, after an expiry or a cancel. A new Run decides afresh. The scheduler
+/// journals it when the gate is reached, once per reach
+/// ([`person_rejection`](crate::person_rejection) reads the rejection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateAskedAgain {
     pub step: StepId,
-    pub by: Option<String>,
-    pub rejected_by: Option<String>,
-    pub via: Option<DelegationTrail>,
+    pub rejected_by: String,
+    pub rejected_at: Timestamp,
 }
 
 impl GateAskedAgain {
     /// The event-log entry that records it.
     pub fn payload(&self) -> EventPayload {
-        let mut v = serde_json::json!({
+        EventPayload::Raw(serde_json::json!({
             "event": GATE_ASKED_AGAIN,
             "step": self.step.0,
-        });
-        if let Some(by) = &self.by {
-            v["by"] = by.clone().into();
-        }
-        if let Some(rejected_by) = &self.rejected_by {
-            v["rejected_by"] = rejected_by.clone().into();
-        }
-        if let Some(via) = &self.via {
-            v["via"] = serde_json::to_value(via).unwrap_or_default();
-        }
-        EventPayload::Raw(v)
+            "rejected_by": self.rejected_by,
+            "rejected_at": self.rejected_at.0,
+        }))
     }
 
     /// The record `payload` is, or `None` for any other entry.
@@ -358,9 +351,8 @@ impl GateAskedAgain {
         }
         Some(Self {
             step: StepId(v["step"].as_str()?.to_string()),
-            by: v["by"].as_str().map(str::to_string),
-            rejected_by: v["rejected_by"].as_str().map(str::to_string),
-            via: serde_json::from_value(v["via"].clone()).ok(),
+            rejected_by: v["rejected_by"].as_str().unwrap_or_default().to_string(),
+            rejected_at: Timestamp(v["rejected_at"].as_i64().unwrap_or_default()),
         })
     }
 }

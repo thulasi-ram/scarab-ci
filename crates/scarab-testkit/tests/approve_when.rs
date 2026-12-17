@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    release_gate, rerun_step, waiting_gates, AttemptOutcome, Clock, Db, EventKind, EventPayload,
-    Executor, GateCondition, GateConditionNotApproved, GateReach, RunId, RunStatus, Scheduler,
-    StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    reject_gate, release_gate, rerun_step, waiting_gates, AttemptOutcome, Clock, Db, EventKind,
+    EventPayload, Executor, GateCondition, GateConditionNotApproved, GateReach, RunId, RunStatus,
+    Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -363,6 +363,53 @@ async fn a_rerun_of_the_upstream_decides_again_from_the_new_results() {
         "the first wait closed with the rerun; the second reach opened none"
     );
     assert_eq!(w.step("deploy-approve").await.status, StepStatus::Succeeded);
+}
+
+/// A person rejected the gate: a Rerun of `build` whose new Results make
+/// the condition true does not approve it. Its wait asks a person, for the
+/// rest of the Run.
+#[tokio::test]
+async fn a_condition_never_approves_a_gate_a_person_rejected_in_the_run() {
+    let w = World::new(COVERAGE, &approve()).await;
+    w.build_publishes(json!({ "percent": 61 })).await;
+    reject_gate(
+        &w.db,
+        &w.clock,
+        &run_id(),
+        &id("approve"),
+        "carol",
+        "coverage is low",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    w.settle().await;
+    assert_eq!(w.step("approve").await.status, StepStatus::Failed);
+
+    rerun_step(&w.db, &w.clock, &run_id(), &id("build"), None)
+        .await
+        .unwrap();
+    w.build_publishes(json!({ "percent": 85 })).await;
+
+    assert_eq!(
+        w.decisions("approve").await.len(),
+        1,
+        "decided once, before the rejection"
+    );
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Pending);
+    assert_eq!(
+        gate.attempts.last().map(|a| a.outcome),
+        Some(AttemptOutcome::Running)
+    );
+    assert_eq!(
+        scarab_engine::skip_when_reach(&w.events().await, &id("approve")),
+        Some(scarab_engine::SkipWhenReach::AskedAgain {
+            rejected_by: "carol".into()
+        })
+    );
+    assert_eq!(w.step("deploy-approve").await.status, StepStatus::Pending);
 }
 
 #[tokio::test]

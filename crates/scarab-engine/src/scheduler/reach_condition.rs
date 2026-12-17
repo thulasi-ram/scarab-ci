@@ -29,10 +29,15 @@
 //! `gate.resolve` Policies' decision when they were asked. A pass
 //! that finds the wait open does not decide again, so a crash or a new
 //! leader never evaluates it twice for one reach. A Rerun or Retry that
-//! re-arms the gate starts a new reach, decided from the new Results;
-//! except a Retry or Rerun of a `manual` gate a person rejected, whose reach
-//! waits for a person with neither condition decided
-//! ([`GateAskedAgain`](crate::GateAskedAgain)).
+//! re-arms the gate starts a new reach, decided from the new Results.
+//!
+//! **A person's rejection holds for the rest of the Run.** Before either
+//! condition, a `manual` gate a person rejected earlier in its Run
+//! ([`person_rejection`](crate::person_rejection)) waits for a person:
+//! neither condition is decided for any later reach of it in that Run,
+//! whatever re-armed it. The reach journals
+//! [`GateAskedAgain`](crate::GateAskedAgain), once, like a `skip_when`
+//! decision ([`Scheduler::reach_after_rejection`]).
 //!
 //! [`StepStore::decide_skip_when`]: crate::stores::StepStore::decide_skip_when
 //! [`GateStore::decide_gate_reach`]: crate::stores::GateStore::decide_gate_reach
@@ -48,8 +53,8 @@ pub(super) enum SkipWhenStep {
     /// Go on as without the key: a gate to its `approve_when` and wait, a
     /// container Step to admission.
     Proceeds,
-    /// A gate someone asked anyway (ADR-0094 §7), or retried or reran after
-    /// a person rejected it: it waits for a person. Its `approve_when` is
+    /// A gate someone asked anyway (ADR-0094 §7), or one a person rejected
+    /// earlier in the Run: it waits for a person. Its `approve_when` is
     /// not decided for this reach, so no condition can release the gate in
     /// place of the person who was asked for.
     AsksAPerson,
@@ -61,6 +66,67 @@ pub(super) enum SkipWhenStep {
 }
 
 impl Scheduler<'_> {
+    /// Reached `manual` gate `step`, before its conditions: when a person
+    /// rejected it earlier in the Run, its reach waits for a person, and
+    /// [`GateAskedAgain`](crate::GateAskedAgain) is written once for the
+    /// reach, fenced as a `skip_when` decision is. `Proceeds` when no person
+    /// rejected it, or its reach was already decided another way.
+    pub(super) async fn reach_after_rejection(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<SkipWhenStep, SchedulerError> {
+        let Some(guard) = self.db.run_guard(run).await? else {
+            return Ok(SkipWhenStep::Leaves);
+        };
+        let steps = self.db.steps_of_run(run).await?;
+        let Some(me) = steps.iter().find(|s| &s.step == step) else {
+            return Ok(SkipWhenStep::Leaves);
+        };
+        if me.status != StepStatus::Pending || !gate_reached(me, &steps) {
+            return Ok(SkipWhenStep::Leaves);
+        }
+        if open_gate_attempt(me).is_some() {
+            return Ok(SkipWhenStep::Proceeds);
+        }
+        let events = self.db.events(run).await?;
+        match skip_when_reach(&events, step) {
+            Some(SkipWhenReach::AskedAnyway { .. } | SkipWhenReach::AskedAgain { .. }) => {
+                return Ok(SkipWhenStep::AsksAPerson)
+            }
+            Some(_) => return Ok(SkipWhenStep::Proceeds),
+            None => {}
+        }
+        let Some((rejected_by, rejected_at)) = crate::person_rejection(&events, step) else {
+            return Ok(SkipWhenStep::Proceeds);
+        };
+        let record = crate::GateAskedAgain {
+            step: step.clone(),
+            rejected_by,
+            rejected_at,
+        };
+        let now = self.clock.now().await;
+        let frontier = me.attempts.last().map(|a| &a.id);
+        let wrote = self
+            .db
+            .decide_skip_when(
+                leader,
+                run,
+                step,
+                guard.rearm_seq,
+                frontier,
+                StepStatus::Pending,
+                &[event(run, record.payload(), now)],
+            )
+            .await?;
+        Ok(if wrote {
+            SkipWhenStep::AsksAPerson
+        } else {
+            SkipWhenStep::Leaves
+        })
+    }
+
     /// Decide reached Step `step`'s `skip_when` `expr`, once per reach, and
     /// write it. A reach already decided is read, not decided again.
     pub(super) async fn reach_skip_when(

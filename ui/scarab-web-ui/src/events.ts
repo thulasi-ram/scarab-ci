@@ -144,12 +144,12 @@ function conditionNotApprovedSummary(v: Record<string, unknown>): string {
   return `${verdict} (${condition ? conditionText(condition) : "no condition recorded"}) — waits for a person`;
 }
 
-/** The human line for a GateAskedAgain payload, step omitted: a Retry or
- * Rerun of a manual gate a person rejected waits for a person, without
- * deciding its conditions again. */
+/** The human line for a GateAskedAgain payload, step omitted: a manual gate
+ * a person rejected earlier in the run waits for a person whenever it is
+ * reached again, without deciding its conditions. */
 function askedAgainSummary(v: Record<string, unknown>): string {
   const who = typeof v.rejected_by === "string" && v.rejected_by ? v.rejected_by : "a person";
-  return `${who} rejected its last wait, so its conditions are not decided again — waits for a person`;
+  return `${who} rejected it earlier in this run, so its conditions are not decided — waits for a person`;
 }
 
 /** The human line for a WorkspaceInputCollisions payload, step omitted:

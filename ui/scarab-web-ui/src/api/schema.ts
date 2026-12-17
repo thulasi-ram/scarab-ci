@@ -8422,7 +8422,7 @@ export interface components {
          */
         SkipConditionDto: {
             /**
-             * @description Who asked for the gate anyway, or retried it after the rejection
+             * @description Who asked for the gate anyway, or who rejected it earlier in the Run
              *     (`asked_again`), by handle. Absent otherwise.
              */
             by?: string | null;
@@ -8436,7 +8436,7 @@ export interface components {
             /**
              * @description Why it did not skip: the condition is false, or why it has no value
              *     (a missing Result, a value that is not a boolean, an error); for
-             *     `asked_again`, that a person rejected the gate's last wait. Absent
+             *     `asked_again`, that `by` rejected it earlier in the Run. Absent
              *     otherwise.
              */
             reason?: string | null;

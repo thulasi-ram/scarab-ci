@@ -6,8 +6,8 @@
 //! Rerun or Retry that re-arms it decides again. Within a reach the latest
 //! of [`StepSkippedByCondition`], [`SkipWhenNotSkipped`],
 //! [`SkipWhenAskedAnyway`] (**Ask anyway**, a gate re-armed with the reach
-//! decided as not skipped) and [`GateAskedAgain`] (a Retry or Rerun of a
-//! gate a person rejected) says how it was decided.
+//! decided as not skipped) and [`GateAskedAgain`] (a gate reached again in
+//! a Run in which a person rejected it) says how it was decided.
 
 use super::{
     EventKind, EventPayload, GateAskedAgain, GateCondition, SkipWhenAskedAnyway,
@@ -29,11 +29,11 @@ pub enum SkipWhenReach {
     },
     /// **Ask anyway**: a person re-armed the gate without its condition.
     AskedAnyway { by: Option<String> },
-    /// `by` retried or reran a `manual` gate a person rejected: it waits
-    /// for a person again, its conditions not decided ([`GateAskedAgain`]).
-    /// Also read for a gate with no `skip_when`, whose `approve_when` it
-    /// keeps from being decided.
-    AskedAgain { by: Option<String> },
+    /// A `manual` gate reached again in a Run in which a person,
+    /// `rejected_by`, rejected it: it waits for a person, its conditions not
+    /// decided ([`GateAskedAgain`]). Also read for a gate with no
+    /// `skip_when`, whose `approve_when` it keeps from being decided.
+    AskedAgain { rejected_by: String },
 }
 
 /// Is the event at `i` of `events` a **re-arm** of Step `step` for its
@@ -77,8 +77,9 @@ fn is_unneeded_unskip(before: &[EventKind], step: &StepId) -> bool {
 
 /// How Step `step`'s `skip_when` decided its reach since its latest re-arm,
 /// by event position: `None` before it is reached again, and for a Step
-/// with no `skip_when` (unless a Retry or Rerun asked a person again,
-/// [`SkipWhenReach::AskedAgain`]). `events` are its Run's, in append order.
+/// with no `skip_when` (unless a person rejected the gate earlier in the
+/// Run, [`SkipWhenReach::AskedAgain`]). `events` are its Run's, in append
+/// order.
 pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenReach> {
     let from = (0..events.len())
         .rev()
@@ -98,7 +99,9 @@ pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenRe
             });
         }
         if let Some(r) = GateAskedAgain::from_payload(&e.kind) {
-            return (&r.step == step).then_some(SkipWhenReach::AskedAgain { by: r.by });
+            return (&r.step == step).then_some(SkipWhenReach::AskedAgain {
+                rejected_by: r.rejected_by,
+            });
         }
         SkipWhenAskedAnyway::from_payload(&e.kind)
             .filter(|r| &r.step == step)
@@ -106,14 +109,21 @@ pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenRe
     })
 }
 
-/// Does gate `step`'s current reach wait for a person, its `skip_when` and
-/// `approve_when` not decided: an Ask anyway, or a Retry or Rerun of a gate
-/// a person rejected?
-pub fn reach_asks_a_person(events: &[EventKind], step: &StepId) -> bool {
-    matches!(
-        skip_when_reach(events, step),
-        Some(SkipWhenReach::AskedAnyway { .. } | SkipWhenReach::AskedAgain { .. })
-    )
+/// Who last rejected gate `step` in its Run, and when: the latest
+/// `GateResolved` that failed it naming a principal, anywhere in `events`.
+/// An expired wait names none, and a cancel resolves no wait, so neither is
+/// a rejection. A `manual` gate takes no plugin's answer, so for one the
+/// principal is a person or a token acting for one.
+pub fn person_rejection(events: &[EventKind], step: &StepId) -> Option<(String, crate::Timestamp)> {
+    events.iter().rev().find_map(|e| match &e.kind {
+        EventPayload::GateResolved {
+            step: s,
+            passed: false,
+            by: Some(by),
+            ..
+        } if s == step => Some((by.clone(), e.at)),
+        _ => None,
+    })
 }
 
 /// The Steps of `steps` that are **Skipped by condition** now: `Skipped`,
