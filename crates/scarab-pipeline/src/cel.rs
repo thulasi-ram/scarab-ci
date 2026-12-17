@@ -691,23 +691,26 @@ fn entry_reads(e: &EntryExpr, out: &mut Vec<Read>) {
     }
 }
 
-/// A read of a Result through a comprehension variable: `i.results.<name>`
-/// where a macro (`all`, `exists`, `exists_one`, `map`, `filter`) binds `i`
-/// to each entry of the list `outputs.<list>` (ADR-0095 §4).
+/// A read of a Result or a coordinate through a comprehension variable,
+/// `i.results.<name>` or `i.matrix.<name>`, where a macro (`all`, `exists`,
+/// `exists_one`, `map`, `filter`) binds `i` to each entry of the list
+/// `outputs.<list>` (ADR-0095 §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LoopRead {
     /// The `<list>` of `outputs.<list>` the variable ranges over.
     pub list: String,
     /// The variable, as written.
     pub var: String,
-    /// The Result it reads.
-    pub result: String,
+    /// `results` or `matrix`.
+    pub part: &'static str,
+    /// The Result or the dimension it reads.
+    pub name: String,
 }
 
 /// Every [`LoopRead`] of `expr`, by the CEL parser. A variable bound again
-/// by an inner macro is that macro's own. A macro over anything but
-/// `outputs.<list>` itself (`outputs.plan.filter(...).all(...)`) binds no
-/// variable here.
+/// by an inner macro is that macro's own. A macro over `outputs.<list>` or
+/// a `filter` of it binds its variable; a macro over anything else does
+/// not.
 pub(crate) fn loop_reads(expr: &str) -> Result<Vec<LoopRead>, PipelineError> {
     with_program(expr, |program| {
         let mut out = Vec::new();
@@ -982,12 +985,18 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopR
         match &cur.expr {
             Expr::Ident(name) => {
                 let list = bound.get(name);
-                if let (Some(list), [Some(results), Some(result), ..]) = (list, keys.as_slice()) {
-                    if results == "results" {
+                if let (Some(list), [Some(part), Some(read), ..]) = (list, keys.as_slice()) {
+                    let part = match part.as_str() {
+                        "results" => Some("results"),
+                        "matrix" => Some("matrix"),
+                        _ => None,
+                    };
+                    if let Some(part) = part {
                         out.push(LoopRead {
                             list: list.clone(),
                             var: name.clone(),
-                            result: result.clone(),
+                            part,
+                            name: read.clone(),
                         });
                     }
                 }

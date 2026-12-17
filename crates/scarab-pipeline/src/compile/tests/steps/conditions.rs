@@ -1231,6 +1231,27 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
             .any(|d| d.contains("reads `j.results.chnges` of `outputs.plan`")),
         "{e:?}"
     );
+    // A coordinate read names one of the matrix Step's dimensions, in any
+    // template or condition.
+    let e = errors_with(
+        caller,
+        &lib(declared, "outputs.plan.all(i, !has(i.matrix.nodim))"),
+    );
+    assert!(
+        e.iter().any(|d| d
+            == "step `q/approve`: reads `i.matrix.nodim` of `outputs.plan`, but step `plan` has \
+                no matrix dimension `nodim` (its dimensions: [phase])"),
+        "{e:?}"
+    );
+    let e = errors(&MATRIX_PLAN.replace(
+        "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)",
+        "outputs.plan.exists(i, i.matrix.phse == 'app')",
+    ));
+    assert!(
+        e.iter()
+            .any(|d| d.contains("has no matrix dimension `phse`")),
+        "{e:?}"
+    );
     // `skip_when` keeps every form.
     compile(&MATRIX_PLAN.replace(
         "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)",

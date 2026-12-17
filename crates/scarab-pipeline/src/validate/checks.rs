@@ -619,8 +619,9 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
 
 /// Each `i.results.<name>` of `expr` (ADR-0095 §4), where a macro binds `i`
 /// to the instances of a matrix Step in `view`, names a Result that Step
-/// declares, as `outputs.<id>.<name>` of a plain need must. A Step that
-/// declares nothing keeps the open map.
+/// declares, as `outputs.<id>.<name>` of a plain need must; a Step that
+/// declares nothing keeps the open map. Each `i.matrix.<name>` names one of
+/// its dimensions.
 fn loop_read_problems(
     expr: &str,
     view: &BTreeMap<String, OutputSource>,
@@ -632,23 +633,29 @@ fn loop_read_problems(
         let Some(OutputSource::Instances(list)) = view.get(&r.list) else {
             continue;
         };
-        // Every instance declares the Results its matrix Step does.
-        let Some(results) = list.first().and_then(|i| declared.get(i.step.as_str())) else {
+        let Some(first) = list.first() else {
             continue;
         };
-        if results.contains(&r.result) {
-            continue;
-        }
+        let (var, part, name, list_name) = (&r.var, r.part, &r.name, &r.list);
+        let d = match part {
+            // Every instance has the matrix Step's dimensions.
+            "matrix" if !first.matrix.contains_key(name) => format!(
+                "step `{reader}`: reads `{var}.matrix.{name}` of `outputs.{list_name}`, but \
+                 step `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
+                first.matrix.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+            // Every instance declares the Results its matrix Step does.
+            "results" => match declared.get(first.step.as_str()) {
+                Some(results) if !results.contains(name) => format!(
+                    "step `{reader}`: reads `{var}.results.{name}` of `outputs.{list_name}`, \
+                     which step `{list_name}` does not declare (it declares results: [{}])",
+                    results.join(", ")
+                ),
+                _ => continue,
+            },
+            _ => continue,
+        };
         // `has(i.results.x) && i.results.x == 0` reads it twice.
-        let d = format!(
-            "step `{reader}`: reads `{}.results.{}` of `outputs.{}`, which step `{}` does \
-                 not declare (it declares results: [{}])",
-            r.var,
-            r.result,
-            r.list,
-            r.list,
-            results.join(", ")
-        );
         if !diagnostics.contains(&d) {
             diagnostics.push(d);
         }
