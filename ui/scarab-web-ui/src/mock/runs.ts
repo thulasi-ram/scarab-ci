@@ -672,6 +672,40 @@ export const gatesRunStatus: RunStatusDto = {
       },
     },
     { id: "publish", status: "pending", attempts: 0, needs: ["approve-coverage", "approve-vulns"], attempt_list: [] },
+    // The plan found no change, so the gate's skip_when skipped it, and the
+    // apply behind it with it.
+    {
+      id: "plan-infra",
+      status: "succeeded",
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        { id: "a1", started_at: ago(5 * min), finished_at: ago(4 * min + 20_000), failed: false, outcome: "succeeded" },
+      ],
+    },
+    {
+      id: "approve-apply",
+      status: "skipped",
+      attempts: 0,
+      needs: ["plan-infra"],
+      gate: "manual",
+      attempt_list: [],
+      skip_when: "outputs['plan-infra'].changes == 0",
+      skip_condition: {
+        state: "skipped",
+        expression: "outputs['plan-infra'].changes == 0",
+        values: { "outputs['plan-infra'].changes": 0 },
+      },
+    },
+    {
+      id: "apply-infra",
+      status: "skipped",
+      deploy: true,
+      attempts: 0,
+      needs: ["approve-apply"],
+      attempt_list: [],
+      skipped_by_condition_need: "approve-apply",
+    },
   ],
 };
 const gev = sse(GATES_RUN_ID);
@@ -725,6 +759,21 @@ export const gatesEventsBody = [
       reason: "`outputs.trivy.critical` has no value",
     },
   }),
+  gev(ago(5 * min), { AttemptStarted: { step: "plan-infra", attempt: "a1" } }),
+  gev(ago(4 * min + 20_000), { AttemptFinished: { step: "plan-infra", attempt: "a1" } }),
+  gev(ago(4 * min + 20_000), { StepTransitioned: { step: "plan-infra", from: "Running", to: "Succeeded" } }),
+  gev(ago(4 * min + 20_000), {
+    Raw: {
+      event: "StepSkippedByCondition",
+      step: "approve-apply",
+      condition: {
+        expression: "outputs['plan-infra'].changes == 0",
+        values: { "outputs['plan-infra'].changes": 0 },
+      },
+    },
+  }),
+  gev(ago(4 * min + 20_000), { StepTransitioned: { step: "approve-apply", from: "Pending", to: "Skipped" } }),
+  gev(ago(4 * min + 20_000), { StepTransitioned: { step: "apply-infra", from: "Pending", to: "Skipped" } }),
   gev(ago(4 * min), { AttemptStarted: { step: "sign-off", attempt: "a1" } }),
   gev(ago(3 * min + 40_000), { GateApproved: { step: "sign-off", by: "a.kim" } }),
   gev(ago(3 * min + 30_000), {

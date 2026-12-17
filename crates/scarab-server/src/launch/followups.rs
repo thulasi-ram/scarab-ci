@@ -227,8 +227,16 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
     // The allowed failures of the generation that finished: a Retry that
     // reopens the Run clears a mark and moves the generation in one commit,
     // so the generation is checked again after the read.
-    let mut allowed_failures: Vec<String> =
-        scarab_engine::allowed_failures(&db.steps_of_run(run).await?)
+    let steps = db.steps_of_run(run).await?;
+    let mut allowed_failures: Vec<String> = scarab_engine::allowed_failures(&steps)
+        .into_iter()
+        .map(|s| s.0)
+        .collect();
+    // The Steps a `skip_when` skipped in the same generation (ADR-0094 §8),
+    // and the Steps skipped behind them: those with the condition first,
+    // so a cut to the allowed failures' length keeps them.
+    let mut skipped_by_condition: Vec<String> =
+        scarab_engine::skipped_by_condition_cascade(&db.events(run).await?, &steps)
             .into_iter()
             .map(|s| s.0)
             .collect();
@@ -236,6 +244,9 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         return Ok(None);
     }
     allowed_failures.truncate(scarab_forge::ALLOWED_FAILURES_MAX);
+    let skipped_by_condition_truncated =
+        skipped_by_condition.len() > scarab_forge::ALLOWED_FAILURES_MAX;
+    skipped_by_condition.truncate(scarab_forge::ALLOWED_FAILURES_MAX);
     Ok(Some(Event::Upstream {
         repo: RepoRef {
             owner: owner.to_string(),
@@ -250,6 +261,8 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         actor: actor.unwrap_or_default(),
         chain,
         allowed_failures,
+        skipped_by_condition,
+        skipped_by_condition_truncated,
     }))
 }
 

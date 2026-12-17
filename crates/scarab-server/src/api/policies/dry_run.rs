@@ -350,6 +350,8 @@ fn test_event(
             actor,
             chain: Vec::new(),
             allowed_failures: Vec::new(),
+            skipped_by_condition: Vec::new(),
+            skipped_by_condition_truncated: false,
         },
     })
 }

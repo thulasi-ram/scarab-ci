@@ -2,6 +2,7 @@
 //! evaluation of waiting gates.
 
 use super::gate_wait::{gate_reached, is_gate_rearm, open_gate_attempt, wait_began_at};
+use super::reach_condition::SkipWhenStep;
 use super::run_status::{ensure_creation_finished, reopen};
 use super::*;
 use crate::stores::{GateStore, JournalStore, StepStore};
@@ -733,6 +734,9 @@ struct GateSettings {
     /// and whether the gate may be an Environment approval gate of a Run an
     /// Environment governs, which a condition never approves.
     approve_when: Option<(String, bool)>,
+    /// The gate's `skip_when` (ADR-0094), decided when it is reached, before
+    /// its `approve_when` and its wait.
+    skip_when: Option<String>,
 }
 
 /// The distinct principals who approved gate `step` **in its current wait**,
@@ -1146,10 +1150,31 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
+            // Its `skip_when` first (ADR-0094 §1, §5), once per reach: a
+            // gate Skipped by condition opens no wait, and one it did not
+            // skip is decided as without the key. One someone asked anyway
+            // waits for a person: its `approve_when` is not decided.
+            let mut asked_anyway = false;
+            if open_gate_attempt(gate).is_none() {
+                if settings.is_none() {
+                    settings = Some(self.gate_settings(run).await?);
+                }
+                let skip_when = settings
+                    .as_ref()
+                    .and_then(|m| m.get(gate.step.0.as_str()))
+                    .and_then(|s| s.skip_when.clone());
+                if let Some(expr) = skip_when {
+                    match self.reach_skip_when(leader, run, &gate.step, &expr).await? {
+                        SkipWhenStep::Proceeds => {}
+                        SkipWhenStep::AskedAnyway => asked_anyway = true,
+                        SkipWhenStep::Leaves => continue,
+                    }
+                }
+            }
             // A `manual` gate's condition is decided when it is reached,
             // before its wait opens (ADR-0091 §2).
             let condition = match (open_gate_attempt(gate), gate.gate_kind.as_deref()) {
-                (None, Some("manual")) => {
+                (None, Some("manual")) if !asked_anyway => {
                     if settings.is_none() {
                         settings = Some(self.gate_settings(run).await?);
                     }
@@ -1520,6 +1545,10 @@ impl<'a> Scheduler<'a> {
                         .and_then(|g| g.approve_when)
                         .filter(|_| manual)
                         .map(|c| (c, governed && environment_approval)),
+                    skip_when: s
+                        .get("skip_when")
+                        .and_then(|c| c.as_str())
+                        .map(str::to_string),
                 };
                 Some((id.to_string(), settings))
             })

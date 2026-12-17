@@ -55,6 +55,9 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             | RerunError::Replaced(_)
             | RerunError::GuardedOff(_)
             | RerunError::BehindGuardedOff { .. }
+            | RerunError::BehindSkippedByCondition { .. }
+            | RerunError::AskAnywayNotManual(_)
+            | RerunError::NotSkippedByCondition(_)
             | RerunError::ServicesTornDown { .. }
             | RerunError::Contended),
         ) => Err(ApiError::Conflict(e.to_string())),
@@ -111,6 +114,55 @@ pub(crate) async fn rerun_step(
     // instead of silently showing a stale scope.
     let plan = rerun_outcome(
         scarab_engine::rerun_step_widened(
+            &*st.db,
+            &*st.clock,
+            oracle.as_deref(),
+            &run,
+            &StepId(step),
+            Some(caller.principal.subject),
+            via,
+        )
+        .await,
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(plan_response(plan))))
+}
+
+/// **Ask anyway** on a gate that is Skipped by condition: re-arm it without
+/// its `skip_when` for the reach this starts, so it waits for a person, with
+/// its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
+/// not decided for that reach), and the Steps after it come back. Only a
+/// `manual` gate asks a person, so only one can be asked anyway. It adds a
+/// person and grants nothing, so it is authorized as a Rerun is: recorded
+/// as a Rerun of the gate (a new Take) with who asked. In a Fork Run it
+/// re-arms the Fork Run approval gate too, as any Rerun does.
+#[utoipa::path(
+    post,
+    path = "/v1/runs/{id}/gates/{step}/ask-anyway",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("step" = String, Path, description = "the gate step's key (preferred) or its authored step id, percent-encoded")
+    ),
+    responses(
+        (status = 202, description = "the gate is re-armed: the body is the EXECUTED plan", body = RerunPlanResponse),
+        (status = 400, description = "a body was sent; the route takes none"),
+        (status = 404, description = "no such run or step"),
+        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again)")
+    )
+)]
+pub(crate) async fn ask_anyway(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
+    let run = RunId(id);
+    let scope = run_scope(st.db.as_ref(), &run).await;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(&body)?;
+    let via = caller.delegation_trail();
+    let oracle = snapshot_oracle(&st);
+    let plan = rerun_outcome(
+        scarab_engine::ask_anyway(
             &*st.db,
             &*st.clock,
             oracle.as_deref(),

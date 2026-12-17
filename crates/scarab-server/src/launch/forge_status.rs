@@ -2,8 +2,8 @@
 //! and a refusal's status, and what each post says.
 
 use scarab_engine::{
-    Clock, Db, DbError, EventPayload, RunId, RunStatus, Timestamp, MAX_DELIVERY_ATTEMPTS,
-    RUN_STATUS_CHANGED,
+    Clock, Db, DbError, EventPayload, RunId, RunStatus, StepStatus, Timestamp,
+    MAX_DELIVERY_ATTEMPTS, RUN_STATUS_CHANGED,
 };
 
 use crate::launch::origin::{origin_sha, run_id_for};
@@ -273,8 +273,15 @@ async fn run_status_description(
 ) -> Result<Option<String>, DbError> {
     match to {
         RunStatus::Succeeded => {
-            let allowed = scarab_engine::allowed_failures(&db.steps_of_run(run).await?).len();
-            Ok(succeeded_description(allowed))
+            let steps = db.steps_of_run(run).await?;
+            let allowed = scarab_engine::allowed_failures(&steps).len();
+            // Read only when a Step could be skipped: the journal is longer.
+            let by_condition = if steps.iter().any(|s| s.status == StepStatus::Skipped) {
+                scarab_engine::skipped_by_condition_cascade(&db.events(run).await?, &steps).len()
+            } else {
+                0
+            };
+            Ok(succeeded_description(allowed, by_condition))
         }
         RunStatus::Failed => rejected_description(db, identities, run).await,
         _ => Ok(None),
@@ -341,14 +348,25 @@ fn plain_text(text: &str) -> String {
         .collect()
 }
 
-/// "Succeeded, N allowed failures", or `None` for none.
-fn succeeded_description(allowed: usize) -> Option<String> {
-    let text = match allowed {
-        0 => return None,
-        1 => "Succeeded, 1 allowed failure".to_string(),
-        n => format!("Succeeded, {n} allowed failures"),
-    };
-    Some(scarab_forge::cap_status_description(&text))
+/// "Succeeded, N allowed failures, M skipped by condition", each part only
+/// when its count is not zero, or `None` when both are. The Steps a
+/// `skip_when` skipped and the Steps skipped behind them (ADR-0094 §8) are
+/// counted, as the `on: upstream` event lists them, so a green Run that
+/// skipped its deploy does not read as one that deployed.
+fn succeeded_description(allowed: usize, skipped_by_condition: usize) -> Option<String> {
+    let mut parts = vec!["Succeeded".to_string()];
+    match allowed {
+        0 => {}
+        1 => parts.push("1 allowed failure".to_string()),
+        n => parts.push(format!("{n} allowed failures")),
+    }
+    if skipped_by_condition > 0 {
+        parts.push(format!("{skipped_by_condition} skipped by condition"));
+    }
+    if parts.len() == 1 {
+        return None;
+    }
+    Some(scarab_forge::cap_status_description(&parts.join(", ")))
 }
 
 /// The web UI's page for `run` of `repo`: `/<org>/<repo>/runs/<id>`. The UI

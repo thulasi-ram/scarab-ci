@@ -16,11 +16,11 @@ use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_SOURCE_BYTES,
 };
-use crate::compile::matrix::{expand_step, MatrixWork};
+use crate::compile::matrix::{expand_step, matrix_skip_when_needed, MatrixWork};
 use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES,
-    IR_VERSION_SCOPED,
+    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -394,6 +394,16 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         }
     }
 
+    // A matrix Step that another Step needs takes no `skip_when` (ADR-0094
+    // §5). A plugin gate's matrix expanded as it was inlined, and was
+    // checked there.
+    diagnostics.extend(
+        authored_steps
+            .iter()
+            .filter(|s| s.matrix.is_some() && s.skip_when.is_some())
+            .filter_map(|s| matrix_skip_when_needed(s, &authored_steps)),
+    );
+
     if !diagnostics.is_empty() {
         return Err(PipelineError::Validation(diagnostics));
     }
@@ -424,10 +434,18 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         out
     };
     for step in &mut expanded {
+        // Before `needs` fan in: they still name a matrix Step by its id.
+        skip_when_instances(step, &matrixed);
         step.needs.0 = fan_in(&step.needs.0);
         // A Pipeline Step given a scope for an invoke's outputs reads every
-        // other need by its id, as a Step with no scope does.
-        if let Some(scope) = &mut step.scope {
+        // other need by its id, as a Step with no scope does; so does its
+        // `skip_when`, given its own scope for a matrix need's instances (a
+        // plugin gate's is its caller's, whose views were bound).
+        let skip_scope = match step.plugin_gate {
+            Some(_) => None,
+            None => step.skip_scope.as_mut(),
+        };
+        for scope in [step.scope.as_mut(), skip_scope].into_iter().flatten() {
             if scope.inputs == ScopeInputs::Run {
                 for n in &step.needs.0 {
                     scope
@@ -484,8 +502,54 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     if ir.steps.iter().any(lists_instances) || calls_join(&ir) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_INSTANCES);
     }
+    // Nor may a server that cannot decide a `skip_when` (ADR-0094 §9).
+    if ir.steps.iter().any(|s| s.skip_when.is_some()) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_SKIP_WHEN);
+    }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
+}
+
+/// Give a `skip_when` of the Pipeline file that reads a matrix Step among
+/// its `needs` a scope of its own, [`StepSpec::skip_scope`], that lists that
+/// Step's instances (ADR-0094 §3, as ADR-0085 lists them in a library):
+/// `outputs.<id>` is a list, one `{matrix, results, status}` per instance.
+/// It starts from the scope the condition would read otherwise (its own, a
+/// plugin gate's caller's, or the Run's with its own coordinate). The
+/// Step's `scope`, which its other templates and its `approve_when` read,
+/// is left as it is. A library's scope lists them already
+/// ([`instances_view`]).
+fn skip_when_instances(step: &mut StepSpec, matrixed: &BTreeMap<String, Vec<InstanceSource>>) {
+    let Some(expr) = step.skip_when.as_deref() else {
+        return;
+    };
+    let names: Vec<String> = cel::reads(expr)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.var == "outputs")
+        .filter_map(|r| r.first)
+        .filter(|n| matrixed.contains_key(n) && step.needs.0.contains(n))
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let read = crate::skip_when_scope(None, step.scope.as_ref(), step.plugin_gate.is_some());
+    let mut scope = match (read, &step.plugin_gate) {
+        (Some(s), _) => s.clone(),
+        (None, Some(_)) => return,
+        (None, None) => Scope {
+            matrix: step.matrix_values.clone(),
+            ..Scope::run()
+        },
+    };
+    if scope.inputs != ScopeInputs::Run {
+        return;
+    }
+    for name in names {
+        let list = matrixed[&name].clone();
+        scope.outputs.insert(name, OutputSource::Instances(list));
+    }
+    step.skip_scope = Some(scope);
 }
 
 /// Make each `outputs` view of a library scope in `scope`'s chain that

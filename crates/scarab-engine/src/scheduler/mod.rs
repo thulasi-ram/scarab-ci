@@ -23,10 +23,10 @@ mod admit;
 mod advance;
 mod cancel;
 pub mod depot_wait;
-mod gate_condition;
 mod gate_wait;
 mod gates;
 mod launch;
+mod reach_condition;
 mod replace;
 mod rerun;
 mod run_status;
@@ -35,7 +35,6 @@ mod steps;
 mod teardown;
 
 pub use self::cancel::cancel_run_request;
-pub use self::gate_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::gate_wait::{
     current_gate_wait, is_waiting_gate, wait_began_at, waiting_gates, CurrentGateWait,
     GateWaitState,
@@ -46,10 +45,11 @@ pub use self::gates::{
     releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, PluginGateError,
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
+pub use self::reach_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::rerun::{
-    guarded_off_need, guarded_off_steps, pin_run_snapshots, plan_rerun, rerun_step,
-    rerun_step_widened, retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput,
-    PlanReason, PlannedStep, RerunPlan,
+    ask_anyway, guarded_off_need, pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened,
+    retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput, PlanReason, PlannedStep,
+    RerunPlan,
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
@@ -326,6 +326,33 @@ pub enum RerunError {
         .guarded_off.0
     )]
     BehindGuardedOff { step: StepId, guarded_off: StepId },
+    /// Rerun or Retry refused (ADR-0094 §7): the Step is behind `skipped`, a
+    /// Step Skipped by condition, directly or through other Steps. It would
+    /// be skipped again, and still count as an intervention and a new Take.
+    /// A Rerun of `skipped`, or of a Step upstream of it, decides its
+    /// condition again. Mapped to 409.
+    #[error(
+        "`{}` is behind `{}`, which was skipped by its `skip_when`; rerun `{}` or a step \
+         before it to decide it again",
+        .step.0,
+        .skipped.0,
+        .skipped.0
+    )]
+    BehindSkippedByCondition { step: StepId, skipped: StepId },
+    /// Ask anyway refused (ADR-0094 §7): the Step is not a `manual` gate.
+    /// Only a `manual` gate asks a person; a timer, external or plugin gate
+    /// would pass with no one asked, and a container Step skipped by its
+    /// condition is rerun from a Step before it. Mapped to 409.
+    #[error(
+        "`{}` is not a manual gate; only a manual gate can ask a person, so only a manual gate \
+         skipped by its `skip_when` can be asked anyway",
+        .0 .0
+    )]
+    AskAnywayNotManual(StepId),
+    /// Ask anyway refused (ADR-0094 §7): the gate is not Skipped by
+    /// condition now. Mapped to 409.
+    #[error("gate `{}` was not skipped by its `skip_when`; there is nothing to ask anyway", .0 .0)]
+    NotSkippedByCondition(StepId),
     /// Retry refused: the Run ended and tore down its shared services, and
     /// `step`, which the Retry would run again, uses `services`. A Retry
     /// stays in its Take, whose services are gone, so `step` would wait for

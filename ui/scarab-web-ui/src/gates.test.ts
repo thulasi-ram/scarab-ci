@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  canAskAnyway,
+  skipConditionLines,
   waitingCutText,
   isGateOpen,
   isApprovable,
@@ -734,5 +736,53 @@ describe("a gate approved by condition", () => {
       verdict: "decided when the gate is reached",
     });
     expect(gateConditionLines(gate("approve", "pending"))).toBeNull();
+  });
+});
+
+describe("a step skipped by condition", () => {
+  const expression = "outputs.plan.all(i, i.results.changes == 0)";
+  const skipped = {
+    status: "skipped",
+    gate: "manual",
+    skip_when: expression,
+    skip_condition: { state: "skipped" as const, expression, values: { "outputs.plan": [] } },
+  };
+
+  it("shows the condition, what it read, and that it skipped the step; a gate offers Ask anyway", () => {
+    expect(skipConditionLines(skipped)).toEqual({
+      expression,
+      reads: ["outputs.plan = []"],
+      verdict: "skipped by condition",
+    });
+    expect(canAskAnyway(skipped)).toBe(true);
+    // A container step has no Ask anyway: rerun it instead.
+    expect(canAskAnyway({ ...skipped, gate: null })).toBe(false);
+    // Only a manual gate asks a person.
+    expect(canAskAnyway({ ...skipped, gate: "timer" })).toBe(false);
+    expect(canAskAnyway({ ...skipped, gate: "external" })).toBe(false);
+  });
+
+  it("a gate not skipped says why, and one asked for anyway names who asked", () => {
+    const notSkipped = {
+      ...skipped,
+      status: "pending",
+      skip_condition: { state: "not_skipped" as const, expression, values: {}, reason: "`outputs.plan` has no value", error: true },
+    };
+    expect(skipConditionLines(notSkipped)?.verdict).toBe("not skipped: `outputs.plan` has no value");
+    // A container step it failed, before any attempt started.
+    expect(skipConditionLines({ ...notSkipped, gate: null, status: "failed" })?.verdict).toBe(
+      "failed (config) before it started: `outputs.plan` has no value",
+    );
+    expect(canAskAnyway(notSkipped)).toBe(false);
+    const asked = { ...skipped, status: "pending", skip_condition: { state: "asked_anyway" as const, expression, values: {}, by: "a.kim" } };
+    expect(skipConditionLines(asked)).toEqual({ expression, reads: [], verdict: "asked anyway by a.kim" });
+    expect(canAskAnyway(asked)).toBe(false);
+  });
+
+  it("a step not reached yet shows its condition, undecided", () => {
+    expect(skipConditionLines({ status: "pending", skip_when: expression })?.verdict).toBe(
+      "decided when the step is reached",
+    );
+    expect(skipConditionLines({ status: "pending" })).toBeNull();
   });
 });

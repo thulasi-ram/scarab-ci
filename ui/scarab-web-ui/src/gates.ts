@@ -195,6 +195,55 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
   return { expression, reads: conditionReads(c?.values), verdict };
 }
 
+// --- Skipped by condition ----------------------------------------------------
+// A Step's `skip_when` is decided once when the Step is reached. True skips
+// it, and the Steps after it are skipped. On a gate, anything else leaves the
+// gate to be decided as without the key; on a container Step, a condition
+// with no value fails the Step. Ask anyway re-arms a skipped manual gate
+// without the condition, so a person decides.
+
+/** How a Step's `skip_when` decided its current reach (`SkipConditionDto`). */
+export type SkipConditionLike = {
+  state: "skipped" | "not_skipped" | "asked_anyway";
+  expression: string;
+  values: Record<string, unknown>;
+  reason?: string | null;
+  error?: boolean;
+  by?: string | null;
+};
+
+export type SkipConditionStepLike = {
+  status: string;
+  gate?: string | null;
+  /** The Step's `skip_when`, as written. */
+  skip_when?: string | null;
+  skip_condition?: SkipConditionLike | null;
+};
+
+/** What the step pane says about a Step's `skip_when`, or null for a Step
+ *  without one. */
+export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines | null {
+  const c = s.skip_condition;
+  const expression = c?.expression || s.skip_when;
+  if (!expression) return null;
+  let verdict: string | null = null;
+  if (c?.state === "skipped") verdict = "skipped by condition";
+  // A container Step whose condition had no value failed when it was
+  // reached, before any attempt started: a config failure.
+  else if (c?.state === "not_skipped" && c.error && s.status === "failed")
+    verdict = `failed (config) before it started: ${c.reason?.trim() || "the condition has no value"}`;
+  else if (c?.state === "not_skipped") verdict = `not skipped: ${c.reason?.trim() || "it is false"}`;
+  else if (c?.state === "asked_anyway") verdict = c.by ? `asked anyway by ${c.by}` : "asked anyway";
+  else if (s.status === "pending") verdict = "decided when the step is reached";
+  return { expression, reads: c?.state === "asked_anyway" ? [] : conditionReads(c?.values), verdict };
+}
+
+/** Can a person Ask anyway on this Step now? A `manual` gate its
+ *  `skip_when` skipped, while it is still skipped. Only a manual gate asks a
+ *  person; the server refuses any other kind. */
+export function canAskAnyway(s: SkipConditionStepLike): boolean {
+  return s.gate === "manual" && s.status === "skipped" && s.skip_condition?.state === "skipped";
+}
 
 /** What a waiting plugin gate shows: its plugin's latest note, when it
  * posted one. */

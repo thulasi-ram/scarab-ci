@@ -53,6 +53,7 @@ use crate::api::runs::read::gate_view::{
     DelegationTrailDto, GateConditionDto, GateFailureOutcome, GateNoteDto, GateResolutionDto,
     GateStateDto, GateVerdictDto, RunFailedGateDto,
 };
+use crate::api::runs::read::skip_condition::{SkipConditionDto, SkipConditionState};
 use crate::api::runs::read::withheld;
 use crate::api::runs::read::{
     AttemptDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
@@ -604,6 +605,7 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::attach::debug_pod_step,
         api::runs::rerun::rerun_step,
         api::runs::rerun::retry_step,
+        api::runs::rerun::ask_anyway,
         api::runs::rerun::rerun_plan,
         api::runs::rerun::pin_run_snapshots,
         api::runs::rerun::unpin_run_snapshots,
@@ -669,6 +671,8 @@ impl utoipa::Modify for StepUpResponses {
         GateStateDto,
         GateNoteDto,
         GateConditionDto,
+        SkipConditionDto,
+        SkipConditionState,
         DelegationTrailDto,
         GateRunDto,
         GateWaitDto,

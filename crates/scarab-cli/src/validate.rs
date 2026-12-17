@@ -311,6 +311,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
             Ok(ir) => {
                 println!("ok: {} step(s), ir v{}", ir.steps.len(), ir.ir_version);
                 let refused = print_approval_gates(&ir);
+                print_skip_conditions(&ir);
                 print_warnings(&ir);
                 i32::from(refused)
             }
@@ -406,6 +407,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
     // before the request: an unreachable server or a refused token still
     // leaves the author with them.
     let refused = print_approval_gates(&ir);
+    print_skip_conditions(&ir);
     print_warnings(&ir);
     let api = crate::security::Api::new(&server, &args.token);
     let path = format!("/v1/orgs/{org}/policy-test");
@@ -494,6 +496,30 @@ fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) -> bool {
          this check does not read"
     );
     !refusals.is_empty()
+}
+
+/// Say which Steps have a `skip_when` (ADR 0094) and its condition: each is
+/// Skipped by condition when it is reached and the condition is true, and
+/// the Steps after it are Skipped. A matrix's copies of one Step print once.
+fn print_skip_conditions(ir: &scarab_pipeline::PipelineIr) {
+    let s = crate::security::sanitize;
+    let mut seen = std::collections::BTreeSet::new();
+    for step in &ir.steps {
+        let Some(expr) = &step.skip_when else {
+            continue;
+        };
+        let id = step.id.split('[').next().unwrap_or(&step.id);
+        if !seen.insert(id) {
+            continue;
+        }
+        let what = if step.is_gate() { "gate" } else { "step" };
+        println!(
+            "{what} `{}`: skipped when it is reached if `{}` is true; the Steps after it are \
+             then skipped",
+            s(id),
+            s(expr)
+        );
+    }
 }
 
 /// Whether a rule reading input field `f` gets an answer that depends on

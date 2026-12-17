@@ -205,6 +205,10 @@ export default function StepPane(props: {
    * condition, the values it read, and why it did not approve. `null` for a
    * gate without one, and while viewing an older version. */
   gateCondition?: GateConditionLines | null;
+  /** A Step's `skip_when` (gates.ts `skipConditionLines`): the condition,
+   * the values it read, and whether it skipped the Step. `null` for a Step
+   * without one, and while viewing an older version. */
+  skipCondition?: GateConditionLines | null;
   /** The Run's pipeline name, for the origin line when the Run kept no
    * file. */
   pipeline?: string | null;
@@ -877,6 +881,15 @@ export default function StepPane(props: {
               {(c) => (
                 <div class="gate-status gate-cond-line">
                   {`approve_when: ${c().expression}`}
+                  <Show when={c().reads.length > 0}>{` · read ${c().reads.join(", ")}`}</Show>
+                  <Show when={c().verdict}>{(v) => ` · ${v()}`}</Show>
+                </div>
+              )}
+            </Show>
+            <Show when={props.skipCondition}>
+              {(c) => (
+                <div class="gate-status gate-cond-line" role="status">
+                  {`skip_when: ${c().expression}`}
                   <Show when={c().reads.length > 0}>{` · read ${c().reads.join(", ")}`}</Show>
                   <Show when={c().verdict}>{(v) => ` · ${v()}`}</Show>
                 </div>

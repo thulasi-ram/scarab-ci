@@ -39,12 +39,15 @@ fn gates_upstream_dependents_and_environment_authority() {
 environment: prod
 steps:
   - { id: build, image: busybox }
-  - { id: approve, gate: manual, needs: [build] }
+  - { id: approve, gate: manual, needs: [build], skip_when: "run.steps.build.status == 'failed'" }
   - { id: migrate, image: busybox, needs: [approve], secrets: [DB_URL] }
   - { id: ship, image: "busybox@sha256:abc", needs: [migrate], deploy: true }
 "#,
     )
     .unwrap();
+    // Run creation marks the Environment approval gates first.
+    let mut ir = ir;
+    scarab_policy::approval_gate::mark_environment_approval_gates(&mut ir);
     let input = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
 
     assert_eq!(input["pipeline"]["name"], ".scarab/deploy.yaml");
@@ -59,12 +62,15 @@ steps:
     assert_eq!(
         input["gates"],
         serde_json::json!([{
-            "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"]
+            "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"],
+            "skip_when": "run.steps.build.status == 'failed'", "environment_approval_gate": true,
+            "upstream_skip_when": []
         }])
     );
     let step = |i: usize| &input["steps"][i];
     assert_eq!(step(0)["upstream_gates"], serde_json::json!([]));
     assert_eq!(step(0)["uses_environment_authority"], false);
+    assert_eq!(step(0)["skip_when"], serde_json::Value::Null);
     // Transitive: `ship` is behind the gate through `migrate`.
     assert_eq!(
         step(2)["upstream_gates"],
@@ -73,6 +79,37 @@ steps:
     assert_eq!(step(1)["uses_environment_authority"], true, "secrets");
     assert_eq!(step(2)["uses_environment_authority"], true, "deploy");
     assert_eq!(step(2)["digest"], "sha256:abc");
+}
+
+/// A gate's input names the Steps upstream of it, through any number of
+/// `needs`, that have a `skip_when`; and it is an Environment approval gate
+/// only as Run creation marked it.
+#[test]
+fn a_gate_lists_the_skip_whens_upstream_of_it() {
+    let ir = scarab_pipeline::compile_yaml(
+        r#"
+environment: prod
+steps:
+  - { id: plan, image: busybox, results: [changes] }
+  - { id: noop, image: busybox, needs: [plan], skip_when: "outputs.plan.changes == 0" }
+  - { id: lint, image: busybox, skip_when: "run.steps.plan.status == 'failed'", needs: [plan] }
+  - { id: check, image: busybox, needs: [noop] }
+  - { id: approve, gate: manual, needs: [check] }
+  - { id: ship, image: busybox, needs: [approve], deploy: true }
+"#,
+    )
+    .unwrap();
+    let unmarked = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
+    assert_eq!(unmarked["gates"][0]["environment_approval_gate"], false);
+    let mut ir = ir;
+    scarab_policy::approval_gate::mark_environment_approval_gates(&mut ir);
+    let input = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
+    assert_eq!(input["gates"][0]["environment_approval_gate"], true);
+    assert_eq!(
+        input["gates"][0]["upstream_skip_when"],
+        serde_json::json!(["noop"]),
+        "`lint` is not upstream of the gate"
+    );
 }
 
 /// X7: a Policy can tell a secret that is also an environment variable

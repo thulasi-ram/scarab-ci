@@ -312,3 +312,153 @@ mod decide_gate_reach_records_its_policy_decision {
         tdb.cleanup().await;
     }
 }
+
+/// A Step's `skip_when` reach (ADR-0094 §1), the same in both stores: a
+/// skip moves the Step `Pending → Skipped` with its decision in one write;
+/// a decision that did not skip writes its record and moves nothing; and
+/// nothing is written once an intervention landed since the reads, once
+/// the Step left `Pending`, or once its latest Attempt moved.
+async fn decide_skip_when_writes_once_and_only_on_its_reads(db: &dyn Db) {
+    let leader = leader(db).await;
+    let skip = |step: &StepId, run: &RunId| {
+        vec![
+            scarab_engine::EventKind {
+                version: scarab_engine::EVENT_VERSION,
+                run: run.clone(),
+                kind: scarab_engine::StepSkippedByCondition {
+                    step: step.clone(),
+                    condition: condition(),
+                }
+                .payload(),
+                at: Timestamp(7),
+            },
+            scarab_engine::EventKind {
+                version: scarab_engine::EVENT_VERSION,
+                run: run.clone(),
+                kind: EventPayload::StepTransitioned {
+                    step: step.clone(),
+                    from: StepStatus::Pending,
+                    to: StepStatus::Skipped,
+                },
+                at: Timestamp(7),
+            },
+        ]
+    };
+
+    // Skipped: one write, the record before the transition.
+    let run = RunId("skipped".into());
+    let step = gate(db, &run).await;
+    let events = skip(&step, &run);
+    let s = seq(db, &run).await;
+    assert!(db
+        .decide_skip_when(&leader, &run, &step, s, None, StepStatus::Skipped, &events)
+        .await
+        .unwrap());
+    assert_eq!(
+        db.steps_of_run(&run).await.unwrap()[0].status,
+        StepStatus::Skipped
+    );
+    let kinds: Vec<EventPayload> = db
+        .events(&run)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        events.into_iter().map(|e| e.kind).collect::<Vec<_>>()
+    );
+    // The Step left `Pending`: a second decision writes nothing.
+    assert!(!db
+        .decide_skip_when(
+            &leader,
+            &run,
+            &step,
+            s,
+            None,
+            StepStatus::Skipped,
+            &skip(&step, &run)
+        )
+        .await
+        .unwrap());
+
+    // Not skipped: the record alone, the Step stays `Pending`.
+    let run = RunId("not-skipped".into());
+    let step = gate(db, &run).await;
+    let record = vec![scarab_engine::EventKind {
+        version: scarab_engine::EVENT_VERSION,
+        run: run.clone(),
+        kind: scarab_engine::SkipWhenNotSkipped {
+            step: step.clone(),
+            condition: condition(),
+            reason: "`skip_when` is false".into(),
+            error: false,
+        }
+        .payload(),
+        at: Timestamp(7),
+    }];
+    assert!(db
+        .decide_skip_when(
+            &leader,
+            &run,
+            &step,
+            seq(db, &run).await,
+            None,
+            StepStatus::Pending,
+            &record
+        )
+        .await
+        .unwrap());
+    assert_eq!(
+        db.steps_of_run(&run).await.unwrap()[0].status,
+        StepStatus::Pending
+    );
+    assert_eq!(db.events(&run).await.unwrap().len(), 1);
+
+    // An intervention since the reads, or an Attempt minted since: nothing.
+    let run = RunId("stale".into());
+    let step = gate(db, &run).await;
+    let stale = seq(db, &run).await + 1;
+    assert!(!db
+        .decide_skip_when(
+            &leader,
+            &run,
+            &step,
+            stale,
+            None,
+            StepStatus::Skipped,
+            &skip(&step, &run)
+        )
+        .await
+        .unwrap());
+    db.open_gate_wait(&leader, &run, &step, Timestamp(1), Timestamp(1))
+        .await
+        .unwrap()
+        .expect("the wait opens");
+    assert!(!db
+        .decide_skip_when(
+            &leader,
+            &run,
+            &step,
+            seq(db, &run).await,
+            None,
+            StepStatus::Skipped,
+            &skip(&step, &run)
+        )
+        .await
+        .unwrap());
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert_eq!(steps[0].status, StepStatus::Pending);
+    assert!(db
+        .events(&run)
+        .await
+        .unwrap()
+        .iter()
+        .all(|e| scarab_engine::StepSkippedByCondition::from_payload(&e.kind).is_none()));
+}
+
+contract_test!(
+    decide_skip_when,
+    decide_skip_when_writes_once_and_only_on_its_reads
+);

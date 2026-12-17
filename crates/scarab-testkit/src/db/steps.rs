@@ -267,6 +267,45 @@ impl InMemoryState {
         Ok(())
     }
 
+    /// [`StepStore::decide_skip_when`] under the caller's lock.
+    #[allow(clippy::too_many_arguments)] // the port's arguments
+    fn decide_skip_when(
+        &mut self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        frontier: Option<&AttemptId>,
+        to: StepStatus,
+        events: &[EventKind],
+    ) -> Result<bool, DbError> {
+        // One lock = the Postgres transaction.
+        self.holds_leader_term(leader)?;
+        if self.run_rearm_seqs.get(run).copied().unwrap_or(0) != rearm_seq {
+            return Ok(false);
+        }
+        let Some(rec) = self.steps.get(&(run.clone(), step.clone())) else {
+            return Ok(false);
+        };
+        let latest = rec
+            .attempts
+            .iter()
+            .max_by_key(|a| attempt_order_key(a))
+            .map(|a| &a.id);
+        if rec.status != Some(StepStatus::Pending) || latest != frontier {
+            return Ok(false);
+        }
+        self.take_event_append_failure(events)?;
+        if to != StepStatus::Pending {
+            self.steps
+                .get_mut(&(run.clone(), step.clone()))
+                .expect("checked above")
+                .set_status(to);
+        }
+        self.events.extend(events.iter().cloned());
+        Ok(true)
+    }
+
     fn record_attempt(
         &mut self,
         run: &RunId,
@@ -519,6 +558,20 @@ impl StepStore for InMemoryDb {
         self.interleave_point("commit_step_transition").await;
         self.state()
             .commit_step_transition(run, step, from, to, frontier, stamp, events, outbox)
+    }
+
+    async fn decide_skip_when(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        rearm_seq: u64,
+        frontier: Option<&AttemptId>,
+        to: StepStatus,
+        events: &[EventKind],
+    ) -> Result<bool, DbError> {
+        self.state()
+            .decide_skip_when(leader, run, step, rearm_seq, frontier, to, events)
     }
 
     async fn record_attempt(

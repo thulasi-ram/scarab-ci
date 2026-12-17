@@ -67,6 +67,7 @@ fn step(id: &str) -> Step {
         origin: cap(vec![]),
         upstream_gates: cap(vec![]),
         guarded_off: None,
+        skip_when: None,
     }
 }
 
@@ -115,6 +116,9 @@ fn base() -> RunCreateInput {
             kind: GateKind::Manual,
             origin: cap(vec![]),
             dependents: strings(&["deploy/helm"]),
+            skip_when: None,
+            environment_approval_gate: None,
+            upstream_skip_when: None,
         }]),
         services: None,
         principal: None,
@@ -321,6 +325,9 @@ fn every_plugin_gate_is_refused() {
         kind: GateKind::Plugin,
         origin: cap(vec![origin(OriginKind::Plugin, "argocd")]),
         dependents: strings(&[]),
+        skip_when: None,
+        environment_approval_gate: None,
+        upstream_skip_when: None,
     }]);
     assert!(applies(&s, when, &input));
 }
@@ -440,6 +447,9 @@ fn payments_projects_get_one_plugin() {
             kind: GateKind::Plugin,
             origin: cap(vec![origin(OriginKind::Plugin, plugin)]),
             dependents: strings(&[]),
+            skip_when: None,
+            environment_approval_gate: None,
+            upstream_skip_when: None,
         }]);
         input
     };
@@ -980,4 +990,80 @@ fn guarded_off_reads_with_has_and_an_input_recorded_without_it_still_decides() {
         "{:?}",
         d.results[0].outcome
     );
+}
+
+/// ADR 0094 §6: an org that wants a person on every prod gate refuses a
+/// `skip_when` on an Environment approval gate. Both fields are read with
+/// `has()`, so an input recorded before they existed still decides.
+#[test]
+fn a_rule_refuses_skip_when_on_an_environment_approval_gate() {
+    let s = schema();
+    let when = "gates.exists(g, has(g.skip_when) && has(g.environment_approval_gate) && \
+                g.environment_approval_gate)";
+    assert!(!applies(&s, when, &base()));
+    let mut input = base();
+    input.gates = cap(vec![Gate {
+        id: "approve".to_string(),
+        kind: GateKind::Manual,
+        origin: cap(vec![]),
+        dependents: strings(&["deploy/helm"]),
+        skip_when: Some("outputs.plan.changes == 0".into()),
+        environment_approval_gate: Some(true),
+        upstream_skip_when: None,
+    }]);
+    assert!(applies(&s, when, &input));
+
+    // A recorded input with neither key on its gate.
+    let rule = compile_rule(&s, when, "denied").unwrap();
+    let mut recorded = serde_json::to_value(base()).unwrap();
+    for gate in recorded["gates"].as_array_mut().unwrap() {
+        let gate = gate.as_object_mut().unwrap();
+        gate.remove("skip_when");
+        gate.remove("environment_approval_gate");
+    }
+    let input = base();
+    let ctx = MatchContext {
+        project: input.project.name.clone(),
+        environment: input.pipeline.environment.clone(),
+        trigger_kind: input.trigger.kind,
+    };
+    let d = evaluate(
+        Checkpoint::RunCreate,
+        scarab_policy::run_create::SCHEMA_VERSION,
+        &recorded,
+        &ctx,
+        std::slice::from_ref(&rule.ir),
+    );
+    assert!(
+        matches!(d.results[0].outcome, PolicyOutcome::Passed),
+        "{:?}",
+        d.results[0].outcome
+    );
+}
+
+/// A Policy can refuse a `skip_when` placed on a Step in front of a prod
+/// gate, which skips the gate as a skip on the gate does.
+#[test]
+fn a_rule_refuses_a_skip_when_upstream_of_an_environment_approval_gate() {
+    let s = schema();
+    let when =
+        "gates.exists(g, has(g.environment_approval_gate) && g.environment_approval_gate && \
+                has(g.upstream_skip_when) && size(g.upstream_skip_when) > 0)";
+    let gate = |upstream: Option<&[&str]>| Gate {
+        id: "approve".to_string(),
+        kind: GateKind::Manual,
+        origin: cap(vec![]),
+        dependents: strings(&["deploy/helm"]),
+        skip_when: None,
+        environment_approval_gate: Some(true),
+        upstream_skip_when: upstream.map(|u| strings(u)),
+    };
+    let mut input = base();
+    input.gates = cap(vec![gate(Some(&["noop"]))]);
+    assert!(applies(&s, when, &input));
+    input.gates = cap(vec![gate(Some(&[]))]);
+    assert!(!applies(&s, when, &input));
+    // An input recorded before the field existed.
+    input.gates = cap(vec![gate(None)]);
+    assert!(!applies(&s, when, &input));
 }

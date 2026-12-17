@@ -3,6 +3,8 @@
 
 /// The Run page's gate resolution per step.
 pub(crate) mod gate_view;
+/// How each Step's `skip_when` decided its current reach.
+pub(crate) mod skip_condition;
 /// What each Step was given less of than its Pipeline declares.
 pub(crate) mod withheld;
 /// The part of that list the server's config or the Run's settings decide.
@@ -491,6 +493,12 @@ pub struct StepStatusDto {
     /// never run in this Run, so a Rerun of it is refused. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guarded_off_need: Option<String>,
+    /// A step behind a step that is **skipped by condition**: the id of
+    /// that step, which it needs directly or through other steps. A Rerun
+    /// or Retry of it is refused: it would be skipped again. Rerun the
+    /// skipped step, or Ask anyway on a gate. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_by_condition_need: Option<String>,
     /// A `failed` step whose failure its author allowed: its last attempt
     /// exited with a code its `allow_failure` lists, so the step does not
     /// fail the Run. Omitted when false.
@@ -583,6 +591,17 @@ pub struct StepStatusDto {
     /// Absent before the gate is reached (again, after a retry or rerun).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_condition: Option<gate_view::GateConditionDto>,
+    /// The step's `skip_when` as written: a condition decided once when the
+    /// step is reached, which skips it when true. Absent for a step without
+    /// one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_when: Option<String>,
+    /// How that condition decided the step's current reach: skipped by
+    /// condition with the values it read, not skipped and why, or asked for
+    /// anyway. Absent before the step is reached (again, after a Rerun or
+    /// Retry).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_condition: Option<skip_condition::SkipConditionDto>,
     /// This Step declares `secrets:` and gets none of them, because the Run
     /// is treated as code from a fork. Omitted when false. The same as a
     /// `withheld` entry of kind `secrets` and cause `fork_code`.
@@ -981,6 +1000,26 @@ pub(crate) async fn get_run(
                 .map(|need| (s.step.clone(), need.0))
         })
         .collect();
+    // A Rerun or Retry behind a Step skipped by condition is refused, so the
+    // Step says which one it is behind.
+    let by_condition = scarab_engine::skipped_by_condition(&events, &steps);
+    let skipped_by_condition_needs: std::collections::HashMap<scarab_engine::StepId, String> =
+        steps
+            .iter()
+            .filter_map(|s| {
+                scarab_engine::guarded_off_need(&s.step, &steps, &by_condition)
+                    .map(|need| (s.step.clone(), need.0))
+            })
+            .collect();
+    let mut skip_reaches: std::collections::HashMap<String, scarab_engine::SkipWhenReach> = steps
+        .iter()
+        .filter_map(|s| {
+            scarab_engine::skip_when_reach(&events, &s.step).map(|r| (s.step.0.clone(), r))
+        })
+        .collect();
+    let skip_people = st
+        .people(skip_reaches.values().filter_map(skip_condition::asked_by))
+        .await;
     // What each Step was given less of than the Pipeline declares: derived
     // from the deploy context and the stored specs, and recorded at launch.
     let deploy_context = st.db.run_deploy_context(&run).await?;
@@ -1100,12 +1139,17 @@ pub(crate) async fn get_run(
         let step_guarded_off =
             s.status == scarab_engine::StepStatus::Skipped && guarded_off.contains(&s.step);
         let step_guarded_off_need = guarded_off_needs.get(&s.step).cloned();
+        let skipped_by_condition_need = skipped_by_condition_needs.get(&s.step).cloned();
+        let skip_condition = skip_reaches.remove(&s.step.0).map(|r| {
+            skip_condition::skip_condition_dto(r, origin_view.skip_when.as_deref(), &skip_people)
+        });
         step_dtos.push(StepStatusDto {
             key: s.key.unwrap_or_else(|| s.step.0.clone()),
             id: s.step.0,
             status: step_status_name(s.status).to_string(),
             guarded_off: step_guarded_off,
             guarded_off_need: step_guarded_off_need,
+            skipped_by_condition_need,
             allowed_failure,
             attempts: s.attempts.len(),
             attempt_list,
@@ -1124,6 +1168,8 @@ pub(crate) async fn get_run(
             gate_note: view.gate_note,
             approve_when: origin_view.approve_when,
             gate_condition: view.gate_condition,
+            skip_when: origin_view.skip_when,
+            skip_condition,
             secrets_withheld,
             withheld,
         });

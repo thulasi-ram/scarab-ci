@@ -343,6 +343,102 @@ async fn retired_build_at_launch(
     ))
 }
 
+/// Why the scheduler may not launch `step` of `run` now because of its
+/// `skip_when` (ADR-0094 §4, §9): its reach was never decided, or it
+/// skipped the Step, or it had no value. `None` for a Step with no
+/// `skip_when`, and for one whose reach was decided and did not skip it.
+/// Only the scheduler's launch asks: the Origin panel and a debug attach
+/// render a Step whose re-armed reach is not decided yet, and launch
+/// nothing.
+pub(crate) async fn skip_when_launch_refusal(
+    db: &dyn Db,
+    run: &RunId,
+    step: &StepId,
+) -> Result<Option<String>, DbError> {
+    let ir = db.run_ir(run).await?;
+    let Some(expr) = ir
+        .as_ref()
+        .and_then(|ir| ir_step(ir, step))
+        .and_then(|s| s.get("skip_when")?.as_str())
+    else {
+        return Ok(None);
+    };
+    Ok(crate::event::skip_when_refusal(
+        &db.events(run).await?,
+        step,
+        expr,
+    ))
+}
+
+/// Decide Step `step`'s `skip_when` `expr` once, when it is reached
+/// (ADR-0094 §1), by [`scarab_pipeline::decide_skip_when`] with the Run's
+/// stored facts, as [`decide_gate_condition`] gathers them, in the scope
+/// [`scarab_pipeline::skip_when_scope`] gives: a plugin gate's condition
+/// reads its caller's scope. A Run this server does not know the IR version
+/// of, or a scope that does not read, decides no value. `steps` are the
+/// Run's Steps, read with the decision. `Err` is the store failing.
+pub(crate) async fn decide_skip_when(
+    db: &dyn Db,
+    run: &RunId,
+    step: &StepRun,
+    expr: &str,
+    steps: &[StepRun],
+) -> Result<scarab_pipeline::SkipDecision, DbError> {
+    let no_value = |reason: String| scarab_pipeline::SkipDecision::Error {
+        values: BTreeMap::new(),
+        reason,
+    };
+    let ir = db.run_ir(run).await?;
+    if let Err(why) = known_ir_version(ir.as_ref()) {
+        return Ok(no_value(why));
+    }
+    let spec = ir.as_ref().and_then(|ir| ir_step(ir, &step.step));
+    let mut scopes = [None, None];
+    for (slot, key) in scopes.iter_mut().zip(["skip_scope", "scope"]) {
+        if let Some(raw) = spec.and_then(|s| s.get(key)) {
+            match serde_json::from_value::<scarab_pipeline::Scope>(raw.clone()) {
+                Ok(s) => *slot = Some(s),
+                Err(e) => return Ok(no_value(format!("its scope cannot be read: {e}"))),
+            }
+        }
+    }
+    let [skip_scope, scope] = scopes;
+    let plugin_gate = spec.is_some_and(|s| s.get("plugin_gate").is_some_and(|g| !g.is_null()));
+    let matrix_values: BTreeMap<String, String> = spec
+        .and_then(|s| s.get("matrix_values"))
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default();
+    let params = db.run_params(run).await?;
+    let event = db.run_event_facts(run).await?;
+    let results = needs_results(db, run, &step.needs, steps).await?;
+    let statuses = upstream_statuses(&step.step, steps);
+    Ok(scarab_pipeline::decide_skip_when(
+        expr,
+        scarab_pipeline::skip_when_scope(skip_scope.as_ref(), scope.as_ref(), plugin_gate),
+        &matrix_values,
+        &params,
+        &results,
+        &statuses,
+        &event,
+    ))
+}
+
+/// Each Step's `skip_when` (ADR-0094) in `run`'s stored IR, by step id.
+/// Empty for a Run whose Pipeline has none.
+pub(crate) fn skip_when_conditions(
+    ir: Option<&serde_json::Value>,
+) -> std::collections::HashMap<StepId, String> {
+    ir.and_then(|ir| ir.get("steps")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let id = s.get("id")?.as_str()?;
+            let expr = s.get("skip_when")?.as_str()?;
+            Some((StepId(id.to_string()), expr.to_string()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{

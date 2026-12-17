@@ -4,6 +4,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, FailureKind, RunId, RunStatus, StepId, StepStatus, Timestamp};
 
+mod guarded_off;
+mod skip_condition;
+
+pub use guarded_off::guarded_off_steps;
+pub(crate) use skip_condition::skip_when_refusal;
+pub use skip_condition::{
+    skip_when_reach, skipped_by_condition, skipped_by_condition_cascade, SkipWhenReach,
+};
+
 /// An entry in the append-only event log that is the run's source of truth.
 ///
 /// The `version` field makes the log **version-tolerant**: older events with
@@ -147,6 +156,153 @@ impl StepGuardedOff {
         }
         Some(Self {
             step: StepId(v["step"].as_str()?.to_string()),
+        })
+    }
+}
+
+/// The `event` of the [`EventPayload::Raw`] entry a [`StepSkippedByCondition`] is.
+pub const STEP_SKIPPED_BY_CONDITION: &str = "StepSkippedByCondition";
+
+/// `step`'s `skip_when` was true when the Step was reached (ADR-0094 §1): it
+/// is **Skipped by condition**. Journaled in the same commit as the Step's
+/// `Pending → Skipped` transition, right before it, with the condition and
+/// the values it read, so a replay reads the decision instead of deciding
+/// again. It is never read as guarded off.
+///
+/// An [`EventPayload::Raw`] entry, as a [`GateConditionNotApproved`] is, so a
+/// server from before it still reads the Run's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepSkippedByCondition {
+    pub step: StepId,
+    pub condition: GateCondition,
+}
+
+impl StepSkippedByCondition {
+    /// The event-log entry that records it.
+    pub fn payload(&self) -> EventPayload {
+        EventPayload::Raw(serde_json::json!({
+            "event": STEP_SKIPPED_BY_CONDITION,
+            "step": self.step.0,
+            "condition": {
+                "expression": self.condition.expression,
+                "values": self.condition.values,
+            },
+        }))
+    }
+
+    /// The record `payload` is, or `None` for any other entry.
+    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
+        let EventPayload::Raw(v) = payload else {
+            return None;
+        };
+        if v["event"] != STEP_SKIPPED_BY_CONDITION {
+            return None;
+        }
+        Some(Self {
+            step: StepId(v["step"].as_str()?.to_string()),
+            condition: serde_json::from_value(v["condition"].clone()).ok()?,
+        })
+    }
+}
+
+/// The `event` of the [`EventPayload::Raw`] entry a [`SkipWhenNotSkipped`] is.
+pub const SKIP_WHEN_NOT_SKIPPED: &str = "SkipWhenNotSkipped";
+
+/// `step`'s `skip_when` did not skip it when it was reached (ADR-0094 §4),
+/// journaled once per reach so the decision is not made again. `reason`
+/// says why: the condition is false, or (`error`) it has no value (a
+/// Result the Step did not publish, a value that is not a boolean, an
+/// error). A gate is then decided as it would be without the key; a
+/// container Step runs, or, on an `error`, fails with failure class
+/// `config` when it launches.
+///
+/// An [`EventPayload::Raw`] entry, as a [`GateConditionNotApproved`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkipWhenNotSkipped {
+    pub step: StepId,
+    pub condition: GateCondition,
+    pub reason: String,
+    /// The condition has no value, rather than being `false`.
+    pub error: bool,
+}
+
+impl SkipWhenNotSkipped {
+    /// The event-log entry that records it.
+    pub fn payload(&self) -> EventPayload {
+        EventPayload::Raw(serde_json::json!({
+            "event": SKIP_WHEN_NOT_SKIPPED,
+            "step": self.step.0,
+            "condition": {
+                "expression": self.condition.expression,
+                "values": self.condition.values,
+            },
+            "reason": self.reason,
+            "error": self.error,
+        }))
+    }
+
+    /// The record `payload` is, or `None` for any other entry.
+    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
+        let EventPayload::Raw(v) = payload else {
+            return None;
+        };
+        if v["event"] != SKIP_WHEN_NOT_SKIPPED {
+            return None;
+        }
+        Some(Self {
+            step: StepId(v["step"].as_str()?.to_string()),
+            condition: serde_json::from_value(v["condition"].clone()).ok()?,
+            reason: v["reason"].as_str().unwrap_or_default().to_string(),
+            error: v["error"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+/// The `event` of the [`EventPayload::Raw`] entry a [`SkipWhenAskedAnyway`] is.
+pub const SKIP_WHEN_ASKED_ANYWAY: &str = "SkipWhenAskedAnyway";
+
+/// **Ask anyway** (ADR-0094 §7): `by` re-armed gate `step`, which was
+/// Skipped by condition, without its `skip_when` for this reach. Journaled
+/// in the Rerun's commit, after the gate's re-arm, so the reach it starts
+/// waits for a person: neither its `skip_when` nor its `approve_when` is
+/// decided.
+///
+/// An [`EventPayload::Raw`] entry, as a [`GateConditionNotApproved`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkipWhenAskedAnyway {
+    pub step: StepId,
+    pub by: Option<String>,
+    pub via: Option<DelegationTrail>,
+}
+
+impl SkipWhenAskedAnyway {
+    /// The event-log entry that records it.
+    pub fn payload(&self) -> EventPayload {
+        let mut v = serde_json::json!({
+            "event": SKIP_WHEN_ASKED_ANYWAY,
+            "step": self.step.0,
+        });
+        if let Some(by) = &self.by {
+            v["by"] = by.clone().into();
+        }
+        if let Some(via) = &self.via {
+            v["via"] = serde_json::to_value(via).unwrap_or_default();
+        }
+        EventPayload::Raw(v)
+    }
+
+    /// The record `payload` is, or `None` for any other entry.
+    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
+        let EventPayload::Raw(v) = payload else {
+            return None;
+        };
+        if v["event"] != SKIP_WHEN_ASKED_ANYWAY {
+            return None;
+        }
+        Some(Self {
+            step: StepId(v["step"].as_str()?.to_string()),
+            by: v["by"].as_str().map(str::to_string),
+            via: serde_json::from_value(v["via"].clone()).ok(),
         })
     }
 }

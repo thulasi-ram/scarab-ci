@@ -1545,7 +1545,8 @@ impl<'a> Scheduler<'a> {
     }
 
     /// Render a step's launch spec (ADR-0041, ADR-0076) with
-    /// [`render_launch_spec`](crate::render::render_launch_spec), returning
+    /// [`render_launch_spec`](crate::render::render_launch_spec), after its
+    /// `skip_when` refusal ([`skip_when_launch_refusal`](crate::render::skip_when_launch_refusal)), returning
     /// the launchable spec — or the render error (`Ok(Err(_))`) when a
     /// reference is bad, which the caller turns into a *step* failure
     /// (fail-fast, not a scheduler error). A `DbError` (infra) propagates as
@@ -1561,6 +1562,11 @@ impl<'a> Scheduler<'a> {
         step: &StepId,
         spec: StepSpec,
     ) -> Result<Result<StepSpec, String>, SchedulerError> {
+        // A Step with a `skip_when` launches only once its reach was decided
+        // and did not skip it (ADR-0094 §4, §9).
+        if let Some(why) = crate::render::skip_when_launch_refusal(self.db, run, step).await? {
+            return Ok(Err(why));
+        }
         Ok(crate::render::render_launch_spec(self.db, run, step, spec).await?)
     }
 }

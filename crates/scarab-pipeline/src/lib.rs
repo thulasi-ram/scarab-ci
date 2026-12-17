@@ -44,8 +44,9 @@ mod validate;
 mod when;
 
 pub use render::{
-    decide_condition, decide_registry_auth, preview_image, render, render_inputs,
-    ConditionDecision, Facts, Rendered, Results, StepStatuses, Templates,
+    decide_condition, decide_registry_auth, decide_skip_when, preview_image, render, render_inputs,
+    skip_when_scope, ConditionDecision, Facts, Rendered, Results, SkipDecision, StepStatuses,
+    Templates,
 };
 pub use scope::{Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs};
 
@@ -66,9 +67,10 @@ pub use ir::{
     scarab_sets_env, stored_gate, upstream_follows, url_path_segment, Concurrency, PipelineIr,
     PipelineKind, RetiredBuild, StoredGateKeys, TriggerFilter, Triggers,
     BUILDKIT_PROCESS_SANDBOX_ENV, BUILD_LIBRARY_DOCS, FORK_PR_ENV, IR_VERSION,
-    IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE,
-    MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
-    SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
+    IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    LIBRARY_NAME_MAX, LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE,
+    RETIRED_DEPLOYMENTS, SCARAB_SET_ENV, SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR,
+    UPSTREAM_STATUSES,
 };
 pub use params::{Interface, OutputSpec, ParamSpec, ParamType};
 pub use scope::ValueSource;

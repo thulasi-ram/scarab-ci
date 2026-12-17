@@ -5,6 +5,7 @@ pub(crate) mod approve_when;
 pub(crate) mod checks;
 pub(crate) mod interface;
 pub(crate) mod lint;
+pub(crate) mod skip_when;
 pub(crate) mod status_reads;
 
 use crate::ir::{
@@ -862,6 +863,7 @@ pub(crate) fn validate_with(
     // reads `run`.
     validate_status_reads(ir, &mut diagnostics);
     approve_when::validate_approve_when(ir, &mut diagnostics);
+    skip_when::validate_skip_when(ir, &mut diagnostics);
     refuse_status_in_guards(ir, &mut diagnostics);
 
     // A `${{ … }}` in a shell script whose value the check refuses there.

@@ -239,7 +239,8 @@ fn route_list(routes: Routes) -> Routes {
     };
     use crate::api::runs::read::{get_events, get_run, list_repo_runs, list_runs};
     use crate::api::runs::rerun::{
-        cancel_run, pin_run_snapshots, rerun_plan, rerun_step, retry_step, unpin_run_snapshots,
+        ask_anyway, cancel_run, pin_run_snapshots, rerun_plan, rerun_step, retry_step,
+        unpin_run_snapshots,
     };
     use crate::api::runs::results::ingest_step_results;
     use crate::api::runs::{refused_runs, run_origin};
@@ -642,6 +643,13 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/runs/{id}/gates/{step}/release",
             &ops::GATE_RELEASE,
             release_gate_external,
+        )
+        // Ask anyway re-arms a gate its `skip_when` skipped: a Rerun of the
+        // gate, so it is the Rerun operation.
+        .post(
+            "/v1/runs/{id}/gates/{step}/ask-anyway",
+            &ops::STEP_RERUN,
+            ask_anyway,
         )
         .get(
             "/v1/runs/{id}/steps/{step}/results",

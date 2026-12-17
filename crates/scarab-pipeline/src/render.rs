@@ -422,11 +422,152 @@ pub fn decide_condition(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> ConditionDecision {
-    let not = |values, reason: String| ConditionDecision {
-        approved: false,
-        values,
-        reason: Some(reason),
-    };
+    let (value, values) = evaluate_condition(
+        expr,
+        scope,
+        matrix_values,
+        params,
+        results,
+        statuses,
+        event,
+        Unpublished::NoValue,
+    );
+    match value {
+        Ok(approved) => ConditionDecision {
+            approved,
+            values,
+            reason: None,
+        },
+        Err(reason) => ConditionDecision {
+            approved: false,
+            values,
+            reason: Some(reason),
+        },
+    }
+}
+
+/// What a Step's `skip_when` decided when the Step was reached (ADR-0094):
+/// [`decide_skip_when`]. Each carries the values the condition read, by the
+/// path it read them at (`outputs.plan.changes`); a read with no value is
+/// absent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkipDecision {
+    /// The condition is `true`: the Step is **Skipped by condition**.
+    Skip { values: BTreeMap<String, Value> },
+    /// The condition is `false`: a container Step runs, and a gate is
+    /// decided as it would be without the key. `reason` says so, for the
+    /// gate to show.
+    NoSkip {
+        values: BTreeMap<String, Value>,
+        reason: String,
+    },
+    /// The condition has no value: a read with no value (a Result the Step
+    /// did not publish), a value that is not `true` or `false`, or an error.
+    /// A container Step fails with failure class `config`, not retried; a
+    /// gate is decided as without the key. `reason` says what has no value
+    /// or what went wrong, without the expression.
+    Error {
+        values: BTreeMap<String, Value>,
+        reason: String,
+    },
+}
+
+impl SkipDecision {
+    /// Whether the Step is skipped.
+    pub fn skips(&self) -> bool {
+        matches!(self, SkipDecision::Skip { .. })
+    }
+
+    /// The values the condition read.
+    pub fn values(&self) -> &BTreeMap<String, Value> {
+        match self {
+            SkipDecision::Skip { values }
+            | SkipDecision::NoSkip { values, .. }
+            | SkipDecision::Error { values, .. } => values,
+        }
+    }
+}
+
+/// The scope a Step's `skip_when` reads, given its `skip_scope`, its own
+/// `scope` and whether it is a plugin gate (its `plugin_gate` is set): the
+/// `skip_scope` the compiler wrote for the condition alone, when there is
+/// one; else, for a plugin gate, whose condition was written on the
+/// `invoke:` Step, that Step's scope, the gate's caller; else its own. Pass
+/// the result to [`decide_skip_when`].
+pub fn skip_when_scope<'a>(
+    skip_scope: Option<&'a Scope>,
+    scope: Option<&'a Scope>,
+    plugin_gate: bool,
+) -> Option<&'a Scope> {
+    skip_scope.or(match plugin_gate {
+        true => scope.and_then(|s| s.caller.as_deref()),
+        false => scope,
+    })
+}
+
+/// Decide Step condition `skip_when` `expr` once, when its Step is reached
+/// (ADR-0094 §1), by the binder [`decide_condition`] uses, in `scope` (from
+/// [`skip_when_scope`]): `outputs` the `results` of the Step's `needs`
+/// (a matrix need as the list of its instances), `run` the `statuses` of
+/// the Steps upstream of it, `inputs`, `matrix` and `event`. Only a value
+/// that is exactly `true` skips; `false` is told apart from a condition
+/// with no value, which a container Step fails on.
+pub fn decide_skip_when(
+    expr: &str,
+    scope: Option<&Scope>,
+    matrix_values: &BTreeMap<String, String>,
+    params: &BTreeMap<String, Value>,
+    results: &Results,
+    statuses: &StepStatuses,
+    event: &Map<String, Value>,
+) -> SkipDecision {
+    let (value, values) = evaluate_condition(
+        expr,
+        scope,
+        matrix_values,
+        params,
+        results,
+        statuses,
+        event,
+        Unpublished::Empty,
+    );
+    match value {
+        Ok(true) => SkipDecision::Skip { values },
+        Ok(false) => SkipDecision::NoSkip {
+            values,
+            reason: "`skip_when` is false".to_string(),
+        },
+        Err(reason) => SkipDecision::Error { values, reason },
+    }
+}
+
+/// How a condition reads `outputs.<id>` of a need that published no Result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unpublished {
+    /// It has no value. `approve_when` reads it so: a gate must not be
+    /// released because `!has(...)` is true of a need that published
+    /// nothing, or of an allowed failure whose Results are dropped.
+    NoValue,
+    /// It reads as `{}`, so `has(outputs.<id>.<name>)` is false instead of
+    /// an error (ADR-0094 §3). `skip_when` reads it so: a skip grants
+    /// nothing.
+    Empty,
+}
+
+/// Evaluate a condition decided when its Step is reached (`approve_when`,
+/// `skip_when`): its value, or why it has none (a read with no value, a
+/// value that is not `true` or `false`, an error), and the values it read.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_condition(
+    expr: &str,
+    scope: Option<&Scope>,
+    matrix_values: &BTreeMap<String, String>,
+    params: &BTreeMap<String, Value>,
+    results: &Results,
+    statuses: &StepStatuses,
+    event: &Map<String, Value>,
+    unpublished: Unpublished,
+) -> (Result<bool, String>, BTreeMap<String, Value>) {
     let bound = match bind_inputs(
         scope,
         matrix_values,
@@ -437,25 +578,33 @@ pub fn decide_condition(
         inputs_read([expr]).as_ref(),
     ) {
         Ok(bound) => bound,
-        Err(e) => return not(BTreeMap::new(), e),
+        Err(e) => return (Err(e), BTreeMap::new()),
     };
-    let ctx = Value::Object(bound.ctx);
-    let (values, missing) = condition_reads(expr, &ctx);
-    match cel::eval(expr, &ctx) {
-        Ok(Value::Bool(approved)) => ConditionDecision {
-            approved,
-            values,
-            reason: None,
-        },
-        Ok(other) => not(
-            values,
-            format!("the condition is `{other}`, not `true` or `false`"),
-        ),
-        Err(e) => match missing {
-            Some(path) => not(values, format!("`{path}` has no value")),
-            None => not(values, e.to_string()),
-        },
+    let mut ctx = bound.ctx;
+    // The compiler allows an `outputs.<id>` read only of a Step the
+    // condition may read.
+    if let (Unpublished::Empty, Some(Value::Object(outputs))) =
+        (unpublished, ctx.get_mut("outputs"))
+    {
+        for r in cel::reads(expr).unwrap_or_default() {
+            if let (true, Some(name)) = (r.var == "outputs", r.first) {
+                outputs
+                    .entry(name)
+                    .or_insert_with(|| Value::Object(Map::new()));
+            }
+        }
     }
+    let ctx = Value::Object(ctx);
+    let (values, missing) = condition_reads(expr, &ctx);
+    let value = match cel::eval(expr, &ctx) {
+        Ok(Value::Bool(b)) => Ok(b),
+        Ok(other) => Err(format!("the condition is `{other}`, not `true` or `false`")),
+        Err(e) => match missing {
+            Some(path) => Err(format!("`{path}` has no value")),
+            None => Err(e.to_string()),
+        },
+    };
+    (value, values)
 }
 
 /// The values `expr` reads from `ctx`, by path, and the first read with a

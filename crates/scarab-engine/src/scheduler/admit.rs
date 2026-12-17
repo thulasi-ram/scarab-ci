@@ -2,6 +2,7 @@
 //! claiming ready steps with a launch intent.
 
 use super::gates::{only_gate_waits, ForkGates, ForkHold, GateHolds};
+use super::reach_condition::SkipWhenStep;
 use super::services::{current_service_take, shared_service_failures};
 use super::*;
 
@@ -247,6 +248,9 @@ impl<'a> Scheduler<'a> {
         // and at most once per pass.
         let mut journal: Option<Vec<EventKind>> = None;
         let pass_at = self.clock.now().await;
+        // Each Step's `skip_when`, from the IR: read the first time a Step
+        // is reached, and at most once per pass.
+        let mut skip_whens: Option<HashMap<StepId, String>> = None;
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -266,6 +270,22 @@ impl<'a> Scheduler<'a> {
             }
             let gate_waits = hold == ForkHold::Waits;
             if deps_satisfied(step) && !gate_waits {
+                // Its `skip_when` first (ADR-0094 §1), once per reach: before
+                // the Data Depot wait, the shared-service check and
+                // skip-if-unchanged. A condition with no value fails the
+                // Step there, with no Attempt.
+                let skip_when = match &skip_whens {
+                    Some(m) => m,
+                    None => skip_whens.insert(crate::render::skip_when_conditions(
+                        self.db.run_ir(run).await?.as_ref(),
+                    )),
+                };
+                if let Some(expr) = skip_when.get(&step.step) {
+                    match self.reach_skip_when(leader, run, &step.step, expr).await? {
+                        SkipWhenStep::Proceeds | SkipWhenStep::AskedAnyway => {}
+                        SkipWhenStep::Leaves => continue,
+                    }
+                }
                 // A step waiting for the Data Depot stays Pending until its
                 // not-before time (GH 298). The time is in the journal, so
                 // a restarted server keeps it; each pass checks it, as a

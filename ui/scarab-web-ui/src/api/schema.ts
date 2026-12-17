@@ -2839,6 +2839,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{id}/gates/{step}/ask-anyway": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * **Ask anyway** on a gate that is Skipped by condition: re-arm it without
+         *     its `skip_when` for the reach this starts, so it waits for a person, with
+         *     its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
+         *     not decided for that reach), and the Steps after it come back. Only a
+         *     `manual` gate asks a person, so only one can be asked anyway. It adds a
+         *     person and grants nothing, so it is authorized as a Rerun is: recorded
+         *     as a Rerun of the gate (a new Take) with who asked. In a Fork Run it
+         *     re-arms the Fork Run approval gate too, as any Rerun does.
+         */
+        post: operations["ask_anyway"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{id}/gates/{step}/reject": {
         parameters: {
             query?: never;
@@ -8389,6 +8415,44 @@ export interface components {
             key: string;
         };
         /**
+         * @description How a Step's `skip_when` decided its current reach. Absent before the
+         *     Step is reached (again, after a Rerun or Retry).
+         */
+        SkipConditionDto: {
+            /**
+             * @description Who asked for the gate anyway, by handle. Absent unless
+             *     `asked_anyway`.
+             */
+            by?: string | null;
+            /**
+             * @description The condition had no value, rather than being false. Omitted when
+             *     false.
+             */
+            error?: boolean;
+            /** @description The condition as written. */
+            expression: string;
+            /**
+             * @description Why it did not skip: the condition is false, or why it has no value
+             *     (a missing Result, a value that is not a boolean, an error). Absent
+             *     unless `not_skipped`.
+             */
+            reason?: string | null;
+            state: components["schemas"]["SkipConditionState"];
+            /**
+             * @description The values the condition read, by the path it read them at
+             *     (`outputs.plan`). A read with no value is absent. Empty for
+             *     `asked_anyway`.
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * @description How a `skip_when` decided a Step's current reach.
+         * @enum {string}
+         */
+        SkipConditionState: "skipped" | "not_skipped" | "asked_anyway";
+        /**
          * @description The cold-tier retention promise over one Run's **Workspace Snapshots**.
          *
          *     Workspace Snapshots have two tiers with two policies. The warm
@@ -8672,6 +8736,20 @@ export interface components {
              *     no `services:`.
              */
             services?: components["schemas"]["StepServiceDto"][];
+            skip_condition?: null | components["schemas"]["SkipConditionDto"];
+            /**
+             * @description The step's `skip_when` as written: a condition decided once when the
+             *     step is reached, which skips it when true. Absent for a step without
+             *     one.
+             */
+            skip_when?: string | null;
+            /**
+             * @description A step behind a step that is **skipped by condition**: the id of
+             *     that step, which it needs directly or through other steps. A Rerun
+             *     or Retry of it is refused: it would be skipped again. Rerun the
+             *     skipped step, or Ask anyway on a gate. Absent otherwise.
+             */
+            skipped_by_condition_need?: string | null;
             status: string;
             /**
              * @description Names of pipeline-level shared services this step opts into via `uses:`
@@ -17076,6 +17154,52 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ask_anyway: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description run id */
+                id: string;
+                /** @description the gate step's key (preferred) or its authored step id, percent-encoded */
+                step: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the gate is re-armed: the body is the EXECUTED plan */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RerunPlanResponse"];
+                };
+            };
+            /** @description a body was sent; the route takes none */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such run or step */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
