@@ -12,6 +12,7 @@
 //! `matrix`). Bad expressions are caught at **submit time** by [`check`], never
 //! mid-run.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -686,6 +687,124 @@ fn entry_reads(e: &EntryExpr, out: &mut Vec<Read>) {
         EntryExpr::MapEntry(m) => {
             read_walk(&m.key, out);
             read_walk(&m.value, out);
+        }
+    }
+}
+
+/// A read of a Result through a comprehension variable: `i.results.<name>`
+/// where a macro (`all`, `exists`, `exists_one`, `map`, `filter`) binds `i`
+/// to each entry of the list `outputs.<list>` (ADR-0095 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoopRead {
+    /// The `<list>` of `outputs.<list>` the variable ranges over.
+    pub list: String,
+    /// The variable, as written.
+    pub var: String,
+    /// The Result it reads.
+    pub result: String,
+}
+
+/// Every [`LoopRead`] of `expr`, by the CEL parser. A variable bound again
+/// by an inner macro is that macro's own. A macro over anything but
+/// `outputs.<list>` itself (`outputs.plan.filter(...).all(...)`) binds no
+/// variable here.
+pub(crate) fn loop_reads(expr: &str) -> Result<Vec<LoopRead>, PipelineError> {
+    with_program(expr, |program| {
+        let mut out = Vec::new();
+        loop_walk(program.expression(), &BTreeMap::new(), &mut out);
+        Ok(out)
+    })
+}
+
+/// The `<list>` of `e` when `e` is `outputs.<list>` and nothing else.
+fn outputs_list(e: &IdedExpr) -> Option<String> {
+    let (operand, key, _) = member_of(e)?;
+    match &operand.expr {
+        Expr::Ident(name) if name.trim_start_matches('.') == "outputs" => key,
+        _ => None,
+    }
+}
+
+/// [`loop_reads`] of `e`, with `bound` the comprehension variables in
+/// scope there and the list each ranges over.
+fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopRead>) {
+    if member_of(e).is_some() {
+        let mut keys: Vec<Option<String>> = Vec::new();
+        let mut computed: Vec<&IdedExpr> = Vec::new();
+        let mut cur = e;
+        while let Some((operand, key, key_expr)) = member_of(cur) {
+            keys.push(key);
+            computed.extend(key_expr);
+            cur = operand;
+        }
+        keys.reverse();
+        match &cur.expr {
+            Expr::Ident(name) => {
+                let list = bound.get(name);
+                if let (Some(list), [Some(results), Some(result), ..]) = (list, keys.as_slice()) {
+                    if results == "results" {
+                        out.push(LoopRead {
+                            list: list.clone(),
+                            var: name.clone(),
+                            result: result.clone(),
+                        });
+                    }
+                }
+            }
+            _ => loop_walk(cur, bound, out),
+        }
+        for k in computed {
+            loop_walk(k, bound, out);
+        }
+        return;
+    }
+    match &e.expr {
+        Expr::Comprehension(c) => {
+            loop_walk(&c.iter_range, bound, out);
+            loop_walk(&c.accu_init, bound, out);
+            let mut inner = bound.clone();
+            inner.remove(&c.iter_var);
+            inner.remove(&c.accu_var);
+            // Over a list, a two-variable macro binds the index first.
+            let value_var = match &c.iter_var2 {
+                Some(v) => {
+                    inner.remove(v);
+                    v
+                }
+                None => &c.iter_var,
+            };
+            if let Some(list) = outputs_list(&c.iter_range) {
+                inner.insert(value_var.clone(), list);
+            }
+            for part in [&c.loop_cond, &c.loop_step, &c.result] {
+                loop_walk(part, &inner, out);
+            }
+        }
+        Expr::Call(c) => {
+            if let Some(t) = &c.target {
+                loop_walk(t, bound, out);
+            }
+            c.args.iter().for_each(|a| loop_walk(a, bound, out));
+        }
+        Expr::List(l) => l.elements.iter().for_each(|x| loop_walk(x, bound, out)),
+        Expr::Map(m) => m
+            .entries
+            .iter()
+            .for_each(|x| loop_entry(&x.expr, bound, out)),
+        Expr::Struct(s) => s
+            .entries
+            .iter()
+            .for_each(|x| loop_entry(&x.expr, bound, out)),
+        Expr::Ident(_) | Expr::Select(_) | Expr::Literal(_) | Expr::Unspecified => {}
+    }
+}
+
+fn loop_entry(e: &EntryExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopRead>) {
+    match e {
+        EntryExpr::StructField(f) => loop_walk(&f.value, bound, out),
+        EntryExpr::MapEntry(m) => {
+            loop_walk(&m.key, bound, out);
+            loop_walk(&m.value, bound, out);
         }
     }
 }

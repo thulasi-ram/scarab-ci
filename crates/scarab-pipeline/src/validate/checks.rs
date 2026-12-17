@@ -541,6 +541,9 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 let Ok(reads) = cel::reads(expr) else {
                     continue;
                 };
+                if let Some(view) = view {
+                    loop_read_problems(expr, view, &declared, reader, diagnostics);
+                }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
                     let (Some(name), Some(field)) = (r.first, r.second) else {
                         continue;
@@ -605,6 +608,44 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                     }
                 }
             }
+        }
+    }
+}
+
+/// Each `i.results.<name>` of `expr` (ADR-0095 §4), where a macro binds `i`
+/// to the instances of a matrix Step in `view`, names a Result that Step
+/// declares, as `outputs.<id>.<name>` of a plain need must. A Step that
+/// declares nothing keeps the open map.
+fn loop_read_problems(
+    expr: &str,
+    view: &BTreeMap<String, OutputSource>,
+    declared: &BTreeMap<&str, Vec<String>>,
+    reader: &str,
+    diagnostics: &mut Vec<String>,
+) {
+    for r in cel::loop_reads(expr).unwrap_or_default() {
+        let Some(OutputSource::Instances(list)) = view.get(&r.list) else {
+            continue;
+        };
+        // Every instance declares the Results its matrix Step does.
+        let Some(results) = list.first().and_then(|i| declared.get(i.step.as_str())) else {
+            continue;
+        };
+        if results.contains(&r.result) {
+            continue;
+        }
+        // `has(i.results.x) && i.results.x == 0` reads it twice.
+        let d = format!(
+            "step `{reader}`: reads `{}.results.{}` of `outputs.{}`, which step `{}` does \
+                 not declare (it declares results: [{}])",
+            r.var,
+            r.result,
+            r.list,
+            r.list,
+            results.join(", ")
+        );
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
         }
     }
 }

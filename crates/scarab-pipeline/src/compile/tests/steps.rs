@@ -1556,6 +1556,64 @@ fn a_matrix_need_is_the_list_of_its_instances() {
     );
 }
 
+/// A read of `i.results.<name>`, `i` bound to each instance of a matrix
+/// need, names a Result the need declares, as `outputs.<id>.<name>` does
+/// (ADR-0095 §4): in a Pipeline file's `skip_when`, and in any template or
+/// condition of a library.
+#[test]
+fn a_result_read_through_a_loop_variable_is_checked() {
+    let typo = "outputs.plan.all(i, has(i.results.chnges) && i.results.chnges == 0)";
+    let e = errors(&MATRIX_PLAN.replace(
+        "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)",
+        typo,
+    ));
+    let want = "step `approve`: reads `i.results.chnges` of `outputs.plan`, which step `plan` \
+                does not declare (it declares results: [changes])";
+    assert_eq!(e, [want]);
+    // Any variable, in any macro, nested; one rebound inside is its own.
+    for ok in [
+        "outputs.plan.exists(leg, leg.results.changes > 0)",
+        "outputs.plan.all(i, [1].all(i, i == 1))",
+        "outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)",
+    ] {
+        compile(&MATRIX_PLAN.replace(
+            "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)",
+            ok,
+        ));
+    }
+    let e = errors(&MATRIX_PLAN.replace(
+        "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)",
+        "outputs.plan.all(i, [0].all(j, i.results.n == j))",
+    ));
+    assert!(
+        e[0].contains("reads `i.results.n` of `outputs.plan`"),
+        "{e:?}"
+    );
+
+    // In a library: a gate's condition and a Step's template.
+    let lib = |read: &str, results: &str| {
+        libs(&[(
+            ".scarab/lib/q.yaml",
+            &format!(
+                "steps:\n  - {{ id: plan, image: busybox, matrix: {{ dimensions: {{ p: [a, b] }} }}{results} }}\n  - {{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"outputs.plan.all(i, i.results.{read} == 0)\" }} }}\n  - {{ id: note, needs: [plan], image: busybox, env: [[N, \"${{{{ outputs.plan.map(i, i.results.{read}).join() }}}}\"]] }}\n"
+            ),
+        )])
+    };
+    let caller = "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n";
+    let e = errors_with(caller, &lib("chnges", ", results: [changes]"));
+    for by in ["q/approve", "q/note"] {
+        assert!(
+            e.iter().any(|d| d.starts_with(&format!(
+                "step `{by}`: reads `i.results.chnges` of `outputs.plan`"
+            ))),
+            "{by}: {e:?}"
+        );
+    }
+    compile_with(caller, &lib("changes", ", results: [changes]"));
+    // A Step that declares no `results:` publishes any name.
+    compile_with(caller, &lib("chnges", ""));
+}
+
 #[test]
 fn only_the_skip_when_reads_a_matrix_need_as_a_list() {
     // A container Step whose other templates read the matrix need: they
