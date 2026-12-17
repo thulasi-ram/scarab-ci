@@ -1162,6 +1162,17 @@ steps:
     // A Step's status is not a Result: reading it is not covered.
     let ir = compile(&yaml.replace("CONDITION", "run.steps.scan.status == 'failed'"));
     assert!(decide(step_by_id(&ir, "g"), json!({}), failed).approved);
+    // A Pipeline file's gate reads a matrix need by its own id: no Step has
+    // that id, so it has no status and its `{}` (where `all` is true) does
+    // not approve.
+    let ir = compile(&yaml.replace("CONDITION", "outputs.plan.all(i, i.results.changes == 0)"));
+    let ok = json!({ "scan": "succeeded", "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" });
+    let d = decide(step_by_id(&ir, "g"), json!({}), ok);
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(
+        d.reason.as_deref(),
+        Some("no Step `plan` succeeded upstream of the gate")
+    );
 }
 
 #[test]

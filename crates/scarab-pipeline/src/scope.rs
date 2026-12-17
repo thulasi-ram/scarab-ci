@@ -215,19 +215,19 @@ impl Scope {
     /// `name` maps to, every instance of a matrix Step, or the Step an
     /// invoke's exposed output `field` comes from. `name` or `field` is
     /// `None` when the read does not name it as a constant, and then every
-    /// Step it could be counts. A scope whose `inputs` are the Run's reads
-    /// a name it has no view of as a compiled id; a library scope cannot
-    /// read one.
+    /// Step it could be counts. A name the scope has no view of is returned
+    /// as it is: a compiled id in a scope whose `inputs` are the Run's, and
+    /// in a library scope a name the compiler refuses, which then names no
+    /// Step that succeeded.
     pub(crate) fn output_steps<'a>(
         &'a self,
         name: Option<&'a str>,
         field: Option<&str>,
     ) -> Vec<&'a str> {
         let sources: Vec<&OutputSource> = match name {
-            Some(n) => match (self.outputs.get(n), &self.inputs) {
-                (Some(source), _) => vec![source],
-                (None, ScopeInputs::Run) => return vec![n],
-                (None, ScopeInputs::Bound(_)) => vec![],
+            Some(n) => match self.outputs.get(n) {
+                Some(source) => vec![source],
+                None => return vec![n],
             },
             None => self.outputs.values().collect(),
         };

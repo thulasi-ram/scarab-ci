@@ -546,7 +546,10 @@ pub fn decide_skip_when(
 /// condition over what it did not publish must not release the gate. A
 /// read that names no Step as a constant (`outputs` whole, `outputs[k]`)
 /// counts every Step it could be: each one the scope can read, or without
-/// a scope each Step upstream of the gate. `None` when each succeeded.
+/// a scope each Step upstream of the gate. A name with no status names no
+/// Step upstream of the gate (a matrix Step's own id, whose instances have
+/// the statuses), and reads as `{}` too, so it does not approve either.
+/// `None` when each succeeded.
 fn unsucceeded_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) -> Option<String> {
     let reads = cel::reads(expr).ok()?;
     let mut steps: Vec<&str> = Vec::new();
@@ -564,7 +567,7 @@ fn unsucceeded_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) 
             Some("succeeded") => None,
             Some("failed") => Some(format!("`{id}` was an allowed failure")),
             Some(status) => Some(format!("`{id}` is {status}, not succeeded")),
-            None => Some(format!("`{id}` has not succeeded")),
+            None => Some(format!("no Step `{id}` succeeded upstream of the gate")),
         })
 }
 
