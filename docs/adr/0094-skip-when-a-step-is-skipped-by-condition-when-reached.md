@@ -80,8 +80,10 @@ The skip is recorded with its own reason, never read as guarded off.
 
 The same scope as `approve_when` (0091 §5): `outputs` of the Step's direct `needs`, `run.steps`
 of any Step upstream of it, `event`, `inputs` and `matrix`. It cannot read `secrets` or `env`.
-`outputs` of a matrix need is the list of its instances (0085), each `{matrix, results,
-status}`.
+`outputs` of a matrix need is the list of its instances, each `{matrix, results, status}`, as
+inside a library (0085 §3). For `skip_when` this holds in a Pipeline file too, which 0085 left
+unchanged; other templates and `approve_when` in a Pipeline file keep their current reading. An
+instance with no Results reads as `{}`, so `has()` works on it.
 
 A `skip_when` that reads neither `outputs` nor `run.steps` is a compile error that says to use
 `when:`, which is decided at Run creation.
