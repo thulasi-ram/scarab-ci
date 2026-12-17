@@ -171,6 +171,72 @@ steps:
     );
     assert!(!d.approved, "{d:?}");
     assert_eq!(d.reason.as_deref(), Some("`outputs.d.url` has no value"));
+
+    // `outputs` whole or with a computed name reaches the need that
+    // published nothing.
+    for whole in [
+        "size(outputs) == 0",
+        "!('scan' in outputs)",
+        "outputs.all(k, k != 'scan')",
+        "[outputs].all(o, !has(o.scan))",
+    ] {
+        let d = decide_condition(
+            whole,
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Results::new(),
+            &serde_json::from_value(json!({ "scan": "succeeded" })).unwrap(),
+            &serde_json::Map::new(),
+            IR_VERSION_SKIP_WHEN,
+        );
+        assert!(!d.approved, "{whole}: {d:?}");
+        assert_eq!(
+            d.reason.as_deref(),
+            Some("`scan` published no Result"),
+            "{whole}"
+        );
+    }
+
+    // An instance of a list that published nothing reads `results: {}`.
+    let ir = compile_with(
+        "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n",
+        &libs(&[(
+            ".scarab/lib/q.yaml",
+            "steps:\n  - { id: plan, image: busybox, results: [changes], matrix: { dimensions: { p: [a, b] } } }\n  - { id: approve, needs: [plan], gate: { kind: manual, approve_when: \"outputs.plan.all(i, !has(i.results.changes) || i.results.changes == 0)\" } }\n",
+        )]),
+    );
+    let d = decide_at(
+        step_by_id(&ir, "q/approve"),
+        json!({ "q/plan[p=a]": { "changes": 0 } }),
+        json!({ "q/plan[p=a]": "succeeded", "q/plan[p=b]": "succeeded" }),
+        IR_VERSION_SKIP_WHEN,
+    );
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(
+        d.reason.as_deref(),
+        Some("`q/plan[p=b]` published no Result")
+    );
+
+    // Through a caller's `with:`: an invoke's output reads `{}` there.
+    let ir = compile_with(
+        "steps:\n  - { id: d, invoke: file:.scarab/lib/o.yaml }\n  - { id: q, needs: [d], invoke: file:.scarab/lib/g.yaml, with: { clean: \"${{ !has(outputs.d.url) }}\" } }\n",
+        &libs(&[
+            (
+                ".scarab/lib/g.yaml",
+                "interface:\n  inputs:\n    - { name: clean, type: boolean }\nsteps:\n  - { id: approve, gate: { kind: manual, approve_when: \"inputs.clean\" } }\n",
+            ),
+            (".scarab/lib/o.yaml", lib),
+        ]),
+    );
+    let d = decide_at(
+        step_by_id(&ir, "q/approve"),
+        json!({}),
+        json!({ "d/url": "succeeded" }),
+        IR_VERSION_SKIP_WHEN,
+    );
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(d.reason.as_deref(), Some("`d/url` published no Result"));
 }
 
 #[test]

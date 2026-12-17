@@ -206,6 +206,23 @@ pub fn decide_skip_when(
 /// whose instances have the statuses), and reads as `{}` too, so it does
 /// not approve either. `None` when each succeeded.
 fn unsucceeded_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) -> Option<String> {
+    steps_read(expr, scope, statuses)
+        .into_iter()
+        .find_map(|id| match statuses.get(&id).map(String::as_str) {
+            Some("succeeded") => None,
+            Some("failed") => Some(format!("`{id}` was an allowed failure")),
+            Some(status) => Some(format!("`{id}` is {status}, not succeeded")),
+            None => Some(format!("no Step `{id}` succeeded upstream of the gate")),
+        })
+}
+
+/// The compiled ids of the Steps a condition `expr` reads through
+/// `outputs`, in `scope`, itself and through each input a caller's `with:`
+/// binds to a template ([`condition_exprs`]). A read that names no Step as
+/// a constant (`outputs` whole, `outputs[k]`, in a macro or a list) counts
+/// every Step it could be: each one the scope can read, or without a scope
+/// each Step upstream of the gate, by `statuses`.
+fn steps_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
     for read_in in condition_exprs(expr, scope) {
         let Ok(reads) = cel::reads(read_in.expr) else {
@@ -226,13 +243,6 @@ fn unsucceeded_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) 
         }
     }
     steps
-        .into_iter()
-        .find_map(|id| match statuses.get(&id).map(String::as_str) {
-            Some("succeeded") => None,
-            Some("failed") => Some(format!("`{id}` was an allowed failure")),
-            Some(status) => Some(format!("`{id}` is {status}, not succeeded")),
-            None => Some(format!("no Step `{id}` succeeded upstream of the gate")),
-        })
 }
 
 /// How a condition reads `outputs.<id>` of a need that published no Result.
@@ -243,8 +253,10 @@ enum Unpublished {
     /// of a Run compiled with the check that every Result it reads is
     /// declared (ADR-0095 §3).
     Empty,
-    /// A read through `outputs` with no value leaves the condition with no
-    /// value, whatever form it is in: `approve_when` of a Run compiled
+    /// A read through `outputs` with no value, or that reaches a Step which
+    /// published nothing (the whole of `outputs`, an instance of a list, an
+    /// invoke's output), leaves the condition with no value, whatever form
+    /// it is in: `approve_when` of a Run compiled
     /// before that check, where `!has(...)` of a need that published
     /// nothing must not release the gate (ADR-0091 §2).
     NoValue,
@@ -302,6 +314,17 @@ fn evaluate_condition(
     if unpublished == Unpublished::NoValue {
         if let Some(path) = unread_output(&reads, &ctx) {
             return (Err(format!("`{path}` has no value")), values);
+        }
+        // Any other read that reaches a Step which published nothing: the
+        // whole of `outputs` (`size(outputs) == 0`), a computed name, a list
+        // whose instance reads `results: {}`, an invoke's output, here or
+        // through a caller's `with:`. Counted wide, so it waits rather than
+        // approves.
+        if let Some(id) = steps_read(expr, scope, statuses)
+            .into_iter()
+            .find(|id| !results.contains_key(id))
+        {
+            return (Err(format!("`{id}` published no Result")), values);
         }
     }
     let value = match cel::eval(expr, &ctx) {

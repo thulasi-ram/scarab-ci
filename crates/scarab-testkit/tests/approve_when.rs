@@ -281,6 +281,20 @@ async fn an_older_run_whose_need_published_nothing_waits() {
     assert_eq!(w.step("deploy-approve").await.status, StepStatus::Pending);
 }
 
+/// The same older Run reading `outputs` whole: `size(outputs) == 0` is
+/// true of a need that published nothing, and has no value there.
+#[tokio::test]
+async fn an_older_run_reading_outputs_whole_waits() {
+    let w = World::new("size(outputs) == 0", &approve()).await;
+    w.build_publishes(json!({})).await;
+
+    assert_eq!(w.step("approve").await.status, StepStatus::Pending);
+    let decided = w.decisions("approve").await;
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    let (_, reason) = decided[0].clone().expect_err("waits");
+    assert_eq!(reason.as_deref(), Some("`build` published no Result"));
+}
+
 /// An allowed failure publishes no Results, so `!has(...)` of one is true;
 /// the gate waits anyway, naming the Step (ADR-0095 §3).
 #[tokio::test]
