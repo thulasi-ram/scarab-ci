@@ -18,6 +18,45 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- The Data Depot's warm tier now counts the space its files take on disk and keeps inodes free.
+  Its sweep summed file lengths, and the warm tier is mostly small tree objects: about 600 bytes
+  each, a 4 KiB block each on ext4. One install used every inode of its 20Gi warm volume while
+  `scarab_workspace_warm_used_bytes` read 12 GB of an 18 GB budget, so the sweep evicted nothing,
+  every warm write failed with "no space left on device", `/readyz` returned 503, and every Run
+  dead-lettered at its first Step. The budget and the size gauge now count allocated blocks, and
+  the sweep also evicts when fewer than `workspace.warmMinFreeInodesPercent` of the volume's
+  inodes are free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, default 10, `0` turns it
+  off; a filesystem with no fixed inode table has no floor). See the chart README's Data Depot
+  section.
+- The Data Depot reports its warm tier's inodes on `/metrics`:
+  `scarab_workspace_warm_inodes_free`, `scarab_workspace_warm_inodes_total` and
+  `scarab_workspace_warm_inodes_floor`, for an alert before the volume runs out.
+- A Depot whose warm tier is over its bounds frees space within minutes of starting. Its sweep
+  classified every file against the pack index before it unlinked one: on the install above,
+  132 queries of 13 to 25 seconds each, 30 to 40 minutes at 100% inodes, with `/readyz` failing
+  and every Run dead-lettering. The sweep now unlinks after each query, oldest files first, and
+  stops once both bounds are met. The query itself now looks up each address by its index and
+  stops at the first committed pack, where it read every row of every address (a sequential
+  scan of the pack index); `/have` uses the same query.
+- A Step whose drain the Data Depot refused for lack of space now fails with "workspace snapshot
+  lost: the Data Depot's warm tier is out of space (no space left on device); see the Depot's log
+  and `scarab_workspace_warm_*` metrics". It said the step's egress sidecar died, and the
+  "no space left on device" showed only in the Depot's log. The Depot answers such a write with
+  `507` and logs an error naming its warm directory. It is still an infrastructure failure. The
+  full message needs the server, the Depot and the wsfetch image from this release; an older
+  wsfetch image gives the old message.
+- The chart's `scarab.sidecarImage` and `workspace.fetcherImage` default to the images of the
+  chart's own release (`scarab-results-sidecar:<appVersion>`, `scarab-wsfetch:<appVersion>`),
+  as `scarab.credentialServerImage` already did, where they pulled the floating `:edge` tag. An
+  install that set either value sees no change.
+- If your Depot's warm tier is full now: upgrade to this release, or lower
+  `workspace.warmBudgetBytes` (or delete old files under the warm volume's `blobs/` and `trees/`)
+  on the release you run. A Depot Pod that is not Ready holds the StatefulSet's rolling update,
+  so delete it once the new spec is applied (`kubectl delete pod <release>-scarab-workspace-0`,
+  or `scarab-workspace-0` for a release named `scarab`).
+
 ## [0.23.0] - 2026-12-17
 
 ### Breaking changes
