@@ -422,8 +422,16 @@ pub fn decide_condition(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> ConditionDecision {
-    let (value, values) =
-        evaluate_condition(expr, scope, matrix_values, params, results, statuses, event);
+    let (value, values) = evaluate_condition(
+        expr,
+        scope,
+        matrix_values,
+        params,
+        results,
+        statuses,
+        event,
+        Unpublished::NoValue,
+    );
     match value {
         Ok(approved) => ConditionDecision {
             approved,
@@ -508,8 +516,16 @@ pub fn decide_skip_when(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> SkipDecision {
-    let (value, values) =
-        evaluate_condition(expr, scope, matrix_values, params, results, statuses, event);
+    let (value, values) = evaluate_condition(
+        expr,
+        scope,
+        matrix_values,
+        params,
+        results,
+        statuses,
+        event,
+        Unpublished::Empty,
+    );
     match value {
         Ok(true) => SkipDecision::Skip { values },
         Ok(false) => SkipDecision::NoSkip {
@@ -520,9 +536,23 @@ pub fn decide_skip_when(
     }
 }
 
+/// How a condition reads `outputs.<id>` of a need that published no Result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unpublished {
+    /// It has no value. `approve_when` reads it so: a gate must not be
+    /// released because `!has(...)` is true of a need that published
+    /// nothing, or of an allowed failure whose Results are dropped.
+    NoValue,
+    /// It reads as `{}`, so `has(outputs.<id>.<name>)` is false instead of
+    /// an error (ADR-0094 §3). `skip_when` reads it so: a skip grants
+    /// nothing.
+    Empty,
+}
+
 /// Evaluate a condition decided when its Step is reached (`approve_when`,
 /// `skip_when`): its value, or why it has none (a read with no value, a
 /// value that is not `true` or `false`, an error), and the values it read.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_condition(
     expr: &str,
     scope: Option<&Scope>,
@@ -531,6 +561,7 @@ fn evaluate_condition(
     results: &Results,
     statuses: &StepStatuses,
     event: &Map<String, Value>,
+    unpublished: Unpublished,
 ) -> (Result<bool, String>, BTreeMap<String, Value>) {
     let bound = match bind_inputs(
         scope,
@@ -545,10 +576,11 @@ fn evaluate_condition(
         Err(e) => return (Err(e), BTreeMap::new()),
     };
     let mut ctx = bound.ctx;
-    // A need that published no Result reads as `{}`, so that
-    // `has(outputs.<id>.<name>)` is false instead of an error. The compiler
-    // allows an `outputs.<id>` read only of a Step the condition may read.
-    if let Some(Value::Object(outputs)) = ctx.get_mut("outputs") {
+    // The compiler allows an `outputs.<id>` read only of a Step the
+    // condition may read.
+    if let (Unpublished::Empty, Some(Value::Object(outputs))) =
+        (unpublished, ctx.get_mut("outputs"))
+    {
         for r in cel::reads(expr).unwrap_or_default() {
             if let (true, Some(name)) = (r.var == "outputs", r.first) {
                 outputs

@@ -1116,6 +1116,26 @@ fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_valu
 }
 
 #[test]
+fn a_condition_on_a_need_that_published_nothing_waits() {
+    // `{}` for a need with no Results is `skip_when`'s reading only: here
+    // `!has(...)` would release the gate on a need that published nothing.
+    let ir = compile(
+        r#"
+steps:
+  - { id: scan, image: busybox, results: [x] }
+  - { id: g, needs: [scan], gate: { kind: manual, approve_when: "!has(outputs.scan.x)" } }
+"#,
+    );
+    let d = decide(
+        step_by_id(&ir, "g"),
+        json!({}),
+        json!({ "scan": "succeeded" }),
+    );
+    assert!(!d.approved, "{d:?}");
+    assert!(d.reason.is_some(), "{d:?}");
+}
+
+#[test]
 fn a_condition_that_is_not_a_boolean_waits_with_a_reason() {
     let ir = compile(
         r#"
