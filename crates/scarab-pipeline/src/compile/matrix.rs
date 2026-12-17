@@ -457,3 +457,20 @@ impl Space<'_> {
         Ok((0..self.n).map(|c| keep[c] && table[point(c)]).collect())
     }
 }
+
+/// Why matrix Step `step`'s `skip_when` is refused, when a Step among
+/// `steps` needs it (ADR-0094 §5): a need on a matrix Step waits for every
+/// instance, and an instance skipped by condition would skip that Step
+/// while the other instances ran. `None` when no Step needs it.
+pub(crate) fn matrix_skip_when_needed(step: &StepSpec, steps: &[StepSpec]) -> Option<String> {
+    let by = steps
+        .iter()
+        .find(|s| s.id != step.id && s.needs.0.contains(&step.id))?;
+    Some(format!(
+        "step `{}`: `skip_when` is not allowed on a matrix Step that another Step needs \
+         (step `{}` needs it): a need on a matrix Step waits for every instance, and one \
+         instance skipped would skip step `{}` while the others ran; put `skip_when` on a gate \
+         that needs `{}`",
+        step.id, by.id, by.id, step.id
+    ))
+}

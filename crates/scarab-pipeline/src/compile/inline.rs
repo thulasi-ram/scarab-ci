@@ -13,7 +13,7 @@ use crate::compile::limits::{
     MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_INVOKE_DEPTH, MAX_INVOKE_EXPANSIONS,
     MAX_SOURCE_BYTES,
 };
-use crate::compile::matrix::resolve_matrix_inputs;
+use crate::compile::matrix::{matrix_skip_when_needed, resolve_matrix_inputs};
 use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
@@ -391,6 +391,20 @@ fn inline_level(
                     step.id
                 )
             });
+        }
+        // A plugin gate is one Step and takes a `skip_when`; a library has
+        // no Step of its own at run time to own it (ADR-0094 §5).
+        if step.skip_when.is_some() {
+            if !plugin {
+                diagnostics.push(format!(
+                    "step `{}`: an invoke step cannot set `skip_when`: its library's Steps are \
+                     copied into the Pipeline, and no one of them owns the condition; put \
+                     `skip_when` on a gate the invoke step needs",
+                    step.id
+                ));
+            } else if step.matrix.is_some() {
+                diagnostics.extend(matrix_skip_when_needed(step, steps));
+            }
         }
         if step.deployment_requests.is_some() || step.deployment.is_some() {
             diagnostics.push(format!("step `{}`: {RETIRED_DEPLOYMENTS}", step.id));

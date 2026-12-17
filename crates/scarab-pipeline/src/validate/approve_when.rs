@@ -9,7 +9,7 @@
 //! is written on, that it parses within the expression limits, and that it
 //! reads neither `secrets` nor `env`.
 
-use crate::cel;
+use crate::cel::{self, Read};
 use crate::ir::PipelineIr;
 use crate::step::StepSpec;
 use std::collections::BTreeSet;
@@ -65,28 +65,37 @@ pub(crate) fn validate_approve_when(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 continue;
             }
         }
-        if expr.trim().is_empty() {
-            push(format!("{at} is empty"), diagnostics);
-            continue;
+        for d in condition_problems(&at, expr).err().unwrap_or_default() {
+            push(d, diagnostics);
         }
-        let reads = match cel::check(expr).and_then(|()| cel::reads(expr)) {
-            Ok(reads) => reads,
-            Err(e) => {
-                push(format!("{at}: {e}"), diagnostics);
-                continue;
-            }
-        };
-        for var in ["secrets", "env"] {
-            if reads.iter().any(|r| r.var == var) {
-                push(
-                    format!(
-                        "{at} reads `{var}`; a condition reads `outputs`, `run`, `event`, \
-                         `inputs` and `matrix`, and the values it reads are kept in the Run's \
-                         record"
-                    ),
-                    diagnostics,
-                );
-            }
-        }
+    }
+}
+
+/// What is wrong with a condition decided when its Step is reached (a
+/// gate's `approve_when`, a Step's `skip_when`), each message beginning with
+/// `at`: it is empty, does not parse within the expression limits, or reads
+/// `secrets` or `env`, which the scheduler that decides it does not have and
+/// which would be kept in the Run's record with the values it read. Its
+/// reads when nothing is wrong.
+pub(crate) fn condition_problems(at: &str, expr: &str) -> Result<Vec<Read>, Vec<String>> {
+    if expr.trim().is_empty() {
+        return Err(vec![format!("{at} is empty")]);
+    }
+    let reads = cel::check(expr)
+        .and_then(|()| cel::reads(expr))
+        .map_err(|e| vec![format!("{at}: {e}")])?;
+    let problems: Vec<String> = ["secrets", "env"]
+        .into_iter()
+        .filter(|var| reads.iter().any(|r| r.var == *var))
+        .map(|var| {
+            format!(
+                "{at} reads `{var}`; a condition reads `outputs`, `run`, `event`, `inputs` and \
+                 `matrix`, and the values it reads are kept in the Run's record"
+            )
+        })
+        .collect();
+    match problems.is_empty() {
+        true => Ok(reads),
+        false => Err(problems),
     }
 }

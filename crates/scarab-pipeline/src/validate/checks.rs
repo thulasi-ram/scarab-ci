@@ -388,14 +388,14 @@ pub(crate) fn validate_results(step: &StepSpec, diagnostics: &mut Vec<String>) {
 }
 
 /// One template a compiled Step renders when it launches, or one condition
-/// it decides when it is reached (a gate's `approve_when`, ADR-0091 §2): the
-/// same names, read the same way.
+/// it decides when it is reached (a gate's `approve_when`, ADR-0091 §2; a
+/// `skip_when`, ADR-0094): the same names, read the same way.
 pub(crate) struct Template<'a> {
     /// The Step a message names: the Step itself, or for a caller's `with:`
     /// template the invoke Step that wrote it.
     pub(crate) by: &'a str,
     /// Where it was written: `image`, `command[0]`, `env[0][1]`, `with.<name>`,
-    /// `gate.approve_when`.
+    /// `gate.approve_when`, `skip_when`.
     pub(crate) field: String,
     pub(crate) text: &'a str,
     /// The scope its names resolve in; `None` for a Step written in the
@@ -422,7 +422,8 @@ impl<'a> Template<'a> {
 }
 
 /// The templates written on `t` itself: its image, command, env and
-/// `with:` values, and a `manual` gate's `approve_when`, in its own scope.
+/// `with:` values, a `manual` gate's `approve_when` and its `skip_when`, in
+/// its own scope.
 pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
     let own = |field: String, text| Template {
         by: t.id.as_str(),
@@ -454,6 +455,15 @@ pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
         out.push(Template {
             bare: true,
             ..own("gate.approve_when".to_string(), expr)
+        });
+    }
+    // A plugin gate's `skip_when` was written on its invoke Step, and reads
+    // that Step's scope.
+    if let Some(expr) = &t.skip_when {
+        out.push(Template {
+            bare: true,
+            scope: crate::skip_when_scope(t.scope.as_ref(), t.plugin_gate.is_some()),
+            ..own("skip_when".to_string(), expr)
         });
     }
     out

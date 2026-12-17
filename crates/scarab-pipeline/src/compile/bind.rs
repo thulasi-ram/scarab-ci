@@ -107,6 +107,43 @@ pub(super) fn plugin_gate_nodes(
                 .map(|e| format!("library `{l}`, step `{}`: {e}", step.id)),
         );
     }
+    // A `skip_when` written on the invoke Step reads that Step's scope, the
+    // gate's caller (ADR-0094 §5): it is checked here, and what it reads
+    // joins the caller's views beside what the `with:` templates read.
+    let mut skip_needs: Vec<String> = Vec::new();
+    let (skip_view, skip_run_steps) = match &step.skip_when {
+        Some(expr) => {
+            let at = match level.library {
+                Some((l, _)) => format!("library `{l}`, step `{}`:", step.id),
+                None => format!("step `{}`:", step.id),
+            };
+            let who = format!("{at} `skip_when`");
+            let mut reads = Vec::new();
+            let mut errors = Vec::new();
+            check_reads(
+                expr,
+                Written::Condition,
+                level,
+                "skip_when",
+                &mut reads,
+                &mut errors,
+            );
+            diagnostics.extend(errors.into_iter().map(|e| format!("{at} {e}")));
+            let view = output_view(
+                &reads,
+                siblings,
+                exposed,
+                &step.needs.0,
+                &who,
+                level,
+                diagnostics,
+                &mut skip_needs,
+            );
+            let run_steps = status_view(&[expr.trim()], siblings, &who, level, diagnostics);
+            (view, run_steps)
+        }
+        None => Default::default(),
+    };
     let instances = match libs.expand_step(step) {
         Ok(v) => v,
         Err(msg) => {
@@ -138,17 +175,19 @@ pub(super) fn plugin_gate_nodes(
                 gate: gate.to_string(),
                 outputs: def.interface.outputs.clone(),
             });
-            for n in &bound.with_needs {
+            for n in bound.with_needs.iter().chain(&skip_needs) {
                 if !node.needs.0.contains(n) {
                     node.needs.0.push(n.clone());
                 }
             }
-            // The `with:` templates render in the invoke step's scope: this
-            // level's, with the outputs they read and this copy's
-            // coordinate.
+            // The `with:` templates and the `skip_when` render in the invoke
+            // step's scope: this level's, with the outputs they read and
+            // this copy's coordinate.
             let mut caller = level.scope.clone();
             caller.outputs = bound.caller_view.clone();
+            caller.outputs.extend(skip_view.clone());
             caller.run_steps = bound.caller_run_steps.clone();
+            caller.run_steps.extend(skip_run_steps.clone());
             caller.matrix = inv.matrix_values.clone();
             node.scope = Some(Scope {
                 inputs: ScopeInputs::Bound(bound.bindings.clone()),
@@ -338,8 +377,9 @@ pub(crate) enum Written {
     Template,
     /// A `when:` expression, decided when the Run is created.
     Guard,
-    /// A gate's `approve_when` (ADR-0091 §2): one expression, decided when
-    /// the gate is reached, so it reads `outputs` as a template does.
+    /// A gate's `approve_when` (ADR-0091 §2) or a Step's `skip_when`
+    /// (ADR-0094): one expression, decided when the Step is reached, so it
+    /// reads `outputs` as a template does.
     Condition,
 }
 
@@ -654,13 +694,21 @@ pub(crate) fn library_step_scope(
                 .map(|i| text[i.inner].trim()),
         );
     }
-    // A gate's condition reads the library's Steps as its templates would.
-    if let Some(expr) = crate::validate::approve_when::condition_of(step) {
+    // A Step's conditions read the library's Steps as its templates would.
+    let conditions = [
+        (
+            "gate.approve_when",
+            crate::validate::approve_when::condition_of(step),
+        ),
+        ("skip_when", step.skip_when.as_deref()),
+    ];
+    for (field, expr) in conditions {
+        let Some(expr) = expr else { continue };
         check_reads(
             expr,
             Written::Condition,
             level,
-            "gate.approve_when",
+            field,
             &mut reads,
             &mut errors,
         );
@@ -713,13 +761,15 @@ pub(crate) fn library_step_scope(
 /// does not parse is refused too, since what it reads cannot be checked.
 pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
     /// The fields that render (or, for `when` and `registry_auth`, are
-    /// decided at Run creation), and what the compiler writes.
-    const RENDERED: [&str; 9] = [
+    /// decided at Run creation, and for `skip_when` when the Step is
+    /// reached), and what the compiler writes.
+    const RENDERED: [&str; 10] = [
         "image",
         "command",
         "env",
         "with",
         "when",
+        "skip_when",
         "registry_auth",
         "scope",
         "guards",

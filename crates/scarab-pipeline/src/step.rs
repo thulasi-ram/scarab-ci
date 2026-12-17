@@ -220,6 +220,18 @@ pub struct StepSpec {
     pub matrix: Option<Matrix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<When>,
+    /// `skip_when` (ADR-0094): a CEL condition decided once, when the Step
+    /// is reached, before it launches or opens a wait. True skips it
+    /// (**Skipped by condition**), and the Steps after it are Skipped as for
+    /// any Skipped Step. It reads what a gate's `approve_when` reads, and
+    /// must read `outputs` or `run.steps`. Allowed on a gate of any kind, a
+    /// container Step and a plugin-gate `invoke:`; refused on a library
+    /// `invoke:` and on a matrix Step that another Step needs. A plugin
+    /// gate's condition is read in the scope of the invoke Step it was
+    /// written on ([`skip_when_scope`](crate::skip_when_scope)). A Pipeline
+    /// that uses it is stored with [`IR_VERSION_SKIP_WHEN`](crate::IR_VERSION_SKIP_WHEN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_when: Option<String>,
     /// Placement targeting (ADR-0055): the names of the [`PlacementProfile`]s this
     /// step runs on, whose admin-defined k8s overlays are merged (in listed order)
     /// onto the step's Pod. Empty = the operator's `default` profile. The author

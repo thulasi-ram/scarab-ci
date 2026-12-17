@@ -26,6 +26,8 @@ mod schema;
 #[cfg(test)]
 mod services;
 #[cfg(test)]
+mod skip_when;
+#[cfg(test)]
 mod steps;
 #[cfg(test)]
 mod triggers;
