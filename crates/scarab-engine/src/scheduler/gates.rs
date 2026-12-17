@@ -2,8 +2,8 @@
 //! evaluation of waiting gates.
 
 use super::gate_wait::{gate_reached, is_gate_rearm, open_gate_attempt, wait_began_at};
+use super::reach_condition::SkipWhenStep;
 use super::run_status::{ensure_creation_finished, reopen};
-use super::skip_when::SkipWhenStep;
 use super::*;
 use crate::stores::{GateStore, JournalStore, StepStore};
 

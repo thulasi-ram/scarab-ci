@@ -2,8 +2,8 @@
 //! claiming ready steps with a launch intent.
 
 use super::gates::{only_gate_waits, ForkGates, ForkHold, GateHolds};
+use super::reach_condition::SkipWhenStep;
 use super::services::{current_service_take, shared_service_failures};
-use super::skip_when::SkipWhenStep;
 use super::*;
 
 impl<'a> Scheduler<'a> {

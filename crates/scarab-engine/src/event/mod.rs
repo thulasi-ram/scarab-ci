@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, FailureKind, RunId, RunStatus, StepId, StepStatus, Timestamp};
 
+mod skip_condition;
+
+pub(crate) use skip_condition::skip_when_refusal;
+pub use skip_condition::{skip_when_reach, skipped_by_condition, SkipWhenReach};
+
 /// An entry in the append-only event log that is the run's source of truth.
 ///
 /// The `version` field makes the log **version-tolerant**: older events with

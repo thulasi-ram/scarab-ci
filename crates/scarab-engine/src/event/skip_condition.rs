@@ -1,26 +1,18 @@
-//! A Step's `skip_when` (ADR-0094), decided once when the Step is reached:
-//! before a gate's `approve_when` and wait, and before a container Step's
-//! shared-service check and skip-if-unchanged.
-//!
-//! - True: the Step is **Skipped by condition**. The decision
-//!   ([`StepSkippedByCondition`]) and the move to `Skipped` commit together
-//!   ([`StepStore::decide_skip_when`]), fenced on the Run's interventions, and
-//!   the cascade skips the Steps after it as for any Skipped Step.
-//! - Not true: the decision ([`SkipWhenNotSkipped`]) is journaled alone, so
-//!   no pass decides it again for this reach. A gate is then decided as
-//!   without the key; a container Step runs, or, when the condition had no
-//!   value, fails with failure class `config` when it launches.
+//! How a Step's `skip_when` (ADR-0094) decided its current reach, read
+//! back from the records of it in the Run's journal. The render path,
+//! Rerun planning, the scheduler and the server all read it here.
 //!
 //! A reach starts at the Step's latest re-arm ([`is_skip_when_rearm`]): a
-//! Rerun or Retry that re-arms it decides again. **Ask anyway**
-//! ([`SkipWhenAskedAnyway`]) re-arms a gate with the reach decided as not
-//! skipped.
-//!
-//! [`StepStore::decide_skip_when`]: crate::stores::StepStore::decide_skip_when
+//! Rerun or Retry that re-arms it decides again. Within a reach the latest
+//! of [`StepSkippedByCondition`], [`SkipWhenNotSkipped`] and
+//! [`SkipWhenAskedAnyway`] (**Ask anyway**, a gate re-armed with the reach
+//! decided as not skipped) says how it was decided.
 
-use super::gate_wait::{gate_reached, open_gate_attempt};
-use super::*;
-use crate::{SkipWhenAskedAnyway, SkipWhenNotSkipped, StepSkippedByCondition};
+use super::{
+    EventKind, EventPayload, GateCondition, SkipWhenAskedAnyway, SkipWhenNotSkipped,
+    StepSkippedByCondition,
+};
+use crate::{StepId, StepRun, StepStatus};
 
 /// How a Step's `skip_when` decided its current reach ([`skip_when_reach`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,121 +118,19 @@ pub(crate) fn skip_when_refusal(events: &[EventKind], step: &StepId, expr: &str)
     }
 }
 
-/// What a pass does with a reached Step that has a `skip_when`
-/// ([`Scheduler::reach_skip_when`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SkipWhenStep {
-    /// Go on as without the key: a gate to its `approve_when` and wait, a
-    /// container Step to admission.
-    Proceeds,
-    /// A container Step whose condition had no value: it is admitted
-    /// without the shared-service check or skip-if-unchanged, and its
-    /// launch fails it with failure class `config`.
-    Fails,
-    /// Leave it this pass: it was Skipped by condition, or nothing was
-    /// written (the Step moved, or an intervention landed since the reads),
-    /// and the next pass looks again.
-    Leaves,
-}
-
-impl Scheduler<'_> {
-    /// Decide reached Step `step`'s `skip_when` `expr`, once per reach, and
-    /// write it. A reach already decided is read, not decided again.
-    pub(super) async fn reach_skip_when(
-        &self,
-        leader: &LeaderTerm,
-        run: &RunId,
-        step: &StepId,
-        expr: &str,
-    ) -> Result<SkipWhenStep, SchedulerError> {
-        // The guard before the decision's reads: a Rerun, Retry or cancel
-        // committed after them wins, and the next pass decides again.
-        let Some(guard) = self.db.run_guard(run).await? else {
-            return Ok(SkipWhenStep::Leaves);
-        };
-        let steps = self.db.steps_of_run(run).await?;
-        let Some(me) = steps.iter().find(|s| &s.step == step) else {
-            return Ok(SkipWhenStep::Leaves);
-        };
-        if me.status != StepStatus::Pending || !gate_reached(me, &steps) {
-            return Ok(SkipWhenStep::Leaves);
-        }
-        // A gate's open wait: its reach was decided, as not skipped.
-        if open_gate_attempt(me).is_some() {
-            return Ok(SkipWhenStep::Proceeds);
-        }
-        let not_skipped = |error: bool| match (error, me.is_gate()) {
-            (true, false) => SkipWhenStep::Fails,
-            _ => SkipWhenStep::Proceeds,
-        };
-        match skip_when_reach(&self.db.events(run).await?, step) {
-            Some(SkipWhenReach::NotSkipped { error, .. }) => return Ok(not_skipped(error)),
-            Some(SkipWhenReach::AskedAnyway { .. }) => return Ok(SkipWhenStep::Proceeds),
-            Some(SkipWhenReach::Skipped { .. }) => return Ok(SkipWhenStep::Leaves),
-            None => {}
-        }
-        let decided = crate::render::decide_skip_when(self.db, run, me, expr, &steps).await?;
-        let condition = GateCondition {
-            expression: expr.to_string(),
-            values: decided.values().clone(),
-        };
-        let (to, outcome, records) = match decided {
-            scarab_pipeline::SkipDecision::Skip { .. } => (
-                StepStatus::Skipped,
-                SkipWhenStep::Leaves,
-                vec![
-                    StepSkippedByCondition {
-                        step: step.clone(),
-                        condition,
-                    }
-                    .payload(),
-                    EventPayload::StepTransitioned {
-                        step: step.clone(),
-                        from: StepStatus::Pending,
-                        to: StepStatus::Skipped,
-                    },
-                ],
-            ),
-            scarab_pipeline::SkipDecision::NoSkip { reason, .. } => (
-                StepStatus::Pending,
-                not_skipped(false),
-                vec![SkipWhenNotSkipped {
-                    step: step.clone(),
-                    condition,
-                    reason,
-                    error: false,
-                }
-                .payload()],
-            ),
-            scarab_pipeline::SkipDecision::Error { reason, .. } => (
-                StepStatus::Pending,
-                not_skipped(true),
-                vec![SkipWhenNotSkipped {
-                    step: step.clone(),
-                    condition,
-                    reason,
-                    error: true,
-                }
-                .payload()],
-            ),
-        };
-        let now = self.clock.now().await;
-        let events: Vec<EventKind> = records.into_iter().map(|k| event(run, k, now)).collect();
-        let frontier = me.attempts.last().map(|a| &a.id);
-        let wrote = self
-            .db
-            .decide_skip_when(leader, run, step, guard.rearm_seq, frontier, to, &events)
-            .await?;
-        Ok(if wrote { outcome } else { SkipWhenStep::Leaves })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use crate::{RunId, Timestamp, EVENT_VERSION};
+
     fn ev(kind: EventPayload) -> EventKind {
-        event(&RunId("r".into()), kind, Timestamp(0))
+        EventKind {
+            version: EVENT_VERSION,
+            run: RunId("r".into()),
+            kind,
+            at: Timestamp(0),
+        }
     }
 
     fn condition() -> GateCondition {

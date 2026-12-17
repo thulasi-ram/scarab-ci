@@ -3,8 +3,8 @@
 use super::gate_wait::open_gate_attempt;
 use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
 use super::run_status::{ensure_creation_finished, run_transition_writes};
-use super::skip_when::skipped_by_condition;
 use super::*;
+use crate::skipped_by_condition;
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
 /// materialised, the step that `produced` it, and the merkle `root` the store no

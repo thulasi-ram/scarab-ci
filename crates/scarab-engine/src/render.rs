@@ -104,7 +104,7 @@ pub async fn render_launch_spec(
         .and_then(|ir| ir_step(ir, step))
         .and_then(|s| s.get("skip_when")?.as_str())
     {
-        if let Some(why) = crate::scheduler::skip_when_refusal(&db.events(run).await?, step, expr) {
+        if let Some(why) = crate::event::skip_when_refusal(&db.events(run).await?, step, expr) {
             return Ok(Err(why));
         }
     }

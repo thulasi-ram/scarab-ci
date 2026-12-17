@@ -23,20 +23,18 @@ mod admit;
 mod advance;
 mod cancel;
 pub mod depot_wait;
-mod gate_condition;
 mod gate_wait;
 mod gates;
 mod launch;
+mod reach_condition;
 mod replace;
 mod rerun;
 mod run_status;
 mod services;
-mod skip_when;
 mod steps;
 mod teardown;
 
 pub use self::cancel::cancel_run_request;
-pub use self::gate_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::gate_wait::{
     current_gate_wait, is_waiting_gate, wait_began_at, waiting_gates, CurrentGateWait,
     GateWaitState,
@@ -47,6 +45,7 @@ pub use self::gates::{
     releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, PluginGateError,
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
+pub use self::reach_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::rerun::{
     ask_anyway, guarded_off_need, guarded_off_steps, pin_run_snapshots, plan_rerun, rerun_step,
     rerun_step_widened, retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput,
@@ -55,8 +54,6 @@ pub use self::rerun::{
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
 pub use self::services::ending_outbox_message;
-pub(crate) use self::skip_when::skip_when_refusal;
-pub use self::skip_when::{skip_when_reach, skipped_by_condition, SkipWhenReach};
 
 use std::collections::{BTreeMap, HashMap};
 

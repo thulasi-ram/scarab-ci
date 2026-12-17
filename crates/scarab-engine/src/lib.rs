@@ -54,10 +54,10 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{
-    DelegationTrail, EventKind, EventPayload, GateCondition, GateConditionNotApproved,
-    SkipWhenAskedAnyway, SkipWhenNotSkipped, StepGuardedOff, StepSkippedByCondition,
-    WorkspaceCollision, GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED,
-    STEP_GUARDED_OFF, STEP_SKIPPED_BY_CONDITION,
+    skip_when_reach, skipped_by_condition, DelegationTrail, EventKind, EventPayload, GateCondition,
+    GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped, SkipWhenReach,
+    StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_CONDITION_NOT_APPROVED,
+    SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF, STEP_SKIPPED_BY_CONDITION,
 };
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
@@ -91,14 +91,14 @@ pub use scheduler::{
     gate_released_at, guarded_off_need, guarded_off_steps, is_waiting_gate, note_plugin_gate,
     pin_run_snapshots, plan_rerun, record_gate_approval, record_gate_approval_again, reject_gate,
     release_gate, releases_plugin_gate, rerun_step, rerun_step_widened, resolve_plugin_gate,
-    retry_step, retry_step_widened, run_status_post_key, skip_when_reach, skipped_by_condition,
-    unpin_run_snapshots, wait_began_at, waiting_gates, AttemptTeardown, AttemptWakes,
-    ConditionDecided, CurrentGateWait, EnvironmentApproval, ExpiredInput, GateWaitState,
-    LeaderPulse, PlanReason, PlannedStep, PluginGateError, PluginGateVerdict, RerunError,
-    RerunPlan, Scheduler, SchedulerError, SkipWhenReach, Supervision, TeardownAttempt, TickHealth,
-    CANCEL_ATTEMPT, CANCEL_RUN, CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP,
-    MAX_DELIVERY_ATTEMPTS, PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED,
-    SERVICE_HOLD_LIMIT_MS, SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
+    retry_step, retry_step_widened, run_status_post_key, unpin_run_snapshots, wait_began_at,
+    waiting_gates, AttemptTeardown, AttemptWakes, ConditionDecided, CurrentGateWait,
+    EnvironmentApproval, ExpiredInput, GateWaitState, LeaderPulse, PlanReason, PlannedStep,
+    PluginGateError, PluginGateVerdict, RerunError, RerunPlan, Scheduler, SchedulerError,
+    Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN, CANCEL_SERVICES,
+    GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS, PROVISIONING_DEADLINE_SECS,
+    RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS, SUPERSEDE_TEARDOWN,
+    UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
