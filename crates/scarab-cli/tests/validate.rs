@@ -365,6 +365,46 @@ steps:
     assert!(!text(&out.stdout).contains("gate"), "{}", text(&out.stdout));
 }
 
+/// ADR 0094 §8: offline validate shows each Step's `skip_when`, once for a
+/// matrix Step's copies.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_validate_shows_a_skip_condition() {
+    let dir = repo();
+    std::fs::write(
+        dir.join(".scarab/deploy.yaml"),
+        r#"
+on:
+  push: {}
+steps:
+  - { id: plan, image: busybox, command: ["true"], results: [changes] }
+  - id: approve
+    needs: [plan]
+    gate: manual
+    skip_when: "outputs.plan.changes == 0"
+  - id: notify
+    needs: [plan]
+    image: busybox
+    matrix: { dimensions: { to: [a, b] } }
+    skip_when: "run.steps.plan.status == 'failed'"
+"#,
+    )
+    .unwrap();
+    let out = output(scarab(&dir, &["validate", ".scarab/deploy.yaml"])).await;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains(
+            "gate `approve`: skipped when it is reached if `outputs.plan.changes == 0` is true"
+        ),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("step `notify`: skipped").count(),
+        1,
+        "{stdout}"
+    );
+}
+
 /// ADR-0091 §2: a `gate.approve_when` on an Environment approval gate
 /// refuses every Run, so offline validate fails on it with the server's
 /// message, naming the Step that makes the gate the Environment's.
