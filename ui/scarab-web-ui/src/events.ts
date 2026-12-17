@@ -145,11 +145,12 @@ function conditionNotApprovedSummary(v: Record<string, unknown>): string {
 }
 
 /** The human line for a GateAskedAgain payload, step omitted: a manual gate
- * a person rejected earlier in the run waits for a person whenever it is
- * reached again, without deciding its conditions. */
+ * rejected earlier in the run (by a person, or a token acting for one) waits
+ * for a person whenever it is reached again, without deciding its
+ * conditions. */
 function askedAgainSummary(v: Record<string, unknown>): string {
-  const who = typeof v.rejected_by === "string" && v.rejected_by ? v.rejected_by : "a person";
-  return `${who} rejected it earlier in this run, so its conditions are not decided — waits for a person`;
+  const who = typeof v.rejected_by === "string" && v.rejected_by ? `${v.rejected_by} rejected it` : "it was rejected";
+  return `${who} earlier in this run, so its conditions are not decided — waits for a person`;
 }
 
 /** The human line for a WorkspaceInputCollisions payload, step omitted:

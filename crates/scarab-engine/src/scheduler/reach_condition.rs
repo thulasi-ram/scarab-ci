@@ -31,9 +31,9 @@
 //! leader never evaluates it twice for one reach. A Rerun or Retry that
 //! re-arms the gate starts a new reach, decided from the new Results.
 //!
-//! **A person's rejection holds for the rest of the Run.** Before either
-//! condition, a `manual` gate a person rejected earlier in its Run
-//! ([`person_rejection`](crate::person_rejection)) waits for a person:
+//! **A rejection holds for the rest of the Run.** Before either
+//! condition, a `manual` gate rejected earlier in its Run
+//! ([`gate_rejection`](crate::gate_rejection)) waits for a person:
 //! neither condition is decided for any later reach of it in that Run,
 //! whatever re-armed it. The reach journals
 //! [`GateAskedAgain`](crate::GateAskedAgain), once, like a `skip_when`
@@ -53,7 +53,7 @@ pub(super) enum SkipWhenStep {
     /// Go on as without the key: a gate to its `approve_when` and wait, a
     /// container Step to admission.
     Proceeds,
-    /// A gate someone asked anyway (ADR-0094 §7), or one a person rejected
+    /// A gate someone asked anyway (ADR-0094 §7), or one someone rejected
     /// earlier in the Run: it waits for a person. Its `approve_when` is
     /// not decided for this reach, so no condition can release the gate in
     /// place of the person who was asked for.
@@ -98,7 +98,7 @@ impl Scheduler<'_> {
             Some(_) => return Ok(SkipWhenStep::Proceeds),
             None => {}
         }
-        let Some((rejected_by, rejected_at)) = crate::person_rejection(&events, step) else {
+        let Some((rejected_by, rejected_at)) = crate::gate_rejection(&events, step) else {
             return Ok(SkipWhenStep::Proceeds);
         };
         let record = crate::GateAskedAgain {

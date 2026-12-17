@@ -1147,7 +1147,7 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
-            // A `manual` gate a person rejected earlier in the Run waits for
+            // A `manual` gate rejected earlier in the Run waits for
             // a person, whatever re-armed it: neither condition is decided.
             // Then its `skip_when` (ADR-0094 §1, §5), once per reach: a
             // gate Skipped by condition opens no wait, and one it did not

@@ -127,9 +127,8 @@ export type GateStatusLike = GateLike & {
   approve_when?: string | null;
   /** How `approve_when` decided the gate's current reach. */
   gate_condition?: GateConditionLike | null;
-  /** How `skip_when` decided it: a gate asked anyway, or one a person
-   *  rejected earlier in the run, waits for a person without its
-   *  `approve_when`. */
+  /** How `skip_when` decided it: a gate asked anyway, or one rejected
+   *  earlier in the run, waits for a person without its `approve_when`. */
   skip_condition?: SkipConditionLike | null;
 };
 
@@ -207,8 +206,8 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
 // it, and the Steps after it are skipped. On a gate, anything else leaves the
 // gate to be decided as without the key; on a container Step, a condition
 // with no value fails the Step. Ask anyway re-arms a skipped manual gate
-// without the condition, so a person decides. A manual gate a person
-// rejected asks a person, without its conditions, for the rest of the run.
+// without the condition, so a person decides. A manual gate rejected once
+// asks a person, without its conditions, for the rest of the run.
 
 /** How a Step's `skip_when` decided its current reach (`SkipConditionDto`). */
 export type SkipConditionLike = {
@@ -228,9 +227,10 @@ export type SkipConditionStepLike = {
   skip_condition?: SkipConditionLike | null;
 };
 
-/** Why a gate asks a person again: who rejected it earlier in the run. */
+/** Why a gate asks a person again: who rejected it earlier in the run (a
+ *  person, or a token acting for one). */
 function askedAgainText(c: Pick<SkipConditionLike, "by">): string {
-  return `asks a person: ${c.by || "a person"} rejected it earlier in this run`;
+  return `asks a person: ${c.by ? `${c.by} rejected it` : "it was rejected"} earlier in this run`;
 }
 
 /** What the step pane says about a Step's `skip_when`, or null for a Step

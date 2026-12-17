@@ -10,7 +10,7 @@ mod skip_condition;
 pub use guarded_off::guarded_off_steps;
 pub(crate) use skip_condition::skip_when_refusal;
 pub use skip_condition::{
-    person_rejection, skip_when_reach, skipped_by_condition, skipped_by_condition_cascade,
+    gate_rejection, skip_when_reach, skipped_by_condition, skipped_by_condition_cascade,
     SkipWhenReach,
 };
 
@@ -318,11 +318,11 @@ pub const GATE_ASKED_AGAIN: &str = "GateAskedAgain";
 /// `manual` gate `step` was reached again in a Run in which a person,
 /// `rejected_by`, rejected it (at `rejected_at`): the reach waits for a
 /// person, and neither its `skip_when` nor its `approve_when` is decided.
-/// A person's rejection is never overturned by a condition within the Run,
+/// A rejection is never overturned by a condition within the Run,
 /// whatever re-arms the gate: a Retry, a Rerun of it or of a Step before
 /// it, after an expiry or a cancel. A new Run decides afresh. The scheduler
 /// journals it when the gate is reached, once per reach
-/// ([`person_rejection`](crate::person_rejection) reads the rejection).
+/// ([`gate_rejection`](crate::gate_rejection) reads the rejection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateAskedAgain {
     pub step: StepId,

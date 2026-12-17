@@ -1011,10 +1011,20 @@ pub(crate) async fn get_run(
                     .map(|need| (s.step.clone(), need.0))
             })
             .collect();
+    // A `manual` gate rejected earlier in the Run and re-armed since, not
+    // reached yet: its next reach asks a person, so it shows `asked_again`
+    // now rather than a condition still to be decided.
     let mut skip_reaches: std::collections::HashMap<String, scarab_engine::SkipWhenReach> = steps
         .iter()
         .filter_map(|s| {
-            scarab_engine::skip_when_reach(&events, &s.step).map(|r| (s.step.0.clone(), r))
+            let reach = scarab_engine::skip_when_reach(&events, &s.step).or_else(|| {
+                (s.status == scarab_engine::StepStatus::Pending
+                    && s.gate_kind.as_deref() == Some("manual"))
+                .then(|| scarab_engine::gate_rejection(&events, &s.step))
+                .flatten()
+                .map(|(rejected_by, _)| scarab_engine::SkipWhenReach::AskedAgain { rejected_by })
+            });
+            reach.map(|r| (s.step.0.clone(), r))
         })
         .collect();
     let skip_people = st

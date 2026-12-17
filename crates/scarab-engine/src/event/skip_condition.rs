@@ -7,7 +7,7 @@
 //! of [`StepSkippedByCondition`], [`SkipWhenNotSkipped`],
 //! [`SkipWhenAskedAnyway`] (**Ask anyway**, a gate re-armed with the reach
 //! decided as not skipped) and [`GateAskedAgain`] (a gate reached again in
-//! a Run in which a person rejected it) says how it was decided.
+//! a Run in which it was rejected) says how it was decided.
 
 use super::{
     EventKind, EventPayload, GateAskedAgain, GateCondition, SkipWhenAskedAnyway,
@@ -77,7 +77,7 @@ fn is_unneeded_unskip(before: &[EventKind], step: &StepId) -> bool {
 
 /// How Step `step`'s `skip_when` decided its reach since its latest re-arm,
 /// by event position: `None` before it is reached again, and for a Step
-/// with no `skip_when` (unless a person rejected the gate earlier in the
+/// with no `skip_when` (unless someone rejected the gate earlier in the
 /// Run, [`SkipWhenReach::AskedAgain`]). `events` are its Run's, in append
 /// order.
 pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenReach> {
@@ -113,8 +113,13 @@ pub fn skip_when_reach(events: &[EventKind], step: &StepId) -> Option<SkipWhenRe
 /// `GateResolved` that failed it naming a principal, anywhere in `events`.
 /// An expired wait names none, and a cancel resolves no wait, so neither is
 /// a rejection. A `manual` gate takes no plugin's answer, so for one the
-/// principal is a person or a token acting for one.
-pub fn person_rejection(events: &[EventKind], step: &StepId) -> Option<(String, crate::Timestamp)> {
+/// principal is a person or an API token.
+///
+/// Any named principal counts, a token that acts for no person included:
+/// it is not narrowed to people, because the rule only ever adds a person
+/// (no condition overturns a rejection), and a narrower test would let a
+/// condition overturn a token's rejection.
+pub fn gate_rejection(events: &[EventKind], step: &StepId) -> Option<(String, crate::Timestamp)> {
     events.iter().rev().find_map(|e| match &e.kind {
         EventPayload::GateResolved {
             step: s,

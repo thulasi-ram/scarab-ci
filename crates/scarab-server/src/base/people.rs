@@ -256,7 +256,7 @@ mod tests {
     }
 
     /// The journal records of a gate asked anyway, and of one asked again
-    /// after a person rejected it, show each person by handle.
+    /// after a rejection, show each person by handle.
     #[tokio::test]
     async fn the_people_a_gate_record_names_show_by_handle() {
         let store = scarab_testkit::InMemoryIdentities::new();

@@ -1060,7 +1060,7 @@ impl Intervention<'_> {
 /// non-failed step is *reran* (a fork), not retried. Refused
 /// ([`RerunError::ServicesTornDown`]) when a Step it would run uses a shared
 /// service the Run tore down when it ended: the Take's services are gone,
-/// and only a Rerun brings up new ones. A `manual` gate a person rejected
+/// and only a Rerun brings up new ones. A `manual` gate rejected
 /// earlier in the Run waits for a person whenever it is reached again
 /// ([`GateAskedAgain`](crate::GateAskedAgain)).
 pub async fn retry_step(

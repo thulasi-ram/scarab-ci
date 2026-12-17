@@ -738,7 +738,7 @@ describe("a gate approved by condition", () => {
     expect(gateConditionLines(gate("approve", "pending"))).toBeNull();
   });
 
-  it("a gate asked anyway, or one a person rejected earlier, says its condition is not decided", () => {
+  it("a gate asked anyway, or one rejected earlier, says its condition is not decided", () => {
     const waits = { status: "pending", gate: "manual", approve_when: "inputs.fast", attempt_list: [{ id: "a1" }] };
     const asked = { ...waits, skip_condition: { state: "asked_anyway" as const, expression: "", values: {}, by: "a.kim" } };
     expect(gateConditionLines(asked)?.verdict).toBe("not decided for this wait: a person was asked");
@@ -788,10 +788,10 @@ describe("a step skipped by condition", () => {
     const asked = { ...skipped, status: "pending", skip_condition: { state: "asked_anyway" as const, expression, values: {}, by: "a.kim" } };
     expect(skipConditionLines(asked)).toEqual({ expression, reads: [], verdict: "asked anyway by a.kim" });
     expect(canAskAnyway(asked)).toBe(false);
-    // A gate a person rejected earlier in the run.
+    // A gate rejected earlier in the run.
     const again = {
       ...asked,
-      skip_condition: { state: "asked_again" as const, expression, values: {}, reason: "rejected by a person earlier in this run", by: "c.lee" },
+      skip_condition: { state: "asked_again" as const, expression, values: {}, reason: "rejected earlier in this run", by: "c.lee" },
     };
     expect(skipConditionLines(again)).toEqual({
       expression,

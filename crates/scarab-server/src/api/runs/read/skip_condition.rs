@@ -26,7 +26,7 @@ pub enum SkipConditionState {
     /// A person asked for the gate anyway: it was re-armed without its
     /// condition for this reach.
     AskedAnyway,
-    /// A person rejected the gate earlier in the Run: whatever re-armed it,
+    /// Someone rejected the gate earlier in the Run: whatever re-armed it,
     /// it waits for a person, without its conditions, for the rest of the
     /// Run.
     AskedAgain,
@@ -72,7 +72,7 @@ pub(crate) fn asked_by(reach: &SkipWhenReach) -> Option<&str> {
 }
 
 /// The reason an `asked_again` reach shows.
-const ASKED_AGAIN_REASON: &str = "rejected by a person earlier in this run";
+const ASKED_AGAIN_REASON: &str = "rejected earlier in this run";
 
 /// `reach` as the API shows it. `skip_when` is the Step's condition as the
 /// stored Pipeline has it, the expression an Ask anyway shows; `people`

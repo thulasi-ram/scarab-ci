@@ -566,7 +566,7 @@ describe("a gate's approve_when on the rail", () => {
     expect(eventCategory(e)).toBe("gate");
   });
 
-  it("a gate a person rejected earlier in the run says it waits for a person", () => {
+  it("a gate rejected earlier in the run says it waits for a person", () => {
     const e = ev(1, { Raw: { event: "GateAskedAgain", step: "approve", rejected_by: "github:carol", rejected_at: 5 } });
     expect(eventParts(e)).toEqual({
       step: "approve",
