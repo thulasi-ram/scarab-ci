@@ -1119,23 +1119,126 @@ fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_valu
 }
 
 #[test]
-fn a_condition_on_a_need_that_published_nothing_waits() {
-    // `{}` for a need with no Results is `skip_when`'s reading only: here
-    // `!has(...)` would release the gate on a need that published nothing.
-    let ir = compile(
-        r#"
+fn a_condition_over_an_allowed_failure_waits_however_it_is_written() {
+    // A Result nobody published reads as `{}`, so each of these is true of
+    // an allowed failure; the gate waits because of what it reads.
+    let yaml = r#"
 steps:
-  - { id: scan, image: busybox, results: [x] }
-  - { id: g, needs: [scan], gate: { kind: manual, approve_when: "!has(outputs.scan.x)" } }
-"#,
-    );
-    let d = decide(
-        step_by_id(&ir, "g"),
-        json!({}),
-        json!({ "scan": "succeeded" }),
+  - { id: scan, image: busybox, results: [x], allow_failure: { exit_codes: [1] } }
+  - id: plan
+    image: busybox
+    matrix: { dimensions: { phase: [base, app] } }
+    results: [changes]
+    allow_failure: { exit_codes: [1] }
+  - { id: g, needs: [scan, plan], gate: { kind: manual, approve_when: "CONDITION" } }
+"#;
+    let failed =
+        json!({ "scan": "failed", "plan[phase=base]": "succeeded", "plan[phase=app]": "failed" });
+    let results = json!({ "plan[phase=base]": { "changes": 0 } });
+    for (condition, why) in [
+        ("!has(outputs.scan.x)", "`scan` was an allowed failure"),
+        (
+            "!has(outputs.scan.x) || outputs.scan.x == 0",
+            "`scan` was an allowed failure",
+        ),
+        (
+            "!has(outputs['plan[phase=app]'].changes)",
+            "`plan[phase=app]` was an allowed failure",
+        ),
+    ] {
+        let ir = compile(&yaml.replace("CONDITION", condition));
+        let d = decide(step_by_id(&ir, "g"), results.clone(), failed.clone());
+        assert!(!d.approved, "{condition}: {d:?}");
+        assert_eq!(d.reason.as_deref(), Some(why), "{condition}");
+    }
+    // A Step's status is not a Result: reading it is not covered.
+    let ir = compile(&yaml.replace("CONDITION", "run.steps.scan.status == 'failed'"));
+    assert!(decide(step_by_id(&ir, "g"), json!({}), failed).approved);
+}
+
+#[test]
+fn a_condition_over_a_list_with_an_allowed_failure_waits_in_every_form() {
+    let lib = r#"
+steps:
+  - id: plan
+    image: busybox
+    matrix: { dimensions: { phase: [base, app] } }
+    results: [changes]
+    allow_failure: { exit_codes: [1] }
+  - { id: approve, needs: [plan], gate: { kind: manual, approve_when: "CONDITION" } }
+"#;
+    let results = json!({ "q/plan[phase=base]": { "changes": 0 } });
+    let failed = json!({ "q/plan[phase=base]": "succeeded", "q/plan[phase=app]": "failed" });
+    for condition in [
+        "outputs.plan.all(i, !has(i.results.changes) || i.results.changes == 0)",
+        "!outputs.plan.exists(i, has(i.results.changes) && i.results.changes != 0)",
+        "size(outputs.plan.filter(i, has(i.results.changes) && i.results.changes > 0)) == 0",
+        "outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)",
+    ] {
+        let ir = compile_with(
+            "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n",
+            &libs(&[(".scarab/lib/q.yaml", &lib.replace("CONDITION", condition))]),
+        );
+        let gate = step_by_id(&ir, "q/approve");
+        let d = decide(gate, results.clone(), failed.clone());
+        assert!(!d.approved, "{condition}: {d:?}");
+        assert_eq!(
+            d.reason.as_deref(),
+            Some("`q/plan[phase=app]` was an allowed failure"),
+            "{condition}"
+        );
+        // The values it read are kept.
+        assert!(d.values.contains_key("outputs.plan"), "{condition}: {d:?}");
+        // Every instance succeeded with no change: approved.
+        let d = decide(
+            gate,
+            json!({
+                "q/plan[phase=base]": { "changes": 0 },
+                "q/plan[phase=app]": { "changes": 0 },
+            }),
+            json!({ "q/plan[phase=base]": "succeeded", "q/plan[phase=app]": "succeeded" }),
+        );
+        assert!(d.approved, "{condition}: {d:?}");
+    }
+}
+
+#[test]
+fn a_condition_over_a_matrix_need_with_no_instances_decides_no_value() {
+    // A Run compiled before the compiler refused such a need (ADR-0095 §2):
+    // its scope lists no instance, and `[].all(...)` is true.
+    let scope = crate::scope::Scope {
+        outputs: BTreeMap::from([("plan".to_string(), OutputSource::Instances(vec![]))]),
+        ..crate::scope::Scope::run()
+    };
+    let expr = "outputs.plan.all(i, i.results.changes == 0)";
+    let d = decide_condition(
+        expr,
+        Some(&scope),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Results::new(),
+        &StepStatuses::new(),
+        &serde_json::Map::new(),
     );
     assert!(!d.approved, "{d:?}");
-    assert!(d.reason.is_some(), "{d:?}");
+    let why = "`outputs.plan` lists no instances: its matrix keeps no combination";
+    assert_eq!(d.reason.as_deref(), Some(why));
+    let skip = decide_skip_when(
+        expr,
+        Some(&scope),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Results::new(),
+        &StepStatuses::new(),
+        &serde_json::Map::new(),
+    );
+    assert_eq!(
+        skip,
+        SkipDecision::Error {
+            values: BTreeMap::from([("outputs.plan".to_string(), json!([]))]),
+            reason: why.to_string(),
+        }
+    );
 }
 
 #[test]
@@ -1147,7 +1250,11 @@ steps:
   - { id: g, needs: [a], gate: { kind: manual, approve_when: "outputs.a.n" } }
 "#,
     );
-    let d = decide(step_by_id(&ir, "g"), json!({ "a": { "n": 3 } }), json!({}));
+    let d = decide(
+        step_by_id(&ir, "g"),
+        json!({ "a": { "n": 3 } }),
+        json!({ "a": "succeeded" }),
+    );
     assert!(!d.approved);
     assert_eq!(
         d.reason.as_deref(),

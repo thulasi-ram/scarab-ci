@@ -210,6 +210,42 @@ impl Scope {
         }
     }
 
+    /// The compiled ids of the Steps whose Results a read of
+    /// `outputs.<name>.<field>` takes in this scope (ADR-0095 §3): the Step
+    /// `name` maps to, every instance of a matrix Step, or the Step an
+    /// invoke's exposed output `field` comes from. `name` or `field` is
+    /// `None` when the read does not name it as a constant, and then every
+    /// Step it could be counts. A scope whose `inputs` are the Run's reads
+    /// a name it has no view of as a compiled id; a library scope cannot
+    /// read one.
+    pub(crate) fn output_steps<'a>(
+        &'a self,
+        name: Option<&'a str>,
+        field: Option<&str>,
+    ) -> Vec<&'a str> {
+        let sources: Vec<&OutputSource> = match name {
+            Some(n) => match (self.outputs.get(n), &self.inputs) {
+                (Some(source), _) => vec![source],
+                (None, ScopeInputs::Run) => return vec![n],
+                (None, ScopeInputs::Bound(_)) => vec![],
+            },
+            None => self.outputs.values().collect(),
+        };
+        sources
+            .into_iter()
+            .flat_map(|source| -> Vec<&str> {
+                match source {
+                    OutputSource::Step(id) => vec![id],
+                    OutputSource::Invoke(exposed) => match field.and_then(|f| exposed.get(f)) {
+                        Some(id) => vec![id],
+                        None => exposed.values().map(String::as_str).collect(),
+                    },
+                    OutputSource::Instances(list) => list.iter().map(|i| i.step.as_str()).collect(),
+                }
+            })
+            .collect()
+    }
+
     /// This scope and each scope it was called from, innermost first.
     pub fn chain(&self) -> impl Iterator<Item = &Scope> {
         std::iter::successors(Some(self), |s| s.caller.as_deref())

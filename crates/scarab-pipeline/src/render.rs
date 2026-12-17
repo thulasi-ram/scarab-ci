@@ -413,6 +413,14 @@ pub struct ConditionDecision {
 /// `inputs`, `matrix` and `event` as a template on the gate reads them, in
 /// its `scope`. Never fails: anything but `true` leaves the gate waiting
 /// for a person.
+///
+/// It approves only when every Step whose `outputs` it reads succeeded
+/// (ADR-0095 §3): each instance of a matrix need it reads as a list, the
+/// instance it reads by id, each plain need. A Result nobody published reads
+/// as `{}`, as in `skip_when`, so `!has(...)` of an allowed failure is true;
+/// this rule, not the reading, keeps it from approving, whatever form the
+/// condition is written in. A read of `run.steps.<id>.status` is not a read
+/// of Results and is not covered.
 pub fn decide_condition(
     expr: &str,
     scope: Option<&Scope>,
@@ -422,16 +430,15 @@ pub fn decide_condition(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> ConditionDecision {
-    let (value, values) = evaluate_condition(
-        expr,
-        scope,
-        matrix_values,
-        params,
-        results,
-        statuses,
-        event,
-        Unpublished::NoValue,
-    );
+    let (value, values) =
+        evaluate_condition(expr, scope, matrix_values, params, results, statuses, event);
+    if let Some(reason) = unsucceeded_read(expr, scope, statuses) {
+        return ConditionDecision {
+            approved: false,
+            values,
+            reason: Some(reason),
+        };
+    }
     match value {
         Ok(approved) => ConditionDecision {
             approved,
@@ -521,16 +528,8 @@ pub fn decide_skip_when(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> SkipDecision {
-    let (value, values) = evaluate_condition(
-        expr,
-        scope,
-        matrix_values,
-        params,
-        results,
-        statuses,
-        event,
-        Unpublished::Empty,
-    );
+    let (value, values) =
+        evaluate_condition(expr, scope, matrix_values, params, results, statuses, event);
     match value {
         Ok(true) => SkipDecision::Skip { values },
         Ok(false) => SkipDecision::NoSkip {
@@ -541,17 +540,32 @@ pub fn decide_skip_when(
     }
 }
 
-/// How a condition reads `outputs.<id>` of a need that published no Result.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Unpublished {
-    /// It has no value. `approve_when` reads it so: a gate must not be
-    /// released because `!has(...)` is true of a need that published
-    /// nothing, or of an allowed failure whose Results are dropped.
-    NoValue,
-    /// It reads as `{}`, so `has(outputs.<id>.<name>)` is false instead of
-    /// an error (ADR-0094 §3). `skip_when` reads it so: a skip grants
-    /// nothing.
-    Empty,
+/// Why an `approve_when` that reads `expr` is not decided (ADR-0095 §3):
+/// the first Step whose `outputs` it reads, in `scope`, that did not
+/// succeed by `statuses`. An allowed failure publishes no Results, and a
+/// condition over what it did not publish must not release the gate. A
+/// read that names no Step as a constant (`outputs` whole, `outputs[k]`)
+/// counts every Step it could be: each one the scope can read, or without
+/// a scope each Step upstream of the gate. `None` when each succeeded.
+fn unsucceeded_read(expr: &str, scope: Option<&Scope>, statuses: &StepStatuses) -> Option<String> {
+    let reads = cel::reads(expr).ok()?;
+    let mut steps: Vec<&str> = Vec::new();
+    for r in reads.iter().filter(|r| r.var == "outputs") {
+        let (name, field) = (r.first.as_deref(), r.second.as_deref());
+        match (scope, name) {
+            (Some(scope), _) => steps.extend(scope.output_steps(name, field)),
+            (None, Some(name)) => steps.push(name),
+            (None, None) => steps.extend(statuses.keys().map(String::as_str)),
+        }
+    }
+    steps
+        .into_iter()
+        .find_map(|id| match statuses.get(id).map(String::as_str) {
+            Some("succeeded") => None,
+            Some("failed") => Some(format!("`{id}` was an allowed failure")),
+            Some(status) => Some(format!("`{id}` is {status}, not succeeded")),
+            None => Some(format!("`{id}` has not succeeded")),
+        })
 }
 
 /// Evaluate a condition decided when its Step is reached (`approve_when`,
@@ -566,7 +580,6 @@ fn evaluate_condition(
     results: &Results,
     statuses: &StepStatuses,
     event: &Map<String, Value>,
-    unpublished: Unpublished,
 ) -> (Result<bool, String>, BTreeMap<String, Value>) {
     let bound = match bind_inputs(
         scope,
@@ -581,21 +594,35 @@ fn evaluate_condition(
         Err(e) => return (Err(e), BTreeMap::new()),
     };
     let mut ctx = bound.ctx;
-    // The compiler allows an `outputs.<id>` read only of a Step the
-    // condition may read.
-    if let (Unpublished::Empty, Some(Value::Object(outputs))) =
-        (unpublished, ctx.get_mut("outputs"))
-    {
-        for r in cel::reads(expr).unwrap_or_default() {
-            if let (true, Some(name)) = (r.var == "outputs", r.first) {
-                outputs
-                    .entry(name)
-                    .or_insert_with(|| Value::Object(Map::new()));
-            }
+    let reads = cel::reads(expr).unwrap_or_default();
+    // A need that published no Result reads as `{}`, so
+    // `has(outputs.<id>.<name>)` is false instead of an error (ADR-0094 §3,
+    // ADR-0095 §3). The compiler allows an `outputs.<id>` read only of a
+    // Step the condition may read.
+    if let Some(Value::Object(outputs)) = ctx.get_mut("outputs") {
+        for name in reads
+            .iter()
+            .filter(|r| r.var == "outputs")
+            .filter_map(|r| r.first.clone())
+        {
+            outputs
+                .entry(name)
+                .or_insert_with(|| Value::Object(Map::new()));
         }
     }
     let ctx = Value::Object(ctx);
     let (values, missing) = condition_reads(expr, &ctx);
+    // A matrix need whose `exclude` removed every combination lists nothing,
+    // and `[].all(...)` is true: the compiler refuses such a need, and a Run
+    // compiled before it did decides no value (ADR-0095 §2).
+    if let Some(name) = empty_list_read(&reads, &ctx) {
+        return (
+            Err(format!(
+                "`outputs.{name}` lists no instances: its matrix keeps no combination"
+            )),
+            values,
+        );
+    }
     let value = match cel::eval(expr, &ctx) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("the condition is `{other}`, not `true` or `false`")),
@@ -605,6 +632,24 @@ fn evaluate_condition(
         },
     };
     (value, values)
+}
+
+/// The name of the first `outputs.<name>` among `reads` that is an empty
+/// list in `ctx`; a read of `outputs` whole, or with a computed key, may
+/// reach any of them.
+fn empty_list_read(reads: &[cel::Read], ctx: &Value) -> Option<String> {
+    let outputs = ctx.get("outputs")?.as_object()?;
+    let empty = |v: &Value| v.as_array().is_some_and(Vec::is_empty);
+    reads
+        .iter()
+        .filter(|r| r.var == "outputs")
+        .find_map(|r| match &r.first {
+            Some(name) => outputs.get(name).filter(|v| empty(v)).map(|_| name.clone()),
+            None => outputs
+                .iter()
+                .find(|(_, v)| empty(v))
+                .map(|(n, _)| n.clone()),
+        })
 }
 
 /// The values `expr` reads from `ctx`, by path, and the first read with a
