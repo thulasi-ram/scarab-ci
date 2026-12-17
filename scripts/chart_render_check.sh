@@ -53,6 +53,13 @@
 #  10. A provider's `login` (issue 308): `login: false` reaches
 #      SCARAB_OAUTH_PROVIDERS as "login":false, and an entry without it
 #      renders no `login` key (the server's default, true).
+#  11. scarab.sidecarImage, workspace.fetcherImage and
+#      scarab.credentialServerImage (git-bug 6daae1d): empty, the helper
+#      images take the server image's tag (image.tag, else the chart's
+#      appVersion), never a floating :edge, and without a digest image.tag
+#      carries (the server's own); a set value wins.
+#  12. workspace.warmMinFreeInodesPercent: 0 renders "0", and null or ""
+#      render nothing (never "<nil>", which the Depot refuses).
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -345,4 +352,48 @@ got=$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.
 want='[{"id":"github","login":false},{"id":"my-idp","login":"unset"}]'
 [ "$got" = "$want" ] || fail "the providers' login keys are '$got', want '$want'"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image and the providers' login render as expected"
+# 11. The results sidecar and wsfetch images default to the chart's release.
+for pair in "SCARAB_SIDECAR_IMAGE scarab-results-sidecar" "SCARAB_WSFETCH_IMAGE scarab-wsfetch"; do
+  read -r key image <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$plain")
+  [ "$got" = "ghcr.io/thulasi-ram/$image:$app_version" ] \
+    || fail "$key is '$got' by default, want ghcr.io/thulasi-ram/$image:$app_version"
+done
+tagged=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set image.tag=sha-abc123)
+for pair in "SCARAB_SIDECAR_IMAGE scarab-results-sidecar" "SCARAB_WSFETCH_IMAGE scarab-wsfetch" \
+  "SCARAB_CREDENTIAL_SERVER_IMAGE scarab-credential-server"; do
+  read -r key image <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$tagged")
+  [ "$got" = "ghcr.io/thulasi-ram/$image:sha-abc123" ] \
+    || fail "$key is '$got' with image.tag=sha-abc123, want the server's tag"
+done
+digested=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x \
+  --set image.tag=0.23.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
+for pair in "SCARAB_SIDECAR_IMAGE scarab-results-sidecar" "SCARAB_WSFETCH_IMAGE scarab-wsfetch" \
+  "SCARAB_CREDENTIAL_SERVER_IMAGE scarab-credential-server"; do
+  read -r key image <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$digested")
+  [ "$got" = "ghcr.io/thulasi-ram/$image:0.23.1" ] \
+    || fail "$key is '$got' with a digest-pinned image.tag, want the tag without the server's digest"
+done
+pinned=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x \
+  --set scarab.sidecarImage=ghcr.io/x/sidecar:pinned --set workspace.fetcherImage=ghcr.io/x/wsfetch:pinned)
+for pair in "SCARAB_SIDECAR_IMAGE ghcr.io/x/sidecar:pinned" "SCARAB_WSFETCH_IMAGE ghcr.io/x/wsfetch:pinned"; do
+  read -r key want <<<"$pair"
+  got=$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$key" <<<"$pinned")
+  [ "$got" = "$want" ] || fail "$key is '$got', want the pinned $want"
+done
+
+# 12. The inode floor: 0 renders, null and "" render nothing.
+floor_env() {
+  yq 'select(.kind == "StatefulSet") | .spec.template.spec.containers[0].env[] | select(.name == "SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT") | .value' \
+    <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x "$@")"
+}
+[ "$(floor_env --set workspace.warmMinFreeInodesPercent=0)" = "0" ] \
+  || fail "warmMinFreeInodesPercent=0 does not render \"0\""
+[ -z "$(floor_env --set workspace.warmMinFreeInodesPercent=null)" ] \
+  || fail "warmMinFreeInodesPercent=null renders a value"
+[ -z "$(floor_env --set-string workspace.warmMinFreeInodesPercent=)" ] \
+  || fail "warmMinFreeInodesPercent=\"\" renders a value"
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images and the inode floor render as expected"

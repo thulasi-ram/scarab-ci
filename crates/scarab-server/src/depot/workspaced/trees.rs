@@ -24,7 +24,7 @@ use crate::depot::workspaced::pack::{
 use crate::depot::workspaced::{
     touch_warm_read, warm_blob_path, warm_has, warm_tree_path, warm_volume_error,
 };
-use crate::depot::workspaced::{WorkspaceState, WsError};
+use crate::depot::workspaced::{warm_put, WorkspaceState, WsError};
 
 // ---------------------------------------------------------------------------
 // Trees
@@ -147,10 +147,7 @@ pub(super) async fn put_tree(
     // commit — packs sealed, index rows landed — is the one statement that
     // this is no longer so.
     let already = warm_has(&warm_tree_path(&state, &hash)).await?;
-    state
-        .warm
-        .put(&format!("trees/{hash}"), body.to_vec())
-        .await?;
+    warm_put(&state, &format!("trees/{hash}"), body.to_vec()).await?;
 
     // The write ledger (git-bug `212bb13`): a fence-claimed PUT is that fence
     // *owning* this tree — it is what authorises the fence's own read-back of a

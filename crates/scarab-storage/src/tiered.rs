@@ -201,21 +201,45 @@ pub fn counters() -> TierCounters {
 /// its cause to a `String` at the adapter boundary, so the `ENOSPC` is only
 /// legible as text by the time it reaches a pure crate. Widening `StorageError`
 /// with an `OutOfSpace` variant would be the real fix and is a bigger change
-/// than this slice; the cost of getting it wrong here is one log line with the
-/// less specific wording, not a behaviour change.
+/// than this slice.
+///
+/// Only the OS's own words count: the `strerror` text of `ENOSPC` and
+/// `EDQUOT`, or Rust's `(os error 28)` / `(os error 122)`. Never a bare
+/// "quota": the message carries the path, and a volume mounted at
+/// `/mnt/quota-vol` would turn every I/O error into "out of space" (git-bug
+/// 6daae1d red team).
 fn looks_full(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
-    // `quota` unqualified because S3-compatible backends spell it several ways
-    // ("QuotaExceeded", "quota exceeded", "storage quota"); a false positive
-    // only picks the more specific of two warnings.
-    m.contains("no space left") || m.contains("os error 28") || m.contains("quota")
+    m.contains("no space left on device")
+        || m.contains("disk quota exceeded")
+        || names_os_error(&m, 28)
+        || names_os_error(&m, 122)
+}
+
+/// Does `message` say `os error <code>`, with no digit after the code?
+fn names_os_error(message: &str, code: u32) -> bool {
+    let needle = format!("os error {code}");
+    message.match_indices(&needle).any(|(at, _)| {
+        !message[at + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// Is `err` a write that failed because the volume is out of space
+/// (`ENOSPC`, or a quota: `EDQUOT`)? See [`looks_full`] for why this reads
+/// the message. The Data Depot answers such a warm write with its own status
+/// (git-bug 6daae1d), so a drain that hits it can say so.
+pub fn is_out_of_space(err: &StorageError) -> bool {
+    matches!(err, StorageError::Backend(m) if looks_full(m))
 }
 
 /// Record + log one failed warm write. Never returns an error: see the module
 /// docs — cold is the promise, warm is the cache.
 fn note_warm_write_failure(op: &str, err: &StorageError) {
     WARM_WRITE_FAILED.fetch_add(1, Ordering::Relaxed);
-    let full = matches!(err, StorageError::Backend(m) if looks_full(m));
+    let full = is_out_of_space(err);
     if full {
         WARM_FULL.fetch_add(1, Ordering::Relaxed);
         tracing::warn!(
@@ -882,7 +906,20 @@ mod tests {
             "Generic LocalFileSystem error: No space left on device"
         ));
         assert!(looks_full("io error: os error 28"));
-        assert!(looks_full("QuotaExceeded"));
         assert!(!looks_full("connection refused"));
+        // A path that says "quota" is not a quota error; nor is errno 280.
+        assert!(!looks_full(
+            "Unable to open file /mnt/quota-vol/trees/ab: Input/output error (os error 5)"
+        ));
+        assert!(!looks_full("os error 280"));
+        // EDQUOT, as the local backend spells it.
+        assert!(is_out_of_space(&StorageError::Backend(
+            "Unable to open file: Disk quota exceeded (os error 122)".into()
+        )));
+        // Only a backend's own error: an HTTP answer is the caller's to read.
+        assert!(!is_out_of_space(&StorageError::Status {
+            status: 500,
+            body: "no space left".into()
+        }));
     }
 }

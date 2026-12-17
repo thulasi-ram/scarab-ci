@@ -3,6 +3,15 @@
 
 use crate::base::config::error::ConfigError;
 
+/// The default inode floor: the sweep keeps at least this percentage of the
+/// warm filesystem's inodes free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`).
+///
+/// 10% mirrors the byte budget's 10% headroom. On the chart's default 20Gi
+/// ext4 volume (1,310,720 inodes) it is 131,072 inodes; the install in
+/// git-bug 6daae1d wrote about 890K new tree objects a day, roughly 620 a
+/// minute, so the floor is hours of writes while the sweep runs every minute.
+pub const DEFAULT_WARM_MIN_FREE_INODES_PERCENT: u8 = 10;
+
 /// S3/MinIO object-store settings (selected by `SCARAB_S3_BUCKET`).
 #[derive(Debug, Clone)]
 pub struct S3Config {
@@ -74,6 +83,12 @@ pub struct WorkspaceServiceConfig {
     /// dedicated PVC and **effectively unbounded on a shared disk**, so dev
     /// modes set an explicit value. Only meaningful for `--role workspace`.
     pub warm_budget_bytes: Option<u64>,
+    /// The share of the warm filesystem's inodes the Depot's sweep keeps free
+    /// (git-bug 6daae1d), in percent: under it the sweep evicts too, even
+    /// with bytes under budget. Default 10; `0` turns the inode floor off. A
+    /// filesystem that reports no inode table (`f_files == 0`) has no floor
+    /// whatever this says. Only meaningful for `--role workspace`.
+    pub warm_min_free_inodes_percent: u8,
     /// Requests==limits CPU (millicpu) for BOTH wsfetch helper containers —
     /// the fetch init container and the egress hold/drain sidecar (ticket
     /// 16a7768 item 1). `None` = axis unset, and the executor gives the

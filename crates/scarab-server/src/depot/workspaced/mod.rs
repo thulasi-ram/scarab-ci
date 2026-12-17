@@ -144,7 +144,9 @@ use scarab_storage::{Cas, ObjectStore, StorageError};
 use scarab_storage_s3::S3Storage;
 use sha2::{Digest, Sha256};
 
-use crate::base::config::{BlobAuthzMode, Config, Role, StoreConfig};
+use crate::base::config::{
+    BlobAuthzMode, Config, Role, StoreConfig, DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
+};
 
 use crate::depot::workspaced::blob_authz::BlobAllowlist;
 use crate::depot::workspaced::blobs::{get_blob, head_blob, put_blob};
@@ -154,7 +156,7 @@ use crate::depot::workspaced::health::{healthz, metrics, readyz};
 use crate::depot::workspaced::pack::PackSession;
 use crate::depot::workspaced::reclaim::{pack_reclaim_pass, sweep_residue_once};
 use crate::depot::workspaced::trees::{get_flat, get_tree, put_tree};
-use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget};
+use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget, WarmLimits};
 
 /// How many hashes one `POST /v1/cas/have` may ask about. The client chunks;
 /// an uncapped batch is a trivially-mounted amplification.
@@ -201,6 +203,11 @@ const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// reported the same volume unready. See [`warm_has`].
 static WARM_READ_FAILED: AtomicU64 = AtomicU64::new(0);
 
+/// Warm PUTs refused because the warm volume is out of space ([`warm_put`]).
+/// Added to the tiering crate's `warm_full` count on `/metrics`: the PUT
+/// routes write warm directly, not through the tiered store that counts.
+static WARM_PUT_FULL: AtomicU64 = AtomicU64::new(0);
+
 /// Pack-reclaimer counters (git-bug ad79c90), exposed on `/metrics`.
 /// Process-wide like [`WARM_READ_FAILED`]: the reclaimer is one loop per
 /// replica and the numbers are operator evidence, not correctness state.
@@ -230,6 +237,15 @@ static WARM_EVICTED_OBJECTS_DURABLE: AtomicU64 = AtomicU64::new(0);
 static WARM_EVICTED_OBJECTS_CACHE: AtomicU64 = AtomicU64::new(0);
 
 static WARM_EVICT_PASS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The warm filesystem's inodes as the last sweep pass read them (git-bug
+/// 6daae1d), and the floor the sweep keeps free, as a count. All 0 when
+/// `statvfs` failed or the filesystem has no inode table (`f_files == 0`).
+static WARM_INODES_FREE: AtomicU64 = AtomicU64::new(0);
+
+static WARM_INODES_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+static WARM_INODES_FLOOR: AtomicU64 = AtomicU64::new(0);
 
 /// How often the warm-tier size gauge is recomputed. Read on `/metrics` from an
 /// atomic rather than measured per scrape: a warm tier is tens of thousands of
@@ -493,7 +509,10 @@ pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
         ws.token_secret.clone(),
         db,
         Some(PACK_IDLE_LINGER),
-        ws.warm_budget_bytes,
+        WarmLimits {
+            budget_bytes: ws.warm_budget_bytes,
+            min_free_inodes_percent: ws.warm_min_free_inodes_percent,
+        },
         ws.blob_authz,
     )?;
     let listener = tokio::net::TcpListener::bind(&config.addr).await?;
@@ -609,7 +628,10 @@ pub fn router_with_pack_linger(
         token_secret,
         db,
         pack_linger,
-        None,
+        WarmLimits {
+            budget_bytes: None,
+            min_free_inodes_percent: DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
+        },
         BlobAuthzMode::Log,
     )
     .map(|(router, _)| router)
@@ -625,7 +647,7 @@ fn router_and_state(
     token_secret: Vec<u8>,
     db: sqlx::PgPool,
     pack_linger: Option<std::time::Duration>,
-    warm_budget_bytes: Option<u64>,
+    warm_limits: WarmLimits,
     blob_authz: BlobAuthzMode,
 ) -> Result<(Router, WorkspaceState), StorageError> {
     let warm_dir = warm_dir.as_ref().to_path_buf();
@@ -634,12 +656,13 @@ fn router_and_state(
 
     // The warm-tier size gauge + LRU sweep (git-bug cba7165; ADR-0066 §4 in
     // its post-0067 form). One walk per cadence answers the gauge AND, over
-    // the budget, evicts to the low-water mark — committed-durable content
-    // first (free: the packs serve it back), cache-only second (licensed
-    // loss). `None` = the statvfs-90% default ([`resolve_warm_budget`]).
+    // the byte budget or under the inode floor (git-bug 6daae1d), evicts to
+    // the low-water mark — committed-durable content first (free: the packs
+    // serve it back), cache-only second (licensed loss). A budget of `None`
+    // = the statvfs-90% default ([`resolve_warm_budget`]).
     {
         let state = state.clone();
-        let budget = resolve_warm_budget(&warm_dir, warm_budget_bytes);
+        let budget = resolve_warm_budget(&warm_dir, warm_limits.budget_bytes);
         WARM_BUDGET_BYTES.store(budget, Ordering::Relaxed);
         tokio::spawn(async move {
             loop {
@@ -647,7 +670,12 @@ fn router_and_state(
                     &state.warm_dir,
                     &state.db,
                     budget,
+                    warm_limits.min_free_inodes_percent,
                     std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+                    in_flight_objects(
+                        &state,
+                        std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+                    ),
                 )
                 .await
                 {
@@ -876,6 +904,10 @@ enum WsError {
     /// The client sent a hash that does not match the bytes, an unparseable
     /// body, or too many hashes.
     BadRequest(String),
+    /// A warm write failed because the warm volume is out of space or inodes
+    /// (`ENOSPC`/`EDQUOT`, git-bug 6daae1d). 507, not the generic 500, so a
+    /// drain can tell the Step's Attempt that the Depot is full.
+    WarmFull,
     Backend(String),
 }
 
@@ -900,6 +932,12 @@ impl IntoResponse for WsError {
             WsError::ScopeForbidden(m) => (StatusCode::FORBIDDEN, m).into_response(),
             WsError::NotFound => (StatusCode::NOT_FOUND, "not found").into_response(),
             WsError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
+            WsError::WarmFull => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "the Data Depot's warm tier is out of space (no space left on device); \
+                 see the Depot's log and the scarab_workspace_warm_* metrics",
+            )
+                .into_response(),
             WsError::Backend(m) => {
                 tracing::error!(error = %m, "workspace service backend error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage backend error").into_response()
@@ -914,6 +952,78 @@ impl From<StorageError> for WsError {
             StorageError::NotFound => WsError::NotFound,
             other => WsError::Backend(other.to_string()),
         }
+    }
+}
+
+/// Whether a rate-limited event may fire now: true at most once per
+/// `every_secs`, recording the time in `last` (unix seconds).
+pub(super) fn rate_limited(last: &AtomicU64, every_secs: u64) -> bool {
+    let now = u64::try_from(now_secs()).unwrap_or(0);
+    let prev = last.load(Ordering::Relaxed);
+    (prev == 0 || now.saturating_sub(prev) >= every_secs)
+        && last
+            .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
+/// The bare hex of every object held by a pack session that appended within
+/// `active_within`: the drains in progress on this replica. The warm sweep
+/// never unlinks these, so a drain longer than the eviction floor does not
+/// lose its own objects before its record (git-bug 6daae1d review). A
+/// session idle longer than that belongs to a drain that stopped (a killed
+/// Pod, a cancelled Run): its objects get no protection, or a flood of
+/// never-recorded objects would hold the volume full until the residue
+/// sweep aborts the session a day later.
+async fn in_flight_objects(
+    state: &WorkspaceState,
+    active_within: std::time::Duration,
+) -> HashSet<String> {
+    let cutoff_ms =
+        now_ms().saturating_sub(i64::try_from(active_within.as_millis()).unwrap_or(i64::MAX));
+    let sessions: Vec<Arc<tokio::sync::Mutex<PackSession>>> = {
+        let map = state.packs.lock().unwrap_or_else(PoisonError::into_inner);
+        map.values().cloned().collect()
+    };
+    let mut held = HashSet::new();
+    for session in sessions {
+        // A session held through a slow upload must not stall the sweep:
+        // past a few seconds its objects go unprotected for this pass, as
+        // they were before the in-flight rule.
+        let Ok(session) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), session.lock()).await
+        else {
+            continue;
+        };
+        if session.last_touched_ms < cutoff_ms {
+            continue;
+        }
+        held.extend(session.held_objects().map(str::to_string));
+    }
+    held
+}
+
+/// Write a content object to the warm tier, for the PUT routes. A write that
+/// failed for lack of space (`ENOSPC`, `EDQUOT`) is [`WsError::WarmFull`],
+/// logged at ERROR with the warm directory and counted on
+/// `scarab_workspace_warm_full_total`: before git-bug 6daae1d it was a bare
+/// 500, and the Step's Attempt blamed a lost egress sidecar.
+async fn warm_put(state: &WorkspaceState, key: &str, bytes: Vec<u8>) -> Result<(), WsError> {
+    match state.warm.put(key, bytes).await {
+        Ok(()) => Ok(()),
+        Err(e) if scarab_storage::tiered::is_out_of_space(&e) => {
+            WARM_PUT_FULL.fetch_add(1, Ordering::Relaxed);
+            tracing::error!(
+                warm_dir = %state.warm_dir.display(),
+                key,
+                error = %e,
+                "warm tier out of space (ENOSPC/EDQUOT): the write is refused with 507 and \
+                 the Step's drain fails. Check free bytes AND free inodes on the warm \
+                 volume (scarab_workspace_warm_used_bytes, scarab_workspace_warm_inodes_free); \
+                 lower workspace.warmBudgetBytes or grow the volume"
+            );
+            Err(WsError::WarmFull)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 

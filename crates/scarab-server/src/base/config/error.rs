@@ -292,6 +292,14 @@ pub enum ConfigError {
     InvalidWorkspaceWarmBudget(String),
 
     #[error(
+        "SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT is set but is not a percentage \
+         from 0 to 99: {0:?}. Give a whole number (e.g. 10 keeps 10% of the warm \
+         volume's inodes free; 0 turns the inode floor off), or unset it to accept the \
+         default of 10. A knob that governs eviction must not be guessed at (ADR-0048)."
+    )]
+    InvalidWorkspaceWarmInodeFloor(String),
+
+    #[error(
         "SCARAB_DEPOT_BLOB_AUTHZ is set but is not a mode: {0:?}. \
          Want `off`, `log`, or `enforce` (ticket 52ef3aa). Guessing here could \
          silently run a LESS enforcing mode than the operator asked for, so a \

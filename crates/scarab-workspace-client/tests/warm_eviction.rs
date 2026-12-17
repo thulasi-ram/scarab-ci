@@ -98,8 +98,8 @@ impl Harness {
         self.warm.path().join("trees").join(hex)
     }
 
-    /// The production pass with budget 0 and no floor: every warm CAS object
-    /// is a victim. This IS the eviction the sweep loop would run — same
+    /// The production pass with budget 0, no inode floor and no age floor:
+    /// every warm CAS object is a victim. This IS the eviction the sweep loop would run — same
     /// walk, same classification, same ordered unlinks — just with the dials
     /// at maximum, because these tests are about what an evict does to a
     /// concurrent client, not about when one happens.
@@ -108,7 +108,9 @@ impl Harness {
             self.warm.path(),
             &self.pool,
             0,
+            0,
             std::time::Duration::ZERO,
+            std::future::ready(Default::default()),
         )
         .await
         .expect("the evict pass must run");

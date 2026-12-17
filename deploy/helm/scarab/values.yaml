@@ -5,6 +5,10 @@ image:
   repository: ghcr.io/thulasi-ram/scarab-server
   # Pin to a digest or immutable tag in production; `edge` tracks main.
   tag: ""          # defaults to .Chart.AppVersion when empty
+  # The helper images (scarab.sidecarImage, workspace.fetcherImage,
+  # scarab.credentialServerImage) follow this tag when they are empty. A
+  # digest here (`0.23.1@sha256:...`) pins the server only: the helpers take
+  # the tag without it.
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -405,11 +409,11 @@ scarab:
   # The credential server a Step Pod runs when the Step reads a certificate
   # identity's credential document through it: a sidecar listening on
   # 127.0.0.1:29090 in that Pod only (SCARAB_CREDENTIAL_SERVER_IMAGE). Empty
-  # is ghcr.io/thulasi-ram/scarab-credential-server:<the chart's appVersion>,
-  # the release the server image is from; set a whole reference (a tag or
-  # digest) to use another. It has fixed resources: a 5m CPU request, an 8Mi
+  # is ghcr.io/thulasi-ram/scarab-credential-server with the server image's
+  # tag (image.tag, else the chart's appVersion); set a whole reference (a tag
+  # or digest) to use another. It has fixed resources: a 5m CPU request, an 8Mi
   # memory request and a 32Mi memory limit.
-  credentialServerImage: ""          # defaults to the chart's appVersion when empty
+  credentialServerImage: ""          # follows the server image's tag when empty
 
   # --- OAuth/OIDC login (ADR-0049) ----------------------------------------
   # Real authentication: a forge-agnostic OAuth/OIDC provider (GitHub, Forgejo,
@@ -497,10 +501,12 @@ scarab:
 
   # Results-egress sidecar image injected into step Pods (ADR-0042). Only used
   # once the results token is set — `secrets.resultsTokenSecret`, or a
-  # SCARAB_RESULTS_TOKEN_SECRET key in `secrets.existingSecret`. Pin it (a tag or
-  # digest) in production: the default floats. The sidecar has fixed
-  # resources: a 10m CPU request, a 16Mi memory request and a 64Mi memory limit.
-  sidecarImage: "ghcr.io/thulasi-ram/scarab-results-sidecar:edge"
+  # SCARAB_RESULTS_TOKEN_SECRET key in `secrets.existingSecret`. Empty is
+  # ghcr.io/thulasi-ram/scarab-results-sidecar with the server image's tag
+  # (image.tag, else the chart's appVersion); set a whole reference (a tag or
+  # digest) to use another. The sidecar has fixed resources: a 10m CPU request, a 16Mi
+  # memory request and a 64Mi memory limit.
+  sidecarImage: ""                   # follows the server image's tag when empty
   # Base URL step-Pod sidecars POST results back to. Empty => the in-cluster
   # Service DNS name derived from the release.
   resultsApiUrl: ""
@@ -676,7 +682,12 @@ workspace:
   # image feeds /workspace before the step and provides the drain helper
   # after it. While the eager feed is live, `eager_fetch_total` on the
   # server is climbing.
-  fetcherImage: ghcr.io/thulasi-ram/scarab-wsfetch:edge
+  #
+  # Empty is ghcr.io/thulasi-ram/scarab-wsfetch with the server image's tag
+  # (image.tag, else the chart's appVersion): the drain helper and the server
+  # must come from one build. Set a whole reference (a tag or digest) to use
+  # another.
+  fetcherImage: ""                   # follows the server image's tag when empty
   # Resources for BOTH wsfetch helper containers in every workspace Step Pod
   # (the fetcher init container and the egress hold/drain sidecar), applied
   # requests==limits (ticket 16a7768). Without them the helper was invisible
@@ -719,11 +730,27 @@ workspace:
   # Warm space bound in PLAIN BYTES (git-bug cba7165) — over it the service's
   # LRU sweep evicts back to 80% of the bound: committed-durable content first
   # (free — the packs serve it straight back), cache-only content second (a
-  # licensed cache miss). "" = the default: 90% of the warm volume's statvfs
-  # capacity, i.e. 90% of persistence.size, since the PVC is dedicated. Set it
-  # only to hold the sweep BELOW the volume (e.g. to leave headroom for
-  # filesystem overhead on a small PVC).
+  # licensed cache miss). The sweep counts bytes on disk (allocated blocks),
+  # so a 600-byte tree object counts as the 4 KiB block it takes on ext4.
+  # "" = the default: 90% of the warm volume's statvfs capacity, i.e. 90% of
+  # persistence.size, since the PVC is dedicated. Set it only to hold the
+  # sweep BELOW the volume (e.g. to leave headroom for filesystem overhead on
+  # a small PVC).
   warmBudgetBytes: ""
+  # Inode floor, in percent (git-bug 6daae1d): the sweep also evicts when
+  # fewer than this share of the warm volume's inodes are free, even with
+  # bytes under warmBudgetBytes. The warm tier is mostly small tree objects,
+  # one inode each: ext4 gives a 20Gi volume 1,310,720 inodes, and a busy
+  # install used all of them at 12 GB, after which every warm write failed
+  # with "no space left on device". Under the floor the sweep evicts to 80%
+  # of the inode bound (28% free with the default). The floor counts the
+  # whole filesystem's inodes, so it is for a volume DEDICATED to the warm
+  # tier only, as the byte default is: on a shared disk set 0. "" = the
+  # default, 10; 0 turns the floor off. A filesystem with no fixed inode
+  # table (statvfs reports 0 inodes) has no floor. Watch
+  # scarab_workspace_warm_inodes_free against
+  # scarab_workspace_warm_inodes_floor.
+  warmMinFreeInodesPercent: ""
   # Blob-read authorization mode (SCARAB_DEPOT_BLOB_AUTHZ, ticket 52ef3aa):
   # a fenced token may read only blobs in the closure of its own roots claim.
   # "" = the binary's rollout default (`log`: compute the allowlist, count

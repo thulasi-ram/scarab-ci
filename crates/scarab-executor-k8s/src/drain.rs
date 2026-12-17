@@ -2,7 +2,7 @@
 //! drain attempt from its record and exec outcome, and when a failing drain
 //! stops being retried.
 
-use crate::names::{pod_name_for, STEP_CONTAINER};
+use crate::names::{pod_name_for, ANNOTATION_WS_DRAIN_DEPOT_FULL, STEP_CONTAINER};
 use k8s_openapi::api::core::v1::Pod;
 
 /// Is the named (init) container currently in a `running` state?
@@ -137,6 +137,48 @@ pub(crate) fn evidence_lost_cause(cause: String, anchor_err: Option<String>) -> 
     }
 }
 
+/// What one failed drain says about the Depot's warm tier: `Some(true)` the
+/// Depot refused it for space (helper exit 13); `Some(false)` the Depot
+/// answered otherwise (a record, or the helper's own exit 10 or 12);
+/// `None` nothing is known about the Depot (the exec failed, never started,
+/// lost its status, or the helper died of a signal). The last kind is what
+/// the kubelet stopping the sidecar at its grace period looks like, and it
+/// must not clear a full-Depot mark.
+pub(crate) fn depot_full_evidence(record: bool, exec: &DrainExecOutcome) -> Option<bool> {
+    match exec {
+        DrainExecOutcome::Exit(code)
+            if *code == scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL =>
+        {
+            Some(true)
+        }
+        _ if record => Some(false),
+        DrainExecOutcome::Exit(10 | 12) => Some(false),
+        _ => None,
+    }
+}
+
+/// The change one drain failure makes to the Pod's
+/// [`ANNOTATION_WS_DRAIN_DEPOT_FULL`] mark, as a merge-patch value: set it
+/// (`"true"`) when the Depot refused this drain for space and the mark is
+/// absent, remove it (`null`) when the Depot answered otherwise and the mark
+/// is present, nothing when nothing is known ([`depot_full_evidence`]). The
+/// mark then describes the Depot's latest answer, so a Depot that freed
+/// space and a sidecar lost later for another reason is not reported as a
+/// full Depot, and a sidecar stopped while the Depot stays full is.
+pub(crate) fn depot_full_mark(
+    annotations: &std::collections::BTreeMap<String, String>,
+    depot_full: Option<bool>,
+) -> Option<serde_json::Value> {
+    match (
+        depot_full,
+        annotations.contains_key(ANNOTATION_WS_DRAIN_DEPOT_FULL),
+    ) {
+        (Some(true), false) => Some(serde_json::Value::String("true".into())),
+        (Some(false), true) => Some(serde_json::Value::Null),
+        _ => None,
+    }
+}
+
 // `DrainCas` lived here: the control-plane twin of the Depot's drain split
 // (writes warm via the client, reads through the tiered pair), which
 // `ingest`/`prune_tree`/`content_identity` ran over during a drain. It is
@@ -168,6 +210,14 @@ pub(crate) enum DrainExecOutcome {
 /// consulted only when there is no record at all.
 const WSFETCH_EXIT_OUTPUT_CONTRACT: i32 = 11;
 
+/// What the Attempt's failure says when the Data Depot refused the drain
+/// because its warm tier is out of space (git-bug 6daae1d). Before it, the
+/// failure read "egress sidecar died", and the `ENOSPC` showed only in the
+/// Depot's own log.
+pub(crate) const DEPOT_WARM_FULL_CAUSE: &str =
+    "the Data Depot's warm tier is out of space (no space left on device); \
+     see the Depot's log and `scarab_workspace_warm_*` metrics";
+
 /// What a drain attempt means for the Attempt — pure over
 /// `(record, exec outcome)`, so tests construct every interleaving instead of
 /// scheduling it. The order of consultation IS the contract: record first,
@@ -189,6 +239,12 @@ pub(crate) enum DrainDecision {
     /// Indeterminate or plausibly-weather: re-drive next poll, bounded by the
     /// drain escalation clock (`drain_failure`).
     Transient(String),
+    /// The Depot refused the drain: its warm tier is out of space (helper
+    /// exit [`scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL`]). Re-driven
+    /// like [`Transient`](Self::Transient) (the Depot's sweep may free space),
+    /// with [`DEPOT_WARM_FULL_CAUSE`] as the cause, and recorded on the Pod
+    /// so a later lost-snapshot verdict can name it.
+    DepotWarmFull,
 }
 
 /// RECORD-FIRST classification of a drain attempt (ADR-0061 s3-drain).
@@ -232,6 +288,11 @@ pub(crate) fn classify_drain(
                  the drain record itself did not survive to carry the detail)"
                     .to_string(),
             )
+        }
+        DrainExecOutcome::Exit(code)
+            if *code == scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL =>
+        {
+            DrainDecision::DepotWarmFull
         }
         DrainExecOutcome::Exit(code) if *code == 126 || *code == 127 => {
             DrainDecision::FatalConfig(format!(
@@ -382,10 +443,11 @@ const WS_DRAIN_ESCALATION_MS: i64 = 5 * 60 * 1000;
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_drain, drain_failure_verdict, evidence_lost_cause, pod_fence, select_drain_anchor,
-        DrainDecision, DrainExecOutcome, DrainVerdict, WS_DRAIN_ESCALATION_MS,
+        classify_drain, depot_full_evidence, depot_full_mark, drain_failure_verdict,
+        evidence_lost_cause, pod_fence, select_drain_anchor, DrainDecision, DrainExecOutcome,
+        DrainVerdict, WS_DRAIN_ESCALATION_MS,
     };
-    use crate::names::{pod_name, STEP_CONTAINER};
+    use crate::names::{pod_name, ANNOTATION_WS_DRAIN_DEPOT_FULL, STEP_CONTAINER};
     use crate::pod::build_pod;
     use crate::pod::workspace::DEFAULT_STEP_TIMEOUT_SECS;
     use crate::test_support::{busybox, sample_fetch, step_with_attempt};
@@ -745,6 +807,78 @@ mod tests {
                 other => panic!("{exec:?} must be fatal config, got {other:?}"),
             }
         }
+    }
+
+    /// A drain the Depot refused for lack of space (helper exit 13, no
+    /// record) is its own decision, so the Pod can be marked (git-bug 6daae1d).
+    #[test]
+    fn a_full_depot_without_a_record_is_its_own_decision() {
+        assert_eq!(
+            classify_drain(
+                None,
+                &DrainExecOutcome::Exit(scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL)
+            ),
+            DrainDecision::DepotWarmFull
+        );
+    }
+
+    /// The depot-full mark follows the Depot's latest answer: set by a full
+    /// Depot, kept while it stays full, removed when the Depot answered
+    /// otherwise, and left alone when the sidecar was stopped (an exec
+    /// failure or a signal exit says nothing about the Depot).
+    #[test]
+    fn the_depot_full_mark_follows_the_depots_latest_answer() {
+        let full = scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL;
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(full)),
+            Some(true)
+        );
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(10)),
+            Some(false)
+        );
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(12)),
+            Some(false)
+        );
+        assert_eq!(
+            depot_full_evidence(true, &DrainExecOutcome::Exit(137)),
+            Some(false)
+        );
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(137)),
+            None
+        );
+        assert_eq!(
+            depot_full_evidence(
+                false,
+                &DrainExecOutcome::Failure("container not running".into())
+            ),
+            None
+        );
+
+        let none = std::collections::BTreeMap::new();
+        let marked: std::collections::BTreeMap<String, String> = [(
+            ANNOTATION_WS_DRAIN_DEPOT_FULL.to_string(),
+            "true".to_string(),
+        )]
+        .into();
+        assert_eq!(
+            depot_full_mark(&none, Some(true)),
+            Some(serde_json::Value::String("true".into()))
+        );
+        assert_eq!(depot_full_mark(&marked, Some(true)), None, "already marked");
+        assert_eq!(
+            depot_full_mark(&marked, Some(false)),
+            Some(serde_json::Value::Null),
+            "the Depot answered otherwise"
+        );
+        assert_eq!(
+            depot_full_mark(&marked, None),
+            None,
+            "the sidecar was stopped"
+        );
+        assert_eq!(depot_full_mark(&none, Some(false)), None);
     }
 
     /// Kills escalating a container that merely was not ready: an exec that

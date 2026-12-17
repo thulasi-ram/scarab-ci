@@ -83,6 +83,9 @@ workspace:
   # dedicated disk. kind's local-path volumes share colima's disk, so bound
   # the warm tier explicitly.
   warmBudgetBytes: "2147483648"
+  # The inode floor counts the whole filesystem's inodes, and colima's disk
+  # holds far more than the warm tier: the floor needs a dedicated volume.
+  warmMinFreeInodesPercent: 0
 
 # The API on a fixed node port; the kind cluster maps a host port to it
 # (extraPortMappings, set when the cluster is created).

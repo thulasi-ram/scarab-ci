@@ -106,8 +106,8 @@ use scarab_storage::{published_root, PruneError, StorageError, TreeHash};
 use scarab_workspace_client::{
     fold_manifests, termination_summary, CacheSaveRoute, DrainErrorKind, DrainErrorRecord,
     DrainPostOutcome, DrainRecord, FanInReport, IngestReport, MemoCas, WorkspaceClient,
-    EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_DEPOT_UNAVAILABLE, EXIT_FETCH_INPUT_CONFLICT,
-    EXIT_FETCH_MISSING_INPUTS, EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
+    EXIT_DRAIN_DEPOT_WARM_FULL, EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_DEPOT_UNAVAILABLE,
+    EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS, EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
 };
 // The window and the timeout parse are the executor's too: it names the
 // window in the cause it reports for exit 1 (GH 298).
@@ -163,7 +163,8 @@ const COLLISION_LOG_CAP: usize = 50;
 /// passes `--marker` explicitly; this default is the skew-safety net.
 const DEFAULT_EGRESS_DONE_MARKER: &str = "/scarab-ctl/egress-done";
 
-/// `drain` exit codes (stage-1 contract). 0 = record posted.
+/// `drain` exit codes (stage-1 contract). 0 = record posted; 13
+/// ([`EXIT_DRAIN_DEPOT_WARM_FULL`]) = the Depot's warm tier is full.
 const EXIT_DRAIN_TRANSIENT: i32 = 10;
 const EXIT_DRAIN_OUTPUT_CONTRACT: i32 = 11;
 const EXIT_DRAIN_RECORD_POST: i32 = 12;
@@ -1133,12 +1134,12 @@ async fn run_drain(
             // record-first on the control plane, and its bounded outer
             // re-drive stays the correctness path.
             eprintln!("scarab-wsfetch: drain: ingest {workspace}: {err}");
-            return EXIT_DRAIN_TRANSIENT;
+            return drain_exit_for(&err);
         }
         let Some(sleep) = win.next_delay(std::time::Instant::now(), ingest_pause) else {
             // Window exhausted: same exit, the outer re-drive takes over.
             eprintln!("scarab-wsfetch: drain: ingest {workspace}: {err}");
-            return EXIT_DRAIN_TRANSIENT;
+            return drain_exit_for(&err);
         };
         eprintln!(
             "scarab-wsfetch: drain: ingest {workspace}: {err} — transient, retrying \
@@ -1198,9 +1199,9 @@ async fn run_drain(
             published.identity.map(|identity| identity.0),
         ),
         Err(e) => match classify_prune(e, outputs) {
-            PruneVerdict::Transient(detail) => {
+            PruneVerdict::Transient { detail, exit } => {
                 eprintln!("scarab-wsfetch: drain: {detail}");
-                return EXIT_DRAIN_TRANSIENT;
+                return exit;
             }
             PruneVerdict::OutputContract(detail) => {
                 // Post the error record best-effort, then exit 11 either
@@ -1318,10 +1319,22 @@ async fn run_drain(
     }
 }
 
+/// The exit for a Depot error that ended a drain leg: 13 when the Depot
+/// answered that its warm tier is full (git-bug 6daae1d), so the Attempt's
+/// failure can name it; 10 for everything else.
+fn drain_exit_for(err: &StorageError) -> i32 {
+    if scarab_workspace_client::depot_warm_full(err) {
+        EXIT_DRAIN_DEPOT_WARM_FULL
+    } else {
+        EXIT_DRAIN_TRANSIENT
+    }
+}
+
 /// How one [`PruneError`] maps onto the drain's exit codes.
 enum PruneVerdict {
-    /// Exit 10 — the walk could not be performed (storage/transport).
-    Transient(String),
+    /// Exit 10 — the walk could not be performed (storage/transport) — or
+    /// 13 when the Depot's warm tier is full ([`drain_exit_for`]).
+    Transient { detail: String, exit: i32 },
     /// Exit 11 — the walk was performed and the declaration is unsatisfiable.
     OutputContract(String),
 }
@@ -1335,14 +1348,24 @@ enum PruneVerdict {
 /// wording whichever side classified it.
 fn classify_prune(err: PruneError, declared: &[String]) -> PruneVerdict {
     match err {
-        PruneError::Storage(e) => PruneVerdict::Transient(format!("prune outputs: {e}")),
-        PruneError::CacheExclusion(e) => PruneVerdict::Transient(format!("cache exclusion: {e}")),
+        PruneError::Storage(e) => PruneVerdict::Transient {
+            detail: format!("prune outputs: {e}"),
+            exit: drain_exit_for(&e),
+        },
+        PruneError::CacheExclusion(e) => PruneVerdict::Transient {
+            detail: format!("cache exclusion: {e}"),
+            exit: drain_exit_for(&e),
+        },
         // The identity walk runs over the excluded root when no outputs are
         // declared, over the pruned one otherwise.
-        PruneError::Identity(e) if declared.is_empty() => {
-            PruneVerdict::Transient(format!("excluded identity: {e}"))
-        }
-        PruneError::Identity(e) => PruneVerdict::Transient(format!("outputs identity: {e}")),
+        PruneError::Identity(e) if declared.is_empty() => PruneVerdict::Transient {
+            detail: format!("excluded identity: {e}"),
+            exit: drain_exit_for(&e),
+        },
+        PruneError::Identity(e) => PruneVerdict::Transient {
+            detail: format!("outputs identity: {e}"),
+            exit: drain_exit_for(&e),
+        },
         permanent @ (PruneError::MissingPath(_) | PruneError::UnsafePath(_)) => {
             PruneVerdict::OutputContract(format!(
                 "outputs: {permanent} (declared: {})",
@@ -1722,13 +1745,13 @@ mod tests {
                 assert!(detail.contains("dist"), "{detail}");
                 assert!(detail.contains("(declared: dist, report.xml)"), "{detail}");
             }
-            PruneVerdict::Transient(d) => {
+            PruneVerdict::Transient { detail: d, .. } => {
                 panic!("MissingPath must be OutputContract, got Transient({d})")
             }
         }
         match classify_prune(PruneError::UnsafePath("../escape".into()), &declared) {
             PruneVerdict::OutputContract(_) => {}
-            PruneVerdict::Transient(d) => {
+            PruneVerdict::Transient { detail: d, .. } => {
                 panic!("UnsafePath must be OutputContract, got Transient({d})")
             }
         }
@@ -1736,8 +1759,9 @@ mod tests {
             PruneError::Storage(StorageError::Backend("connection refused".into())),
             &declared,
         ) {
-            PruneVerdict::Transient(detail) => {
+            PruneVerdict::Transient { detail, exit } => {
                 assert!(detail.starts_with("prune outputs: "), "{detail}");
+                assert_eq!(exit, EXIT_DRAIN_TRANSIENT);
             }
             PruneVerdict::OutputContract(d) => {
                 panic!("a storage failure must be Transient, got OutputContract({d})")
@@ -1760,13 +1784,39 @@ mod tests {
             ),
         ] {
             match classify_prune(err, declared) {
-                PruneVerdict::Transient(detail) => {
+                PruneVerdict::Transient { detail, .. } => {
                     assert!(detail.starts_with(prefix), "{detail}");
                 }
                 PruneVerdict::OutputContract(d) => {
                     panic!("a storage failure must be Transient, got OutputContract({d})")
                 }
             }
+        }
+    }
+
+    /// A Depot whose warm tier is full answers 507, and the drain exits 13
+    /// for it, from the ingest leg and the prune leg alike (git-bug 6daae1d):
+    /// the executor reads 13 to name the full Depot in the Attempt's failure.
+    /// Any other storage error keeps exit 10.
+    #[test]
+    fn a_full_depot_is_its_own_drain_exit() {
+        let full = || StorageError::Status {
+            status: 507,
+            body: "the Data Depot's warm tier is out of space".into(),
+        };
+        assert_eq!(drain_exit_for(&full()), EXIT_DRAIN_DEPOT_WARM_FULL);
+        assert_eq!(
+            drain_exit_for(&StorageError::Status {
+                status: 500,
+                body: "storage backend error".into()
+            }),
+            EXIT_DRAIN_TRANSIENT
+        );
+        match classify_prune(PruneError::Storage(full()), &[]) {
+            PruneVerdict::Transient { exit, .. } => {
+                assert_eq!(exit, EXIT_DRAIN_DEPOT_WARM_FULL)
+            }
+            PruneVerdict::OutputContract(d) => panic!("a full Depot is not a contract: {d}"),
         }
     }
 

@@ -24,6 +24,13 @@ type Interval = (Option<i64>, Option<i64>);
 /// `crates/scarab-executor-k8s/src/status/settle.rs`). N1 fails on either.
 pub const LOST_NODE_CAUSES: &[&str] = &["workspace snapshot lost", "egress sidecar died"];
 
+/// The executor's cause when the Data Depot refused a drain because its warm
+/// tier is out of space (`DEPOT_WARM_FULL_CAUSE` in
+/// `crates/scarab-executor-k8s/src/drain.rs`, git-bug 6daae1d). It can come
+/// after "workspace snapshot lost: ", but it is a full Depot, not a lost
+/// node: N1 still fails on it, and names it.
+pub const DEPOT_WARM_FULL: &str = "the Data Depot's warm tier is out of space";
+
 /// The executor's cause when a drain helper's record POST failed
 /// (`EXIT_DRAIN_RECORD_POST` in scarab-wsfetch). Any record POST failure
 /// gives it, the Depot's `drain_state_incomplete` 422 at two Depot replicas
@@ -82,7 +89,16 @@ pub fn lost_node_verdicts(events: &[EventRow]) -> (usize, Vec<Finding>) {
         let cause = event_field(&e.payload, "cause");
         let step = event_field(&e.payload, "step").unwrap_or("?");
         let att = event_field(&e.payload, "attempt").unwrap_or("?");
-        if let Some(c) = cause.filter(|c| LOST_NODE_CAUSES.iter().any(|l| c.contains(l))) {
+        if let Some(c) = cause.filter(|c| c.contains(DEPOT_WARM_FULL)) {
+            out.push(fail(
+                "N1",
+                format!(
+                    "run {} step {step} attempt {att} failed because the Data Depot's warm \
+                     tier filled (not a lost node; check the Depot's volume): {c}",
+                    e.run
+                ),
+            ));
+        } else if let Some(c) = cause.filter(|c| LOST_NODE_CAUSES.iter().any(|l| c.contains(l))) {
             out.push(fail(
                 "N1",
                 format!(
@@ -1463,6 +1479,23 @@ mod tests {
         // N1 is pause-node's own: another scenario does not run it.
         f.kind = Some(Kind::MidDrain);
         assert!(!evaluate(&f).checked.contains_key("N1"));
+
+        // A snapshot lost to a full Depot fails N1 too, named as what it is.
+        let mut f = base();
+        f.kind = Some(Kind::PauseNode);
+        f.events.push(ev(
+            "r",
+            5,
+            serde_json::json!({"AttemptFinished": {"step": "s", "attempt": "a0",
+                "failure": {"Infra": {"never_started": false}},
+                "cause": format!("workspace snapshot lost: {DEPOT_WARM_FULL} (no space left on device)")}}),
+        ));
+        let v = evaluate(&f);
+        assert!(failed(&v).contains(&"N1"), "{:?}", v.findings);
+        assert!(v
+            .findings
+            .iter()
+            .any(|x| x.invariant == "N1" && x.detail.contains("not a lost node")));
     }
 
     /// A pause that docker did not report, that did not outlast the lease TTL

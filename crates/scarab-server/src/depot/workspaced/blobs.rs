@@ -10,7 +10,6 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use scarab_storage::ObjectStore;
 use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::depot::workspaced::auth::{authenticate, fence_claim, valid_address};
@@ -19,7 +18,7 @@ use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::pack::{
     blob_size_via_pack_then_loose, blob_via_pack_then_loose, durability_of, pack_append, Durability,
 };
-use crate::depot::workspaced::{WorkspaceState, WsError};
+use crate::depot::workspaced::{warm_put, WorkspaceState, WsError};
 
 // ---------------------------------------------------------------------------
 // Blobs
@@ -324,10 +323,7 @@ pub(super) async fn put_blob(
     // retries). Letting a DURABLE put skip the warm seed and survive on its
     // pack alone would be honest post-ADR-0067, but it is a contract change —
     // a separate ticket (cba7165 OQ2), not a side effect of eviction.
-    state
-        .warm
-        .put(&format!("blobs/{hash}"), body.to_vec())
-        .await?;
+    warm_put(&state, &format!("blobs/{hash}"), body.to_vec()).await?;
 
     // ADR-0067 parts 4–6: a fence's DURABLE bytes stream into its pack as
     // they arrive — durable-at-the-drain, no second pass. Cache-only stays

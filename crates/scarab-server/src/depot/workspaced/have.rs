@@ -140,9 +140,20 @@ pub(super) async fn have(
 }
 
 /// Which of these bare-hex addresses the durable pack index already holds —
-/// one `ANY($1)` query per kind, tagged on the way in, bare on the way out.
-/// A query failure is the caller's 500 ([`pack_rows_error`]): presence here
-/// licenses SKIPPING an upload, so it must never be guessed.
+/// one query per kind, tagged on the way in, bare on the way out. A query
+/// failure is the caller's 500 ([`pack_rows_error`]): presence here licenses
+/// SKIPPING an upload, so it must never be guessed.
+///
+/// **One index probe per address** (git-bug 6daae1d): the query asks, per
+/// input address, whether ANY qualifying row exists (`unnest` + `EXISTS`),
+/// so each probe walks the `(address, pack_key)` primary key and stops at
+/// the first committed row. The earlier `SELECT DISTINCT … address =
+/// ANY($1)` had to produce every row of every address: a tree shared by
+/// many drains has a row per drain, and with 10,000 addresses the planner
+/// chose a parallel sequential scan of the whole members table plus a sort
+/// (EXPLAIN on a 6M-row synthetic table: seq scan, 360K rows sorted to
+/// disk). The scan grows with the table; on the reported install each
+/// 10,000-address question took 13-25 s, and the warm sweep asked 132.
 ///
 /// **The committed predicate** (git-bug afb13c2): a row counts only when its
 /// pack is `committed` — sealed AND owned by a drain record transaction that
@@ -164,10 +175,11 @@ pub(super) async fn durable_present_of<'a, 'c>(
         return Ok(HashSet::new());
     }
     let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT m.address FROM depot_pack_members m \
-         JOIN depot_packs p ON p.pack_key = m.pack_key \
-         WHERE m.kind = $2 AND m.address = ANY($1) \
-           AND (p.committed OR p.fence_key = $3)",
+        "SELECT a.address FROM unnest($1::text[]) AS a(address) \
+         WHERE EXISTS (SELECT 1 FROM depot_pack_members m \
+           JOIN depot_packs p ON p.pack_key = m.pack_key \
+           WHERE m.address = a.address AND m.kind = $2 \
+             AND (p.committed OR p.fence_key = $3))",
     )
     .bind(&tagged)
     .bind(kind.as_str())

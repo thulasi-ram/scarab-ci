@@ -194,6 +194,13 @@ pub fn depot_unavailable(err: &StorageError) -> bool {
     }
 }
 
+/// Whether `err` is the Data Depot saying its warm tier is out of space
+/// ([`crate::DEPOT_WARM_FULL_STATUS`], git-bug 6daae1d). Also
+/// [`depot_unavailable`]: it is a 5xx, and the warm sweep may free space.
+pub fn depot_warm_full(err: &StorageError) -> bool {
+    matches!(err, StorageError::Status { status, .. } if *status == crate::DEPOT_WARM_FULL_STATUS)
+}
+
 /// A client of one workspace service.
 pub struct WorkspaceClient {
     http: reqwest::Client,

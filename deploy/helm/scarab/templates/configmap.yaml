@@ -168,10 +168,12 @@ data:
   SCARAB_WORKSPACE_HOME_URL_TEMPLATE: {{ include "scarab.workspaceHomeUrlTemplate" . | quote }}
   {{- end }}
   {{- /* The fetcher image (ADR-0061 s3-feed): the init container every Step with
-         `needs:` runs to pull its inputs from the service above. Set even though
-         the server has its own default, so a chart-pinned digest is possible.
+         `needs:` runs to pull its inputs from the service above, and the drain
+         helper after it. Empty follows the server image's tag (image.tag, else
+         the chart's appVersion), so the helper and the server come from one
+         build.
          ⚠ DELETE ME with the node driver (git-bug 0628369). */}}
-  SCARAB_WSFETCH_IMAGE: {{ .Values.workspace.fetcherImage | quote }}
+  SCARAB_WSFETCH_IMAGE: {{ .Values.workspace.fetcherImage | default (printf "ghcr.io/thulasi-ram/scarab-wsfetch:%s" (regexReplaceAll "@.*$" (.Values.image.tag | default .Chart.AppVersion) "")) | quote }}
   {{- /* Helper container resources (ticket 16a7768): requests==limits on both
          wsfetch containers; memory also derives the transfer byte budget.
          Rendered only when set — "" keeps the server's own defaults. */}}
@@ -190,8 +192,13 @@ data:
          back to the floating `:edge` sidecar and to `http://scarab-server`,
          right only for a release literally named that in its own namespace,
          so sidecars pulled an unpinned image and posted results nowhere. */}}
-  SCARAB_SIDECAR_IMAGE: {{ .Values.scarab.sidecarImage | quote }}
-  SCARAB_CREDENTIAL_SERVER_IMAGE: {{ .Values.scarab.credentialServerImage | default (printf "ghcr.io/thulasi-ram/scarab-credential-server:%s" .Chart.AppVersion) | quote }}
+  {{- /* The helper images follow the server image's tag (image.tag, else the
+         chart's appVersion): a drain helper from another build than its
+         server is the image skew the drain classifier fails as config. A
+         digest on image.tag (`0.23.1@sha256:…`) is the server's own, so it
+         is dropped and the helpers take the tag alone. */}}
+  SCARAB_SIDECAR_IMAGE: {{ .Values.scarab.sidecarImage | default (printf "ghcr.io/thulasi-ram/scarab-results-sidecar:%s" (regexReplaceAll "@.*$" (.Values.image.tag | default .Chart.AppVersion) "")) | quote }}
+  SCARAB_CREDENTIAL_SERVER_IMAGE: {{ .Values.scarab.credentialServerImage | default (printf "ghcr.io/thulasi-ram/scarab-credential-server:%s" (regexReplaceAll "@.*$" (.Values.image.tag | default .Chart.AppVersion) "")) | quote }}
   SCARAB_RESULTS_API_URL: {{ .Values.scarab.resultsApiUrl | default (printf "http://%s.%s.svc" (include "scarab.fullname" .) .Release.Namespace) | quote }}
   {{- if .Values.plugins.enabled }}
   {{- /* Plugins (ADR-0072). The broker is the server's second listener; the

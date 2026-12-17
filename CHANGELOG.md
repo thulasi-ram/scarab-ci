@@ -18,6 +18,70 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-18
+
+### Bug Fixes
+
+- The Data Depot's warm tier now counts the space its files take on disk and keeps inodes free.
+  Its sweep summed file lengths, and the warm tier is mostly small tree objects: about 600 bytes
+  each, a 4 KiB block each on ext4. One install used every inode of its 20Gi warm volume while
+  `scarab_workspace_warm_used_bytes` read 12 GB of an 18 GB budget, so the sweep evicted nothing,
+  every warm write failed with "no space left on device", `/readyz` returned 503, and every Run
+  dead-lettered at its first Step. The budget and the size gauge now count allocated blocks (the
+  length when a filesystem reports none), and the sweep also evicts when fewer than
+  `workspace.warmMinFreeInodesPercent` of the volume's inodes are free
+  (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, default 10). The floor is for a volume
+  dedicated to the warm tier: on a shared disk set `0`; when it asks for more than the warm tier
+  holds, the sweep ignores it and logs a warning. A filesystem with no fixed inode table has no
+  floor. When free inodes are under the floor, or a warm write was refused for space, content
+  durable in a committed pack is evicted whatever its age (reads fall back to the pack); a burst
+  of cache-only content within the hour can still fill a volume that is too small. A write
+  refused for space when neither bound asks for anything (a quota smaller than the volume, a
+  budget above the real capacity) makes the next pass evict a fifth of the warm tier's files. The
+  sweep does not evict the objects of a drain in progress on the replica (a pack session that
+  appended within the hour). See the chart README's Data Depot section.
+- A full warm tier no longer makes the Data Depot unready. `/readyz` wrote a probe file and
+  failed when it could not, which took the Depot out of its Service for reads too, and held the
+  StatefulSet's rolling update, so the upgrade that could fix it waited. A probe refused for space
+  now leaves the Depot ready, with a warning in its log and on `scarab_workspace_warm_full_total`;
+  any other warm write failure still makes it unready. Since readiness stays green on a full
+  replica, alert on `rate(scarab_workspace_warm_full_total[5m]) > 0` and on
+  `scarab_workspace_warm_inodes_free / scarab_workspace_warm_inodes_total` below the floor.
+- The Data Depot reports its warm tier's inodes on `/metrics`:
+  `scarab_workspace_warm_inodes_free`, `scarab_workspace_warm_inodes_total` and
+  `scarab_workspace_warm_inodes_floor`, for an alert before the volume runs out.
+- A Depot whose warm tier is over its bounds starts freeing space after one pack-index question.
+  Its sweep classified every file against the pack index before it unlinked one: on the install
+  above, 132 queries of 13 to 25 seconds each, 30 to 40 minutes at 100% inodes, with `/readyz`
+  failing and every Run dead-lettering. The sweep now asks about 10,000 files at a time, oldest
+  first, unlinks after each answer, and stops once both bounds are met. A question that takes over
+  30 seconds ends the questions and the pass evicts oldest first. The question itself now looks
+  each address up by its index and stops at the first committed pack, where it read every row of
+  every address (a sequential scan of the pack index); `/have` uses the same query. Before its
+  first unlink a pass still walks the warm volume twice, which takes longer the more files it
+  holds.
+- A Step whose drain the Data Depot refused for lack of space now fails with "workspace snapshot
+  lost: the Data Depot's warm tier is out of space (no space left on device); see the Depot's log
+  and `scarab_workspace_warm_*` metrics". It said the step's egress sidecar died, and the
+  "no space left on device" showed only in the Depot's log. The Depot answers such a write with
+  `507` and logs an error naming its warm directory. It is still an infrastructure failure. The
+  message follows the Depot's latest answer to the Pod's drain; a sidecar stopped while the Depot
+  is still full keeps it. The full message needs the server, the
+  Depot and the wsfetch image from this release; an older wsfetch image gives the old message.
+  The Depot reads "out of space" only from the operating system's own words for `ENOSPC` and
+  `EDQUOT`, not from any message that contains "quota".
+- The chart's `scarab.sidecarImage`, `workspace.fetcherImage` and `scarab.credentialServerImage`
+  follow the server image's tag (`image.tag`, else the chart's appVersion), without a digest
+  `image.tag` carries (that digest is the server's). The first two pulled
+  the floating `:edge` tag, and the credential server took the appVersion even when `image.tag`
+  named another build. An install that set any of the three sees no change.
+- If your Depot's warm tier is full on 0.23.0 or earlier: upgrade to this release, or lower
+  `workspace.warmBudgetBytes` (or delete old files under the warm volume's `blobs/` and `trees/`)
+  on the release you run. On those releases a full warm tier fails `/readyz` and holds the
+  StatefulSet's rolling update, so delete the Depot's Pods once the new spec is applied:
+  `kubectl delete pod -n <namespace> -l
+  app.kubernetes.io/name=scarab-workspace,app.kubernetes.io/instance=<release>`.
+
 ## [0.23.0] - 2026-12-17
 
 ### Breaking changes
@@ -4660,7 +4724,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.21.0...v0.21.1
