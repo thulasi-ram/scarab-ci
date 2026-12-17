@@ -95,6 +95,43 @@ pub fn skipped_by_condition(
         .collect()
 }
 
+/// The Steps of `steps` that a `skip_when` skipped, with the cascade: first
+/// each Step **Skipped by condition** ([`skipped_by_condition`]), then each
+/// `Skipped` Step skipped behind one (a need of it is one of these, directly
+/// or through other Steps skipped so), each part sorted by id. A Step its
+/// `when:` left out of the Run (guarded off) is not listed. The `on:
+/// upstream` event and the commit status read it, so a follower that tests
+/// for its deploy Step sees it when the gate in front of it was skipped.
+pub fn skipped_by_condition_cascade(events: &[EventKind], steps: &[StepRun]) -> Vec<StepId> {
+    let carriers = skipped_by_condition(events, steps);
+    if carriers.is_empty() {
+        return Vec::new();
+    }
+    let guarded_off = crate::guarded_off_steps(events);
+    let mut listed: std::collections::HashSet<&StepId> = carriers.iter().collect();
+    let mut behind: Vec<StepId> = Vec::new();
+    loop {
+        let more: Vec<&StepRun> = steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Skipped)
+            .filter(|s| !listed.contains(&s.step) && !guarded_off.contains(&s.step))
+            .filter(|s| s.needs.iter().any(|n| listed.contains(n)))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        for s in more {
+            listed.insert(&s.step);
+            behind.push(s.step.clone());
+        }
+    }
+    let mut out: Vec<StepId> = carriers.iter().cloned().collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    behind.sort_by(|a, b| a.0.cmp(&b.0));
+    out.extend(behind);
+    out
+}
+
 /// Why container Step `step`, whose `skip_when` is `expr`, may not launch:
 /// its condition had no value when it was reached (a `config` failure,
 /// ADR-0094 §4), or its reach was never decided (no launch path may run a

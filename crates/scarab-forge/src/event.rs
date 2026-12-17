@@ -269,14 +269,20 @@ pub enum Event {
         /// first by step id, so a test for one id past them is false.
         #[serde(default)]
         allowed_failures: Vec<String>,
-        /// The ids of the upstream Run's Steps skipped by condition: their
-        /// `skip_when` was true when they were reached (ADR-0094 §8), so a
-        /// follower can tell a skipped deploy from a finished one. Empty
-        /// when there were none, and on events recorded before it existed.
-        /// At most [`ALLOWED_FAILURES_MAX`](crate::ALLOWED_FAILURES_MAX)
-        /// ids, the first by step id.
+        /// The ids of the upstream Run's Steps a `skip_when` skipped: those
+        /// whose `skip_when` was true when they were reached (ADR-0094 §8),
+        /// each sorted by id, then the Steps skipped behind them, sorted by
+        /// id, so a follower can tell a skipped deploy from a finished one.
+        /// Empty when there were none, and on events recorded before it
+        /// existed. At most [`ALLOWED_FAILURES_MAX`](crate::ALLOWED_FAILURES_MAX)
+        /// ids, those with the condition first.
         #[serde(default)]
         skipped_by_condition: Vec<String>,
+        /// Whether [`skipped_by_condition`](Event::Upstream::skipped_by_condition)
+        /// was cut to its cap: more Steps were skipped than it lists.
+        /// `false` on events recorded before it existed.
+        #[serde(default)]
+        skipped_by_condition_truncated: bool,
     },
 }
 
@@ -676,6 +682,7 @@ impl Event {
                 chain,
                 allowed_failures,
                 skipped_by_condition,
+                skipped_by_condition_truncated,
                 ..
             } => {
                 e.insert("run".into(), json!(run));
@@ -690,6 +697,10 @@ impl Event {
                 e.insert("chain".into(), json!(chain));
                 e.insert("allowed_failures".into(), json!(allowed_failures));
                 e.insert("skipped_by_condition".into(), json!(skipped_by_condition));
+                e.insert(
+                    "skipped_by_condition_truncated".into(),
+                    json!(skipped_by_condition_truncated),
+                );
             }
         }
         json!({ "event": serde_json::Value::Object(e) })
@@ -816,6 +827,7 @@ mod tests {
                     chain: vec!["ci".into()],
                     allowed_failures: Vec::new(),
                     skipped_by_condition: Vec::new(),
+                    skipped_by_condition_truncated: false,
                 },
                 TriggerKind::Upstream,
             ),
@@ -1093,6 +1105,7 @@ mod tests {
             chain: Vec::new(),
             allowed_failures: Vec::new(),
             skipped_by_condition: Vec::new(),
+            skipped_by_condition_truncated: false,
         };
         assert_eq!(
             upstream("refs/heads/main").protection_ref().as_deref(),

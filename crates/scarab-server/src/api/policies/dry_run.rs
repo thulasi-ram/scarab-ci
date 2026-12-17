@@ -351,6 +351,7 @@ fn test_event(
             chain: Vec::new(),
             allowed_failures: Vec::new(),
             skipped_by_condition: Vec::new(),
+            skipped_by_condition_truncated: false,
         },
     })
 }

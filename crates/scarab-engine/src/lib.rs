@@ -54,10 +54,11 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{
-    skip_when_reach, skipped_by_condition, DelegationTrail, EventKind, EventPayload, GateCondition,
-    GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped, SkipWhenReach,
-    StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_CONDITION_NOT_APPROVED,
-    SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF, STEP_SKIPPED_BY_CONDITION,
+    skip_when_reach, skipped_by_condition, skipped_by_condition_cascade, DelegationTrail,
+    EventKind, EventPayload, GateCondition, GateConditionNotApproved, SkipWhenAskedAnyway,
+    SkipWhenNotSkipped, SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision,
+    GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF,
+    STEP_SKIPPED_BY_CONDITION,
 };
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,

@@ -293,9 +293,11 @@ The follow-up Run:
 - has the upstream Run's actor, and the Headline `<pipeline> <status>`, such as `ci succeeded`.
 - sees `event.pipeline`, `event.status`, `event.run`, `event.ref`, `event.branch`, `event.sha`,
   `event.chain` (the pipeline names that led to it), `event.allowed_failures` (the ids of the
-  upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure), at most 100) and
+  upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure), at most 100),
   `event.skipped_by_condition` (the ids of its Steps
-  [skipped by condition](#skipping-by-condition-skip_when), at most 100) in `when:`. A template may read
+  [skipped by condition](#skipping-by-condition-skip_when), then of the Steps skipped behind them,
+  at most 100, those with the condition first) and `event.skipped_by_condition_truncated` (`true`
+  when more Steps were skipped than the list holds) in `when:`. A template may read
   `event.run`, `event.ref`, `event.branch` and `event.sha` ([Trigger values](#trigger-values-event)).
 - is cancelled by newest-wins as a push is: a newer follow-up of the same pipeline on the same
   branch or pull request cancels an older one still running, unless it is a Deploy Run or names
@@ -324,8 +326,9 @@ Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
 
 A Run that succeeded with Steps [skipped by condition](#skipping-by-condition-skip_when) posts
-its `success` with their count: `Succeeded, 1 skipped by condition`, or
-`Succeeded, 1 allowed failure, 2 skipped by condition` beside
+its `success` with how many Steps were skipped, counting those skipped by condition and the Steps
+skipped behind them: `Succeeded, 2 skipped by condition` for a gate and the deploy Step after it,
+or `Succeeded, 1 allowed failure, 2 skipped by condition` beside
 [allowed failures](#allowing-a-step-to-fail-allow_failure).
 
 A Run that failed because someone rejected a gate, and failed no other step, posts its `failure`
@@ -1590,8 +1593,10 @@ Reruns and Ask anyway:
 
 Where it shows: the Run page marks the Step skipped by condition, with the expression and the
 values it read. The [commit status](#commit-statuses) of a Run that succeeds counts the Steps
-skipped by condition, and the [`on: upstream`](#after-another-pipeline-on-upstream) event lists
-them, so a follower can tell a skipped deploy from a finished one. `scarab validate` shows each
+skipped by condition and the Steps skipped behind them, and the
+[`on: upstream`](#after-another-pipeline-on-upstream) event lists them, so a follower can tell a
+skipped deploy from a finished one: `'apply' in event.skipped_by_condition` is true when the gate
+in front of `apply` was skipped. `scarab validate` shows each
 Step's condition.
 
 ### Releasing an external gate

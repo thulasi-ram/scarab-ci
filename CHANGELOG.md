@@ -27,9 +27,12 @@ release.yml uses that version's section as the GitHub Release text. See
   gate whose condition errors waits for a person, and a container Step whose condition errors
   fails. It is allowed on an Environment approval gate, because a skip grants nothing. **Ask
   anyway** (`POST /v1/runs/{id}/gates/{step}/ask-anyway`, a button on the Run page) puts a skipped
-  gate back in front of a person. The run detail has `skip_when`, `skip_condition` and
+  `manual` gate back in front of a person. The run detail has `skip_when`, `skip_condition` and
   `skipped_by_condition_need` on each step, the commit status of a Run that succeeded counts the
-  Steps skipped by condition, and the `on: upstream` event lists them in `skipped_by_condition`. A
+  Steps skipped by condition and the Steps skipped behind them, and the `on: upstream` event lists
+  them in `skipped_by_condition`, with `skipped_by_condition_truncated` when the list is cut. The
+  `run.create` Policy input has `skip_when` on each Step and gate, and on each gate
+  `environment_approval_gate` and `upstream_skip_when`. A
   Run whose Pipeline uses `skip_when` is stored with IR version 5, which a server before this one
   refuses to advance. See
   [Skipping by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#skipping-by-condition-skip_when).

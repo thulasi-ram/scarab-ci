@@ -7,7 +7,9 @@ use crate::{AttemptId, FailureKind, RunId, RunStatus, StepId, StepStatus, Timest
 mod skip_condition;
 
 pub(crate) use skip_condition::skip_when_refusal;
-pub use skip_condition::{skip_when_reach, skipped_by_condition, SkipWhenReach};
+pub use skip_condition::{
+    skip_when_reach, skipped_by_condition, skipped_by_condition_cascade, SkipWhenReach,
+};
 
 /// An entry in the append-only event log that is the run's source of truth.
 ///

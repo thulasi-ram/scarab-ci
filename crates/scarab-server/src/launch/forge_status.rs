@@ -277,7 +277,7 @@ async fn run_status_description(
             let allowed = scarab_engine::allowed_failures(&steps).len();
             // Read only when a Step could be skipped: the journal is longer.
             let by_condition = if steps.iter().any(|s| s.status == StepStatus::Skipped) {
-                scarab_engine::skipped_by_condition(&db.events(run).await?, &steps).len()
+                scarab_engine::skipped_by_condition_cascade(&db.events(run).await?, &steps).len()
             } else {
                 0
             };
@@ -349,9 +349,10 @@ fn plain_text(text: &str) -> String {
 }
 
 /// "Succeeded, N allowed failures, M skipped by condition", each part only
-/// when its count is not zero, or `None` when both are. A Step skipped by
-/// its `skip_when` (ADR-0094 §8) is said, so a green Run that skipped its
-/// deploy does not read as one that deployed.
+/// when its count is not zero, or `None` when both are. The Steps a
+/// `skip_when` skipped and the Steps skipped behind them (ADR-0094 §8) are
+/// counted, as the `on: upstream` event lists them, so a green Run that
+/// skipped its deploy does not read as one that deployed.
 fn succeeded_description(allowed: usize, skipped_by_condition: usize) -> Option<String> {
     let mut parts = vec!["Succeeded".to_string()];
     match allowed {

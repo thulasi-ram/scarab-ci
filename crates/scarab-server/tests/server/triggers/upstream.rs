@@ -325,6 +325,7 @@ async fn the_same_upstream_event_twice_starts_one_run() {
         chain: vec!["ci".into()],
         allowed_failures: Vec::new(),
         skipped_by_condition: Vec::new(),
+        skipped_by_condition_truncated: false,
     };
     assert_eq!(w.start(&event).await.len(), 1);
     assert!(w.start(&event).await.is_empty(), "already started");
@@ -471,6 +472,7 @@ steps:
         chain: vec!["ci".into()],
         allowed_failures: Vec::new(),
         skipped_by_condition: Vec::new(),
+        skipped_by_condition_truncated: false,
     };
     let older = w
         .start(&event("0190a1b2-c3d4-7e5f-8a9b-000000000001"))
@@ -676,6 +678,44 @@ steps:
         "size(event.allowed_failures) == 0 is false"
     );
     assert_eq!(w.runs_of("noisy").await.len(), 1);
+}
+
+/// A follower tests for its deploy Step: the Steps skipped behind a Step
+/// a `skip_when` skipped are listed after it.
+#[tokio::test]
+async fn a_follow_up_event_lists_the_steps_skipped_behind_a_skip_when() {
+    const CI_SKIP: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: plan, image: busybox, command: ["true"] }
+  - id: approve
+    needs: [plan]
+    gate: manual
+    skip_when: "run.steps.plan.status == 'succeeded'"
+  - { id: apply, image: busybox, command: ["true"], needs: [approve] }
+"#;
+    const SKIPPED: &str = r#"
+on:
+  upstream:
+    pipeline: ci
+    when: "event.skipped_by_condition == ['approve', 'apply'] && !event.skipped_by_condition_truncated"
+steps:
+  - { id: report, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", CI_SKIP),
+        (".scarab/skipped.yaml", SKIPPED),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], ExecState::Succeeded).await;
+    assert_eq!(
+        w.db.run_status(&runs[0]).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+    assert_eq!(w.drain().await, 1);
+    assert_eq!(w.runs_of("skipped").await.len(), 1);
 }
 
 #[tokio::test]
