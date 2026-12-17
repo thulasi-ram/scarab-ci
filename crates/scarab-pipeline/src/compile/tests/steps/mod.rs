@@ -1,0 +1,1023 @@
+//! Step kinds and blocks: concurrency, environments, gates, inputs,
+//! outputs, cache and `allow_failure`. The conditions decided when a Step is
+//! reached, a gate's `approve_when` and a Step's `skip_when`, are in
+//! [`conditions`].
+
+mod conditions;
+
+use super::{
+    compile, compile_with, errors, errors_with, library_errors, libs, parse_error, step_by_id,
+};
+use crate::compile::{compile_with_libraries, compile_yaml, Libraries};
+use crate::diagnostic::PipelineError;
+use crate::ir::stored_gate;
+use crate::ir::PipelineIr;
+use crate::params::Interface;
+use crate::step::Gate;
+use crate::step::{AllowFailure, ExitCodes, PluginGateDef, Retry, RetryOn, StepSpec};
+use crate::validate::validate;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+#[test]
+fn duplicate_step_ids_are_rejected() {
+    let diags = errors(
+        r#"
+            steps:
+              - { id: a, image: busybox }
+              - { id: a, image: alpine }
+            "#,
+    );
+    assert!(
+        diags.iter().any(|d| d.contains("duplicate step id `a`")),
+        "got {diags:?}"
+    );
+}
+
+#[test]
+fn concurrency_block_compiles_and_defaults_policy_to_queue() {
+    let ir = compile(
+        r#"
+            concurrency:
+              group: deploy-prod
+            steps:
+              - { id: a, image: busybox }
+            "#,
+    );
+    let c = ir.concurrency.clone().expect("concurrency present");
+    assert_eq!(c.group, "deploy-prod");
+    assert_eq!(c.policy, "queue", "policy defaults to the safe queue");
+
+    // Round-trips through serde_json unchanged (self-describing IR).
+    let back: PipelineIr = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    assert_eq!(ir, back);
+}
+
+#[test]
+fn concurrency_accepts_cancel_in_progress_and_rejects_unknown_policy() {
+    let ir = compile(
+        r#"
+            concurrency: { group: pr-42, policy: cancel-in-progress }
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    assert_eq!(ir.concurrency.unwrap().policy, "cancel-in-progress");
+
+    let diags = errors(
+        r#"
+            concurrency: { group: g, policy: nonsense }
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.contains("unknown policy `nonsense`")),
+        "got {diags:?}"
+    );
+}
+
+#[test]
+fn concurrency_group_interpolation_is_checked_at_submit() {
+    // A well-formed interpolated group compiles.
+    compile(
+        r#"
+            concurrency: { group: "deploy-${{ event.branch }}" }
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    // A broken interpolation is a submit-time error.
+    let diags = errors(
+        r#"
+            concurrency: { group: "deploy-${{ 1 + }}" }
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    assert!(
+        diags.iter().any(|d| d.contains("concurrency: group")),
+        "got {diags:?}"
+    );
+}
+
+#[test]
+fn a_concurrency_group_reads_only_inputs_and_event() {
+    compile(
+        r#"
+            concurrency: { group: "deploy-${{ inputs.env }}-${{ event.branch }}" }
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    for (group, want) in [
+        ("deploy-${{ outputs.a.x }}", "reads `outputs`"),
+        ("deploy-${{ secrets.X }}", "reads `secrets`"),
+        ("deploy-${{ matrix.os }}", "reads `matrix`"),
+    ] {
+        let diags = errors(&format!(
+            "concurrency: {{ group: \"{group}\" }}\nsteps: [{{ id: a, image: busybox }}]\n"
+        ));
+        assert!(diags.iter().any(|d| d.contains(want)), "{group}: {diags:?}");
+    }
+}
+
+#[test]
+fn environment_target_compiles_and_round_trips() {
+    let ir = compile(
+        r#"
+            environment: prod
+            steps: [{ id: deploy, image: busybox }]
+            "#,
+    );
+    assert_eq!(ir.environment.as_deref(), Some("prod"));
+    let back: PipelineIr = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    assert_eq!(ir, back);
+
+    // A pipeline with no environment stays a plain CI pipeline.
+    let ci = compile("steps: [{ id: a, image: busybox }]");
+    assert!(ci.environment.is_none());
+}
+
+#[test]
+fn empty_environment_target_is_rejected() {
+    let diags = errors(
+        r#"
+            environment: ""
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.contains("environment: target must not be empty")),
+        "got {diags:?}"
+    );
+}
+
+#[test]
+fn gate_step_compiles_without_an_image() {
+    let ir = compile(
+        r#"
+            steps:
+              - { id: build, image: busybox }
+              - { id: approve, gate: manual, needs: [build] }
+              - { id: deploy, image: busybox, needs: [approve] }
+            "#,
+    );
+    let approve = ir.steps.iter().find(|s| s.id == "approve").unwrap();
+    assert!(approve.is_gate());
+    assert_eq!(approve.gate_kind(), Some("manual"));
+    assert!(approve.image.is_empty());
+    // The gate keeps its DAG position between build and deploy.
+    assert_eq!(approve.needs.0, vec!["build".to_string()]);
+}
+
+#[test]
+fn gate_step_rejects_unknown_kind_and_a_stray_image() {
+    let unknown = errors(r#"steps: [{ id: g, gate: whenever }]"#);
+    assert!(
+        unknown
+            .iter()
+            .any(|d| d.contains("unknown gate kind `whenever`")),
+        "got {unknown:?}"
+    );
+    let with_image = errors(r#"steps: [{ id: g, gate: manual, image: busybox }]"#);
+    assert!(
+        with_image.iter().any(|d| d.contains("launches nothing")),
+        "got {with_image:?}"
+    );
+}
+
+#[test]
+fn timer_gate_requires_a_positive_after() {
+    // A timer gate compiles with a wait.
+    let ir = compile(r#"steps: [{ id: wait, gate: { kind: timer, after: 3600 } }]"#);
+    let g = ir.steps.iter().find(|s| s.id == "wait").unwrap();
+    assert_eq!(g.gate_kind(), Some("timer"));
+    assert_eq!(g.gate.as_ref().unwrap().after, Some(3600));
+
+    // Missing / zero wait is rejected.
+    assert!(errors(r#"steps: [{ id: w, gate: timer }]"#)
+        .iter()
+        .any(|d| d.contains("must set `gate.after`")));
+    assert!(
+        errors(r#"steps: [{ id: w, gate: { kind: timer, after: 0 } }]"#)
+            .iter()
+            .any(|d| d.contains("greater than zero"))
+    );
+}
+
+#[test]
+fn after_only_valid_on_a_timer_gate() {
+    for yaml in [
+        r#"steps: [{ id: w, gate: { kind: manual, after: 60 } }]"#,
+        r#"steps: [{ id: w, gate: { kind: external, after: 60 } }]"#,
+    ] {
+        assert!(
+            errors(yaml)
+                .iter()
+                .any(|d| d.contains("`gate.after` is only valid on a timer gate")),
+            "expected rejection for {yaml}"
+        );
+    }
+}
+
+/// `gate:` in its map form needs a kind (only a plugin gate's invoke step
+/// leaves it to the plugin), and refuses a key it does not take.
+#[test]
+fn a_gate_map_needs_a_kind_and_refuses_unknown_keys() {
+    assert!(errors(r#"steps: [{ id: w, gate: { expires_after: 60 } }]"#)
+        .iter()
+        .any(|d| d
+            == "step `w`: `gate:` must name its `kind` (one of manual, timer, external, plugin)"),);
+    let e = parse_error(r#"steps: [{ id: w, gate: { kind: manual, expire_after: 60 } }]"#);
+    assert!(e.contains("unknown field `expire_after`"), "{e}");
+}
+
+/// The flat keys ADR-0091 moved under `gate:` are refused with the
+/// `gate:` line to write, built from the Step as written.
+#[test]
+fn the_moved_gate_keys_are_refused_with_the_gate_line_to_write() {
+    for (yaml, want) in [
+        (
+            "steps: [{ id: wait, gate: timer, gate_after: 600 }]",
+            "step `wait`: `gate_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: timer, after: 600 }",
+        ),
+        (
+            "steps: [{ id: ok, gate: manual, gate_expires_after: 86400 }]",
+            "step `ok`: `gate_expires_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: manual, expires_after: 86400 }",
+        ),
+        (
+            "steps: [{ id: t, gate: timer, gate_after: 5, gate_expires_after: 60 }]",
+            "step `t`: `gate_after` and `gate_expires_after` were removed; a gate's settings \
+             are written under `gate:`. Write:\n    gate: { kind: timer, after: 5, \
+             expires_after: 60 }",
+        ),
+        (
+            "steps: [{ id: a, image: alpine, gate_expires_after: 60 }]",
+            "step `a`: `gate_expires_after` was removed; a gate's settings are written under \
+             `gate:`. Write:\n    gate: { kind: manual, expires_after: 60 }",
+        ),
+        (
+            "steps: [{ id: live, invoke: plugin:argocd/wait, gate_expires_after: 1800 }]",
+            "step `live`: `gate_expires_after` was removed; a gate's settings are written \
+             under `gate:`. Write:\n    gate: { expires_after: 1800 }",
+        ),
+    ] {
+        let e = errors(yaml);
+        assert!(e.iter().any(|d| d == want), "{yaml}: {e:?}");
+    }
+}
+
+/// An IR stored before ADR-0091 holds a gate's settings in flat keys; it
+/// still decodes, with them under `gate:`.
+#[test]
+fn a_stored_ir_with_the_flat_gate_keys_still_decodes() {
+    let stored = serde_json::json!({
+        "steps": [
+            { "id": "wait", "gate": "timer", "gate_after": 600 },
+            { "id": "ok", "gate": "manual", "gate_expires_after": 86400, "needs": ["wait"] }
+        ]
+    });
+    let ir: PipelineIr = serde_json::from_value(stored).expect("old IR decodes");
+    assert_eq!(
+        ir.steps[0].gate,
+        Some(Gate {
+            kind: Some("timer".into()),
+            after: Some(600),
+            expires_after: None,
+            approve_when: None,
+        })
+    );
+    assert_eq!(ir.steps[1].gate_kind(), Some("manual"));
+    assert_eq!(ir.steps[1].gate_expires_after(), Some(86400));
+    // A reader of the stored JSON finds them the same way.
+    let step = json!({ "id": "t", "gate": "timer", "gate_after": 600, "gate_expires_after": 900 });
+    let gate = stored_gate(&step).unwrap();
+    assert_eq!(
+        (gate.kind(), gate.after, gate.expires_after),
+        (Some("timer"), Some(600), Some(900))
+    );
+    assert_eq!(stored_gate(&json!({ "id": "s", "image": "x" })), None);
+}
+
+/// A gate is stored as v0.18.0 stored it, so a server of that version reads
+/// a Run during a rolling update or after a rollback: its kind alone, its
+/// settings in the flat keys beside it. That server refuses unknown keys,
+/// so a gate step stores no key it did not know.
+#[test]
+fn a_gate_is_stored_in_the_shape_0_18_reads() {
+    let ir = compile(
+        "steps:\n  - { id: a, gate: manual }\n  - { id: b, gate: { kind: manual } }\n  \
+         - { id: c, gate: { kind: timer, after: 60, expires_after: 600 } }\n",
+    );
+    let stored = serde_json::to_value(&ir).unwrap();
+    assert_eq!(stored["steps"][0]["gate"], json!("manual"));
+    assert_eq!(stored["steps"][1]["gate"], json!("manual"));
+    let c = &stored["steps"][2];
+    assert_eq!(c["gate"], json!("timer"));
+    assert_eq!(c["gate_after"], json!(60));
+    assert_eq!(c["gate_expires_after"], json!(600));
+    // Every key of 0.18.0's `StepSpec` (`deny_unknown_fields`).
+    let known = [
+        "id",
+        "image",
+        "gate",
+        "deployment",
+        "clone",
+        "forge_token",
+        "registry_auth",
+        "build",
+        "invoke",
+        "with",
+        "gate_after",
+        "gate_expires_after",
+        "artifacts",
+        "deploy",
+        "command",
+        "env",
+        "secrets",
+        "identities",
+        "security",
+        "needs",
+        "inputs",
+        "outputs",
+        "cache",
+        "timeout",
+        "retry",
+        "allow_failure",
+        "matrix",
+        "when",
+        "placement_profiles",
+        "resources",
+        "matrix_values",
+        "services",
+        "uses",
+        "results",
+        "deployment_requests",
+        "origin",
+        "scope",
+        "skip_when",
+        "skip_scope",
+        "guards",
+        "plugin_gate",
+        "environment_approval_gate",
+    ];
+    for step in stored["steps"].as_array().unwrap() {
+        for key in step.as_object().unwrap().keys() {
+            assert!(known.contains(&key.as_str()), "`{key}` in {step}");
+        }
+    }
+    // It reads back the same, and stores the same again.
+    let back: PipelineIr = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(
+        back.steps
+            .iter()
+            .map(|s| s.gate.clone())
+            .collect::<Vec<_>>(),
+        ir.steps.iter().map(|s| s.gate.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(serde_json::to_value(&back).unwrap(), stored);
+    // A gate stored as the map (before this shape) reads too.
+    let map = json!({ "id": "c", "gate": { "kind": "timer", "after": 60 } });
+    assert_eq!(
+        serde_json::from_value::<StepSpec>(map).unwrap().gate,
+        Some(Gate {
+            kind: Some("timer".into()),
+            after: Some(60),
+            expires_after: None,
+            approve_when: None,
+        })
+    );
+}
+
+/// `approve_when` is written under `gate:`; beside it is the stored shape,
+/// which a Pipeline file does not write.
+#[test]
+fn a_flat_approve_when_in_a_pipeline_file_is_refused() {
+    let e = errors("steps:\n  - { id: a, gate: manual, approve_when: \"true\" }\n");
+    assert!(
+        e.iter()
+            .any(|d| d.contains("`approve_when` is a gate setting, written under `gate:`")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn non_gate_step_without_an_image_is_rejected() {
+    let diags = errors(r#"steps: [{ id: a }]"#);
+    assert!(
+        diags.iter().any(|d| d.contains("step `a`: missing image")),
+        "got {diags:?}"
+    );
+}
+
+#[test]
+fn explicit_inputs_compile_and_must_be_a_subset_of_needs() {
+    let ir = compile(
+        r#"
+            steps:
+              - { id: b, image: busybox }
+              - { id: c, image: busybox }
+              - { id: d, image: busybox, needs: [b, c], inputs: [b] }
+            "#,
+    );
+    let d = ir.steps.iter().find(|s| s.id == "d").unwrap();
+    assert_eq!(d.inputs.as_deref(), Some(["b".to_string()].as_slice()));
+
+    // An input that is not among the step's needs is rejected.
+    let diags = errors(
+        r#"
+            steps:
+              - { id: b, image: busybox }
+              - { id: d, image: busybox, needs: [b], inputs: [c] }
+            "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.contains("input `c` is not among its needs")),
+        "got {diags:?}"
+    );
+}
+
+#[test]
+fn explicit_outputs_compile_and_must_be_workspace_relative() {
+    let ir = compile(r#"steps: [{ id: build, image: rust, outputs: [dist/, VERSION] }]"#);
+    let b = ir.steps.iter().find(|s| s.id == "build").unwrap();
+    assert_eq!(
+        b.outputs.as_deref(),
+        Some(["dist/".to_string(), "VERSION".to_string()].as_slice())
+    );
+
+    // Absolute paths, `..` traversal, and an empty list are rejected.
+    assert!(
+        errors(r#"steps: [{ id: b, image: rust, outputs: ["/etc/passwd"] }]"#)
+            .iter()
+            .any(|d| d.contains("workspace-relative"))
+    );
+    assert!(
+        errors(r#"steps: [{ id: b, image: rust, outputs: ["../x"] }]"#)
+            .iter()
+            .any(|d| d.contains("workspace-relative"))
+    );
+    assert!(errors(r#"steps: [{ id: b, image: rust, outputs: [] }]"#)
+        .iter()
+        .any(|d| d.contains("at least one path")));
+}
+
+/// ADR-0065 s1: a well-formed `cache:` compiles through; the malformed
+/// shapes are submit-time diagnostics, never runtime surprises.
+#[test]
+fn cache_compiles_and_its_validation_rejects_the_dangerous_shapes() {
+    let ir = compile(
+        r#"steps: [{ id: b, image: node, cache: { dirs: [node_modules, .cargo],
+               key: [package-lock.json] } }]"#,
+    );
+    let b = ir.steps.iter().find(|s| s.id == "b").unwrap();
+    let cache = b.cache.as_ref().expect("cache compiled through");
+    assert_eq!(cache.dirs, vec!["node_modules", ".cargo"]);
+    assert_eq!(cache.key, vec!["package-lock.json"]);
+
+    // Empty dirs / empty key.
+    assert!(
+        errors(r#"steps: [{ id: b, image: n, cache: { dirs: [], key: [l] } }]"#)
+            .iter()
+            .any(|d| d.contains("at least one directory"))
+    );
+    assert!(
+        errors(r#"steps: [{ id: b, image: n, cache: { dirs: [d], key: [] } }]"#)
+            .iter()
+            .any(|d| d.contains("at least one key file"))
+    );
+    // Dir-clobber shapes (amendment #2): `.`, `..`, `.git*`, absolute.
+    for bad in [".", "a/..", ".git", ".github/x", "/abs"] {
+        assert!(
+            !errors(&format!(
+                r#"steps: [{{ id: b, image: n, cache: {{ dirs: ["{bad}"], key: [l] }} }}]"#
+            ))
+            .is_empty(),
+            "cache dir {bad:?} must be rejected"
+        );
+    }
+    // `=`/`,` would break the `dir=root,…` env the fetcher parses.
+    for bad in ["a=b", "a,b"] {
+        assert!(
+            errors(&format!(
+                r#"steps: [{{ id: b, image: n, cache: {{ dirs: ["{bad}"], key: [l] }} }}]"#
+            ))
+            .iter()
+            .any(|d| d.contains("`=` or `,`")),
+            "cache dir {bad:?} must be rejected"
+        );
+    }
+    // Mutual prefix-overlap among dirs.
+    assert!(
+        errors(r#"steps: [{ id: b, image: n, cache: { dirs: [a, a/b], key: [l] } }]"#)
+            .iter()
+            .any(|d| d.contains("overlap"))
+    );
+    // outputs ∩ cache.dirs (amendment #4), both directions + glob:
+    // equality, an output INSIDE a cache dir, an output that is a PREFIX
+    // of a cache dir, and a glob that covers it.
+    for (outputs, dirs) in [
+        ("[node_modules]", "[node_modules]"),
+        ("[node_modules/pkg]", "[node_modules]"),
+        ("[dist]", "[dist/cache]"),
+        ("[\"*\"]", "[node_modules]"),
+    ] {
+        assert!(
+            errors(&format!(
+                r#"steps: [{{ id: b, image: n, outputs: {outputs},
+                       cache: {{ dirs: {dirs}, key: [l] }} }}]"#
+            ))
+            .iter()
+            .any(|d| d.contains("overlaps cache dir")),
+            "outputs {outputs} must conflict with cache dirs {dirs}"
+        );
+    }
+    // Disjoint outputs COEXIST with a cache dir — the amendment rejects
+    // overlap, never coexistence. (`compile`, not `errors`: the helper
+    // panics on a pipeline that compiles, which is the point here.)
+    let ok = compile(
+        r#"steps: [{ id: b, image: n, outputs: [dist],
+               cache: { dirs: [node_modules], key: [l] } }]"#,
+    );
+    let b = ok.steps.iter().find(|s| s.id == "b").unwrap();
+    assert_eq!(b.outputs.as_deref(), Some(["dist".to_string()].as_slice()));
+    assert!(b.cache.is_some(), "the disjoint cache survives compile");
+    // Key files are workspace-relative.
+    assert!(
+        errors(r#"steps: [{ id: b, image: n, cache: { dirs: [d], key: ["../x"] } }]"#)
+            .iter()
+            .any(|d| d.contains("workspace-relative"))
+    );
+}
+
+#[test]
+fn explicit_inputs_fan_in_over_a_matrixed_need() {
+    let ir = compile(
+        r#"
+            steps:
+              - id: build
+                image: rust
+                matrix: { dimensions: { os: [linux, mac] } }
+              - { id: ship, image: busybox, needs: [build], inputs: [build] }
+            "#,
+    );
+    let ship = ir.steps.iter().find(|s| s.id == "ship").unwrap();
+    assert_eq!(
+        ship.inputs.as_deref(),
+        Some(["build[os=linux]".to_string(), "build[os=mac]".to_string()].as_slice()),
+        "an input on a matrixed need fans to all its instances"
+    );
+}
+
+// --- retry: {on, max} (ADR-0020 syntax, ADR-0047 semantics) -------------
+
+#[test]
+fn retry_parses_and_lands_in_the_compiled_ir() {
+    let ir = compile(
+        r#"
+            steps:
+              - id: flaky
+                image: busybox
+                retry: { on: failure, max: 3 }
+            "#,
+    );
+    assert_eq!(
+        ir.steps[0].retry,
+        Some(Retry {
+            on: RetryOn::Failure,
+            max: 3
+        })
+    );
+}
+
+#[test]
+fn retry_on_defaults_to_failure() {
+    let ir = compile(
+        r#"
+            steps:
+              - id: flaky
+                image: busybox
+                retry: { max: 2 }
+            "#,
+    );
+    assert_eq!(
+        ir.steps[0].retry,
+        Some(Retry {
+            on: RetryOn::Failure,
+            max: 2
+        })
+    );
+}
+
+#[test]
+fn no_retry_is_the_default() {
+    let ir = compile("steps: [{ id: a, image: busybox }]");
+    assert_eq!(ir.steps[0].retry, None);
+    // And the compiled IR round-trips without a retry key at all.
+    let json = serde_json::to_value(&ir).unwrap();
+    assert!(json["steps"][0].get("retry").is_none());
+}
+
+#[test]
+fn retry_max_bounds_are_validated() {
+    for max in [0, 11] {
+        let yaml = format!("steps: [{{ id: a, image: busybox, retry: {{ max: {max} }} }}]");
+        match compile_yaml(&yaml) {
+            Err(PipelineError::Validation(errs)) => {
+                // The bound error carries the at-least-once warning at the
+                // opt-in point (ADR-0047: never over-promise safety).
+                assert!(
+                    errs.iter()
+                        .any(|e| e.contains("retry.max") && e.contains("at-least-once")),
+                    "max={max}: {errs:?}"
+                );
+            }
+            other => panic!("max={max}: expected validation error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn retry_on_a_gate_step_is_rejected() {
+    match compile_yaml(
+        r#"
+            steps:
+              - id: approve
+                gate: manual
+                retry: { max: 1 }
+            "#,
+    ) {
+        Err(PipelineError::Validation(errs)) => {
+            assert!(
+                errs.iter().any(|e| e.contains("must not set `retry`")),
+                "{errs:?}"
+            );
+        }
+        other => panic!("expected validation error, got {other:?}"),
+    }
+}
+
+// --- deploy marker (ADR-0074 §2) ----------------------------------------
+
+#[test]
+fn deploy_marks_a_run_from_the_pipeline_or_any_step() {
+    let unmarked = compile("steps:\n  - { id: test, image: rust }\n");
+    assert!(!unmarked.is_deploy());
+    // An Environment alone does not make a deploy Run.
+    let governed = compile("environment: production\nsteps:\n  - { id: smoke, image: curl }\n");
+    assert!(!governed.is_deploy());
+
+    let pipeline = compile("deploy: true\nsteps:\n  - { id: ship, image: helm }\n");
+    assert!(pipeline.is_deploy());
+    assert!(pipeline.deploy_steps().is_empty(), "no Step is marked");
+
+    let step = compile(
+        r#"
+            steps:
+              - { id: build, image: rust }
+              - { id: ship, image: helm, needs: [build], deploy: true }
+            "#,
+    );
+    assert!(step.is_deploy());
+    assert_eq!(step.deploy_steps(), ["ship"]);
+    // Unmarked fields stay out of the stored IR.
+    let stored = serde_json::to_value(&step).unwrap();
+    assert!(stored.get("deploy").is_none());
+    assert!(stored["steps"][0].get("deploy").is_none());
+    assert_eq!(stored["steps"][1]["deploy"], json!(true));
+}
+
+#[test]
+fn deploy_on_a_gate_step_is_rejected() {
+    match compile_yaml(
+        r#"
+            steps:
+              - { id: approve, gate: manual, deploy: true }
+            "#,
+    ) {
+        Err(PipelineError::Validation(errs)) => {
+            assert!(
+                errs.iter().any(|e| e.contains("must not set `deploy`")),
+                "{errs:?}"
+            );
+        }
+        other => panic!("expected validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn deploy_on_an_invoke_marks_the_inlined_steps_but_not_gates() {
+    let lib = r#"
+            steps:
+              - { id: approve, gate: manual }
+              - { id: ship, image: helm, needs: [approve] }
+        "#;
+    let marked_lib = lib.replacen("steps:", "deploy: true\n            steps:", 1);
+    for (caller, libs) in [
+        (
+            "steps:\n  - { id: prod, invoke: file:.scarab/lib/ship.yaml, deploy: true }\n",
+            libs(&[(".scarab/lib/ship.yaml", lib)]),
+        ),
+        (
+            "steps:\n  - { id: prod, invoke: file:.scarab/lib/ship.yaml }\n",
+            libs(&[(".scarab/lib/ship.yaml", &marked_lib)]),
+        ),
+    ] {
+        let ir = compile_with(caller, &libs);
+        assert_eq!(ir.deploy_steps(), ["prod/ship"], "{caller}");
+    }
+    let plain = compile_with(
+        "steps:\n  - { id: prod, invoke: file:.scarab/lib/ship.yaml }\n",
+        &libs(&[(".scarab/lib/ship.yaml", lib)]),
+    );
+    assert!(!plain.is_deploy());
+}
+
+// --- `allow_failure:`: the exit codes with which a Step's failure does not
+// fail its Run, where it may be set, and how a matrix and a library carry it.
+
+fn codes(list: &[i32]) -> Option<AllowFailure> {
+    Some(AllowFailure {
+        exit_codes: ExitCodes::Codes(list.to_vec()),
+        when: None,
+    })
+}
+
+#[test]
+fn exit_codes_are_any_or_a_list_and_round_trip() {
+    let ir = compile(
+        "steps:\n  - { id: lint, image: busybox, allow_failure: { exit_codes: [1, 2] } }\n  - { id: scan, image: busybox, allow_failure: { exit_codes: any } }\n",
+    );
+    assert_eq!(step_by_id(&ir, "lint").allow_failure, codes(&[1, 2]));
+    assert_eq!(
+        step_by_id(&ir, "scan").allow_failure,
+        Some(AllowFailure {
+            exit_codes: ExitCodes::Any,
+            when: None
+        })
+    );
+    // Stored IR: JSON, written back as it was read.
+    let stored = serde_json::to_value(&ir.steps).unwrap();
+    assert_eq!(stored[0]["allow_failure"], json!({ "exit_codes": [1, 2] }));
+    assert_eq!(stored[1]["allow_failure"], json!({ "exit_codes": "any" }));
+    let back: Vec<StepSpec> = serde_json::from_value(stored).unwrap();
+    assert_eq!(back, ir.steps);
+    // And YAML.
+    let yaml = serde_yaml::to_string(&ir.steps[1].allow_failure).unwrap();
+    let again: Option<AllowFailure> = serde_yaml::from_str(&yaml).unwrap();
+    assert_eq!(again, ir.steps[1].allow_failure);
+}
+
+#[test]
+fn a_step_without_allow_failure_is_stored_as_before() {
+    let ir = compile("steps:\n  - { id: a, image: busybox }\n");
+    let stored = serde_json::to_value(&ir.steps[0]).unwrap();
+    assert!(stored.get("allow_failure").is_none(), "{stored}");
+    // A Step stored before the field existed reads back.
+    let old: StepSpec = serde_json::from_value(json!({ "id": "a", "image": "busybox" })).unwrap();
+    assert_eq!(old.allow_failure, None);
+}
+
+#[test]
+fn any_allows_1_to_125_and_a_list_only_its_codes() {
+    let any = AllowFailure {
+        exit_codes: ExitCodes::Any,
+        when: None,
+    };
+    for code in [1, 2, 125] {
+        assert!(any.allows(code), "{code}");
+    }
+    // 126 (cannot run) and 127 (not found): the Step never ran.
+    for code in [0, -1, 126, 127, 128, 137, 139, 255] {
+        assert!(!any.allows(code), "{code}");
+    }
+    let list = codes(&[1, 3]).unwrap();
+    assert!(list.allows(1) && list.allows(3));
+    assert!(!list.allows(2) && !list.allows(0));
+    // A list may name them.
+    assert!(codes(&[126, 127]).unwrap().allows(127));
+    // A stored list naming a signal death still does not allow it.
+    assert!(!codes(&[137]).unwrap().allows(137));
+}
+
+#[test]
+fn bad_exit_codes_are_refused() {
+    for (list, expect) in [
+        ("[]", "lists no code"),
+        ("[0]", "exit code 0 cannot be listed"),
+        ("[-1]", "exit code -1 cannot be listed"),
+        ("[128]", "a signal killed the process"),
+        ("[1, 137]", "exit code 137 cannot be listed"),
+    ] {
+        let e = errors(&format!(
+            "steps:\n  - {{ id: lint, image: busybox, allow_failure: {{ exit_codes: {list} }} }}\n"
+        ));
+        assert!(e.iter().any(|d| d.contains(expect)), "{list}: {e:?}");
+    }
+    // `exit_codes` is required, `any` is the only word, and nothing else
+    // may be set.
+    for block in [
+        "{}",
+        "{ exit_codes: all }",
+        "{ exit_codes: [1], timeout: true }",
+    ] {
+        parse_error(&format!(
+            "steps:\n  - {{ id: lint, image: busybox, allow_failure: {block} }}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_gate_a_deploy_step_and_an_invoke_step_cannot_allow_failure() {
+    let e = errors("steps:\n  - { id: hold, gate: manual, allow_failure: { exit_codes: any } }\n");
+    assert!(
+        e.iter()
+            .any(|d| d.contains("a gate cannot allow its failure")),
+        "{e:?}"
+    );
+    let e = errors(
+        "steps:\n  - { id: ship, image: busybox, deploy: true, allow_failure: { exit_codes: [1] } }\n",
+    );
+    assert!(
+        e.iter()
+            .any(|d| d.contains("a `deploy: true` Step cannot allow its failure")),
+        "{e:?}"
+    );
+    let l = libs(&[(".scarab/lib/a.yaml", "steps: [{ id: a, image: busybox }]")]);
+    let e = errors_with(
+        "steps: [{ id: s, invoke: file:.scarab/lib/a.yaml, allow_failure: { exit_codes: [1] } }]",
+        &l,
+    );
+    assert!(
+        e.iter()
+            .any(|d| d.contains("step `s`: an invoke step cannot set `allow_failure`")),
+        "{e:?}"
+    );
+    // An invoke's `deploy: true` marks the Steps it inlines, which then
+    // cannot allow their failure.
+    let l = libs(&[(
+        ".scarab/lib/a.yaml",
+        "steps: [{ id: a, image: busybox, allow_failure: { exit_codes: [1] } }]",
+    )]);
+    let e = errors_with(
+        "steps: [{ id: s, invoke: file:.scarab/lib/a.yaml, deploy: true }]",
+        &l,
+    );
+    assert!(
+        e.iter()
+            .any(|d| d.contains("step `s/a`: `allow_failure`: a `deploy: true` Step")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_plugin_gate_cannot_allow_failure() {
+    let libraries = Libraries {
+        plugin_gates: BTreeMap::from([(
+            "argocd/wait".to_string(),
+            PluginGateDef {
+                interface: Interface::default(),
+                manifest_sha256: "a".repeat(64),
+            },
+        )]),
+        ..Default::default()
+    };
+    let yaml = "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 }, allow_failure: { exit_codes: any } }\n";
+    let e = library_errors(yaml, &libraries);
+    assert!(
+        e.iter()
+            .any(|d| d.contains("step `live`: a plugin gate cannot set `allow_failure`")),
+        "{e:?}"
+    );
+    // A stored IR is checked too: a gate node holding one is refused.
+    let mut ir = compile_with_libraries(
+        "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 } }\n",
+        &libraries,
+    )
+    .unwrap();
+    ir.steps[0].allow_failure = codes(&[1]);
+    let e = validate(&ir).unwrap_err();
+    assert!(
+        e.iter()
+            .any(|d| d.contains("a gate cannot allow its failure")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn when_is_decided_per_matrix_instance() {
+    let ir = compile(
+        r#"
+steps:
+  - id: test
+    image: busybox
+    matrix: { dimensions: { os: [linux, windows], arch: [amd64, arm64] } }
+    allow_failure: { exit_codes: [1], when: "os == 'windows' && arch != 'amd64'" }
+  - id: all
+    image: busybox
+    matrix: { dimensions: { os: [linux, windows] } }
+    allow_failure: { exit_codes: any }
+"#,
+    );
+    assert_eq!(
+        step_by_id(&ir, "test[arch=arm64,os=windows]").allow_failure,
+        codes(&[1])
+    );
+    for id in [
+        "test[arch=amd64,os=linux]",
+        "test[arch=arm64,os=linux]",
+        "test[arch=amd64,os=windows]",
+    ] {
+        assert_eq!(step_by_id(&ir, id).allow_failure, None, "{id}");
+    }
+    for id in ["all[os=linux]", "all[os=windows]"] {
+        assert_eq!(
+            step_by_id(&ir, id).allow_failure,
+            Some(AllowFailure {
+                exit_codes: ExitCodes::Any,
+                when: None
+            }),
+            "{id}"
+        );
+    }
+    // No compiled Step keeps a `when`.
+    assert!(ir
+        .steps
+        .iter()
+        .all(|s| s.allow_failure.as_ref().is_none_or(|a| a.when.is_none())));
+}
+
+#[test]
+fn when_runs_after_exclude_and_must_be_a_valid_predicate() {
+    let ir = compile(
+        r#"
+steps:
+  - id: test
+    image: busybox
+    matrix: { dimensions: { os: [linux, windows, mac] }, exclude: ["os == 'mac'"] }
+    allow_failure: { exit_codes: [1], when: "os != 'linux'" }
+"#,
+    );
+    let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["test[os=linux]", "test[os=windows]"]);
+    assert_eq!(
+        step_by_id(&ir, "test[os=windows]").allow_failure,
+        codes(&[1])
+    );
+    for (when, expect) in [
+        ("os ==", "`allow_failure.when`"),
+        ("matrix.os == 'linux'", "`allow_failure.when`"),
+        ("'linux'", "`allow_failure.when`"),
+    ] {
+        let e = errors(&format!(
+            "steps:\n  - id: t\n    image: busybox\n    matrix: {{ dimensions: {{ os: [linux] }} }}\n    allow_failure: {{ exit_codes: [1], when: \"{when}\" }}\n"
+        ));
+        assert!(e.iter().any(|d| d.contains(expect)), "{when}: {e:?}");
+    }
+}
+
+#[test]
+fn when_without_a_matrix_is_refused() {
+    let e = errors(
+        "steps:\n  - { id: t, image: busybox, allow_failure: { exit_codes: [1], when: \"true\" } }\n",
+    );
+    assert!(
+        e.iter()
+            .any(|d| d.contains("step `t`: `allow_failure`: `when` chooses which instances")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_library_steps_allow_failure_is_kept_through_nested_invokes() {
+    let l = libs(&[
+        (
+            ".scarab/lib/outer.yaml",
+            "steps:\n  - { id: lint, image: busybox, allow_failure: { exit_codes: [1] } }\n  - { id: inner, invoke: file:.scarab/lib/inner.yaml, needs: [lint] }\n",
+        ),
+        (
+            ".scarab/lib/inner.yaml",
+            "steps:\n  - id: test\n    image: busybox\n    matrix: { dimensions: { os: [linux, windows] } }\n    allow_failure: { exit_codes: any, when: \"os == 'windows'\" }\n",
+        ),
+    ]);
+    let ir = compile_with(
+        "steps:\n  - { id: app, invoke: file:.scarab/lib/outer.yaml }\n",
+        &l,
+    );
+    assert_eq!(step_by_id(&ir, "app/lint").allow_failure, codes(&[1]));
+    assert_eq!(
+        step_by_id(&ir, "app/inner/test[os=windows]").allow_failure,
+        Some(AllowFailure {
+            exit_codes: ExitCodes::Any,
+            when: None
+        })
+    );
+    assert_eq!(
+        step_by_id(&ir, "app/inner/test[os=linux]").allow_failure,
+        None
+    );
+}

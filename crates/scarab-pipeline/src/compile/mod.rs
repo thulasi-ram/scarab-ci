@@ -25,7 +25,7 @@ use crate::ir::{
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
-use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
+use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
 use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
 use crate::validate::checks::validate_allow_failure;
 use crate::validate::validate_with;
@@ -519,15 +519,17 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     Ok(ir)
 }
 
-/// Whether `step` is a gate whose `approve_when` reads `outputs`. One that
-/// does not parse counts: the check refuses it later.
+/// Whether `step` is a gate whose `approve_when` reads `outputs`, itself or
+/// through an input a caller's `with:` binds to a template that does
+/// ([`condition_exprs`]). One that does not parse counts: the check refuses
+/// it later.
 fn approve_when_reads_outputs(step: &StepSpec) -> bool {
-    step.gate
-        .as_ref()
-        .and_then(|g| g.approve_when.as_deref())
-        .is_some_and(|expr| {
-            cel::reads(expr).map_or(true, |reads| reads.iter().any(|r| r.var == "outputs"))
-        })
+    let Some(expr) = step.gate.as_ref().and_then(|g| g.approve_when.as_deref()) else {
+        return false;
+    };
+    condition_exprs(expr, step.scope.as_ref())
+        .iter()
+        .any(|e| cel::reads(e.expr).map_or(true, |reads| reads.iter().any(|r| r.var == "outputs")))
 }
 
 /// Give a `skip_when` of the Pipeline file that reads a matrix Step among

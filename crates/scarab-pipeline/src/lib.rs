@@ -43,10 +43,12 @@ mod step;
 mod validate;
 mod when;
 
+pub use render::condition::{
+    decide_condition, decide_skip_when, skip_when_scope, ConditionDecision, SkipDecision,
+};
 pub use render::{
-    decide_condition, decide_registry_auth, decide_skip_when, preview_image, render, render_inputs,
-    skip_when_scope, ConditionDecision, Facts, Rendered, Results, SkipDecision, StepStatuses,
-    Templates,
+    decide_registry_auth, preview_image, render, render_inputs, Facts, Rendered, Results,
+    StepStatuses, Templates,
 };
 pub use scope::{Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs};
 

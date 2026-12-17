@@ -266,6 +266,72 @@ impl Scope {
     }
 }
 
+/// One CEL expression a condition evaluates, and the scope it reads in:
+/// the condition itself, or a `${{ … }}` of a caller's `with:` template
+/// bound to an input it reads ([`condition_exprs`]).
+#[derive(Clone, Copy)]
+pub(crate) struct ConditionExpr<'a> {
+    pub expr: &'a str,
+    pub scope: Option<&'a Scope>,
+    /// Read through an input that a caller's `with:` binds to a template.
+    pub through_with: bool,
+}
+
+/// Every expression a condition `expr`, read in `scope`, evaluates: `expr`
+/// itself, then for each input it reads that a caller's `with:` binds to a
+/// template, each `${{ … }}` of that template in the caller's scope, and so
+/// on out through every caller. A read of `inputs` whole, with a computed
+/// key, or in an expression that does not parse reaches every binding. A
+/// read of `outputs` in any of them is a read of the condition's: a gate
+/// whose `approve_when` reads `inputs.clean`, bound to
+/// `${{ !has(outputs.scan.vulns) }}`, decides from `scan` (ADR-0095 §3).
+pub(crate) fn condition_exprs<'a>(
+    expr: &'a str,
+    scope: Option<&'a Scope>,
+) -> Vec<ConditionExpr<'a>> {
+    let mut out = vec![ConditionExpr {
+        expr,
+        scope,
+        through_with: false,
+    }];
+    let mut next = 0;
+    while let Some(&ConditionExpr { expr, scope, .. }) = out.get(next) {
+        next += 1;
+        let Some(Scope {
+            inputs: ScopeInputs::Bound(bindings),
+            caller: Some(caller),
+            ..
+        }) = scope
+        else {
+            continue;
+        };
+        let reads = cel::reads(expr).ok();
+        let reads_input = |name: &str| {
+            reads.as_ref().is_none_or(|reads| {
+                reads
+                    .iter()
+                    .any(|r| r.var == "inputs" && r.first.as_deref().is_none_or(|n| n == name))
+            })
+        };
+        for (name, binding) in bindings {
+            let BoundValue::Template(template) = &binding.value else {
+                continue;
+            };
+            if !reads_input(name) {
+                continue;
+            }
+            for i in cel::scan_interpolations(template).0 {
+                out.push(ConditionExpr {
+                    expr: template[i.inner].trim(),
+                    scope: Some(caller),
+                    through_with: true,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// What a read of the template root `run` names: the Step id in
 /// `run.steps.<id>.status`, the only value `run` has, or why the read is not
 /// of that form. `None` for a read of any other root.
