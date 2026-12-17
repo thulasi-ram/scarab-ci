@@ -1699,14 +1699,56 @@ fn an_approve_when_reads_only_declared_results() {
         "{e:?}"
     );
     compile_with(caller, &lib(", results: [vulns]"));
-    // An invoke's exposed output counts as declared by the invoke.
-    compile_with(
-        "steps:\n  - { id: d, invoke: file:.scarab/lib/o.yaml }\n  - { id: approve, needs: [d], gate: { kind: manual, approve_when: \"!has(outputs.d.url)\" } }\n",
-        &libs(&[(
-            ".scarab/lib/o.yaml",
-            "interface: { outputs: [url] }\nsteps:\n  - { id: url, image: busybox }\n",
+    // An invoke's exposed output `url` is the Result `url` of its Step
+    // `url`, which must declare it; a whole read needs every one.
+    let exposed = |url: &str, condition: &str| {
+        let lib = format!(
+            "interface: {{ outputs: [url, sha] }}\nsteps:\n  - {{ id: url, image: busybox{url} }}\n  - {{ id: sha, image: busybox, results: [sha] }}\n"
+        );
+        let pipeline = format!(
+            "steps:\n  - {{ id: d, invoke: file:.scarab/lib/o.yaml }}\n  - {{ id: approve, needs: [d], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n"
+        );
+        (pipeline, libs(&[(".scarab/lib/o.yaml", &lib)]))
+    };
+    let want = |read: &str| {
+        format!(
+            "step `approve`: `gate.approve_when` reads `{read}`, and invoke `d` exposes `url` \
+             from its step `d/url`, which does not declare `url`; the library must list it in \
+             that step's `results:` (a declared Result must arrive, so a Step that succeeds \
+             always has it)"
+        )
+    };
+    for (condition, read) in [
+        ("!has(outputs.d.url)", "outputs.d.url"),
+        ("size(outputs.d) == 2", "outputs.d"),
+    ] {
+        let (p, l) = exposed("", condition);
+        assert_eq!(errors_with(&p, &l), [want(read)], "{condition}");
+        let (p, l) = exposed(", results: [url]", condition);
+        compile_with(&p, &l);
+    }
+    // Only the output read counts.
+    let (p, l) = exposed("", "outputs.d.sha == 'x'");
+    compile_with(&p, &l);
+    // A plugin gate's declared outputs count: its release must return each.
+    let plugin = Libraries {
+        plugin_gates: BTreeMap::from([(
+            "argocd/wait".to_string(),
+            PluginGateDef {
+                interface: Interface {
+                    outputs: vec![crate::params::OutputSpec::named("rev")],
+                    ..Interface::default()
+                },
+                manifest_sha256: "a".repeat(64),
+            },
         )]),
-    );
+        ..Default::default()
+    };
+    compile_with_libraries(
+        "steps:\n  - { id: live, invoke: plugin:argocd/wait, gate: { expires_after: 60 } }\n  - { id: approve, needs: [live], gate: { kind: manual, approve_when: \"!has(outputs.live.rev)\" } }\n",
+        &plugin,
+    )
+    .unwrap();
 }
 
 #[test]

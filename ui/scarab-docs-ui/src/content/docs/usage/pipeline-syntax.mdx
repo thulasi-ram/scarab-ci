@@ -1472,7 +1472,9 @@ The condition reads:
   `results:`. A step that lists no `results:` cannot be read through `outputs` here, not even as
   a whole (`size(outputs.scan)`), only through its status. A listed result must arrive, so a
   step that succeeded always has it; a step that lists none can succeed and publish nothing, and
-  then `!has(outputs.scan.vulns)` would approve. A library's exposed output counts as listed;
+  then `!has(outputs.scan.vulns)` would approve. An invoke's exposed output (`outputs.deploy.url`)
+  is read only when the library step that writes it lists it in `results:`. A plugin gate's
+  outputs count as listed: its plugin must return each one to release the gate;
 - `run.steps.<id>.status` of any step upstream of the gate through `needs`
   (see [Reading a step's status](#reading-a-steps-status-runsteps));
 - `event`, `inputs` and `matrix`.

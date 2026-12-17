@@ -661,7 +661,10 @@ fn loop_read_problems(
 /// only an allowed failure, which does not approve. A Step that declares
 /// none could succeed and publish nothing, and `!has(outputs.scan.vulns)`
 /// would approve: on a server with results egress off, on every Run. An
-/// invoke's exposed output counts as declared by the invoke. `skip_when`
+/// invoke's exposed output `<out>` is the Result `<out>` of one of its
+/// library's Steps, which must declare it. A plugin gate's declared
+/// outputs count: a plugin's release must return every one, and nothing
+/// else passes a plugin gate. `skip_when`
 /// and the other templates keep the open map. The name of a Result a Step
 /// does declare is checked with every template ([`validate_output_reads`]).
 pub(crate) fn validate_declared_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
@@ -694,61 +697,97 @@ pub(crate) fn validate_declared_reads(ir: &PipelineIr, diagnostics: &mut Vec<Str
                 .into_iter()
                 .map_while(|k| k)
                 .fold("outputs".to_string(), |at, k| format!("{at}.{k}"));
-            // Each Step the read reaches, by the name the condition gives it.
-            let reached: Vec<(&str, &str)> = match (&r.first, view) {
+            // Each Step the read reaches.
+            let reached: Vec<Reached> = match (&r.first, view) {
                 (Some(name), Some(view)) => match view.get(name) {
-                    Some(OutputSource::Step(id)) => vec![(name.as_str(), id.as_str())],
-                    Some(OutputSource::Invoke(_)) => vec![],
-                    Some(OutputSource::Instances(list)) => list
-                        .iter()
-                        .map(|i| (name.as_str(), i.step.as_str()))
-                        .collect(),
+                    Some(source) => reached_through(name, source, r.second.as_deref()),
                     None if by_id => steps_named(ir, name),
                     None => vec![],
                 },
                 (Some(name), None) => steps_named(ir, name),
                 (None, Some(view)) => view
                     .iter()
-                    .flat_map(|(name, source)| match source {
-                        OutputSource::Step(id) => vec![(name.as_str(), id.as_str())],
-                        OutputSource::Invoke(_) => vec![],
-                        OutputSource::Instances(list) => list
-                            .iter()
-                            .map(|i| (name.as_str(), i.step.as_str()))
-                            .collect(),
-                    })
+                    .flat_map(|(name, source)| reached_through(name, source, None))
                     .collect(),
                 (None, None) => gate
                     .needs
                     .0
                     .iter()
-                    .map(|n| (n.as_str(), n.as_str()))
+                    .map(|n| Reached::Step { name: n, id: n })
                     .collect(),
             };
-            let Some((name, _)) = reached
-                .into_iter()
-                .find(|(_, id)| !declared.contains_key(id))
-            else {
-                continue;
-            };
-            let result = r.second.as_deref().unwrap_or("<name>");
-            let d = format!(
-                "step `{by}`: `gate.approve_when` reads `{read}`, but step `{name}` declares no \
-                 `results:`; add `results: [{result}]` to `{name}` (a declared Result must \
-                 arrive, so a Step that succeeds always has it), or read only its status with \
-                 `run.steps`"
-            );
-            if seen.insert(d.clone()) {
+            let d = reached.into_iter().find_map(|reached| match reached {
+                Reached::Step { name, id } if !declared.contains_key(id) => {
+                    let result = r.second.as_deref().unwrap_or("<name>");
+                    Some(format!(
+                        "step `{by}`: `gate.approve_when` reads `{read}`, but step `{name}` \
+                         declares no `results:`; add `results: [{result}]` to `{name}` (a \
+                         declared Result must arrive, so a Step that succeeds always has it), or \
+                         read only its status with `run.steps`"
+                    ))
+                }
+                Reached::Exposed { invoke, out, id }
+                    if !declared.get(id).is_some_and(|r| r.iter().any(|n| n == out)) =>
+                {
+                    Some(format!(
+                        "step `{by}`: `gate.approve_when` reads `{read}`, and invoke `{invoke}` \
+                         exposes `{out}` from its step `{id}`, which does not declare `{out}`; \
+                         the library must list it in that step's `results:` (a declared Result \
+                         must arrive, so a Step that succeeds always has it)"
+                    ))
+                }
+                _ => None,
+            });
+            if let Some(d) = d.filter(|d| seen.insert(d.clone())) {
                 diagnostics.push(d);
             }
         }
     }
 }
 
+/// A Step an `approve_when` read reaches, for [`validate_declared_reads`].
+enum Reached<'a> {
+    /// The Results of Step `id`, which the condition names `name`.
+    Step { name: &'a str, id: &'a str },
+    /// Output `out` that invoke `invoke` exposes: the Result `out` of its
+    /// Step `id`.
+    Exposed {
+        invoke: &'a str,
+        out: &'a str,
+        id: &'a str,
+    },
+}
+
+/// The Steps a read of `outputs.<name>.<field>` reaches through `source`;
+/// `field` is `None` when it is not a constant.
+fn reached_through<'a>(
+    name: &'a str,
+    source: &'a OutputSource,
+    field: Option<&str>,
+) -> Vec<Reached<'a>> {
+    match source {
+        OutputSource::Step(id) => vec![Reached::Step { name, id }],
+        OutputSource::Instances(list) => list
+            .iter()
+            .map(|i| Reached::Step { name, id: &i.step })
+            .collect(),
+        // An output it does not expose is reported by the interface check.
+        OutputSource::Invoke(exposed) => exposed
+            .iter()
+            .filter(|(out, _)| field.is_none_or(|f| f == out.as_str()))
+            .map(|(out, id)| Reached::Exposed {
+                invoke: name,
+                out,
+                id,
+            })
+            .collect(),
+    }
+}
+
 /// The compiled Steps `name` names in a Pipeline-file condition, each with
 /// `name`: the Step of that id, or each instance of the matrix Step of that
 /// id.
-fn steps_named<'a>(ir: &'a PipelineIr, name: &'a str) -> Vec<(&'a str, &'a str)> {
+fn steps_named<'a>(ir: &'a PipelineIr, name: &'a str) -> Vec<Reached<'a>> {
     ir.steps
         .iter()
         .filter(|s| {
@@ -757,6 +796,6 @@ fn steps_named<'a>(ir: &'a PipelineIr, name: &'a str) -> Vec<(&'a str, &'a str)>
                     .strip_prefix(name)
                     .is_some_and(|rest| rest.starts_with('['))
         })
-        .map(|s| (name, s.id.as_str()))
+        .map(|s| Reached::Step { name, id: &s.id })
         .collect()
 }

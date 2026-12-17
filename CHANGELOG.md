@@ -54,8 +54,10 @@ release.yml uses that version's section as the GitHub Release text. See
   no longer compiles: such a step can succeed and publish nothing (on a server with results
   egress off, on every Run), and the condition would approve. Add `results: [vulns]` to the
   step and have it always write the file, `0` when there is nothing to report, or read only
-  `run.steps.scan.status`. `skip_when` and other templates still read any result a step
-  publishes.
+  `run.steps.scan.status`. An invoke's exposed output is read only when the library step that
+  writes it lists it in `results:` (the build library's `push` does not, so
+  `outputs.<invoke>.push` cannot be read there). `skip_when` and other templates still read any
+  result a step publishes.
 - A step that needs a matrix step whose `exclude` removes every combination is a compile error
   that names both steps, in a Pipeline file and in a library. Before, the need fanned in over
   nothing, the step started with the Run, and a condition over the empty list
