@@ -907,6 +907,12 @@ CEL predicates (evaluated against each combination's own coordinate) drops combi
 Each instance gets a deterministic id like `test[arch=amd64,os=linux]`, and a downstream
 `needs: [test]` fans in over every surviving instance.
 
+When `exclude` removes every combination, the step runs nothing. A step that needs it is then a
+compile error that names both steps (`step approve needs plan, whose matrix keeps no
+combination`), because its need would fan in over no instance and it would start with the Run.
+In a library whose matrix comes from an input, a caller that wants nothing to run puts a
+`when:` on its invoke.
+
 The values are a literal list. In a library, a dimension may instead be exactly one input,
 `arch: "${{ inputs.platforms }}"`, whose values the caller writes in `with:`, and another step
 of the library reads every instance's results as a list
@@ -1471,10 +1477,20 @@ The condition reads:
 Reading any other step is a compile error, and so is reading `secrets` or `env`.
 `approve_when` on a `timer`, `external` or plugin gate is a compile error too.
 
-Only `true` approves. When the condition is false, reads a result its step did not publish (an
-allowed failure publishes none), reads a value of the wrong type, or does not evaluate, the gate
-waits for a person, and the Run page shows the reason on the gate. A step that breaks never lets a
-Run through without a person deciding.
+Only `true` approves. When the condition is false, reads a result its step did not publish,
+reads a value of the wrong type, or does not evaluate, the gate waits for a person, and the Run
+page shows the reason on the gate. A step that breaks never lets a Run through without a person
+deciding.
+
+The condition approves only when every step whose `outputs` it reads succeeded. When one of them
+is an allowed failure, the gate waits for a person with the reason (`` `trivy` was an allowed
+failure ``), whatever the condition evaluates to. An allowed failure publishes no results, so its
+results read as `{}` and `!has(outputs.trivy.count)` is true of it; this rule keeps such a
+condition from approving, in any form it is written. It covers each step the condition reads
+through `outputs`: a plain need, a matrix instance read by its id
+(`outputs['plan[phase=app]']`), and every instance of a matrix need read as a list in a library.
+A read of `run.steps.<id>.status` is not a read of results, so
+`run.steps.trivy.status == 'succeeded'` decides as before.
 
 An approval by condition is an approval: the gate passes as it does when a person approves. It is
 recorded as approved by condition, with the expression and the values it read
@@ -1524,7 +1540,7 @@ by condition**, the Steps after it are skipped, and a Run with no other failure 
 - id: approve
   needs: [plan]
   gate: { kind: manual, expires_after: 86400 }
-  skip_when: "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)"
+  skip_when: "outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)"
 
 - id: apply
   needs: [approve]
@@ -1533,14 +1549,18 @@ by condition**, the Steps after it are skipped, and a Run with no other failure 
 ```
 
 When both `plan` instances publish `changes: 0`, `approve` and `apply` are skipped and the Run
-succeeds. When either one plans a change, or does not publish `changes`, the gate waits for a
-person as any `manual` gate does.
+succeeds. When either one plans a change, or is an allowed failure, the gate waits for a person
+as any `manual` gate does.
 
 The condition reads what [`approve_when`](#approving-by-condition-approve_when) reads:
 `outputs.<id>.<name>` of the Step's direct `needs`, `run.steps.<id>.status` of any Step upstream
 of it, `event`, `inputs` and `matrix`. For `skip_when`, `outputs` of a matrix need is the list of
-its instances, each `{matrix, results, status}`, as inside a library; an instance with no results
-reads as `{}`, so `has()` works on it. A `skip_when` that reads neither `outputs` nor `run.steps`
+its instances, each `{matrix, results, status}`, as inside a library. Check `i.status ==
+'succeeded'` first, as above: an instance that is an allowed failure publishes no results and
+reads `results` as `{}`, and the check makes it read as `false` instead of an error. A step that
+lists its `results:` fails when one does not arrive, so an instance that succeeded has every
+result it lists, and a read of `i.results.<name>` must name one of them, as
+`outputs.<id>.<name>` must. A `skip_when` that reads neither `outputs` nor `run.steps`
 is a compile error that says to use [`when:`](#conditions-when), which is decided when the Run is
 created.
 

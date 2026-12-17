@@ -37,6 +37,28 @@ release.yml uses that version's section as the GitHub Release text. See
   refuses to advance. See
   [Skipping by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#skipping-by-condition-skip_when).
 
+### Bug Fixes
+
+- A `gate.approve_when` approves only when every step whose `outputs` it reads succeeded. Before,
+  in a library, a condition over a matrix step's instances such as
+  `outputs.plan.all(i, !has(i.results.changes) || i.results.changes == 0)` approved when an
+  instance was an allowed failure, which publishes no results. The gate now waits for a person
+  and names the step (`` `plan[phase=app]` was an allowed failure ``). A read of
+  `run.steps.<id>.status` is not covered. A result no step published now reads as `{}` in
+  `approve_when`, as in `skip_when`. A Pipeline whose `approve_when` reads `outputs` is stored
+  with IR version 6, which a server before this one refuses to advance, so upgrade every replica
+  first. See
+  [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
+- A step that needs a matrix step whose `exclude` removes every combination is a compile error
+  that names both steps, in a Pipeline file and in a library. Before, the need fanned in over
+  nothing, the step started with the Run, and a condition over the empty list
+  (`outputs.plan.all(...)`) approved the gate. A Run compiled before this check decides no value
+  for a condition that reads an empty list: the gate waits for a person. See
+  [Fan-out: `matrix`](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#fan-out-matrix).
+- A read of a result through a loop variable, `outputs.plan.all(i, i.results.chnges == 0)`, is
+  checked against the results `plan` lists in `results:`, as `outputs.plan.chnges` is. Before,
+  the typo compiled and the condition had no value when the Run reached it.
+
 ## [0.22.0] - 2026-12-16
 
 ### Breaking changes
