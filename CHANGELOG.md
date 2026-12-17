@@ -65,11 +65,10 @@ release.yml uses that version's section as the GitHub Release text. See
   gate whose condition errors waits for a person, and a container Step whose condition errors
   fails. It is allowed on an Environment approval gate, because a skip grants nothing. **Ask
   anyway** (`POST /v1/runs/{id}/gates/{step}/ask-anyway`, a button on the Run page that asks you
-  to confirm) puts a skipped `manual` gate back in front of a person. A Retry or Rerun of a
-  `manual` gate whose last wait a person rejected waits for a person again: neither `skip_when`
-  nor `approve_when` is decided again from the results the person saw, and the run detail shows
-  `asked_again` in its `skip_condition`. A Rerun of a Step before the gate decides again. The
-  run detail has `skip_when`, `skip_condition` and `skipped_by_condition_need` on each step, the
+  to confirm) puts a skipped `manual` gate back in front of a person. Once a person rejected a
+  `manual` gate, neither `skip_when` nor `approve_when` is decided again in that Run: whatever
+  arms the gate again, it waits for a person, and the run detail shows `asked_again` in its
+  `skip_condition`, naming who rejected it. A new Run decides afresh. The run detail has `skip_when`, `skip_condition` and `skipped_by_condition_need` on each step, the
   commit status of a Run that succeeded counts the Steps skipped by condition and the Steps
   skipped behind them, and the `on: upstream` event lists them in `skipped_by_condition`, with
   `skipped_by_condition_truncated` when the list is cut. The `run.create` Policy input has
@@ -80,6 +79,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- A `gate.approve_when` no longer approves a gate a person rejected earlier in the same Run.
+  Before, a Rerun of a step before the gate whose new results made the condition true approved
+  it, overturning the rejection. Every later reach of the gate in that Run now waits for a person;
+  a new Run decides afresh. See
+  [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
 - A `gate.approve_when` approves only when every step whose `outputs` it reads succeeded,
   including a read through an input a library's caller binds in `with:`. Before, in a library, a
   condition over a matrix step's instances such as

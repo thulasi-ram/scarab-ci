@@ -1536,6 +1536,10 @@ When it is decided:
   does for any gate.
 - Again after a Rerun or a Retry that arms the gate again, from the new results. Approvals from
   an earlier wait do not carry over.
+- Never again in a Run in which a person rejected the gate. Every later reach of it in that Run,
+  whatever arms it again (a Retry, a Rerun of the gate or of a step before it, after its wait
+  expired or the Run was cancelled), waits for a person. The Run page says who rejected it. A new
+  Run decides afresh.
 - Once per combination for a gate in a `matrix`, from that combination's values.
 
 A condition approves whoever started the Run, an API token or an MCP agent included. Whoever
@@ -1626,10 +1630,12 @@ so it does not pass through the `gate.resolve` Policies.
 Reruns and Ask anyway:
 
 - A Rerun that reaches the Step again, a Rerun of the Step itself included, decides again from the
-  new results. One exception: a Retry or Rerun of a `manual` gate whose last wait a person
-  rejected does not decide `skip_when` or `approve_when` again. The person already saw those
-  results and said no, so the gate waits for a person, and the Run page says so on the gate and
-  in its events. A Rerun of a Step before the gate brings new results and decides again.
+  new results.
+- A person's rejection holds for the rest of the Run. Once a person rejected a `manual` gate,
+  neither its `skip_when` nor its `approve_when` is decided again in that Run: every later reach
+  of the gate waits for a person, whatever arms it again (a Retry, a Rerun of the gate or of a
+  Step before it, after its wait expired or the Run was cancelled). The Run page says who
+  rejected it, on the gate and in its events. A new Run decides afresh.
 - A gate that Scarab skipped because every Step after it had finished, with another Step failed,
   comes back when a Retry or Rerun of that other Step makes a Step after the gate wait again. It
   is the same reach: the decision stands, so a gate someone asked anyway waits for a person.
