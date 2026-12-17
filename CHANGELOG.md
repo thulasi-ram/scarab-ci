@@ -18,6 +18,37 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Upgrade every server replica before you change a Pipeline whose `gate.approve_when` reads
+  `outputs`, itself or through an input a library's caller binds in `with:`. Such a Pipeline is
+  stored with IR version 6, which a server before this one refuses to advance: its container
+  steps do not launch, and its gates wait for a person.
+- A `gate.approve_when` reads only results its steps list in `results:`. A Pipeline whose
+  `approve_when` reads the results of a step that lists none, such as `!has(outputs.scan.vulns)`
+  or `size(outputs.scan) == 0`, no longer compiles: such a step can succeed and publish nothing
+  (on a server with results egress off, on every Run), and the condition would approve. Add
+  `results: [vulns]` to the step and have it always write the file, `0` when there is nothing to
+  report, or read only `run.steps.scan.status`. A gate among the needs publishes no results:
+  read its status. An invoke's exposed output is read only when the library step that writes it
+  lists it in `results:`. The pinned build library's `push` step does not list `push`, so an
+  `approve_when` cannot read `outputs.<invoke>.push` until the image library declares it.
+  `skip_when` and other templates still read any result a step publishes.
+- In a `gate.approve_when`, the list of a matrix step's instances is read only as
+  `size(outputs.plan)` or as the list of `all`, `exists`, `exists_one`, `filter` or `map`, each
+  entry only as `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. Indexing the list,
+  passing it or an entry whole, and `'x' in i.results` no longer compile, so no form can ask
+  whether a result is missing. A condition that reads only statuses and coordinates needs no
+  `results:`.
+- A step that needs a matrix step whose `exclude` removes every combination, or an invoke that
+  inlines no step at all, no longer compiles; the error names the need as you wrote it. Before,
+  the need fanned in over nothing and the step started with the Run. To run nothing for some
+  callers of a library, put a `when:` on their invoke. See
+  [Fan-out: `matrix`](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#fan-out-matrix).
+- A read of a result through a loop variable, `outputs.plan.all(i, i.results.chnges == 0)`, also
+  through a `filter`, must name a result `plan` lists in `results:`, as `outputs.plan.chnges`
+  must. Before, the typo compiled and had no value when the Run reached it.
+
 ### Features
 
 - **`skip_when`: a Step skipped by condition when it is reached.** A CEL condition on a gate or a
@@ -39,34 +70,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
-- A `gate.approve_when` approves only when every step whose `outputs` it reads succeeded. Before,
-  in a library, a condition over a matrix step's instances such as
+- A `gate.approve_when` approves only when every step whose `outputs` it reads succeeded,
+  including a read through an input a library's caller binds in `with:`. Before, in a library, a
+  condition over a matrix step's instances such as
   `outputs.plan.all(i, !has(i.results.changes) || i.results.changes == 0)` approved when an
   instance was an allowed failure, which publishes no results. The gate now waits for a person
   and names the step (`` `plan[phase=app]` was an allowed failure ``). A read of
-  `run.steps.<id>.status` is not covered. A result no step published now reads as `{}` in
-  `approve_when`, as in `skip_when`. A Pipeline whose `approve_when` reads `outputs` is stored
-  with IR version 6, which a server before this one refuses to advance, so upgrade every replica
-  first. See
+  `run.steps.<id>.status` is not covered. In a Run stored with IR version 6, a result no step
+  published reads as `{}` in `approve_when`, as in `skip_when`; a Run stored before keeps the
+  reading it had, where such a read leaves the condition with no value. See
   [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
-- A `gate.approve_when` reads only results its steps list in `results:`. A Pipeline whose
-  `approve_when` reads `outputs` of a step that lists none, such as `!has(outputs.scan.vulns)`,
-  no longer compiles: such a step can succeed and publish nothing (on a server with results
-  egress off, on every Run), and the condition would approve. Add `results: [vulns]` to the
-  step and have it always write the file, `0` when there is nothing to report, or read only
-  `run.steps.scan.status`. An invoke's exposed output is read only when the library step that
-  writes it lists it in `results:` (the build library's `push` does not, so
-  `outputs.<invoke>.push` cannot be read there). `skip_when` and other templates still read any
-  result a step publishes.
-- A step that needs a matrix step whose `exclude` removes every combination is a compile error
-  that names both steps, in a Pipeline file and in a library. Before, the need fanned in over
-  nothing, the step started with the Run, and a condition over the empty list
-  (`outputs.plan.all(...)`) approved the gate. A Run compiled before this check decides no value
-  for a condition that reads an empty list: the gate waits for a person. See
-  [Fan-out: `matrix`](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#fan-out-matrix).
-- A read of a result through a loop variable, `outputs.plan.all(i, i.results.chnges == 0)`, is
-  checked against the results `plan` lists in `results:`, as `outputs.plan.chnges` is. Before,
-  the typo compiled and the condition had no value when the Run reached it.
+- A condition over a matrix step whose `exclude` removed every combination approved the gate,
+  because `[].all(...)` is true. A Run compiled before the compile check above decides no value
+  for a condition that reads an empty list: a gate waits for a person, and a container step with
+  that `skip_when` fails.
 
 ## [0.22.0] - 2026-12-16
 

@@ -121,6 +121,11 @@ fn read_problems(
                 .iter()
                 .flat_map(|(name, source)| reached_through(name, source, None))
                 .collect(),
+            // `outputs` whole, or with a computed key, without a scope: the
+            // gate's direct needs, which are all it can read. The decision
+            // counts every Step upstream of the gate for such a read
+            // (`unsucceeded_read`), a wider set; both refuse rather than
+            // approve.
             (None, None) => gate
                 .needs
                 .0

@@ -1473,11 +1473,24 @@ The condition reads:
   a whole (`size(outputs.scan)`), only through its status. A listed result must arrive, so a
   step that succeeded always has it; a step that lists none can succeed and publish nothing, and
   then `!has(outputs.scan.vulns)` would approve. An invoke's exposed output (`outputs.deploy.url`)
-  is read only when the library step that writes it lists it in `results:`. A plugin gate's
-  outputs count as listed: its plugin must return each one to release the gate;
+  is read only when the library step that writes it lists it in `results:`, and not when that
+  step is a `matrix`, whose instances each publish their own value. A plugin gate's outputs count
+  as listed: its plugin must return each one to release the gate. A gate among the needs
+  publishes no results;
+- in a library, `outputs.<id>` of a `matrix` need is the list of its instances (see
+  [Libraries: reading every instance](/scarab-ci/usage/libraries/#a-matrix-from-an-input)). In
+  `approve_when` the list is read only as `size(outputs.plan)` or as the list of `all`, `exists`,
+  `exists_one`, `filter` or `map` (a `filter` of it counts as the list), and each entry only as
+  `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. Indexing the list, passing it or
+  an entry whole, or `'changes' in i.results` is a compile error, so no form can ask whether a
+  result is missing. A condition that reads only statuses and coordinates,
+  `outputs.plan.all(i, i.status == 'succeeded')`, needs no `results:`;
 - `run.steps.<id>.status` of any step upstream of the gate through `needs`
-  (see [Reading a step's status](#reading-a-steps-status-runsteps));
-- `event`, `inputs` and `matrix`.
+  (see [Reading a step's status](#reading-a-steps-status-runsteps)). A status is not a result,
+  so a step read only this way needs no `results:`;
+- `event`, `inputs` and `matrix`. In a library, an input the caller binds in `with:` to a
+  template over its own `outputs` (`with: { clean: "${{ outputs.scan.vulns == 0 }}" }`) counts as
+  a read of those `outputs`: every rule here applies to them as if the condition read them.
 
 Reading any other step is a compile error, and so is reading `secrets` or `env`.
 `approve_when` on a `timer`, `external` or plugin gate is a compile error too.
@@ -1493,9 +1506,14 @@ failure ``), whatever the condition evaluates to. An allowed failure publishes n
 results read as `{}` and `!has(outputs.trivy.count)` is true of it; this rule keeps such a
 condition from approving, in any form it is written. It covers each step the condition reads
 through `outputs`: a plain need, a matrix instance read by its id
-(`outputs['plan[phase=app]']`), and every instance of a matrix need read as a list in a library.
-A read of `run.steps.<id>.status` is not a read of results, so
-`run.steps.trivy.status == 'succeeded'` decides as before.
+(`outputs['plan[phase=app]']`), every instance of a matrix need read as a list in a library, and
+each step a caller's `with:` reads for an input the condition reads. A read of
+`run.steps.<id>.status` is not a read of results, so `run.steps.trivy.status == 'succeeded'`
+decides as before.
+
+A Run stored before this version keeps the reading it had: there a read through `outputs` that
+has no value, such as `!has(outputs.scan.vulns)` of a step that published nothing, leaves the
+condition with no value, and the gate waits.
 
 An approval by condition is an approval: the gate passes as it does when a person approves. It is
 recorded as approved by condition, with the expression and the values it read
