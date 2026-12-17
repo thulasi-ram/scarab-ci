@@ -83,7 +83,7 @@ export default function RerunConfirm(props: {
         ref={popEl}
         class="rc-pop"
         role="dialog"
-        aria-label={`confirm ${props.kind}`}
+        aria-label={`confirm ${props.kind.replace("_", " ")}`}
         style={{ top: `${props.anchor.top}px`, left: `${left()}px` }}
       >
         <p class="rc-headline">{confirmHeadline(props.kind, props.target)}</p>
@@ -146,7 +146,7 @@ export default function RerunConfirm(props: {
             type="button"
             class="btn btn-primary btn-sm"
             busy={props.busy}
-            busyLabel={props.kind === "retry" ? "Retrying…" : "Rerunning…"}
+            busyLabel={props.kind === "retry" ? "Retrying…" : props.kind === "ask_anyway" ? "Asking…" : "Rerunning…"}
             onClick={() => props.onConfirm()}
           >
             {confirmLabel(shown(), props.kind)}

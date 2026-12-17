@@ -22,8 +22,10 @@ import {
 } from "./snapshot-retention";
 
 /** Which button opened the popover. Retry stays in the current version
- * (another attempt, no fork); rerun forks a new one. */
-export type ConfirmKind = "rerun" | "retry";
+ * (another attempt, no fork); rerun forks a new one. Ask anyway is a rerun
+ * of a manual gate its `skip_when` skipped, without the condition, so a
+ * person decides. */
+export type ConfirmKind = "rerun" | "retry" | "ask_anyway";
 
 /** The plan's step list, tolerant of a fixture/mock that predates `steps[]`. */
 function stepsOf(plan: RerunPlan): PlannedStepInfo[] {
@@ -35,7 +37,7 @@ function stepsOf(plan: RerunPlan): PlannedStepInfo[] {
  * front of the step (members with reason `fork_run_approval`). A retry stays
  * in the current version and leaves them out, so they are dropped here. */
 export function planForKind(plan: RerunPlan, kind: ConfirmKind): RerunPlan {
-  if (kind === "rerun") return plan;
+  if (kind !== "retry") return plan;
   const fork = new Set(
     stepsOf(plan)
       .filter((s) => s.reason === "fork_run_approval")
@@ -58,6 +60,7 @@ export const LIST_THRESHOLD = 4;
 
 /** The popover's headline: what is being asked. */
 export function confirmHeadline(kind: ConfirmKind, target: string): string {
+  if (kind === "ask_anyway") return `Ask a person to decide ${target}?`;
   return kind === "retry" ? `Retry ${target}?` : `Rerun from ${target}?`;
 }
 
@@ -86,6 +89,10 @@ export function confirmSentence(plan: RerunPlan, kind: ConfirmKind): string {
     return `This retries ${plan.target} — another attempt in this version${
       also ? ` —${also.slice(1)}` : ""
     }.`;
+  }
+  if (kind === "ask_anyway") {
+    const back = others.length > 0 ? ` ${nameList(others)} come${others.length === 1 ? "s" : ""} back after it.` : "";
+    return `This re-arms ${plan.target} without its skip_when, so a person approves or rejects it.${back}`;
   }
   if (widened) return `This re-runs from ${nameList(roots)}${also}.`;
   return `This re-runs ${plan.target}${also}.`;
@@ -120,7 +127,12 @@ function rowNote(s: PlannedStepInfo, kind: ConfirmKind): string {
   let note: string;
   switch (s.reason) {
     case "target":
-      note = kind === "retry" ? "the step you are retrying" : "the step you picked";
+      note =
+        kind === "retry"
+          ? "the step you are retrying"
+          : kind === "ask_anyway"
+            ? "the gate a person decides"
+            : "the step you picked";
       break;
     case "regenerate":
       note = s.because_of
@@ -168,11 +180,12 @@ export function planGroups(plan: RerunPlan, kind: ConfirmKind): PlanGroup[] {
       rows: regen.map((s) => ({ step: s.step, note: rowNote(s, kind) })),
     });
   }
+  const what = kind === "ask_anyway" ? "the gate and the steps after it" : `the ${kind} you asked for`;
   groups.push({
     title:
       regen.length > 0 || fork.length > 0
-        ? `Then the ${kind} you asked for (${asked.length})`
-        : `The ${kind} you asked for (${asked.length})`,
+        ? `Then ${what} (${asked.length})`
+        : `${what[0].toUpperCase()}${what.slice(1)} (${asked.length})`,
     rows: asked.map((s) => ({ step: s.step, note: rowNote(s, kind) })),
   });
   return groups;
@@ -182,6 +195,7 @@ export function planGroups(plan: RerunPlan, kind: ConfirmKind): PlanGroup[] {
  * A missing plan (fetch failed) still allows confirm — disclosure must never
  * become prevention — but then the button claims no count. */
 export function confirmLabel(plan: RerunPlan | null | undefined, kind: ConfirmKind): string {
+  if (kind === "ask_anyway") return "Ask anyway";
   const verb = kind === "retry" ? "Retry" : "Rerun";
   if (!plan) return verb;
   const n = plan.invalidated.length;
@@ -192,6 +206,14 @@ export function confirmLabel(plan: RerunPlan | null | undefined, kind: ConfirmKi
  * version framing (rerun forks, retry does not). */
 export function confirmFootnote(plan: RerunPlan, kind: ConfirmKind): string {
   const n = plan.invalidated.length;
+  // Ask anyway is a rerun: a new version, and a settled run goes back to
+  // running, so its commit status goes back to pending.
+  if (kind === "ask_anyway") {
+    const fork = stepsOf(plan).some((s) => s.reason === "fork_run_approval")
+      ? " In a run of a pull request from a fork it asks for the Fork Run approval again."
+      : "";
+    return `Opens a new version and reopens the run, so its commit status goes back to pending.${fork}`;
+  }
   const where = kind === "retry" ? "in this version" : "in a new version";
   return `Up to ${n} step${n === 1 ? "" : "s"} re-run ${where}. Steps whose inputs are unchanged are skipped.`;
 }
@@ -209,7 +231,7 @@ export function planDivergence(
   const promised = new Set(preview.invalidated);
   const extra = (executed.invalidated ?? []).filter((s) => !promised.has(s));
   if (extra.length === 0) return null;
-  const verb = kind === "retry" ? "retry" : "rerun";
+  const verb = kind === "retry" ? "retry" : kind === "ask_anyway" ? "Ask anyway" : "rerun";
   return `The ${verb} widened while you confirmed: ${nameList(extra)} also re-run${
     extra.length === 1 ? "s" : ""
   }.`;
