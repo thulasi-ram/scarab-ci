@@ -252,3 +252,42 @@ describe("planDivergence — the TOCTOU toast", () => {
     );
   });
 });
+
+describe("Ask anyway — a rerun of a gate its skip_when skipped", () => {
+  const gatePlan = plan({
+    target: "approve",
+    invalidated: ["approve", "deploy"],
+    starts_from: ["approve"],
+    steps: [
+      { step: "approve", reason: "target", is_gate: true },
+      { step: "deploy", reason: "cascade", because_of: "approve", is_gate: false },
+    ],
+  });
+
+  it("says a person decides, and that the run reopens in a new version", () => {
+    expect(confirmHeadline("ask_anyway", "approve")).toBe("Ask a person to decide approve?");
+    expect(confirmSentence(gatePlan, "ask_anyway")).toBe(
+      "This re-arms approve without its skip_when, so a person approves or rejects it. deploy comes back after it.",
+    );
+    expect(confirmFootnote(gatePlan, "ask_anyway")).toBe(
+      "Opens a new version and reopens the run, so its commit status goes back to pending.",
+    );
+    expect(confirmLabel(gatePlan, "ask_anyway")).toBe("Ask anyway");
+  });
+
+  it("names the Fork Run approval it asks for again", () => {
+    const fork = plan({
+      ...gatePlan,
+      invalidated: ["approve", "deploy", "fork-ok"],
+      steps: [
+        { step: "fork-ok", reason: "fork_run_approval", because_of: "approve", is_gate: true },
+        ...(gatePlan.steps ?? []),
+      ],
+    });
+    expect(confirmFootnote(fork, "ask_anyway")).toContain("asks for the Fork Run approval again");
+    expect(planGroups(fork, "ask_anyway").map((g) => g.title)).toEqual([
+      "Waits for Fork Run approval again (1)",
+      "Then the gate and the steps after it (2)",
+    ]);
+  });
+});

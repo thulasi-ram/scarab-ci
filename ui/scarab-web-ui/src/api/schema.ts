@@ -8416,12 +8416,14 @@ export interface components {
         };
         /**
          * @description How a Step's `skip_when` decided its current reach. Absent before the
-         *     Step is reached (again, after a Rerun or Retry).
+         *     Step is reached (again, after a Rerun or Retry). An `asked_again` gate
+         *     has it even without a `skip_when`, with an empty `expression`: its
+         *     `approve_when` is not decided for that reach either.
          */
         SkipConditionDto: {
             /**
-             * @description Who asked for the gate anyway, by handle. Absent unless
-             *     `asked_anyway`.
+             * @description Who asked for the gate anyway, or who rejected it earlier in the Run
+             *     (`asked_again`), by handle. Absent otherwise.
              */
             by?: string | null;
             /**
@@ -8433,8 +8435,9 @@ export interface components {
             expression: string;
             /**
              * @description Why it did not skip: the condition is false, or why it has no value
-             *     (a missing Result, a value that is not a boolean, an error). Absent
-             *     unless `not_skipped`.
+             *     (a missing Result, a value that is not a boolean, an error); for
+             *     `asked_again`, that `by` rejected it earlier in the Run. Absent
+             *     otherwise.
              */
             reason?: string | null;
             state: components["schemas"]["SkipConditionState"];
@@ -8451,7 +8454,7 @@ export interface components {
          * @description How a `skip_when` decided a Step's current reach.
          * @enum {string}
          */
-        SkipConditionState: "skipped" | "not_skipped" | "asked_anyway";
+        SkipConditionState: "skipped" | "not_skipped" | "asked_anyway" | "asked_again";
         /**
          * @description The cold-tier retention promise over one Run's **Workspace Snapshots**.
          *

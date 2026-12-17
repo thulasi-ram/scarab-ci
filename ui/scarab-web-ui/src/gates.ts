@@ -127,6 +127,9 @@ export type GateStatusLike = GateLike & {
   approve_when?: string | null;
   /** How `approve_when` decided the gate's current reach. */
   gate_condition?: GateConditionLike | null;
+  /** How `skip_when` decided it: a gate asked anyway, or one rejected
+   *  earlier in the run, waits for a person without its `approve_when`. */
+  skip_condition?: SkipConditionLike | null;
 };
 
 // --- Approved by condition ---------------------------------------------------
@@ -189,8 +192,11 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
   const c = s.gate_condition;
   const expression = c?.expression ?? s.approve_when;
   if (!expression) return null;
+  const sc = s.skip_condition;
   let verdict: string | null = null;
   if (c && !c.approved) verdict = conditionVerdictText(c);
+  else if (!c && sc?.state === "asked_again") verdict = `not decided for this wait: ${askedAgainText(sc)}`;
+  else if (!c && sc?.state === "asked_anyway") verdict = "not decided for this wait: a person was asked";
   else if (!c && isGateOpen(s)) verdict = "decided when the gate is reached";
   return { expression, reads: conditionReads(c?.values), verdict };
 }
@@ -200,11 +206,12 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
 // it, and the Steps after it are skipped. On a gate, anything else leaves the
 // gate to be decided as without the key; on a container Step, a condition
 // with no value fails the Step. Ask anyway re-arms a skipped manual gate
-// without the condition, so a person decides.
+// without the condition, so a person decides. A manual gate rejected once
+// asks a person, without its conditions, for the rest of the run.
 
 /** How a Step's `skip_when` decided its current reach (`SkipConditionDto`). */
 export type SkipConditionLike = {
-  state: "skipped" | "not_skipped" | "asked_anyway";
+  state: "skipped" | "not_skipped" | "asked_anyway" | "asked_again";
   expression: string;
   values: Record<string, unknown>;
   reason?: string | null;
@@ -220,6 +227,12 @@ export type SkipConditionStepLike = {
   skip_condition?: SkipConditionLike | null;
 };
 
+/** Why a gate asks a person again: who rejected it earlier in the run (a
+ *  person, or a token acting for one). */
+function askedAgainText(c: Pick<SkipConditionLike, "by">): string {
+  return `asks a person: ${c.by ? `${c.by} rejected it` : "it was rejected"} earlier in this run`;
+}
+
 /** What the step pane says about a Step's `skip_when`, or null for a Step
  *  without one. */
 export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines | null {
@@ -234,8 +247,10 @@ export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines
     verdict = `failed (config) before it started: ${c.reason?.trim() || "the condition has no value"}`;
   else if (c?.state === "not_skipped") verdict = `not skipped: ${c.reason?.trim() || "it is false"}`;
   else if (c?.state === "asked_anyway") verdict = c.by ? `asked anyway by ${c.by}` : "asked anyway";
+  else if (c?.state === "asked_again") verdict = askedAgainText(c);
   else if (s.status === "pending") verdict = "decided when the step is reached";
-  return { expression, reads: c?.state === "asked_anyway" ? [] : conditionReads(c?.values), verdict };
+  const asked = c?.state === "asked_anyway" || c?.state === "asked_again";
+  return { expression, reads: asked ? [] : conditionReads(c?.values), verdict };
 }
 
 /** Can a person Ask anyway on this Step now? A `manual` gate its

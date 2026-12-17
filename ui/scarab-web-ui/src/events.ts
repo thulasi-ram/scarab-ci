@@ -88,6 +88,7 @@ export function describeEvent(e: RunEvent): string {
         return `${s(v.step)} — waits for the Data Depot, then is launched again without using an attempt`;
       // A gate's condition did not approve it when it was reached.
       if (v.event === "GateConditionNotApproved") return `${s(v.step)} — ${conditionNotApprovedSummary(v)}`;
+      if (v.event === "GateAskedAgain") return `${s(v.step)} — ${askedAgainSummary(v)}`;
       // Run creation left the step out by its own `when:`.
       if (v.event === "StepGuardedOff")
         return `${s(v.step)} — guarded off by its \`when:\` for this run's event; stays skipped`;
@@ -141,6 +142,15 @@ function conditionNotApprovedSummary(v: Record<string, unknown>): string {
   const condition = eventCondition(v.condition);
   const verdict = conditionVerdictText({ approved: false, reason: typeof v.reason === "string" ? v.reason : null });
   return `${verdict} (${condition ? conditionText(condition) : "no condition recorded"}) — waits for a person`;
+}
+
+/** The human line for a GateAskedAgain payload, step omitted: a manual gate
+ * rejected earlier in the run (by a person, or a token acting for one) waits
+ * for a person whenever it is reached again, without deciding its
+ * conditions. */
+function askedAgainSummary(v: Record<string, unknown>): string {
+  const who = typeof v.rejected_by === "string" && v.rejected_by ? `${v.rejected_by} rejected it` : "it was rejected";
+  return `${who} earlier in this run, so its conditions are not decided — waits for a person`;
 }
 
 /** The human line for a WorkspaceInputCollisions payload, step omitted:
@@ -197,6 +207,7 @@ export function eventParts(e: RunEvent): { step: string | null; text: string } {
       return { step, text: gateResolvedSummary(v) };
     case "Raw":
       if (v.event === "GateConditionNotApproved") return { step, text: conditionNotApprovedSummary(v) };
+      if (v.event === "GateAskedAgain") return { step, text: askedAgainSummary(v) };
       return { step, text: describeEvent(e) };
     case "StepSkipped":
       return { step, text: `skipped (${s(v.reason)})` };
@@ -276,7 +287,7 @@ export function eventCategory(e: RunEvent): EventCat {
       if (v.event === "StepWithheld") return "warning";
       if (v.event === "StepRetryDeferred") return "warning";
       // The wait opened for a person: a gate mark, as any wait.
-      if (v.event === "GateConditionNotApproved") return "gate";
+      if (v.event === "GateConditionNotApproved" || v.event === "GateAskedAgain") return "gate";
       return typeof v.note === "string" ? "warning" : "info";
     // Everything else — including the snapshot pin/unpin — is `info`.
     // Those two used to have their own arms returning `info`, which was dead code

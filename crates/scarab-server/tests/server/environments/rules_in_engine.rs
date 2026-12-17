@@ -1116,6 +1116,32 @@ async fn a_gate_skipped_by_condition_shows_why_and_ask_anyway_brings_it_back() {
     assert!(test.get("skipped_by_condition_need").is_none(), "{test}");
 }
 
+/// A gate rejected after Ask anyway, then re-armed by a Rerun: before the
+/// scheduler reaches it again, the Run page already says it will ask a
+/// person, naming who rejected it, and never that its condition is still
+/// to be decided.
+#[tokio::test]
+async fn a_rejected_gate_re_armed_shows_it_asks_a_person_before_it_is_reached() {
+    let s = Stack::new(rules(&[ME])).await;
+    let run = s.dispatch(SKIPPABLE).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let (status, body) = s.ask_anyway(&run, "qa").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    s.tick(&run, 4).await;
+    let qa = scarab_engine::StepId("qa".into());
+    scarab_engine::reject_gate(&*s.db, &*s.clock, &run, &qa, ME, "no", None, None)
+        .await
+        .unwrap();
+    scarab_engine::rerun_step(&*s.db, &*s.clock, &run, &qa, None)
+        .await
+        .unwrap();
+
+    let qa = s.step_json(&run, "qa").await;
+    assert_eq!(qa["status"], "pending", "{qa}");
+    assert_eq!(qa["skip_condition"]["state"], "asked_again", "{qa}");
+    assert_eq!(qa["skip_condition"]["by"], ME, "{qa}");
+}
+
 /// Ask anyway on a gate its condition did not skip is a 409, and the Run
 /// page shows the reason the gate was not skipped.
 #[tokio::test]

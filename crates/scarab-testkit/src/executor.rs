@@ -216,6 +216,12 @@ impl FakeExecutor {
         self.inner.lock().unwrap().scripted.push(state);
     }
 
+    /// Drop the outcomes scripted and not yet polled, so the next one a
+    /// test scripts is the next one `poll` reports.
+    pub fn clear_scripted_outcomes(&self) {
+        self.inner.lock().unwrap().scripted.clear();
+    }
+
     /// Declare that `handle` has died (the backend lost it).
     pub fn kill(&self, handle: ExecHandle) {
         self.inner.lock().unwrap().dead.push(handle);

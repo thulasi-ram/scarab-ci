@@ -816,8 +816,8 @@ export default function RunDetail() {
     if (toastTimer) clearTimeout(toastTimer);
   });
 
-  // The confirm popover: the first click on Rerun/Retry opens it; the POST
-  // fires only from its confirm button.
+  // The confirm popover: the first click on Rerun, Retry or Ask anyway opens
+  // it; the POST fires only from its confirm button.
   const [confirming, setConfirming] = createSignal<{
     kind: ConfirmKind;
     step: string;
@@ -842,14 +842,20 @@ export default function RunDetail() {
     setConfirming(null);
   });
 
-  // Rerun, or Retry: another try in the CURRENT version, no fork (failed
-  // steps only). One runs at a time. The confirm popover stays open, its
+  // Rerun, Retry (another try in the CURRENT version, no fork; failed steps
+  // only), or Ask anyway (a rerun of a gate its `skip_when` skipped, without
+  // the condition, so a person decides). One runs at a time. The confirm popover stays open, its
   // button busy, until the request and the refresh after it end; a failure
   // stays in the popover. If the popover is closed meanwhile, the button
   // that opened it shows the request running.
   const againAct = useAction(async (kind: ConfirmKind, step: string) => {
     const previewed = planFor(step);
-    const executed = kind === "retry" ? await retryStep(id(), step) : await rerunStep(id(), step);
+    const executed =
+      kind === "retry"
+        ? await retryStep(id(), step)
+        : kind === "ask_anyway"
+          ? await askAnyway(id(), step)
+          : await rerunStep(id(), step);
     // Sent: the popover closes even if reading the run again fails, so a
     // second confirm cannot send it twice.
     try {
@@ -885,18 +891,6 @@ export default function RunDetail() {
   const againBusyOutside = (kind: ConfirmKind) => {
     const f = againFor();
     return againAct.busy() && f?.kind === kind && f.step === sel() && !confirming();
-  };
-
-  // Ask anyway: re-arm a gate its `skip_when` skipped, so a person decides.
-  // The button shows the request running until it and the refresh after it
-  // end; a refusal shows as a toast.
-  const askAct = useAction(async (step: string) => {
-    await askAnyway(id(), step);
-    await afterGateDecision().catch(() => undefined);
-  });
-  const onAskAnyway = async (step: string) => {
-    const out = await askAct.run(step);
-    if (out.kind === "failed") showToast(failureText(out.error, `Could not ask anyway on ${step}.`));
   };
 
   // --- Gate approval ---
@@ -1647,14 +1641,15 @@ export default function RunDetail() {
                           </BusyButton>
                         </Show>
                         {/* A manual gate its skip_when skipped: Ask anyway re-arms
-                            it without the condition, so a person decides. */}
+                            it without the condition, so a person decides. It
+                            is a rerun, so it confirms first, as Rerun does. */}
                         <Show when={!timeTraveling() && selectedStep() && canAskAnyway(selectedStep()!)}>
                           <BusyButton
                             class="btn btn-ghost btn-sm"
-                            onClick={() => sel() && void onAskAnyway(sel()!)}
-                            busy={askAct.busy()}
+                            onClick={(e) => sel() && openConfirm("ask_anyway", sel()!, e)}
+                            busy={againBusyOutside("ask_anyway")}
                             busyLabel="Asking…"
-                            disabled={againAct.busy()}
+                            disabled={againAct.busy() && !againBusyOutside("ask_anyway")}
                             title={`re-arm ${sel()} without its skip_when, so a person decides; the steps after it come back. It is a rerun, so in a run of a pull request from a fork it also asks for the fork run approval again`}
                           >
                             <Icon icon="user" size={13} /> Ask anyway

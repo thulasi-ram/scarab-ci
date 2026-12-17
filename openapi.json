@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.22.0"
+    "version": "0.23.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -21529,7 +21529,7 @@
       },
       "SkipConditionDto": {
         "type": "object",
-        "description": "How a Step's `skip_when` decided its current reach. Absent before the\nStep is reached (again, after a Rerun or Retry).",
+        "description": "How a Step's `skip_when` decided its current reach. Absent before the\nStep is reached (again, after a Rerun or Retry). An `asked_again` gate\nhas it even without a `skip_when`, with an empty `expression`: its\n`approve_when` is not decided for that reach either.",
         "required": [
           "state",
           "expression",
@@ -21541,7 +21541,7 @@
               "string",
               "null"
             ],
-            "description": "Who asked for the gate anyway, by handle. Absent unless\n`asked_anyway`."
+            "description": "Who asked for the gate anyway, or who rejected it earlier in the Run\n(`asked_again`), by handle. Absent otherwise."
           },
           "error": {
             "type": "boolean",
@@ -21556,7 +21556,7 @@
               "string",
               "null"
             ],
-            "description": "Why it did not skip: the condition is false, or why it has no value\n(a missing Result, a value that is not a boolean, an error). Absent\nunless `not_skipped`."
+            "description": "Why it did not skip: the condition is false, or why it has no value\n(a missing Result, a value that is not a boolean, an error); for\n`asked_again`, that `by` rejected it earlier in the Run. Absent\notherwise."
           },
           "state": {
             "$ref": "#/components/schemas/SkipConditionState"
@@ -21577,7 +21577,8 @@
         "enum": [
           "skipped",
           "not_skipped",
-          "asked_anyway"
+          "asked_anyway",
+          "asked_again"
         ]
       },
       "SnapshotRetentionDto": {

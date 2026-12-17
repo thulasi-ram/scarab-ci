@@ -3,8 +3,8 @@
 //! Steps a `skip_when` skipped all read them here.
 
 use super::{
-    EventKind, EventPayload, SkipWhenAskedAnyway, SkipWhenNotSkipped, StepGuardedOff,
-    StepSkippedByCondition,
+    EventKind, EventPayload, GateAskedAgain, SkipWhenAskedAnyway, SkipWhenNotSkipped,
+    StepGuardedOff, StepSkippedByCondition,
 };
 use crate::{StepId, StepStatus};
 
@@ -37,6 +37,7 @@ pub fn guarded_off_steps(events: &[EventKind]) -> std::collections::HashSet<Step
         StepSkippedByCondition::from_payload(kind).is_some()
             || SkipWhenNotSkipped::from_payload(kind).is_some()
             || SkipWhenAskedAnyway::from_payload(kind).is_some()
+            || GateAskedAgain::from_payload(kind).is_some()
     };
     let by_position = events
         .iter()

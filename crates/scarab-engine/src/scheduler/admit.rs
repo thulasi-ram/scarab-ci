@@ -282,7 +282,7 @@ impl<'a> Scheduler<'a> {
                 };
                 if let Some(expr) = skip_when.get(&step.step) {
                     match self.reach_skip_when(leader, run, &step.step, expr).await? {
-                        SkipWhenStep::Proceeds | SkipWhenStep::AskedAnyway => {}
+                        SkipWhenStep::Proceeds | SkipWhenStep::AsksAPerson => {}
                         SkipWhenStep::Leaves => continue,
                     }
                 }
