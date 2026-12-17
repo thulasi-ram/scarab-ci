@@ -973,6 +973,41 @@ export function route(pathname: string, search: string, method: string, body = "
       { status: 202 },
     );
   }
+  // Ask anyway on the gate its skip_when skipped: it opens a wait, and the
+  // apply behind it comes back.
+  if (method === "POST" && (m = p.match(/^\/v1\/runs\/([^/]+)\/gates\/([^/]+)\/ask-anyway$/))) {
+    const gate = mockStepId(m[2]!);
+    const run = m[1] === GATES_RUN_ID ? gatesRunStatus : null;
+    const step = run?.steps.find((s) => s.id === gate);
+    if (!run || !step || step.skip_condition?.state !== "skipped") {
+      return json({ error: `${gate} is not skipped by its skip_when` }, { status: 409 });
+    }
+    step.status = "pending";
+    step.attempts = 1;
+    step.attempt_list = [{ id: "a1", started_at: Date.now(), finished_at: null, failed: false, outcome: "running" }];
+    step.skip_condition = { state: "asked_anyway", expression: step.skip_condition.expression, values: {}, by: "a.kim" };
+    for (const s of run.steps) {
+      if (s.skipped_by_condition_need === gate) {
+        s.status = "pending";
+        s.skipped_by_condition_need = null;
+      }
+    }
+    const behind = run.steps.filter((s) => s.needs?.includes(gate)).map((s) => s.id);
+    return json(
+      {
+        target: gate,
+        invalidated: [gate, ...behind].sort(),
+        widened: [],
+        starts_from: [gate],
+        expired_inputs: [],
+        steps: [
+          { step: gate, reason: "target", is_gate: true },
+          ...behind.map((s) => ({ step: s, reason: "cascade", because_of: gate, is_gate: false })),
+        ],
+      },
+      { status: 202 },
+    );
+  }
   // Reject a gate: the fixture is static, so it only answers.
   if (method === "POST" && /^\/v1\/runs\/[^/]+\/gates\/[^/]+\/reject$/.test(p)) {
     return json({ rejected: true }, { status: 202 });

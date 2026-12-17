@@ -483,6 +483,19 @@ export async function retryStep(id: string, step: string): Promise<RerunPlan | n
   return data && Array.isArray(data.invalidated) ? data : null;
 }
 
+/** Ask anyway on a gate its `skip_when` skipped
+ * (`POST …/gates/{step}/ask-anyway`): re-arm it without the condition, so a
+ * person decides, and the Steps after it come back. A Rerun of the gate; 409
+ * when the gate is not skipped by its condition now. Returns the EXECUTED
+ * plan like `rerunStep`. */
+export async function askAnyway(id: string, step: string): Promise<RerunPlan | null> {
+  const { data, error, response } = await api.POST("/v1/runs/{id}/gates/{step}/ask-anyway", {
+    params: { path: { id, step: stepSegment(id, step) } },
+  });
+  if (error !== undefined || !response.ok) throw refusal(error, response, `ask anyway on ${step}`);
+  return data && Array.isArray(data.invalidated) ? data : null;
+}
+
 /** Preview a rerun (`GET …/steps/{step}/rerun-plan`): what it would
  * actually execute, and whether expired workspace snapshots widen the scope
  * upstream. Read BEFORE the rerun, so a widened rerun is never a surprise. */

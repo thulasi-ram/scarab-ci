@@ -35,6 +35,7 @@ import { useParams, useNavigate, useSearchParams } from "@solidjs/router";
 import {
   getRun,
   fetchEvents,
+  askAnyway,
   rerunStep,
   retryStep,
   cancelRun,
@@ -73,11 +74,14 @@ import {
   actionableGates,
   addedByLabel,
   approvalReleaseIn,
+  canAskAnyway,
+  conditionText,
   environmentGateLabel,
   gateBlockers,
   gateConditionLines,
   gateStatus,
   pluginGateLeft,
+  skipConditionLines,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
 import { planDivergence, type ConfirmKind } from "../rerun-confirm";
@@ -305,6 +309,9 @@ export default function RunDetail() {
       return `${step.id} is guarded off by its \`when:\` for this run's event; start a new run to run it`;
     if (step.guarded_off_need)
       return `${step.id} needs ${step.guarded_off_need}, which is guarded off for this run`;
+    // Behind a step its `skip_when` skipped, a Rerun would be skipped again.
+    if (step.skipped_by_condition_need)
+      return `${step.id} needs ${step.skipped_by_condition_need}, which its skip_when skipped; rerun ${step.skipped_by_condition_need}, or ask anyway on it if it is a gate`;
     return null;
   };
 
@@ -473,6 +480,13 @@ export default function RunDetail() {
                 }
               : null) ??
             gateStatus(s, gateApprovers(s)) ??
+            (s.status === "skipped" && s.skip_condition?.state === "skipped"
+              ? {
+                  tone: "waiting" as const,
+                  text: "skipped by condition",
+                  detail: `skipped by condition: ${conditionText(s.skip_condition)}`,
+                }
+              : null) ??
             (s.attempt_list?.[s.attempt_list.length - 1]?.failure === "config" &&
             isYankRefusal(s.attempt_list[s.attempt_list.length - 1]!.failure_detail)
               ? { tone: "failed" as const, text: "refused · yanked" }
@@ -871,6 +885,18 @@ export default function RunDetail() {
   const againBusyOutside = (kind: ConfirmKind) => {
     const f = againFor();
     return againAct.busy() && f?.kind === kind && f.step === sel() && !confirming();
+  };
+
+  // Ask anyway: re-arm a gate its `skip_when` skipped, so a person decides.
+  // The button shows the request running until it and the refresh after it
+  // end; a refusal shows as a toast.
+  const askAct = useAction(async (step: string) => {
+    await askAnyway(id(), step);
+    await afterGateDecision().catch(() => undefined);
+  });
+  const onAskAnyway = async (step: string) => {
+    const out = await askAct.run(step);
+    if (out.kind === "failed") showToast(failureText(out.error, `Could not ask anyway on ${step}.`));
   };
 
   // --- Gate approval ---
@@ -1564,6 +1590,7 @@ export default function RunDetail() {
                       !timeTraveling() && selectedStep() ? gateStatus(selectedStep()!, gateApprovers(selectedStep()!)) : null
                     }
                     gateCondition={!timeTraveling() && selectedStep() ? gateConditionLines(selectedStep()!) : null}
+                    skipCondition={!timeTraveling() && selectedStep() ? skipConditionLines(selectedStep()!) : null}
                     pipeline={r().pipeline ?? null}
                     now={nowTick()}
                     gateLabel={
@@ -1617,6 +1644,20 @@ export default function RunDetail() {
                             }
                           >
                             <Icon icon="rotate-cw" size={13} /> Retry step
+                          </BusyButton>
+                        </Show>
+                        {/* A gate its skip_when skipped: Ask anyway re-arms it
+                            without the condition, so a person decides. */}
+                        <Show when={!timeTraveling() && selectedStep() && canAskAnyway(selectedStep()!)}>
+                          <BusyButton
+                            class="btn btn-ghost btn-sm"
+                            onClick={() => sel() && void onAskAnyway(sel()!)}
+                            busy={askAct.busy()}
+                            busyLabel="Asking…"
+                            disabled={againAct.busy()}
+                            title={`re-arm ${sel()} without its skip_when, so a person decides; the steps after it come back`}
+                          >
+                            <Icon icon="user" size={13} /> Ask anyway
                           </BusyButton>
                         </Show>
                         {/* The label changes when the step's input snapshots
