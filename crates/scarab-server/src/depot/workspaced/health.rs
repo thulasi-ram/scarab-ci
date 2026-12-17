@@ -1,6 +1,6 @@
 //! Health and metrics: `/healthz`, `/readyz` and `/metrics`.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -9,16 +9,19 @@ use axum::response::{IntoResponse, Response};
 use scarab_storage::{ObjectStore, StorageError};
 
 use crate::depot::workspaced::{
-    WorkspaceState, PACK_RECLAIM_ORPHAN_BYTES, PACK_RECLAIM_ORPHAN_OBJECTS, PACK_RECLAIM_PACKS,
-    PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS, WARM_BUDGET_BYTES, WARM_EVICTED_BYTES_CACHE,
-    WARM_EVICTED_BYTES_DURABLE, WARM_EVICTED_OBJECTS_CACHE, WARM_EVICTED_OBJECTS_DURABLE,
-    WARM_EVICT_PASS_SKIPPED, WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL, WARM_PUT_FULL,
-    WARM_READ_FAILED,
+    rate_limited, WorkspaceState, PACK_RECLAIM_ORPHAN_BYTES, PACK_RECLAIM_ORPHAN_OBJECTS,
+    PACK_RECLAIM_PACKS, PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS, WARM_BUDGET_BYTES,
+    WARM_EVICTED_BYTES_CACHE, WARM_EVICTED_BYTES_DURABLE, WARM_EVICTED_OBJECTS_CACHE,
+    WARM_EVICTED_OBJECTS_DURABLE, WARM_EVICT_PASS_SKIPPED, WARM_INODES_FLOOR, WARM_INODES_FREE,
+    WARM_INODES_TOTAL, WARM_PUT_FULL, WARM_READ_FAILED,
 };
 
 // ---------------------------------------------------------------------------
 // Health / metrics
 // ---------------------------------------------------------------------------
+
+/// When `/readyz` last warned about a full warm tier (unix seconds).
+static READYZ_FULL_WARNED: AtomicU64 = AtomicU64::new(0);
 
 pub(super) async fn healthz() -> &'static str {
     "ok"
@@ -39,13 +42,35 @@ pub(super) async fn healthz() -> &'static str {
 /// is probed for **reachability** only — the expensive write-probe ran once, at
 /// boot (`boot_probe_cold`, ADR-0067 part 1), and a per-scrape write against a
 /// real bucket would be cost without signal.
+///
+/// **A full warm tier stays ready** (git-bug 6daae1d). Reads still work (a
+/// warm miss falls through to the packs), and an unready Depot would drop out
+/// of its Service for reads too, and hold the StatefulSet's rolling update,
+/// the very upgrade that could fix it. The condition is reported instead: a
+/// WARN at most once a minute, and `scarab_workspace_warm_full_total`, which
+/// also tells the warm sweep to evict under pressure. Any other probe error
+/// (a read-only or failing volume) still fails readiness.
 pub(super) async fn readyz(State(state): State<WorkspaceState>) -> Response {
-    if let Err(e) = state.warm.put("readyz/probe", b"ready".to_vec()).await {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("warm tier not writable: {e}"),
-        )
-            .into_response();
+    match state.warm.put("readyz/probe", b"ready".to_vec()).await {
+        Ok(()) => {}
+        Err(e) if scarab_storage::tiered::is_out_of_space(&e) => {
+            WARM_PUT_FULL.fetch_add(1, Ordering::Relaxed);
+            if rate_limited(&READYZ_FULL_WARNED, 60) {
+                tracing::warn!(
+                    warm_dir = %state.warm_dir.display(),
+                    error = %e,
+                    "readyz: the warm tier is out of space; staying ready (reads fall \
+                     through to the packs) while writes are refused with 507"
+                );
+            }
+        }
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("warm tier not writable: {e}"),
+            )
+                .into_response();
+        }
     }
     // NotFound = reachable; only a backend error means unready. Same convention
     // as the control plane's object-store probe.
@@ -180,11 +205,23 @@ pub(super) fn on_disk_bytes(meta: &std::fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        meta.blocks().saturating_mul(512)
+        blocks_or_len(meta.blocks(), meta.len())
     }
     #[cfg(not(unix))]
     {
         meta.len()
+    }
+}
+
+/// `blocks * 512`, or the length when a non-empty file reports no blocks:
+/// some FUSE and CSI filesystems never fill `st_blocks`, and ext4 reports 0
+/// until delayed allocation runs. Counting those as 0 would blind the byte
+/// bound.
+pub(super) fn blocks_or_len(blocks: u64, len: u64) -> u64 {
+    if blocks == 0 && len > 0 {
+        len
+    } else {
+        blocks.saturating_mul(512)
     }
 }
 

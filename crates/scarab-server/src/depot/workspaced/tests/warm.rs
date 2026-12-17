@@ -12,7 +12,7 @@ use scarab_storage_s3::pack::PackMemberKind;
 use scarab_storage_s3::S3Storage;
 
 use crate::depot::workspaced::hash_hex;
-use crate::depot::workspaced::health::dir_size;
+use crate::depot::workspaced::health::{blocks_or_len, dir_size};
 use crate::depot::workspaced::warm::{
     evict_pass, inode_eviction_need, relstat_victim, warm_evict_once, DurableIndex, EvictGoal,
     WarmInodes,
@@ -288,6 +288,7 @@ async fn the_sweep_evicts_committed_durable_first_and_stops_at_low_water() {
         budget,
         0,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+        &Default::default(),
     )
     .await
     .expect("the pass must run");
@@ -357,9 +358,16 @@ async fn the_floor_the_hex_filter_and_the_probe_survive_a_zero_budget() {
     // Budget zero, floor in force: the fresh blob is untouchable and
     // nothing else under pressure is a legal victim.
     let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
-    warm_evict_once(&h.state.warm_dir, &h.state.db, 0, 0, floor)
-        .await
-        .expect("pass 1");
+    warm_evict_once(
+        &h.state.warm_dir,
+        &h.state.db,
+        0,
+        0,
+        floor,
+        &Default::default(),
+    )
+    .await
+    .expect("pass 1");
     assert!(
         warm_blob_path(&h.state, &scratch_hash).exists(),
         "the floor must spare content younger than WARM_EVICT_MIN_AGE_SECS"
@@ -368,9 +376,16 @@ async fn the_floor_the_hex_filter_and_the_probe_survive_a_zero_budget() {
     // Aged past the floor, the blob IS evicted — and the garbage and the
     // probe still are not.
     age_warm_files(&h.state.warm_dir, 7200);
-    warm_evict_once(&h.state.warm_dir, &h.state.db, 0, 0, floor)
-        .await
-        .expect("pass 2");
+    warm_evict_once(
+        &h.state.warm_dir,
+        &h.state.db,
+        0,
+        0,
+        floor,
+        &Default::default(),
+    )
+    .await
+    .expect("pass 2");
     assert!(
         !warm_blob_path(&h.state, &scratch_hash).exists(),
         "past the floor, a cache-only blob under a zero budget is evicted"
@@ -410,6 +425,7 @@ async fn a_classify_failure_degrades_to_pure_lru_not_to_skip() {
         0,
         0,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+        &Default::default(),
     )
     .await
     .expect("a degraded pass still runs");
@@ -424,8 +440,11 @@ async fn a_classify_failure_degrades_to_pure_lru_not_to_skip() {
 }
 
 /// A pack index that answers from a fixed verdict and counts the questions.
+/// With `durable` set, only those hexes are durable; `hang` never answers.
 struct CountingIndex {
     all_durable: bool,
+    durable: std::collections::HashSet<String>,
+    hang: bool,
     questions: std::sync::atomic::AtomicU64,
 }
 
@@ -433,6 +452,8 @@ impl CountingIndex {
     fn new(all_durable: bool) -> Self {
         Self {
             all_durable,
+            durable: Default::default(),
+            hang: false,
             questions: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -449,23 +470,32 @@ impl DurableIndex for CountingIndex {
         hexes: &[&str],
     ) -> Result<std::collections::HashSet<String>, WsError> {
         self.questions.fetch_add(1, Ordering::Relaxed);
-        Ok(if self.all_durable {
-            hexes.iter().map(|h| h.to_string()).collect()
-        } else {
-            Default::default()
-        })
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(hexes
+            .iter()
+            .filter(|h| self.all_durable || self.durable.contains(**h))
+            .map(|h| h.to_string())
+            .collect())
     }
 }
 
 /// `n` warm blobs under `dir`, all past the age floor, oldest first.
 fn seed_aged_blobs(dir: &std::path::Path, n: u8) -> Vec<std::path::PathBuf> {
+    seed_blobs(dir, n, 9_000)
+}
+
+/// `n` warm blobs under `dir`, the first `secs_old` seconds old and each
+/// next one a minute younger.
+fn seed_blobs(dir: &std::path::Path, n: u8, secs_old: i64) -> Vec<std::path::PathBuf> {
     std::fs::create_dir_all(dir.join("blobs")).unwrap();
     (0..n)
         .map(|i| {
             let path = dir.join("blobs").join(format!("{i:02x}").repeat(32));
             std::fs::write(&path, [i; 100]).unwrap();
             let then = filetime::FileTime::from_unix_time(
-                filetime::FileTime::now().unix_seconds() - 9_000 + i64::from(i) * 60,
+                filetime::FileTime::now().unix_seconds() - secs_old + i64::from(i) * 60,
                 0,
             );
             filetime::set_file_mtime(&path, then).unwrap();
@@ -489,9 +519,11 @@ async fn inode_pressure_evicts_oldest_first_with_bytes_under_budget() {
     let goal = |inode_need| EvictGoal {
         budget_bytes: u64::MAX,
         inode_need,
+        under_pressure: false,
     };
+    let none = Default::default();
 
-    evict_pass(dir.path(), &index, goal(0), floor, 10)
+    evict_pass(dir.path(), &index, goal(0), floor, 10, &none)
         .await
         .expect("pass 1");
     assert!(
@@ -500,7 +532,7 @@ async fn inode_pressure_evicts_oldest_first_with_bytes_under_budget() {
     );
     assert_eq!(index.questions(), 0, "nor ask the pack index anything");
 
-    evict_pass(dir.path(), &index, goal(1), floor, 10)
+    evict_pass(dir.path(), &index, goal(1), floor, 10, &none)
         .await
         .expect("pass 2");
     assert!(
@@ -528,6 +560,7 @@ async fn the_sweep_unlinks_per_chunk_and_stops_at_its_goal() {
     let goal = EvictGoal {
         budget_bytes: u64::MAX,
         inode_need: 2,
+        under_pressure: false,
     };
 
     evict_pass(
@@ -536,6 +569,7 @@ async fn the_sweep_unlinks_per_chunk_and_stops_at_its_goal() {
         goal,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
         2,
+        &Default::default(),
     )
     .await
     .expect("the pass must run");
@@ -805,4 +839,131 @@ async fn a_full_warm_tier_answers_507_naming_it() {
         .expect("body");
     let body = String::from_utf8_lossy(&body);
     assert!(body.contains("warm tier is out of space"), "{body}");
+}
+
+/// A burst of young objects under inode pressure (git-bug 6daae1d red team):
+/// with every object younger than the age floor, a floored sweep can free
+/// nothing and every write is refused. Under pressure, committed-durable
+/// objects go whatever their age (reads fall through to their packs);
+/// cache-only ones keep the floor.
+#[tokio::test]
+async fn under_pressure_young_durable_objects_go_and_young_cache_only_stay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_blobs(dir.path(), 2, 600); // ten minutes old
+    let durable_hex = paths[1].file_name().unwrap().to_str().unwrap().to_string();
+    let mut index = CountingIndex::new(false);
+    index.durable.insert(durable_hex);
+    let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
+    let goal = |under_pressure| EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 2,
+        under_pressure,
+    };
+    let none = Default::default();
+
+    evict_pass(dir.path(), &index, goal(false), floor, 10, &none)
+        .await
+        .expect("pass 1");
+    assert!(
+        paths.iter().all(|p| p.exists()),
+        "without pressure the floor spares both"
+    );
+
+    evict_pass(dir.path(), &index, goal(true), floor, 10, &none)
+        .await
+        .expect("pass 2");
+    assert!(!paths[1].exists(), "under pressure the durable one goes");
+    assert!(paths[0].exists(), "the cache-only one keeps the floor");
+}
+
+/// An inode need larger than everything the warm tier holds is a shared
+/// disk: evicting the whole cache would not meet it, every pass, forever.
+/// The pass drops the inode bound instead.
+#[tokio::test]
+async fn an_inode_need_the_warm_tier_cannot_repay_evicts_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_aged_blobs(dir.path(), 3);
+    let index = CountingIndex::new(true);
+    let goal = EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 4,
+        under_pressure: true,
+    };
+    evict_pass(
+        dir.path(),
+        &index,
+        goal,
+        std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+        10,
+        &Default::default(),
+    )
+    .await
+    .expect("the pass must run");
+    assert!(paths.iter().all(|p| p.exists()), "nothing evicted");
+}
+
+/// A class question that never answers must not hold a full volume full:
+/// past the timeout the pass evicts oldest first, as on an error.
+#[tokio::test(start_paused = true)]
+async fn a_hung_class_question_degrades_to_oldest_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_aged_blobs(dir.path(), 2);
+    let mut index = CountingIndex::new(true);
+    index.hang = true;
+    let goal = EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 1,
+        under_pressure: false,
+    };
+    let skipped_before = WARM_EVICT_PASS_SKIPPED.load(Ordering::Relaxed);
+    evict_pass(
+        dir.path(),
+        &index,
+        goal,
+        std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+        10,
+        &Default::default(),
+    )
+    .await
+    .expect("the pass must run");
+    assert!(!paths[0].exists(), "the oldest goes after the timeout");
+    assert!(paths[1].exists());
+    assert!(WARM_EVICT_PASS_SKIPPED.load(Ordering::Relaxed) > skipped_before);
+}
+
+/// Objects an open pack session holds belong to a drain in progress, which
+/// may run longer than the age floor; the sweep spares them, so the drain's
+/// record does not find its own objects gone.
+#[tokio::test]
+async fn objects_of_a_drain_in_progress_are_spared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_aged_blobs(dir.path(), 2);
+    let in_flight = [paths[0].file_name().unwrap().to_str().unwrap().to_string()].into();
+    let goal = EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 1,
+        under_pressure: true,
+    };
+    evict_pass(
+        dir.path(),
+        &CountingIndex::new(true),
+        goal,
+        std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+        10,
+        &in_flight,
+    )
+    .await
+    .expect("the pass must run");
+    assert!(paths[0].exists(), "the in-flight object is spared");
+    assert!(!paths[1].exists(), "the next oldest goes instead");
+}
+
+/// A non-empty file that reports no blocks (some FUSE and CSI filesystems,
+/// ext4 before delayed allocation) counts its length, or the byte bound
+/// would not see it.
+#[test]
+fn a_file_with_no_blocks_counts_its_length() {
+    assert_eq!(blocks_or_len(0, 300), 300);
+    assert_eq!(blocks_or_len(8, 300), 4096);
+    assert_eq!(blocks_or_len(0, 0), 0);
 }

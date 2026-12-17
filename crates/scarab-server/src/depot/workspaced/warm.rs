@@ -2,16 +2,16 @@
 //! tier under its budget, and the farm residue reaped at boot.
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::depot::workspaced::have::durable_present_of;
 use crate::depot::workspaced::health::{dir_size, on_disk_bytes};
 use crate::depot::workspaced::{
-    WsError, HAVE_MAX_HASHES, WARM_EVICTED_BYTES_CACHE, WARM_EVICTED_BYTES_DURABLE,
+    rate_limited, WsError, HAVE_MAX_HASHES, WARM_EVICTED_BYTES_CACHE, WARM_EVICTED_BYTES_DURABLE,
     WARM_EVICTED_OBJECTS_CACHE, WARM_EVICTED_OBJECTS_DURABLE, WARM_EVICT_PASS_SKIPPED,
-    WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL,
+    WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL, WARM_PUT_FULL,
 };
 
 // ---------------------------------------------------------------------------
@@ -303,16 +303,22 @@ pub async fn warm_evict_once(
     budget_bytes: u64,
     min_free_inodes_percent: u8,
     min_age: std::time::Duration,
+    in_flight: &HashSet<String>,
 ) -> Option<u64> {
     let inodes = warm_statvfs(warm_dir).map(|fs| fs.inodes);
     let inode_need = inodes
         .map(|i| inode_eviction_need(i, min_free_inodes_percent))
         .unwrap_or(0);
+    // A warm write refused for space since the last pass (a PUT's 507 or a
+    // `/readyz` probe) is pressure too, whatever the floor says.
+    let refused = WARM_PUT_FULL.load(Ordering::Relaxed);
+    let refused_since = WARM_PUT_FULL_SEEN.swap(refused, Ordering::Relaxed) != refused;
     let goal = EvictGoal {
         budget_bytes,
         inode_need,
+        under_pressure: inode_need > 0 || refused_since,
     };
-    let used = evict_pass(warm_dir, db, goal, min_age, HAVE_MAX_HASHES).await;
+    let used = evict_pass(warm_dir, db, goal, min_age, HAVE_MAX_HASHES, in_flight).await;
     // Re-read after the pass so the gauges show what the eviction freed.
     let inodes = warm_statvfs(warm_dir).map(|fs| fs.inodes).or(inodes);
     let inodes = inodes.unwrap_or(WarmInodes { free: 0, total: 0 });
@@ -325,13 +331,21 @@ pub async fn warm_evict_once(
     used
 }
 
+/// [`WARM_PUT_FULL`] as the last pass read it.
+static WARM_PUT_FULL_SEEN: AtomicU64 = AtomicU64::new(0);
+
 /// What one pass must reach: bytes on disk at most `budget_bytes` (over it,
 /// the pass goes on to 80% of it), and `inode_need` objects unlinked for the
 /// inode floor ([`inode_eviction_need`]; 0 = no inode pressure).
+///
+/// `under_pressure`: free inodes are under the floor, or a warm write was
+/// refused for space since the last pass. Then committed-durable objects may
+/// go regardless of the age floor (see [`evict_pass`]).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct EvictGoal {
     pub(super) budget_bytes: u64,
     pub(super) inode_need: u64,
+    pub(super) under_pressure: bool,
 }
 
 /// Where an unlink phase stands against its goal: bytes still used, objects
@@ -350,10 +364,21 @@ impl Progress {
     }
 }
 
+/// How long one chunk's class question may take before the pass stops
+/// asking and evicts oldest first, as on a classification error. A hung
+/// query must not hold a full volume full.
+const CLASSIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// When the inode need was last reported as more than the warm tier holds
+/// (unix seconds), for a once-an-hour warning.
+static INODE_SHORTFALL_WARNED: AtomicU64 = AtomicU64::new(0);
+
 /// [`warm_evict_once`] with the inode answer already turned into a count,
 /// the class question behind a trait and its chunk size a parameter, so a
 /// test can put a pass under inode pressure without filling a filesystem's
-/// inode table, and count the class questions a pass asks.
+/// inode table, and count the class questions a pass asks. `in_flight` is
+/// the bare hex of every object an open pack session holds: a drain still
+/// in progress needs those, so no pass unlinks them.
 ///
 /// **Streaming** (git-bug 6daae1d): candidates are classified in chunks of
 /// `chunk`, oldest first, and each chunk's class A objects are unlinked as
@@ -364,17 +389,36 @@ impl Progress {
 /// classify-everything pass would use: every chunk is younger than the one
 /// before it, so class A still goes oldest first, and class B (held back
 /// until every chunk is classified) still goes only when class A could not
-/// meet the goal.
+/// meet the goal. A chunk whose question fails or takes longer than
+/// [`CLASSIFY_TIMEOUT`] ends classification: the rest goes oldest first.
+///
+/// **Under pressure** ([`EvictGoal::under_pressure`]) class A ignores the
+/// age floor. Class A is what the pack index holds in a COMMITTED pack: the
+/// drain record's transaction marks a pack committed only after its
+/// multipart upload completed and its commit pack landed (bytes before
+/// pointers, ADR-0067 part 10), and every content route falls through a warm
+/// miss to a ranged read of that pack. For class A the floor protects only
+/// warmth. A burst of more than a volume's inodes of objects within the hour
+/// would otherwise leave nothing evictable and every write refused. Class B
+/// (cache-only, and staged but not committed) keeps the floor, so a burst of
+/// never-committed objects can still fill a volume that is too small.
+///
+/// **An inode need the warm tier cannot repay** (more than the objects it
+/// holds) means something else on the filesystem uses the inodes: a shared
+/// disk. Evicting the whole cache every pass would not meet the floor, so
+/// the inode bound is dropped for the pass and a warning names the cause.
 pub(super) async fn evict_pass(
     warm_dir: &std::path::Path,
     index: &impl DurableIndex,
     goal: EvictGoal,
     min_age: std::time::Duration,
     chunk: usize,
+    in_flight: &HashSet<String>,
 ) -> Option<u64> {
     let EvictGoal {
         budget_bytes,
-        inode_need,
+        mut inode_need,
+        under_pressure,
     } = goal;
     // Under-bound fast path: the gauge needs only bytes, so the common pass
     // is the cheap count-and-sum walk ([`dir_size`]) — no per-file
@@ -397,6 +441,20 @@ pub(super) async fn evict_pass(
         WARM_EVICT_PASS_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return None;
     };
+    let held = objects.len() as u64;
+    if inode_need > held {
+        if rate_limited(&INODE_SHORTFALL_WARNED, 3600) {
+            tracing::warn!(
+                warm_dir = %warm_dir.display(),
+                inode_need,
+                warm_objects = held,
+                "warm evict: the warm tier's filesystem is short of inodes that the warm \
+                 tier does not hold; the inode floor needs a dedicated volume. Ignoring \
+                 the floor (set workspace.warmMinFreeInodesPercent to 0 on a shared disk)"
+            );
+        }
+        inode_need = 0;
+    }
     let mut progress = Progress {
         used: total,
         unlinked: 0,
@@ -412,24 +470,34 @@ pub(super) async fn evict_pass(
         return Some(total);
     }
 
-    // The min-age floor: everything younger is invisible to this pass.
-    // Oldest first, the order every phase below unlinks in.
+    // The min-age floor: everything younger is invisible to this pass,
+    // except class A under pressure. Objects of a drain still in progress
+    // are never candidates. Oldest first, the order every phase unlinks in.
     let now = std::time::SystemTime::now();
+    let old_enough = |o: &WarmObject| {
+        now.duration_since(o.mtime)
+            .map(|age| age >= min_age)
+            .unwrap_or(false)
+    };
     let mut candidates: Vec<WarmObject> = objects
         .into_iter()
-        .filter(|o| {
-            now.duration_since(o.mtime)
-                .map(|age| age >= min_age)
-                .unwrap_or(false)
-        })
+        .filter(|o| (under_pressure || old_enough(o)) && !in_flight.contains(o.hex()))
         .collect();
     candidates.sort_by_key(|o| o.mtime);
+    // The re-check at unlink time spares a re-warmed object only where the
+    // floor applies.
+    let class_a_floor = if under_pressure {
+        std::time::Duration::ZERO
+    } else {
+        min_age
+    };
 
     // Class A — committed-durable-backed — chunk by chunk. The class query
     // is the reusable `/have` shape ([`durable_present_of`]) with no caller
     // fence, so staged-but-uncommitted rows do NOT count (their fence may
     // still need the warm copy for its retry window; they age into class A
-    // when the record commits). Class B — everything else — is held back.
+    // when the record commits). Class B — everything else — is held back,
+    // and only past the floor.
     let mut held_back: Vec<WarmObject> = Vec::new();
     let mut degraded = false;
     let mut queries = 0u64;
@@ -439,7 +507,15 @@ pub(super) async fn evict_pass(
         if batch.is_empty() {
             break;
         }
-        let durable = match classify(index, &batch, &mut queries).await {
+        let answer = tokio::time::timeout(CLASSIFY_TIMEOUT, classify(index, &batch, &mut queries))
+            .await
+            .unwrap_or_else(|_| {
+                Err(WsError::Backend(format!(
+                    "no answer within {}s",
+                    CLASSIFY_TIMEOUT.as_secs()
+                )))
+            });
+        let durable = match answer {
             Ok(durable) => durable,
             Err(e) => {
                 // Degrade to pure LRU over the floored set — never to skip.
@@ -447,9 +523,10 @@ pub(super) async fn evict_pass(
                 // floor + the fall-through reads + the keystone above, so a
                 // wrong class costs a cache miss or a 422 re-upload, never
                 // durable loss. Degrading to skip would be strictly worse:
-                // the volume fills and every PUT ENOSPCs. Everything not yet
-                // unlinked joins the held-back list, which stays oldest
-                // first: every held-back object is older than this batch.
+                // the volume fills and every PUT ENOSPCs. Without a class
+                // the floor applies to everything. The held-back list stays
+                // oldest first: every held-back object is older than this
+                // batch.
                 tracing::warn!(
                     error = ?e,
                     "warm evict: pack-index classification failed — degrading the rest \
@@ -457,16 +534,16 @@ pub(super) async fn evict_pass(
                 );
                 WARM_EVICT_PASS_SKIPPED.fetch_add(1, Ordering::Relaxed);
                 degraded = true;
-                held_back.extend(batch);
-                held_back.extend(rest.by_ref());
+                held_back.extend(batch.into_iter().filter(|o| old_enough(o)));
+                held_back.extend(rest.by_ref().filter(|o| old_enough(o)));
                 break;
             }
         };
         let (class_a, class_b): (Vec<WarmObject>, Vec<WarmObject>) = batch
             .into_iter()
             .partition(|o| durable.contains(&(o.kind.as_str(), o.hex().to_string())));
-        held_back.extend(class_b);
-        progress = unlink_oldest_first(warm_dir, class_a, true, progress, min_age).await?;
+        held_back.extend(class_b.into_iter().filter(|o| old_enough(o)));
+        progress = unlink_oldest_first(warm_dir, class_a, true, progress, class_a_floor).await?;
     }
     // Class B, oldest first — only for what class A could not cover.
     if !progress.met() {
@@ -479,6 +556,7 @@ pub(super) async fn evict_pass(
         used_bytes = progress.used,
         budget_bytes,
         inode_need,
+        under_pressure,
         unlinked_objects = progress.unlinked,
         class_queries = queries,
         degraded,

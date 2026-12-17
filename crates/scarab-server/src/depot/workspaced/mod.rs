@@ -666,12 +666,14 @@ fn router_and_state(
         WARM_BUDGET_BYTES.store(budget, Ordering::Relaxed);
         tokio::spawn(async move {
             loop {
+                let in_flight = in_flight_objects(&state).await;
                 if let Some(used) = warm_evict_once(
                     &state.warm_dir,
                     &state.db,
                     budget,
                     warm_limits.min_free_inodes_percent,
                     std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+                    &in_flight,
                 )
                 .await
                 {
@@ -949,6 +951,47 @@ impl From<StorageError> for WsError {
             other => WsError::Backend(other.to_string()),
         }
     }
+}
+
+/// Whether a rate-limited event may fire now: true at most once per
+/// `every_secs`, recording the time in `last` (unix seconds).
+pub(super) fn rate_limited(last: &AtomicU64, every_secs: u64) -> bool {
+    let now = u64::try_from(now_secs()).unwrap_or(0);
+    let prev = last.load(Ordering::Relaxed);
+    (prev == 0 || now.saturating_sub(prev) >= every_secs)
+        && last
+            .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
+/// The bare hex of every object an open pack session holds: the drains in
+/// progress on this replica. The warm sweep never unlinks these, so a drain
+/// longer than the eviction floor does not lose its own objects before its
+/// record (git-bug 6daae1d review).
+async fn in_flight_objects(state: &WorkspaceState) -> HashSet<String> {
+    let sessions: Vec<Arc<tokio::sync::Mutex<PackSession>>> = {
+        let map = state.packs.lock().unwrap_or_else(PoisonError::into_inner);
+        map.values().cloned().collect()
+    };
+    let mut held = HashSet::new();
+    for session in sessions {
+        // A session held through a slow upload must not stall the sweep:
+        // past a few seconds its objects go unprotected for this pass, as
+        // they were before the in-flight rule.
+        let Ok(session) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), session.lock()).await
+        else {
+            continue;
+        };
+        held.extend(
+            session
+                .packed
+                .iter()
+                .filter_map(|tagged| scarab_storage::parse_address(tagged).ok())
+                .map(|(_, hex)| hex.to_string()),
+        );
+    }
+    held
 }
 
 /// Write a content object to the warm tier, for the PUT routes. A write that
