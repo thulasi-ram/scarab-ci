@@ -20,10 +20,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- Upgrade every server replica before you change a Pipeline whose `gate.approve_when` reads
-  `outputs`, itself or through an input a library's caller binds in `with:`. Such a Pipeline is
-  stored with IR version 6, which a server before this one refuses to advance: its container
-  steps do not launch, and its gates wait for a person.
+- Upgrade every server replica before a Pipeline uses `skip_when`, or changes a
+  `gate.approve_when` that reads `outputs`, itself or through an input a library's caller binds
+  in `with:`. Such Pipelines are stored with IR version 5 or 6, which a server before this one
+  refuses to advance: its container steps do not launch, and its gates wait for a person. A
+  scheduler before this one also ignores `skip_when` on a gate it reaches: it opens the gate's
+  wait, so a `timer` gate passes when its timer runs out, and the Steps behind it can launch on an
+  upgraded replica.
 - A `gate.approve_when` reads only results its steps list in `results:`. A Pipeline whose
   `approve_when` reads the results of a step that lists none, such as `!has(outputs.scan.vulns)`
   or `size(outputs.scan) == 0`, no longer compiles: such a step can succeed and publish nothing
@@ -59,15 +62,18 @@ release.yml uses that version's section as the GitHub Release text. See
   deploy Run whose plan found no change no longer waits at its approval gate. Only `true` skips: a
   gate whose condition errors waits for a person, and a container Step whose condition errors
   fails. It is allowed on an Environment approval gate, because a skip grants nothing. **Ask
-  anyway** (`POST /v1/runs/{id}/gates/{step}/ask-anyway`, a button on the Run page) puts a skipped
-  `manual` gate back in front of a person. The run detail has `skip_when`, `skip_condition` and
-  `skipped_by_condition_need` on each step, the commit status of a Run that succeeded counts the
-  Steps skipped by condition and the Steps skipped behind them, and the `on: upstream` event lists
-  them in `skipped_by_condition`, with `skipped_by_condition_truncated` when the list is cut. The
-  `run.create` Policy input has `skip_when` on each Step and gate, and on each gate
-  `environment_approval_gate` and `upstream_skip_when`. A
-  Run whose Pipeline uses `skip_when` is stored with IR version 5, which a server before this one
-  refuses to advance. See
+  anyway** (`POST /v1/runs/{id}/gates/{step}/ask-anyway`, a button on the Run page that asks you
+  to confirm) puts a skipped `manual` gate back in front of a person. A Retry or Rerun of a
+  `manual` gate whose last wait a person rejected waits for a person again: neither `skip_when`
+  nor `approve_when` is decided again from the results the person saw, and the run detail shows
+  `asked_again` in its `skip_condition`. A Rerun of a Step before the gate decides again. The
+  run detail has `skip_when`, `skip_condition` and `skipped_by_condition_need` on each step, the
+  commit status of a Run that succeeded counts the Steps skipped by condition and the Steps
+  skipped behind them, and the `on: upstream` event lists them in `skipped_by_condition`, with
+  `skipped_by_condition_truncated` when the list is cut. The `run.create` Policy input has
+  `skip_when` on each Step and gate, and on each gate `environment_approval_gate` and
+  `upstream_skip_when`. A Run whose Pipeline uses `skip_when` is stored with IR version 5, which a
+  server before this one refuses to advance. See
   [Skipping by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#skipping-by-condition-skip_when).
 
 ### Bug Fixes
