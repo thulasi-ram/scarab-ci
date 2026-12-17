@@ -12,7 +12,8 @@
 //! - Not true: the decision ([`SkipWhenNotSkipped`]) is journaled alone, so
 //!   no pass decides it again for this reach. A gate is then decided as
 //!   without the key; a container Step runs, or, when the condition had no
-//!   value, fails with failure class `config` when it launches.
+//!   value, moves to `Failed` with the decision, with no Attempt (a
+//!   `config` failure that is never retried).
 //!
 //! How a reach was decided is read from the journal by
 //! [`skip_when_reach`](crate::skip_when_reach).
@@ -48,13 +49,10 @@ pub(super) enum SkipWhenStep {
     /// Its `approve_when` is not decided for this reach, so no condition
     /// can release the gate in place of the person who was asked for.
     AskedAnyway,
-    /// A container Step whose condition had no value: it is admitted
-    /// without the shared-service check or skip-if-unchanged, and its
-    /// launch fails it with failure class `config`.
-    Fails,
-    /// Leave it this pass: it was Skipped by condition, or nothing was
-    /// written (the Step moved, or an intervention landed since the reads),
-    /// and the next pass looks again.
+    /// Leave it this pass: it was Skipped by condition, a container Step
+    /// failed on a condition with no value, or nothing was written (the
+    /// Step moved, or an intervention landed since the reads), and the next
+    /// pass looks again.
     Leaves,
 }
 
@@ -84,12 +82,10 @@ impl Scheduler<'_> {
         if open_gate_attempt(me).is_some() {
             return Ok(SkipWhenStep::Proceeds);
         }
-        let not_skipped = |error: bool| match (error, me.is_gate()) {
-            (true, false) => SkipWhenStep::Fails,
-            _ => SkipWhenStep::Proceeds,
-        };
         match skip_when_reach(&self.db.events(run).await?, step) {
-            Some(SkipWhenReach::NotSkipped { error, .. }) => return Ok(not_skipped(error)),
+            // A container Step's error moved it to `Failed` with the
+            // decision, so a `Pending` one here is a gate's, or `false`.
+            Some(SkipWhenReach::NotSkipped { .. }) => return Ok(SkipWhenStep::Proceeds),
             Some(SkipWhenReach::AskedAnyway { .. }) => return Ok(SkipWhenStep::AskedAnyway),
             Some(SkipWhenReach::Skipped { .. }) => return Ok(SkipWhenStep::Leaves),
             None => {}
@@ -118,7 +114,7 @@ impl Scheduler<'_> {
             ),
             scarab_pipeline::SkipDecision::NoSkip { reason, .. } => (
                 StepStatus::Pending,
-                not_skipped(false),
+                SkipWhenStep::Proceeds,
                 vec![SkipWhenNotSkipped {
                     step: step.clone(),
                     condition,
@@ -127,9 +123,10 @@ impl Scheduler<'_> {
                 }
                 .payload()],
             ),
-            scarab_pipeline::SkipDecision::Error { reason, .. } => (
+            // A gate is decided as without the key.
+            scarab_pipeline::SkipDecision::Error { reason, .. } if me.is_gate() => (
                 StepStatus::Pending,
-                not_skipped(true),
+                SkipWhenStep::Proceeds,
                 vec![SkipWhenNotSkipped {
                     step: step.clone(),
                     condition,
@@ -137,6 +134,30 @@ impl Scheduler<'_> {
                     error: true,
                 }
                 .payload()],
+            ),
+            // A container Step fails now, with the decision, as a Step whose
+            // shared service failed does: no Attempt is minted, so nothing
+            // is claimed or launched, no auto-retry runs, and a deploy Step
+            // does not reach its Run's commit point (ADR-0092). The record
+            // names the expression and why it had no value: a `config`
+            // failure.
+            scarab_pipeline::SkipDecision::Error { reason, .. } => (
+                StepStatus::Failed,
+                SkipWhenStep::Leaves,
+                vec![
+                    SkipWhenNotSkipped {
+                        step: step.clone(),
+                        condition,
+                        reason,
+                        error: true,
+                    }
+                    .payload(),
+                    EventPayload::StepTransitioned {
+                        step: step.clone(),
+                        from: StepStatus::Pending,
+                        to: StepStatus::Failed,
+                    },
+                ],
             ),
         };
         let now = self.clock.now().await;

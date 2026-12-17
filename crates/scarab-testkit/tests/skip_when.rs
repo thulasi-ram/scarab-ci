@@ -14,8 +14,8 @@ use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
     ask_anyway, guarded_off_steps, release_gate, rerun_step, skip_when_reach, skipped_by_condition,
-    waiting_gates, AttemptOutcome, Clock, Db, Executor, FailureKind, RerunError, RunId, RunStatus,
-    Scheduler, SkipWhenReach, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    waiting_gates, AttemptOutcome, Clock, Db, Executor, RerunError, RunId, RunStatus, Scheduler,
+    SkipWhenReach, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -215,7 +215,8 @@ async fn a_gate_its_condition_does_not_skip_waits_for_a_person() {
 }
 
 /// A gate whose condition has no value is decided as without the key; a
-/// container Step whose condition has no value fails `config`, once.
+/// container Step whose condition has no value fails when it is reached,
+/// once, without an Attempt.
 #[tokio::test]
 async fn a_condition_with_no_value_waits_on_a_gate_and_fails_a_container_step() {
     let w = World::new(&[
@@ -230,21 +231,23 @@ async fn a_condition_with_no_value_waits_on_a_gate_and_fails_a_container_step() 
     assert_eq!(gate.status, StepStatus::Pending);
     assert_eq!(gate.attempts[0].outcome, AttemptOutcome::Running);
 
+    // Failed when it was reached, with the decision: no Attempt is minted,
+    // so nothing is claimed or launched, nothing retries it, and a deploy
+    // Step would not reach its Run's commit point.
     let apply = w.step("apply").await;
     assert_eq!(apply.status, StepStatus::Failed);
-    assert_eq!(
-        apply.attempts.len(),
-        1,
-        "never retried: {:?}",
-        apply.attempts
-    );
-    assert_eq!(apply.attempts[0].failure, Some(FailureKind::Config));
-    let detail = apply.attempts[0].failure_detail.clone().unwrap_or_default();
-    assert!(detail.contains(NO_CHANGES), "{detail}");
-    assert!(
-        detail.contains("`outputs.build.changes` has no value"),
-        "{detail}"
-    );
+    assert!(apply.attempts.is_empty(), "{:?}", apply.attempts);
+    match w.reach("apply").await {
+        Some(SkipWhenReach::NotSkipped {
+            condition,
+            reason,
+            error: true,
+        }) => {
+            assert_eq!(condition.expression, NO_CHANGES);
+            assert_eq!(reason, "`outputs.build.changes` has no value");
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(!apply.is_allowed_failure());
 }
 

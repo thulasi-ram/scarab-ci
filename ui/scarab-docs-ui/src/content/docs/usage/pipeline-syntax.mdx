@@ -1548,8 +1548,9 @@ Only `true` skips:
   `skip_when`: its `approve_when` is decided next, then it waits for a person. The Run page shows
   the reason on the gate. Write `has(...)` to turn a missing result into `false`.
 - **On a container Step**, `false` runs the Step. A condition that errors or reads a missing
-  result fails the Step with failure class `config`, not retried, and the reason names the
-  expression. The condition usually guards work you wanted to avoid, so a typo does not run it.
+  result fails the Step when it is reached, before any attempt starts: a `config` failure, not
+  retried, and the Run page shows the expression and why it has no value. The condition usually
+  guards work you wanted to avoid, so a typo does not run it.
 
 Where it is allowed:
 

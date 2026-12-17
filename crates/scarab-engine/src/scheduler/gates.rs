@@ -1167,7 +1167,7 @@ impl<'a> Scheduler<'a> {
                     match self.reach_skip_when(leader, run, &gate.step, &expr).await? {
                         SkipWhenStep::Proceeds => {}
                         SkipWhenStep::AskedAnyway => asked_anyway = true,
-                        SkipWhenStep::Fails | SkipWhenStep::Leaves => continue,
+                        SkipWhenStep::Leaves => continue,
                     }
                 }
             }

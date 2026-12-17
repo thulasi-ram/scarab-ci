@@ -769,6 +769,10 @@ describe("a step skipped by condition", () => {
       skip_condition: { state: "not_skipped" as const, expression, values: {}, reason: "`outputs.plan` has no value", error: true },
     };
     expect(skipConditionLines(notSkipped)?.verdict).toBe("not skipped: `outputs.plan` has no value");
+    // A container step it failed, before any attempt started.
+    expect(skipConditionLines({ ...notSkipped, gate: null, status: "failed" })?.verdict).toBe(
+      "failed (config) before it started: `outputs.plan` has no value",
+    );
     expect(canAskAnyway(notSkipped)).toBe(false);
     const asked = { ...skipped, status: "pending", skip_condition: { state: "asked_anyway" as const, expression, values: {}, by: "a.kim" } };
     expect(skipConditionLines(asked)).toEqual({ expression, reads: [], verdict: "asked anyway by a.kim" });

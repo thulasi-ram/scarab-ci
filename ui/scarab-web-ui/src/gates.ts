@@ -228,6 +228,10 @@ export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines
   if (!expression) return null;
   let verdict: string | null = null;
   if (c?.state === "skipped") verdict = "skipped by condition";
+  // A container Step whose condition had no value failed when it was
+  // reached, before any attempt started: a config failure.
+  else if (c?.state === "not_skipped" && c.error && s.status === "failed")
+    verdict = `failed (config) before it started: ${c.reason?.trim() || "the condition has no value"}`;
   else if (c?.state === "not_skipped") verdict = `not skipped: ${c.reason?.trim() || "it is false"}`;
   else if (c?.state === "asked_anyway") verdict = c.by ? `asked anyway by ${c.by}` : "asked anyway";
   else if (s.status === "pending") verdict = "decided when the step is reached";
