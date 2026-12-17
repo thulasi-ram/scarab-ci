@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-18
+
 ### Bug Fixes
 
 - The Data Depot's warm tier now counts the space its files take on disk and keeps inodes free.
@@ -4716,7 +4718,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.21.0...v0.21.1
