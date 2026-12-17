@@ -474,3 +474,30 @@ pub(crate) fn matrix_skip_when_needed(step: &StepSpec, steps: &[StepSpec]) -> Op
         step.id, by.id, by.id, step.id
     ))
 }
+
+/// Why each Step among `steps` that needs a matrix Step whose `exclude`
+/// removes every combination is refused (ADR-0095 §2), given the instance
+/// ids each authored Step expanded into. The need would fan in to nothing:
+/// the Step would be reached when the Run starts, and a condition over the
+/// matrix Step's instances would read an empty list. A matrix Step with no
+/// instances that no Step needs runs nothing, and is left as it is.
+pub(crate) fn needs_on_no_instances(
+    steps: &[StepSpec],
+    instances: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for step in steps {
+        for need in &step.needs.0 {
+            if !instances.get(need).is_some_and(Vec::is_empty) {
+                continue;
+            }
+            out.push(format!(
+                "step `{}` needs `{need}`, whose matrix keeps no combination (its `exclude` \
+                 removes every one); change the `exclude` or remove the need, and to run \
+                 nothing for some callers of a library, put a `when:` on their invoke",
+                step.id
+            ));
+        }
+    }
+    out
+}

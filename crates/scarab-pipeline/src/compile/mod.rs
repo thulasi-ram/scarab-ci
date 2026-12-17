@@ -16,7 +16,9 @@ use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_SOURCE_BYTES,
 };
-use crate::compile::matrix::{expand_step, matrix_skip_when_needed, MatrixWork};
+use crate::compile::matrix::{
+    expand_step, matrix_skip_when_needed, needs_on_no_instances, MatrixWork,
+};
 use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES,
@@ -403,6 +405,8 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
             .filter(|s| s.matrix.is_some() && s.skip_when.is_some())
             .filter_map(|s| matrix_skip_when_needed(s, &authored_steps)),
     );
+    // A need on a matrix Step that keeps no combination (ADR-0095 §2).
+    diagnostics.extend(needs_on_no_instances(&authored_steps, &instances));
 
     if !diagnostics.is_empty() {
         return Err(PipelineError::Validation(diagnostics));

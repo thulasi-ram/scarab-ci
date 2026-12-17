@@ -13,7 +13,9 @@ use crate::compile::limits::{
     MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_INVOKE_DEPTH, MAX_INVOKE_EXPANSIONS,
     MAX_SOURCE_BYTES,
 };
-use crate::compile::matrix::{matrix_skip_when_needed, resolve_matrix_inputs};
+use crate::compile::matrix::{
+    matrix_skip_when_needed, needs_on_no_instances, resolve_matrix_inputs,
+};
 use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
@@ -863,6 +865,15 @@ fn inline_level(
             ));
         }
     }
+
+    // A need on an invoke whose matrix keeps no combination would fan in to
+    // nothing (ADR-0095 §2).
+    let no_copies: BTreeMap<String, Vec<String>> = steps
+        .iter()
+        .filter(|s| s.matrix.is_some())
+        .filter_map(|s| Some((s.id.clone(), seam.get(&s.id)?.clone())))
+        .collect();
+    diagnostics.extend(needs_on_no_instances(&out, &no_copies));
 
     // Second pass: rewrite every reference to an invoke-step id onto its leaves.
     for step in &mut out {
