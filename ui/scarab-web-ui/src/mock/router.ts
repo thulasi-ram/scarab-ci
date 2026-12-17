@@ -979,6 +979,9 @@ export function route(pathname: string, search: string, method: string, body = "
     const gate = mockStepId(m[2]!);
     const run = m[1] === GATES_RUN_ID ? gatesRunStatus : null;
     const step = run?.steps.find((s) => s.id === gate);
+    if (step && step.gate !== "manual") {
+      return json({ error: `${gate} is not a manual gate; only a manual gate can ask a person` }, { status: 409 });
+    }
     if (!run || !step || step.skip_condition?.state !== "skipped") {
       return json({ error: `${gate} is not skipped by its skip_when` }, { status: 409 });
     }

@@ -311,7 +311,7 @@ export default function RunDetail() {
       return `${step.id} needs ${step.guarded_off_need}, which is guarded off for this run`;
     // Behind a step its `skip_when` skipped, a Rerun would be skipped again.
     if (step.skipped_by_condition_need)
-      return `${step.id} needs ${step.skipped_by_condition_need}, which its skip_when skipped; rerun ${step.skipped_by_condition_need}, or ask anyway on it if it is a gate`;
+      return `${step.id} needs ${step.skipped_by_condition_need}, which its skip_when skipped; rerun ${step.skipped_by_condition_need}, or ask anyway on it if it is a manual gate`;
     return null;
   };
 
@@ -1646,8 +1646,8 @@ export default function RunDetail() {
                             <Icon icon="rotate-cw" size={13} /> Retry step
                           </BusyButton>
                         </Show>
-                        {/* A gate its skip_when skipped: Ask anyway re-arms it
-                            without the condition, so a person decides. */}
+                        {/* A manual gate its skip_when skipped: Ask anyway re-arms
+                            it without the condition, so a person decides. */}
                         <Show when={!timeTraveling() && selectedStep() && canAskAnyway(selectedStep()!)}>
                           <BusyButton
                             class="btn btn-ghost btn-sm"
@@ -1655,7 +1655,7 @@ export default function RunDetail() {
                             busy={askAct.busy()}
                             busyLabel="Asking…"
                             disabled={againAct.busy()}
-                            title={`re-arm ${sel()} without its skip_when, so a person decides; the steps after it come back`}
+                            title={`re-arm ${sel()} without its skip_when, so a person decides; the steps after it come back. It is a rerun, so in a run of a pull request from a fork it also asks for the fork run approval again`}
                           >
                             <Icon icon="user" size={13} /> Ask anyway
                           </BusyButton>

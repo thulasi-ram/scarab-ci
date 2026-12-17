@@ -283,7 +283,7 @@ impl<'a> Scheduler<'a> {
                 let mut fails = false;
                 if let Some(expr) = skip_when.get(&step.step) {
                     match self.reach_skip_when(leader, run, &step.step, expr).await? {
-                        SkipWhenStep::Proceeds => {}
+                        SkipWhenStep::Proceeds | SkipWhenStep::AskedAnyway => {}
                         SkipWhenStep::Fails => fails = true,
                         SkipWhenStep::Leaves => continue,
                     }

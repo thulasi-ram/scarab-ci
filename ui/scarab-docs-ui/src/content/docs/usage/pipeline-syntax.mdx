@@ -1577,12 +1577,15 @@ Reruns and Ask anyway:
   new results.
 - A Rerun or Retry of a Step behind a Step skipped by condition is refused with 409, naming the
   skipped Step: it would be skipped again. The Run page disables Rerun there and says why.
-- **Ask anyway** on a gate skipped by condition (the Run page's button, or
+- **Ask anyway** on a `manual` gate skipped by condition (the Run page's button, or
   `POST /v1/runs/<run>/gates/<step>/ask-anyway`) re-arms the gate without deciding `skip_when`
-  for that reach. The gate is then decided as without the key, and the Steps after it come back.
-  It only adds a person: an approval still needs the approvers, the step-up and the
-  `gate.resolve` Policies. It is recorded as a Rerun of the gate, with who asked, and needs the
-  same permission as a Rerun.
+  for that reach, and the Steps after it come back. The gate then waits for a person: its
+  `approve_when` is not decided for that reach. It only adds a person: an approval still needs
+  the approvers, the step-up and the `gate.resolve` Policies. Only a `manual` gate asks a person,
+  so Ask anyway on a `timer`, `external` or plugin gate is refused with 409. It is recorded as a
+  Rerun of the gate, with who asked, and needs the same permission as a Rerun. As with any Rerun,
+  in a Run of a pull request from a fork it also re-arms the Fork Run approval gate, so the Run
+  waits for that approval again too.
 
 Where it shows: the Run page marks the Step skipped by condition, with the expression and the
 values it read. The [commit status](#commit-statuses) of a Run that succeeds counts the Steps

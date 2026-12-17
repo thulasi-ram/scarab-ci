@@ -199,8 +199,8 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
 // A Step's `skip_when` is decided once when the Step is reached. True skips
 // it, and the Steps after it are skipped. On a gate, anything else leaves the
 // gate to be decided as without the key; on a container Step, a condition
-// with no value fails the Step. Ask anyway re-arms a skipped gate without the
-// condition, so a person decides.
+// with no value fails the Step. Ask anyway re-arms a skipped manual gate
+// without the condition, so a person decides.
 
 /** How a Step's `skip_when` decided its current reach (`SkipConditionDto`). */
 export type SkipConditionLike = {
@@ -234,10 +234,11 @@ export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines
   return { expression, reads: c?.state === "asked_anyway" ? [] : conditionReads(c?.values), verdict };
 }
 
-/** Can a person Ask anyway on this Step now? A gate its `skip_when`
- *  skipped, while it is still skipped. */
+/** Can a person Ask anyway on this Step now? A `manual` gate its
+ *  `skip_when` skipped, while it is still skipped. Only a manual gate asks a
+ *  person; the server refuses any other kind. */
 export function canAskAnyway(s: SkipConditionStepLike): boolean {
-  return !!s.gate && s.status === "skipped" && s.skip_condition?.state === "skipped";
+  return s.gate === "manual" && s.status === "skipped" && s.skip_condition?.state === "skipped";
 }
 
 /** What a waiting plugin gate shows: its plugin's latest note, when it

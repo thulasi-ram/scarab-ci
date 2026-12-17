@@ -298,7 +298,7 @@ async fn ask_anyway_re_arms_the_gate_without_its_condition() {
     // its condition.
     let not_gate = ask_anyway(&w.db, &w.clock, None, &run_id(), &id("build"), None, None).await;
     assert!(
-        matches!(not_gate, Err(RerunError::AskAnywayNotAGate(_))),
+        matches!(not_gate, Err(RerunError::AskAnywayNotManual(_))),
         "{not_gate:?}"
     );
 
@@ -339,6 +339,53 @@ async fn ask_anyway_re_arms_the_gate_without_its_condition() {
     w.settle().await;
     assert_eq!(w.step("deploy").await.status, StepStatus::Succeeded);
     assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
+}
+
+/// Only a `manual` gate asks a person: a timer, external or plugin gate
+/// asked anyway would pass with no one asked.
+#[tokio::test]
+async fn ask_anyway_is_refused_on_a_gate_that_is_not_manual() {
+    let w = World::deploy_pipeline().await;
+    w.db.set_step_gate(&run_id(), &id("approve"), "timer", Some(60))
+        .await
+        .unwrap();
+    w.build_publishes(json!({ "changes": 0 })).await;
+    assert_eq!(w.step("approve").await.status, StepStatus::Skipped);
+    let refused = ask_anyway(&w.db, &w.clock, None, &run_id(), &id("approve"), None, None).await;
+    match refused {
+        Err(e @ RerunError::AskAnywayNotManual(_)) => {
+            assert!(
+                e.to_string()
+                    .contains("only a manual gate can ask a person"),
+                "{e}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A gate asked anyway waits for a person: its `approve_when`, true from
+/// the same Results, does not release it.
+#[tokio::test]
+async fn a_gate_asked_anyway_does_not_decide_its_approve_when() {
+    let w = World::deploy_pipeline().await;
+    let mut ir = w.db.run_ir(&run_id()).await.unwrap().unwrap();
+    ir["steps"][1]["approve_when"] = json!(NO_CHANGES);
+    w.db.store_run_ir(&run_id(), &ir).await.unwrap();
+    w.build_publishes(json!({ "changes": 0 })).await;
+    assert_eq!(w.step("approve").await.status, StepStatus::Skipped);
+
+    ask_anyway(&w.db, &w.clock, None, &run_id(), &id("approve"), None, None)
+        .await
+        .unwrap();
+    w.settle().await;
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Pending, "it waits for a person");
+    assert_eq!(
+        gate.attempts.last().unwrap().outcome,
+        AttemptOutcome::Running
+    );
+    assert_eq!(w.step("deploy").await.status, StepStatus::Pending);
 }
 
 /// A Step with no needs is reached on the first pass, among the events Run

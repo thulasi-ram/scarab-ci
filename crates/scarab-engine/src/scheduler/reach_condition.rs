@@ -44,6 +44,10 @@ pub(super) enum SkipWhenStep {
     /// Go on as without the key: a gate to its `approve_when` and wait, a
     /// container Step to admission.
     Proceeds,
+    /// A gate someone asked anyway (ADR-0094 §7): it waits for a person.
+    /// Its `approve_when` is not decided for this reach, so no condition
+    /// can release the gate in place of the person who was asked for.
+    AskedAnyway,
     /// A container Step whose condition had no value: it is admitted
     /// without the shared-service check or skip-if-unchanged, and its
     /// launch fails it with failure class `config`.
@@ -86,7 +90,7 @@ impl Scheduler<'_> {
         };
         match skip_when_reach(&self.db.events(run).await?, step) {
             Some(SkipWhenReach::NotSkipped { error, .. }) => return Ok(not_skipped(error)),
-            Some(SkipWhenReach::AskedAnyway { .. }) => return Ok(SkipWhenStep::Proceeds),
+            Some(SkipWhenReach::AskedAnyway { .. }) => return Ok(SkipWhenStep::AskedAnyway),
             Some(SkipWhenReach::Skipped { .. }) => return Ok(SkipWhenStep::Leaves),
             None => {}
         }

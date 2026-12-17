@@ -56,7 +56,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             | RerunError::GuardedOff(_)
             | RerunError::BehindGuardedOff { .. }
             | RerunError::BehindSkippedByCondition { .. }
-            | RerunError::AskAnywayNotAGate(_)
+            | RerunError::AskAnywayNotManual(_)
             | RerunError::NotSkippedByCondition(_)
             | RerunError::ServicesTornDown { .. }
             | RerunError::Contended),
@@ -128,10 +128,10 @@ pub(crate) async fn rerun_step(
 }
 
 /// **Ask anyway** on a gate that is Skipped by condition: re-arm it without
-/// its `skip_when` for the reach this starts, so it is decided as it would
-/// be without the key (its `approve_when`, then a wait for a person, with its
-/// approvers, step-up and `gate.resolve` Policies), and the Steps after it
-/// come back. It adds a person and grants nothing, so it is authorized as a
+/// its `skip_when` for the reach this starts, so it waits for a person, with
+/// its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
+/// not decided for that reach), and the Steps after it come back. Only a
+/// `manual` gate asks a person, so only one can be asked anyway. It adds a person and grants nothing, so it is authorized as a
 /// Rerun is: recorded as a Rerun of the gate (a new Take) with who asked.
 #[utoipa::path(
     post,
@@ -144,7 +144,7 @@ pub(crate) async fn rerun_step(
         (status = 202, description = "the gate is re-armed: the body is the EXECUTED plan", body = RerunPlanResponse),
         (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "the step is not a gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again)")
+        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again)")
     )
 )]
 pub(crate) async fn ask_anyway(

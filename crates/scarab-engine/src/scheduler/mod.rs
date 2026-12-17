@@ -339,11 +339,16 @@ pub enum RerunError {
         .skipped.0
     )]
     BehindSkippedByCondition { step: StepId, skipped: StepId },
-    /// Ask anyway refused (ADR-0094 §7): the Step is not a gate. Only a gate
-    /// can be asked anyway; a container Step skipped by its condition is
-    /// rerun from a Step before it. Mapped to 409.
-    #[error("`{}` is not a gate; only a gate skipped by its `skip_when` can be asked anyway", .0 .0)]
-    AskAnywayNotAGate(StepId),
+    /// Ask anyway refused (ADR-0094 §7): the Step is not a `manual` gate.
+    /// Only a `manual` gate asks a person; a timer, external or plugin gate
+    /// would pass with no one asked, and a container Step skipped by its
+    /// condition is rerun from a Step before it. Mapped to 409.
+    #[error(
+        "`{}` is not a manual gate; only a manual gate can ask a person, so only a manual gate \
+         skipped by its `skip_when` can be asked anyway",
+        .0 .0
+    )]
+    AskAnywayNotManual(StepId),
     /// Ask anyway refused (ADR-0094 §7): the gate is not Skipped by
     /// condition now. Mapped to 409.
     #[error("gate `{}` was not skipped by its `skip_when`; there is nothing to ask anyway", .0 .0)]

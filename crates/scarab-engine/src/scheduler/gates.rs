@@ -1152,7 +1152,9 @@ impl<'a> Scheduler<'a> {
             }
             // Its `skip_when` first (ADR-0094 §1, §5), once per reach: a
             // gate Skipped by condition opens no wait, and one it did not
-            // skip is decided as without the key.
+            // skip is decided as without the key. One someone asked anyway
+            // waits for a person: its `approve_when` is not decided.
+            let mut asked_anyway = false;
             if open_gate_attempt(gate).is_none() {
                 if settings.is_none() {
                     settings = Some(self.gate_settings(run).await?);
@@ -1162,16 +1164,17 @@ impl<'a> Scheduler<'a> {
                     .and_then(|m| m.get(gate.step.0.as_str()))
                     .and_then(|s| s.skip_when.clone());
                 if let Some(expr) = skip_when {
-                    let reached = self.reach_skip_when(leader, run, &gate.step, &expr).await?;
-                    if reached != SkipWhenStep::Proceeds {
-                        continue;
+                    match self.reach_skip_when(leader, run, &gate.step, &expr).await? {
+                        SkipWhenStep::Proceeds => {}
+                        SkipWhenStep::AskedAnyway => asked_anyway = true,
+                        SkipWhenStep::Fails | SkipWhenStep::Leaves => continue,
                     }
                 }
             }
             // A `manual` gate's condition is decided when it is reached,
             // before its wait opens (ADR-0091 §2).
             let condition = match (open_gate_attempt(gate), gate.gate_kind.as_deref()) {
-                (None, Some("manual")) => {
+                (None, Some("manual")) if !asked_anyway => {
                     if settings.is_none() {
                         settings = Some(self.gate_settings(run).await?);
                     }

@@ -757,6 +757,9 @@ describe("a step skipped by condition", () => {
     expect(canAskAnyway(skipped)).toBe(true);
     // A container step has no Ask anyway: rerun it instead.
     expect(canAskAnyway({ ...skipped, gate: null })).toBe(false);
+    // Only a manual gate asks a person.
+    expect(canAskAnyway({ ...skipped, gate: "timer" })).toBe(false);
+    expect(canAskAnyway({ ...skipped, gate: "external" })).toBe(false);
   });
 
   it("a gate not skipped says why, and one asked for anyway names who asked", () => {

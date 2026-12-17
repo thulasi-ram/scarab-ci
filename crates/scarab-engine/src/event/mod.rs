@@ -260,7 +260,8 @@ pub const SKIP_WHEN_ASKED_ANYWAY: &str = "SkipWhenAskedAnyway";
 /// **Ask anyway** (ADR-0094 §7): `by` re-armed gate `step`, which was
 /// Skipped by condition, without its `skip_when` for this reach. Journaled
 /// in the Rerun's commit, after the gate's re-arm, so the reach it starts
-/// is decided as without the key (its `approve_when`, then a wait).
+/// waits for a person: neither its `skip_when` nor its `approve_when` is
+/// decided.
 ///
 /// An [`EventPayload::Raw`] entry, as a [`GateConditionNotApproved`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]

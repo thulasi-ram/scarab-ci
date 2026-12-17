@@ -659,15 +659,17 @@ pub async fn rerun_step_widened(
 
 /// **Ask anyway** (ADR-0094 §7): a Rerun of gate `gate`, which is Skipped by
 /// condition now, that re-arms it without deciding its `skip_when` for the
-/// reach it starts. The gate is then decided as without the key (its
-/// `approve_when`, then a wait for a person, with its approvers, step-up
-/// and `gate.resolve` Policies), and the Steps after it come back. Recorded
+/// reach it starts. The gate then waits for a person, with its approvers,
+/// step-up and `gate.resolve` Policies; its `approve_when` is not decided
+/// for that reach. The Steps after it come back. In a Fork Run it re-arms
+/// the Fork Run approval gate too, as any Rerun does. Recorded
 /// as a Rerun (`RunRerunRequested`, a new Take) followed by
 /// [`SkipWhenAskedAnyway`](crate::SkipWhenAskedAnyway) naming `by`.
 ///
-/// Refused on a Step that is not a gate ([`RerunError::AskAnywayNotAGate`])
-/// and on a gate that is not Skipped by condition now
-/// ([`RerunError::NotSkippedByCondition`]); otherwise as
+/// Refused on a Step that is not a `manual` gate, the only kind that asks
+/// a person ([`RerunError::AskAnywayNotManual`]), and on a gate that is not
+/// Skipped by condition now ([`RerunError::NotSkippedByCondition`]);
+/// otherwise as
 /// [`rerun_step_widened`].
 pub async fn ask_anyway(
     db: &dyn Db,
@@ -755,8 +757,8 @@ impl Intervention<'_> {
         // rerun replays and re-skips as needed). The gate never inspects the
         // target's own status.
         if self.ask_anyway {
-            if !target_step.is_gate() {
-                return Err(RerunError::AskAnywayNotAGate(target.clone()));
+            if target_step.gate_kind.as_deref() != Some("manual") {
+                return Err(RerunError::AskAnywayNotManual(target.clone()));
             }
             let skipped = target_step.status == StepStatus::Skipped
                 && skipped_by_condition(&db.events(run).await?, std::slice::from_ref(target_step))
