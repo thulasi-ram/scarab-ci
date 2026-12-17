@@ -33,7 +33,9 @@ release.yml uses that version's section as the GitHub Release text. See
   read its status. An invoke's exposed output is read only when the library step that writes it
   lists it in `results:`. The pinned build library's `push` step does not list `push`, so an
   `approve_when` cannot read `outputs.<invoke>.push` until the image library declares it.
-  `skip_when` and other templates still read any result a step publishes.
+  A library gate's `approve_when` that reads an input the caller binds in `with:` to a result
+  its step does not declare is refused the same way. `skip_when` and other templates still read
+  any result a step publishes.
 - In a `gate.approve_when`, the list of a matrix step's instances is read only as
   `size(outputs.plan)` or as the list of `all`, `exists`, `exists_one`, `filter` or `map`, each
   entry only as `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. Indexing the list,

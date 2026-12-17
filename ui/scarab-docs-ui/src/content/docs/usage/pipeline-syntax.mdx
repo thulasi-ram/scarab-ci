@@ -1490,7 +1490,12 @@ The condition reads:
   so a step read only this way needs no `results:`;
 - `event`, `inputs` and `matrix`. In a library, an input the caller binds in `with:` to a
   template over its own `outputs` (`with: { clean: "${{ outputs.scan.vulns == 0 }}" }`) counts as
-  a read of those `outputs`: every rule here applies to them as if the condition read them.
+  a read of those `outputs`: every rule here applies to them as if the condition read them. An
+  input is a string, number or boolean, so a whole list cannot be passed this way; compute the
+  value in the caller, `with: { changed: "${{ size(outputs.plan.filter(i, i.results.changes > 0)) }}" }`.
+  A status passed this way (`with: { status: "${{ run.steps.scan.status }}" }`) is a status, not
+  a result: like a `run.steps` read in the condition itself, it is not covered by the rule below
+  that every step read must have succeeded.
 
 Reading any other step is a compile error, and so is reading `secrets` or `env`.
 `approve_when` on a `timer`, `external` or plugin gate is a compile error too.

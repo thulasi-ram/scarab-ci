@@ -504,6 +504,9 @@ entry's results there needs `results:` on the matrix step; reading only statuses
 coordinates does not. A caller's `with:` template over `outputs`, bound to an input a library
 gate's `approve_when` reads, follows the same rules
 ([Approving by condition](/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when)).
+An input cannot hold a list, so a caller computes the value the gate needs, such as a count,
+rather than passing the list through `with:`. An `<e>.matrix.<dimension>` read must name one of
+the matrix step's dimensions.
 One instance stays readable by its id, `outputs["build[arch=linux/amd64]"]`. A Pipeline file's
 own steps see no change. Results are text a step wrote, so they
 reach a step only through `env:`, as every result does.
