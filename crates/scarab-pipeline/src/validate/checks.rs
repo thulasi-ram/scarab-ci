@@ -506,6 +506,23 @@ pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
     out
 }
 
+/// The Results each compiled Step declares, by id: its `results:`, or a
+/// plugin gate's declared outputs (ADR-0076 §7), even when it declares
+/// none. A Step that declares nothing is absent: it keeps the open ADR-0041
+/// map, any name it publishes.
+fn declared_results(ir: &PipelineIr) -> BTreeMap<&str, Vec<String>> {
+    ir.steps
+        .iter()
+        .filter_map(|s| match &s.plugin_gate {
+            Some(g) => Some((
+                s.id.as_str(),
+                g.outputs.iter().map(|o| o.name.clone()).collect(),
+            )),
+            None => (!s.results.is_empty()).then(|| (s.id.as_str(), s.results.clone())),
+        })
+        .collect()
+}
+
 /// Every `${{ outputs.<step>.<name> }}` read names a Step among the
 /// reader's own `needs` (the only results a Step reads at launch, git-bug
 /// 4c2d1f6), and a read of a Step that declares `results:` must name a
@@ -515,19 +532,7 @@ pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
 /// library Step's `outputs.b` is its own library's `b`, never a Step of the
 /// same name elsewhere.
 pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
-    // A plugin gate's results are its declared outputs (ADR-0076 §7), even
-    // when it declares none.
-    let declared: BTreeMap<&str, Vec<String>> = ir
-        .steps
-        .iter()
-        .filter_map(|s| match &s.plugin_gate {
-            Some(g) => Some((
-                s.id.as_str(),
-                g.outputs.iter().map(|o| o.name.clone()).collect(),
-            )),
-            None => (!s.results.is_empty()).then(|| (s.id.as_str(), s.results.clone())),
-        })
-        .collect();
+    let declared = declared_results(ir);
     // A `with:` template already checked, by the invoke Step that wrote it:
     // every Step a library inlines carries its invocation's bindings.
     let mut seen: BTreeSet<(&str, String, &str)> = BTreeSet::new();
@@ -648,4 +653,110 @@ fn loop_read_problems(
             diagnostics.push(d);
         }
     }
+}
+
+/// Each Step whose `outputs` a `gate.approve_when` reads declares
+/// `results:` (ADR-0095 §3). A declared Result must arrive, so a Step that
+/// succeeded has every Result the condition can read, and `{}` there means
+/// only an allowed failure, which does not approve. A Step that declares
+/// none could succeed and publish nothing, and `!has(outputs.scan.vulns)`
+/// would approve: on a server with results egress off, on every Run. An
+/// invoke's exposed output counts as declared by the invoke. `skip_when`
+/// and the other templates keep the open map. The name of a Result a Step
+/// does declare is checked with every template ([`validate_output_reads`]).
+pub(crate) fn validate_declared_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
+    let declared = declared_results(ir);
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for gate in &ir.steps {
+        let Some(expr) = crate::validate::approve_when::condition_of(gate) else {
+            continue;
+        };
+        let Ok(reads) = cel::reads(expr) else {
+            continue;
+        };
+        // A matrix gate's copies are reported once, by the id written.
+        let by = match (gate.matrix_values.is_empty(), gate.id.ends_with(']')) {
+            (false, true) => gate
+                .id
+                .rfind('[')
+                .map_or(gate.id.as_str(), |i| &gate.id[..i]),
+            _ => gate.id.as_str(),
+        };
+        let view = gate.scope.as_ref().map(|s| &s.outputs);
+        // A scope whose `inputs` are the Run's reads a name it has no view
+        // of as a compiled id; a library scope reads only its view.
+        let by_id = gate
+            .scope
+            .as_ref()
+            .is_none_or(|s| s.inputs == ScopeInputs::Run);
+        for r in reads.iter().filter(|r| r.var == "outputs") {
+            let read = [r.first.as_deref(), r.second.as_deref()]
+                .into_iter()
+                .map_while(|k| k)
+                .fold("outputs".to_string(), |at, k| format!("{at}.{k}"));
+            // Each Step the read reaches, by the name the condition gives it.
+            let reached: Vec<(&str, &str)> = match (&r.first, view) {
+                (Some(name), Some(view)) => match view.get(name) {
+                    Some(OutputSource::Step(id)) => vec![(name.as_str(), id.as_str())],
+                    Some(OutputSource::Invoke(_)) => vec![],
+                    Some(OutputSource::Instances(list)) => list
+                        .iter()
+                        .map(|i| (name.as_str(), i.step.as_str()))
+                        .collect(),
+                    None if by_id => steps_named(ir, name),
+                    None => vec![],
+                },
+                (Some(name), None) => steps_named(ir, name),
+                (None, Some(view)) => view
+                    .iter()
+                    .flat_map(|(name, source)| match source {
+                        OutputSource::Step(id) => vec![(name.as_str(), id.as_str())],
+                        OutputSource::Invoke(_) => vec![],
+                        OutputSource::Instances(list) => list
+                            .iter()
+                            .map(|i| (name.as_str(), i.step.as_str()))
+                            .collect(),
+                    })
+                    .collect(),
+                (None, None) => gate
+                    .needs
+                    .0
+                    .iter()
+                    .map(|n| (n.as_str(), n.as_str()))
+                    .collect(),
+            };
+            let Some((name, _)) = reached
+                .into_iter()
+                .find(|(_, id)| !declared.contains_key(id))
+            else {
+                continue;
+            };
+            let result = r.second.as_deref().unwrap_or("<name>");
+            let d = format!(
+                "step `{by}`: `gate.approve_when` reads `{read}`, but step `{name}` declares no \
+                 `results:`; add `results: [{result}]` to `{name}` (a declared Result must \
+                 arrive, so a Step that succeeds always has it), or read only its status with \
+                 `run.steps`"
+            );
+            if seen.insert(d.clone()) {
+                diagnostics.push(d);
+            }
+        }
+    }
+}
+
+/// The compiled Steps `name` names in a Pipeline-file condition, each with
+/// `name`: the Step of that id, or each instance of the matrix Step of that
+/// id.
+fn steps_named<'a>(ir: &'a PipelineIr, name: &'a str) -> Vec<(&'a str, &'a str)> {
+    ir.steps
+        .iter()
+        .filter(|s| {
+            s.id == name
+                || s.id
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('['))
+        })
+        .map(|s| (name, s.id.as_str()))
+        .collect()
 }

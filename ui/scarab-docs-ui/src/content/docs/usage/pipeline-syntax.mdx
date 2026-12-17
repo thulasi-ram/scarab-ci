@@ -1469,7 +1469,10 @@ run. When it is anything else, the gate waits for a person, as any `manual` gate
 The condition reads:
 
 - `outputs.<id>.<name>` of the gate's direct `needs`, for a result that step lists in
-  `results:`, the same rule as every other template;
+  `results:`. A step that lists no `results:` cannot be read through `outputs` here, not even as
+  a whole (`size(outputs.scan)`), only through its status. A listed result must arrive, so a
+  step that succeeded always has it; a step that lists none can succeed and publish nothing, and
+  then `!has(outputs.scan.vulns)` would approve. A library's exposed output counts as listed;
 - `run.steps.<id>.status` of any step upstream of the gate through `needs`
   (see [Reading a step's status](#reading-a-steps-status-runsteps));
 - `event`, `inputs` and `matrix`.

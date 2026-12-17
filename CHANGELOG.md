@@ -49,6 +49,13 @@ release.yml uses that version's section as the GitHub Release text. See
   with IR version 6, which a server before this one refuses to advance, so upgrade every replica
   first. See
   [Approving by condition](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#approving-by-condition-approve_when).
+- A `gate.approve_when` reads only results its steps list in `results:`. A Pipeline whose
+  `approve_when` reads `outputs` of a step that lists none, such as `!has(outputs.scan.vulns)`,
+  no longer compiles: such a step can succeed and publish nothing (on a server with results
+  egress off, on every Run), and the condition would approve. Add `results: [vulns]` to the
+  step and have it always write the file, `0` when there is nothing to report, or read only
+  `run.steps.scan.status`. `skip_when` and other templates still read any result a step
+  publishes.
 - A step that needs a matrix step whose `exclude` removes every combination is a compile error
   that names both steps, in a Pipeline file and in a library. Before, the need fanned in over
   nothing, the step started with the Run, and a condition over the empty list

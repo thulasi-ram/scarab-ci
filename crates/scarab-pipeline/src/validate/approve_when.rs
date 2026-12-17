@@ -7,7 +7,9 @@
 //! Step upstream of the gate, and in a library both name that library's own
 //! Steps. This module adds what is particular to the condition: the kind it
 //! is written on, that it parses within the expression limits, and that it
-//! reads neither `secrets` nor `env`.
+//! reads neither `secrets` nor `env`. That each Step whose `outputs` it reads
+//! declares `results:` is checked with the other reads of Results
+//! (`validate_declared_reads`).
 
 use crate::cel::{self, Read};
 use crate::ir::PipelineIr;

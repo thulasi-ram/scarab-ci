@@ -1629,8 +1629,84 @@ fn a_result_read_through_a_loop_variable_is_checked() {
         );
     }
     compile_with(caller, &lib("changes", ", results: [changes]"));
-    // A Step that declares no `results:` publishes any name.
-    compile_with(caller, &lib("chnges", ""));
+    // A Step that declares no `results:` publishes any name, which a
+    // template reads; an `approve_when` reads only declared Results.
+    let e = errors_with(caller, &lib("chnges", ""));
+    assert_eq!(
+        e,
+        [
+            "step `q/approve`: `gate.approve_when` reads `outputs.plan`, but step `plan` declares \
+          no `results:`; add `results: [<name>]` to `plan` (a declared Result must arrive, so a \
+          Step that succeeds always has it), or read only its status with `run.steps`"
+        ]
+    );
+}
+
+/// An `approve_when` reads only Results its Steps declare (ADR-0095 §3):
+/// a Step that declares none could succeed and publish nothing, and
+/// `!has(...)` of it would approve, on a server with results egress off on
+/// every Run. A Step's status stays readable; `skip_when` and templates
+/// keep the open map.
+#[test]
+fn an_approve_when_reads_only_declared_results() {
+    let yaml = |scan: &str, condition: &str| {
+        format!(
+            "steps:\n  - {{ id: scan, image: busybox{scan} }}\n  - {{ id: approve, needs: [scan], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n"
+        )
+    };
+    let hint = |read: &str, result: &str| {
+        format!(
+            "step `approve`: `gate.approve_when` reads `{read}`, but step `scan` declares no \
+             `results:`; add `results: [{result}]` to `scan` (a declared Result must arrive, so \
+             a Step that succeeds always has it), or read only its status with `run.steps`"
+        )
+    };
+    for (condition, read, result) in [
+        ("!has(outputs.scan.vulns)", "outputs.scan.vulns", "vulns"),
+        ("size(outputs.scan) == 0", "outputs.scan", "<name>"),
+        ("!('vulns' in outputs.scan)", "outputs.scan", "<name>"),
+    ] {
+        assert_eq!(
+            errors(&yaml("", condition)),
+            [hint(read, result)],
+            "{condition}"
+        );
+    }
+    compile(&yaml(", results: [vulns]", "!has(outputs.scan.vulns)"));
+    compile(&yaml("", "run.steps.scan.status == 'succeeded'"));
+    // `skip_when` and a template keep the open map.
+    compile("steps:\n  - { id: scan, image: busybox }\n  - { id: g, needs: [scan], gate: manual, skip_when: \"!has(outputs.scan.vulns)\" }\n  - { id: t, needs: [scan], image: busybox, env: [[V, \"${{ outputs.scan.vulns }}\"]] }\n");
+    // A matrix instance read by id, and a library Step.
+    let e = errors(
+        "steps:\n  - { id: scan, image: busybox, matrix: { dimensions: { p: [a, b] } } }\n  - { id: approve, needs: [scan], gate: { kind: manual, approve_when: \"!has(outputs['scan[p=a]'].vulns)\" } }\n",
+    );
+    assert!(
+        e.iter().any(|d| d.contains(
+            "reads `outputs.scan[p=a].vulns`, but step `scan[p=a]` declares no `results:`"
+        )),
+        "{e:?}"
+    );
+    let lib = |scan: &str| {
+        libs(&[(
+            ".scarab/lib/q.yaml",
+            &yaml(scan, "!has(outputs.scan.vulns)"),
+        )])
+    };
+    let caller = "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n";
+    let e = errors_with(caller, &lib(""));
+    assert!(
+        e.iter().any(|d| d.starts_with("step `q/approve`: `gate.approve_when` reads `outputs.scan.vulns`, but step `scan` declares no")),
+        "{e:?}"
+    );
+    compile_with(caller, &lib(", results: [vulns]"));
+    // An invoke's exposed output counts as declared by the invoke.
+    compile_with(
+        "steps:\n  - { id: d, invoke: file:.scarab/lib/o.yaml }\n  - { id: approve, needs: [d], gate: { kind: manual, approve_when: \"!has(outputs.d.url)\" } }\n",
+        &libs(&[(
+            ".scarab/lib/o.yaml",
+            "interface: { outputs: [url] }\nsteps:\n  - { id: url, image: busybox }\n",
+        )]),
+    );
 }
 
 #[test]
