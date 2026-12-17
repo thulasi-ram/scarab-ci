@@ -9,7 +9,7 @@ use crate::compile::{compile_with_libraries, compile_yaml, Libraries};
 use crate::diagnostic::PipelineError;
 use crate::ir::stored_gate;
 use crate::ir::PipelineIr;
-use crate::ir::{IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN};
+use crate::ir::{IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN};
 use crate::params::Interface;
 use crate::render::{decide_condition, ConditionDecision, Results, StepStatuses};
 use crate::render::{decide_skip_when, skip_when_scope, SkipDecision};
@@ -1064,6 +1064,14 @@ steps:
 #[test]
 fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_values() {
     let ir = compile(COVERAGE);
+    // It reads `outputs`: a server that would approve from a Step that did
+    // not succeed refuses the Run by its version.
+    assert_eq!(ir.ir_version, IR_VERSION_APPROVE_WHEN_OUTPUTS);
+    let statuses_only = compile(&COVERAGE.replace(
+        "outputs.coverage.percent >= 80 && run.steps.trivy.status == 'succeeded'",
+        "run.steps.trivy.status == 'succeeded'",
+    ));
+    assert!(statuses_only.ir_version < IR_VERSION_APPROVE_WHEN_OUTPUTS);
     let gate = step_by_id(&ir, "approve");
     let stored = serde_json::to_value(gate).unwrap();
     assert_eq!(stored["gate"], "manual");

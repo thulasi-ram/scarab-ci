@@ -21,8 +21,8 @@ use crate::compile::matrix::{
 };
 use crate::diagnostic::PipelineError;
 use crate::ir::{
-    requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers, IR_VERSION_INSTANCES,
-    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
+    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -510,8 +510,24 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     if ir.steps.iter().any(|s| s.skip_when.is_some()) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_SKIP_WHEN);
     }
+    // Nor may a server that would approve from a Step that did not succeed
+    // (ADR-0095 §7).
+    if ir.steps.iter().any(approve_when_reads_outputs) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_APPROVE_WHEN_OUTPUTS);
+    }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
+}
+
+/// Whether `step` is a gate whose `approve_when` reads `outputs`. One that
+/// does not parse counts: the check refuses it later.
+fn approve_when_reads_outputs(step: &StepSpec) -> bool {
+    step.gate
+        .as_ref()
+        .and_then(|g| g.approve_when.as_deref())
+        .is_some_and(|expr| {
+            cel::reads(expr).map_or(true, |reads| reads.iter().any(|r| r.var == "outputs"))
+        })
 }
 
 /// Give a `skip_when` of the Pipeline file that reads a matrix Step among
