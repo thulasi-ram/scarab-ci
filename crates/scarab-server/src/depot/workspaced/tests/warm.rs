@@ -783,3 +783,26 @@ async fn a_tree_put_that_is_not_in_canonical_form_is_refused_as_skew() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+/// A warm write refused for lack of space answers 507 with a body that
+/// names the full warm tier (git-bug 6daae1d), not the generic 500 every
+/// other backend error gets: the drain helper reads 507 to exit 13, and the
+/// Attempt's failure then names the full Depot. Provoking a real `ENOSPC` on
+/// a test machine's filesystem is not practical; the backend's message
+/// shapes are pinned in `scarab_storage::tiered`.
+#[tokio::test]
+async fn a_full_warm_tier_answers_507_naming_it() {
+    use axum::response::IntoResponse;
+
+    let response = WsError::WarmFull.into_response();
+    assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(
+        response.status().as_u16(),
+        scarab_workspace_client::DEPOT_WARM_FULL_STATUS
+    );
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("warm tier is out of space"), "{body}");
+}

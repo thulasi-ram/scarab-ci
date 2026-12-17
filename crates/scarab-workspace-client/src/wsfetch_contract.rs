@@ -104,3 +104,18 @@ pub const EXIT_FETCH_INPUT_CONFLICT: i32 = 5;
 /// 1. A server from before this code reads 6 in its default arm, as
 /// never-started infra, and a fetcher from before it never exits 6.
 pub const EXIT_FETCH_DEPOT_UNAVAILABLE: i32 = 6;
+
+/// `scarab-wsfetch drain` exit code: the Data Depot refused a write because
+/// its warm tier is out of space ([`DEPOT_WARM_FULL_STATUS`], git-bug
+/// 6daae1d). The other drain codes (10 transient, 11 output contract, 12
+/// record POST failed) are hints the executor reads only when the Depot holds
+/// no record; this one too. A distinct code, so the Attempt's failure can
+/// name the full Depot instead of a lost sidecar. An executor from before it
+/// reads 13 as any other transient exit.
+pub const EXIT_DRAIN_DEPOT_WARM_FULL: i32 = 13;
+
+/// The status the Data Depot answers a write with when its warm tier is out
+/// of space (`ENOSPC` or `EDQUOT` on the warm volume): 507 Insufficient
+/// Storage. Still a 5xx, so a client waits it out like other server weather:
+/// the warm sweep may free space within a minute.
+pub const DEPOT_WARM_FULL_STATUS: u16 = 507;

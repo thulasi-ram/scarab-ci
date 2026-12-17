@@ -2,9 +2,10 @@
 //! its workspace snapshot drains, or its artifacts are harvested.
 
 use super::{classify_failed_pod, pod_state, unschedulable_within_grace};
+use crate::drain::DEPOT_WARM_FULL_CAUSE;
 use crate::names::{
-    ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_WS_ROOT, RESULTS_EGRESS_CONTAINER,
-    STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+    ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_WS_DRAIN_DEPOT_FULL,
+    ANNOTATION_WS_ROOT, RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
 };
 use k8s_openapi::api::core::v1::Pod;
 use scarab_engine::ports::{ExecState, FailureClass};
@@ -196,12 +197,7 @@ pub(crate) fn settled_state(pod: &Pod, harvesting: bool, now_secs: i64) -> ExecS
             class: FailureClass::Infra {
                 never_started: false,
             },
-            cause: Some(
-                "workspace snapshot lost: the step exited 0 but its egress sidecar \
-                 died before the drain recorded a root — the emptyDir is gone and \
-                 the snapshot can never be produced (ADR-0061 part 4)"
-                    .to_string(),
-            ),
+            cause: Some(snapshot_lost_cause(pod)),
         },
         // The artifacts twin of the rule above (git-bug 0440e6a, red team
         // K1): the egress is gone (or past the reporting ceiling) and the
@@ -608,6 +604,28 @@ fn workspace_snapshot_lost(pod: &Pod, now_secs: i64) -> bool {
             .is_some_and(|a| a.get(ANNOTATION_WS_ROOT).is_some_and(|v| !v.is_empty()))
 }
 
+/// The cause of a lost Workspace Snapshot. When the drain failed because the
+/// Data Depot's warm tier was full (the drain leg recorded
+/// [`ANNOTATION_WS_DRAIN_DEPOT_FULL`]), that is the cause, not the sidecar:
+/// the kubelet stopped the sidecar at its grace period while the Depot kept
+/// refusing the drain (git-bug 6daae1d). Both start "workspace snapshot
+/// lost", which the chaos checker reads.
+fn snapshot_lost_cause(pod: &Pod) -> String {
+    let depot_full = pod
+        .metadata
+        .annotations
+        .as_ref()
+        .is_some_and(|a| a.contains_key(ANNOTATION_WS_DRAIN_DEPOT_FULL));
+    if depot_full {
+        format!("workspace snapshot lost: {DEPOT_WARM_FULL_CAUSE}")
+    } else {
+        "workspace snapshot lost: the step exited 0 but its egress sidecar \
+         died before the drain recorded a root — the emptyDir is gone and \
+         the snapshot can never be produced (ADR-0061 part 4)"
+            .to_string()
+    }
+}
+
 /// Whether the settle leg still owes an artifact harvest for this Pod (ADR-0052)
 /// — pure and derived entirely from the Pod, so it survives a control-plane
 /// restart and every re-poll reaches the same verdict.
@@ -639,8 +657,8 @@ mod tests {
         workspace_snapshot_lost, WorkspaceLeg, RESULTS_DRAIN_SLACK_SECS, SETTLING_HINT_SECS,
     };
     use crate::names::{
-        ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_WS_ROOT,
-        RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+        ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_WS_DRAIN_DEPOT_FULL,
+        ANNOTATION_WS_ROOT, RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
     };
     use crate::status::{outlived_deadline, pod_state, unix_secs};
     use crate::test_support::NOW;
@@ -1574,6 +1592,38 @@ mod tests {
         let settled = settling_pod_with("Succeeded", 0, false, true, true);
         assert!(!workspace_snapshot_lost(&settled, NOW));
         assert_eq!(settled_state(&settled, true, NOW), ExecState::Succeeded);
+    }
+
+    /// A snapshot lost while the Depot refused the drain for lack of space
+    /// names the full Depot, not the sidecar (git-bug 6daae1d: every Run of a
+    /// production install dead-lettered with "egress sidecar died" while the
+    /// `ENOSPC` showed only in the Depot's log).
+    #[test]
+    fn a_snapshot_lost_to_a_full_depot_names_the_depot() {
+        let mut lost = settling_pod_with("Succeeded", 0, false, true, false);
+        lost.metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(ANNOTATION_WS_DRAIN_DEPOT_FULL.to_string(), "true".into());
+        match settled_state(&lost, true, NOW) {
+            ExecState::Failed {
+                class:
+                    FailureClass::Infra {
+                        never_started: false,
+                    },
+                cause: Some(cause),
+                ..
+            } => {
+                assert!(
+                    cause.starts_with(
+                        "workspace snapshot lost: the Data Depot's warm tier is out of space"
+                    ),
+                    "{cause}"
+                );
+                assert!(!cause.contains("sidecar died"), "{cause}");
+            }
+            other => panic!("expected the lost-snapshot infra failure, got {other:?}"),
+        }
     }
 
     /// It must not become a way to hang a Run either. While the sidecar is alive

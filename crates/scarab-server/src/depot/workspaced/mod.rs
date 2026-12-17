@@ -203,6 +203,11 @@ const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// reported the same volume unready. See [`warm_has`].
 static WARM_READ_FAILED: AtomicU64 = AtomicU64::new(0);
 
+/// Warm PUTs refused because the warm volume is out of space ([`warm_put`]).
+/// Added to the tiering crate's `warm_full` count on `/metrics`: the PUT
+/// routes write warm directly, not through the tiered store that counts.
+static WARM_PUT_FULL: AtomicU64 = AtomicU64::new(0);
+
 /// Pack-reclaimer counters (git-bug ad79c90), exposed on `/metrics`.
 /// Process-wide like [`WARM_READ_FAILED`]: the reclaimer is one loop per
 /// replica and the numbers are operator evidence, not correctness state.
@@ -895,6 +900,10 @@ enum WsError {
     /// The client sent a hash that does not match the bytes, an unparseable
     /// body, or too many hashes.
     BadRequest(String),
+    /// A warm write failed because the warm volume is out of space or inodes
+    /// (`ENOSPC`/`EDQUOT`, git-bug 6daae1d). 507, not the generic 500, so a
+    /// drain can tell the Step's Attempt that the Depot is full.
+    WarmFull,
     Backend(String),
 }
 
@@ -919,6 +928,12 @@ impl IntoResponse for WsError {
             WsError::ScopeForbidden(m) => (StatusCode::FORBIDDEN, m).into_response(),
             WsError::NotFound => (StatusCode::NOT_FOUND, "not found").into_response(),
             WsError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
+            WsError::WarmFull => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "the Data Depot's warm tier is out of space (no space left on device); \
+                 see the Depot's log and the scarab_workspace_warm_* metrics",
+            )
+                .into_response(),
             WsError::Backend(m) => {
                 tracing::error!(error = %m, "workspace service backend error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage backend error").into_response()
@@ -933,6 +948,31 @@ impl From<StorageError> for WsError {
             StorageError::NotFound => WsError::NotFound,
             other => WsError::Backend(other.to_string()),
         }
+    }
+}
+
+/// Write a content object to the warm tier, for the PUT routes. A write that
+/// failed for lack of space (`ENOSPC`, `EDQUOT`) is [`WsError::WarmFull`],
+/// logged at ERROR with the warm directory and counted on
+/// `scarab_workspace_warm_full_total`: before git-bug 6daae1d it was a bare
+/// 500, and the Step's Attempt blamed a lost egress sidecar.
+async fn warm_put(state: &WorkspaceState, key: &str, bytes: Vec<u8>) -> Result<(), WsError> {
+    match state.warm.put(key, bytes).await {
+        Ok(()) => Ok(()),
+        Err(e) if scarab_storage::tiered::is_out_of_space(&e) => {
+            WARM_PUT_FULL.fetch_add(1, Ordering::Relaxed);
+            tracing::error!(
+                warm_dir = %state.warm_dir.display(),
+                key,
+                error = %e,
+                "warm tier out of space (ENOSPC/EDQUOT): the write is refused with 507 and \
+                 the Step's drain fails. Check free bytes AND free inodes on the warm \
+                 volume (scarab_workspace_warm_used_bytes, scarab_workspace_warm_inodes_free); \
+                 lower workspace.warmBudgetBytes or grow the volume"
+            );
+            Err(WsError::WarmFull)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 

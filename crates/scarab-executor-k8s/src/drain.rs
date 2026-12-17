@@ -168,6 +168,14 @@ pub(crate) enum DrainExecOutcome {
 /// consulted only when there is no record at all.
 const WSFETCH_EXIT_OUTPUT_CONTRACT: i32 = 11;
 
+/// What the Attempt's failure says when the Data Depot refused the drain
+/// because its warm tier is out of space (git-bug 6daae1d). Before it, the
+/// failure read "egress sidecar died", and the `ENOSPC` showed only in the
+/// Depot's own log.
+pub(crate) const DEPOT_WARM_FULL_CAUSE: &str =
+    "the Data Depot's warm tier is out of space (no space left on device); \
+     see the Depot's log and `scarab_workspace_warm_*` metrics";
+
 /// What a drain attempt means for the Attempt — pure over
 /// `(record, exec outcome)`, so tests construct every interleaving instead of
 /// scheduling it. The order of consultation IS the contract: record first,
@@ -189,6 +197,12 @@ pub(crate) enum DrainDecision {
     /// Indeterminate or plausibly-weather: re-drive next poll, bounded by the
     /// drain escalation clock (`drain_failure`).
     Transient(String),
+    /// The Depot refused the drain: its warm tier is out of space (helper
+    /// exit [`scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL`]). Re-driven
+    /// like [`Transient`](Self::Transient) (the Depot's sweep may free space),
+    /// with [`DEPOT_WARM_FULL_CAUSE`] as the cause, and recorded on the Pod
+    /// so a later lost-snapshot verdict can name it.
+    DepotWarmFull,
 }
 
 /// RECORD-FIRST classification of a drain attempt (ADR-0061 s3-drain).
@@ -232,6 +246,11 @@ pub(crate) fn classify_drain(
                  the drain record itself did not survive to carry the detail)"
                     .to_string(),
             )
+        }
+        DrainExecOutcome::Exit(code)
+            if *code == scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL =>
+        {
+            DrainDecision::DepotWarmFull
         }
         DrainExecOutcome::Exit(code) if *code == 126 || *code == 127 => {
             DrainDecision::FatalConfig(format!(
@@ -749,6 +768,17 @@ mod tests {
 
     /// Kills escalating a container that merely was not ready: an exec that
     /// never STARTED proves nothing about the image and must re-drive.
+    #[test]
+    fn a_full_depot_without_a_record_is_its_own_decision() {
+        assert_eq!(
+            classify_drain(
+                None,
+                &DrainExecOutcome::Exit(scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL)
+            ),
+            DrainDecision::DepotWarmFull
+        );
+    }
+
     #[test]
     fn an_exec_that_never_started_re_drives() {
         assert!(matches!(

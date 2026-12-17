@@ -12,7 +12,7 @@ use crate::depot::workspaced::{
     WorkspaceState, PACK_RECLAIM_ORPHAN_BYTES, PACK_RECLAIM_ORPHAN_OBJECTS, PACK_RECLAIM_PACKS,
     PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS, WARM_BUDGET_BYTES, WARM_EVICTED_BYTES_CACHE,
     WARM_EVICTED_BYTES_DURABLE, WARM_EVICTED_OBJECTS_CACHE, WARM_EVICTED_OBJECTS_DURABLE,
-    WARM_EVICT_PASS_SKIPPED, WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL,
+    WARM_EVICT_PASS_SKIPPED, WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL, WARM_PUT_FULL,
     WARM_READ_FAILED,
 };
 
@@ -141,7 +141,7 @@ scarab_depot_blob_authz_walks_total {}
         state.warm_used_bytes.load(Ordering::Relaxed),
         tier.cold_fallback,
         tier.warm_write_failed,
-        tier.warm_full,
+        tier.warm_full + WARM_PUT_FULL.load(Ordering::Relaxed),
         tier.warm_backfill_failed,
         WARM_READ_FAILED.load(Ordering::Relaxed),
         PACK_RECLAIM_ROWS.load(Ordering::Relaxed),

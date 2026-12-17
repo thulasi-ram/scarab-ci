@@ -4,12 +4,12 @@
 use super::K8sExecutor;
 use crate::drain::{
     classify_drain, drain_failure_verdict, evidence_lost_cause, pod_fence, select_drain_anchor,
-    DrainDecision, DrainVerdict, DriveErr,
+    DrainDecision, DrainVerdict, DriveErr, DEPOT_WARM_FULL_CAUSE,
 };
 use crate::names::{
     ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_ROOTS,
-    ANNOTATION_WS_DRAIN_FIRST_FAILURE, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_OUTPUTS,
-    ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
+    ANNOTATION_WS_DRAIN_DEPOT_FULL, ANNOTATION_WS_DRAIN_FIRST_FAILURE, ANNOTATION_WS_IDENTITY,
+    ANNOTATION_WS_OUTPUTS, ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::workspace::{egress_release_cmd, ARTIFACTS_MOUNT_PATH};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
@@ -190,6 +190,40 @@ impl K8sExecutor {
                         // cannot be allowed to wedge the step to its budget.
                         DrainDecision::FatalConfig(cause) => {
                             return Err(DriveErr::OutputContract(cause))
+                        }
+                        // The Depot is full: re-driven like any transient
+                        // failure, but first recorded on the Pod, so a
+                        // snapshot lost to the sidecar's grace period
+                        // names the full Depot (git-bug 6daae1d).
+                        DrainDecision::DepotWarmFull => {
+                            if !annotations.contains_key(ANNOTATION_WS_DRAIN_DEPOT_FULL) {
+                                let patch = serde_json::json!({
+                                    "metadata": { "annotations": {
+                                        ANNOTATION_WS_DRAIN_DEPOT_FULL: "true",
+                                    } }
+                                });
+                                // Best effort: a failed patch only costs the
+                                // specific wording, and the next failed drive
+                                // tries again.
+                                if let Err(e) = pods
+                                    .patch(&name, &PatchParams::default(), &Patch::Merge(&patch))
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        pod = %name,
+                                        error = %e,
+                                        "could not record the full Depot on the Pod"
+                                    );
+                                }
+                            }
+                            return Err(self
+                                .drain_failure(
+                                    pods,
+                                    &name,
+                                    &annotations,
+                                    DEPOT_WARM_FULL_CAUSE.to_string(),
+                                )
+                                .await);
                         }
                         DrainDecision::Transient(cause) => {
                             // With no record, the helper's own last line is

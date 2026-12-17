@@ -153,6 +153,14 @@ pub(crate) const ANNOTATION_CACHE_ROOTS: &str = "scarab.io/cache-roots";
 /// artifact-harvest failures keep their own transient loop.
 pub(crate) const ANNOTATION_WS_DRAIN_FIRST_FAILURE: &str = "scarab.dev/ws-drain-first-failure-ms";
 
+/// Set (to `"true"`) on a Pod whose drain the Data Depot refused because its
+/// warm tier is out of space (the drain helper's exit 13, git-bug 6daae1d).
+/// The settle rule reads it when the egress sidecar is gone before the drain
+/// recorded a root, so the Attempt's failure names the full Depot instead of
+/// a lost sidecar. Written once, only if absent; a later successful drain
+/// makes it moot (the root annotation wins).
+pub(crate) const ANNOTATION_WS_DRAIN_DEPOT_FULL: &str = "scarab.dev/ws-drain-depot-warm-full";
+
 /// Name prefix for a sidecar service container (ADR-0058); the index makes each
 /// service in a Step deterministic and unique (`service-0`, `service-1`, …).
 pub(crate) const SERVICE_CONTAINER_PREFIX: &str = "service-";

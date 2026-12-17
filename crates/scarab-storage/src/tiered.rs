@@ -211,11 +211,19 @@ fn looks_full(message: &str) -> bool {
     m.contains("no space left") || m.contains("os error 28") || m.contains("quota")
 }
 
+/// Is `err` a write that failed because the volume is out of space
+/// (`ENOSPC`, or a quota: `EDQUOT`)? See [`looks_full`] for why this reads
+/// the message. The Data Depot answers such a warm write with its own status
+/// (git-bug 6daae1d), so a drain that hits it can say so.
+pub fn is_out_of_space(err: &StorageError) -> bool {
+    matches!(err, StorageError::Backend(m) if looks_full(m))
+}
+
 /// Record + log one failed warm write. Never returns an error: see the module
 /// docs — cold is the promise, warm is the cache.
 fn note_warm_write_failure(op: &str, err: &StorageError) {
     WARM_WRITE_FAILED.fetch_add(1, Ordering::Relaxed);
-    let full = matches!(err, StorageError::Backend(m) if looks_full(m));
+    let full = is_out_of_space(err);
     if full {
         WARM_FULL.fetch_add(1, Ordering::Relaxed);
         tracing::warn!(
@@ -884,5 +892,14 @@ mod tests {
         assert!(looks_full("io error: os error 28"));
         assert!(looks_full("QuotaExceeded"));
         assert!(!looks_full("connection refused"));
+        // EDQUOT, as the local backend spells it.
+        assert!(is_out_of_space(&StorageError::Backend(
+            "Unable to open file: Disk quota exceeded (os error 122)".into()
+        )));
+        // Only a backend's own error: an HTTP answer is the caller's to read.
+        assert!(!is_out_of_space(&StorageError::Status {
+            status: 500,
+            body: "no space left".into()
+        }));
     }
 }
