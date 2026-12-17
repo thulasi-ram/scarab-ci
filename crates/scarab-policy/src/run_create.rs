@@ -277,10 +277,18 @@ policy_struct! {
         /// prod gate reads `has(g.skip_when)`.
         pub skip_when: Option<FreeText>,
         /// The gate is an Environment approval gate: the Environment's
-        /// approvers release it. Absent from inputs recorded before it
-        /// existed, so a rule reads it as
+        /// approvers release it, as Run creation marked it on the stored
+        /// gate. Absent from inputs recorded before it existed, so a rule
+        /// reads it as
         /// `has(g.environment_approval_gate) && g.environment_approval_gate`.
         pub environment_approval_gate: Option<bool>,
+        /// The ids of the Steps upstream of the gate through `needs`,
+        /// directly or through other Steps, that have a `skip_when`, in
+        /// Pipeline order: a skip there skips the gate too, so a rule can
+        /// refuse a skip placed on a Step in front of a prod gate. Absent
+        /// from inputs recorded before it existed, so a rule reads it as
+        /// `has(g.upstream_skip_when) && size(g.upstream_skip_when) > 0`.
+        pub upstream_skip_when: Option<Capped<String, MAX_STEPS>>,
     }
 }
 
@@ -586,9 +594,18 @@ pub fn input_from_pipeline(
                     "dependent Steps",
                 )?,
                 skip_when: s.skip_when.clone().map(FreeText),
+                // The mark Run creation stores on the gate: only a Run an
+                // Environment governs has one, and a Fork Run approval gate
+                // is never one.
                 environment_approval_gate: Some(
-                    ir.environment.is_some() && s.counts_as_environment_approval_gate(),
+                    s.environment_approval_gate == Some(true)
+                        && s.counts_as_environment_approval_gate(),
                 ),
+                upstream_skip_when: Some(capped(
+                    upstream_skip_when(ir, &needs, i),
+                    &gate_what,
+                    "Steps upstream of it with a `skip_when`",
+                )?),
             });
             continue;
         }
@@ -758,6 +775,29 @@ fn service_grants(
         Vec::new()
     };
     capped(grants, owner, "grants")
+}
+
+/// The ids of the Steps of `ir` upstream of Step `at` through `needs`
+/// (`needs[i]` holds Step `i`'s, by index), directly or through other
+/// Steps, that have a `skip_when`, in Pipeline order.
+fn upstream_skip_when(
+    ir: &scarab_pipeline::PipelineIr,
+    needs: &[Vec<usize>],
+    at: usize,
+) -> Vec<String> {
+    let mut seen = vec![false; ir.steps.len()];
+    let mut stack: Vec<usize> = needs[at].clone();
+    while let Some(i) = stack.pop() {
+        if !std::mem::replace(&mut seen[i], true) {
+            stack.extend(&needs[i]);
+        }
+    }
+    ir.steps
+        .iter()
+        .zip(seen)
+        .filter(|(s, up)| *up && s.skip_when.is_some())
+        .map(|(s, _)| s.id.clone())
+        .collect()
 }
 
 /// The `run.create` input of `ir` as a PolicyDecision records it: built by

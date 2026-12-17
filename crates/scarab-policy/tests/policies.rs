@@ -118,6 +118,7 @@ fn base() -> RunCreateInput {
             dependents: strings(&["deploy/helm"]),
             skip_when: None,
             environment_approval_gate: None,
+            upstream_skip_when: None,
         }]),
         services: None,
         principal: None,
@@ -326,6 +327,7 @@ fn every_plugin_gate_is_refused() {
         dependents: strings(&[]),
         skip_when: None,
         environment_approval_gate: None,
+        upstream_skip_when: None,
     }]);
     assert!(applies(&s, when, &input));
 }
@@ -447,6 +449,7 @@ fn payments_projects_get_one_plugin() {
             dependents: strings(&[]),
             skip_when: None,
             environment_approval_gate: None,
+            upstream_skip_when: None,
         }]);
         input
     };
@@ -1006,6 +1009,7 @@ fn a_rule_refuses_skip_when_on_an_environment_approval_gate() {
         dependents: strings(&["deploy/helm"]),
         skip_when: Some("outputs.plan.changes == 0".into()),
         environment_approval_gate: Some(true),
+        upstream_skip_when: None,
     }]);
     assert!(applies(&s, when, &input));
 
@@ -1035,4 +1039,31 @@ fn a_rule_refuses_skip_when_on_an_environment_approval_gate() {
         "{:?}",
         d.results[0].outcome
     );
+}
+
+/// A Policy can refuse a `skip_when` placed on a Step in front of a prod
+/// gate, which skips the gate as a skip on the gate does.
+#[test]
+fn a_rule_refuses_a_skip_when_upstream_of_an_environment_approval_gate() {
+    let s = schema();
+    let when =
+        "gates.exists(g, has(g.environment_approval_gate) && g.environment_approval_gate && \
+                has(g.upstream_skip_when) && size(g.upstream_skip_when) > 0)";
+    let gate = |upstream: Option<&[&str]>| Gate {
+        id: "approve".to_string(),
+        kind: GateKind::Manual,
+        origin: cap(vec![]),
+        dependents: strings(&["deploy/helm"]),
+        skip_when: None,
+        environment_approval_gate: Some(true),
+        upstream_skip_when: upstream.map(|u| strings(u)),
+    };
+    let mut input = base();
+    input.gates = cap(vec![gate(Some(&["noop"]))]);
+    assert!(applies(&s, when, &input));
+    input.gates = cap(vec![gate(Some(&[]))]);
+    assert!(!applies(&s, when, &input));
+    // An input recorded before the field existed.
+    input.gates = cap(vec![gate(None)]);
+    assert!(!applies(&s, when, &input));
 }
