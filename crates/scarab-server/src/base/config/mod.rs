@@ -30,6 +30,7 @@
 //! | `SCARAB_WORKSPACE_URL` | env | base URL of the workspace service; default `http://scarab-workspace` |
 //! | `SCARAB_WORKSPACE_DATA_DIR` | env | the workspace service's **warm tier** directory (its persistent volume); default `./.scarab/workspace-cas`. Only read under `--role workspace` |
 //! | `SCARAB_WORKSPACE_WARM_BUDGET_BYTES` | env | warm-tier space bound (git-bug cba7165): over it the Depot's LRU sweep evicts. Unset = 90% of the warm volume's `statvfs` capacity — right on a dedicated PVC, **effectively unbounded on a shared disk** (a dev machine), which is why `deploy/kind/values.yaml` sets one explicitly. Only meaningful under `--role workspace` |
+//! | `SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT` | env | the share of the warm filesystem's inodes the Depot's sweep keeps free (git-bug 6daae1d), 0-99: under it the sweep evicts even with bytes under budget. Unset = 10; `0` = no inode floor; a filesystem with no inode table (`f_files == 0`) has none either. Only meaningful under `--role workspace` |
 //! | `SCARAB_DEPOT_BLOB_AUTHZ` | env | blob-read authorization mode on the Depot (ticket 52ef3aa): `off` (authenticated-only, the pre-ticket behavior), `log` (compute the roots-closure allowlist, count and sample-log would-denies, never refuse), `enforce` (403 outside the token's roots closure). Default `log` for one release; flip to `enforce` after `scarab_depot_blob_authz_would_deny_total` stays zero over a representative window. Only meaningful under `--role workspace` |
 //! | `SCARAB_WORKSPACE_REPLICAS` | env | the Depot StatefulSet's replica count (git-bug 12e2f6b); default 1. Above 1, with the template below, the executor gives each Step Pod its Cache's home replica |
 //! | `SCARAB_WORKSPACE_HOME_URL_TEMPLATE` | env | one Depot replica's URL with `{ordinal}` for its StatefulSet ordinal, e.g. `http://scarab-workspace-{ordinal}.scarab.svc` (git-bug 12e2f6b). Cache saves and restores go to the replica chosen from the cache key; everything else keeps `SCARAB_WORKSPACE_URL`. Unset = caches use `SCARAB_WORKSPACE_URL` |
@@ -127,6 +128,7 @@ pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
     BlobAuthzMode, ResultsEgressConfig, S3Config, StoreConfig, WorkspaceServiceConfig,
+    DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
 };
 
 use base64::Engine;
@@ -811,6 +813,19 @@ impl Config {
                             .map_err(|_| ConfigError::InvalidWorkspaceWarmBudget(raw.clone()))?,
                     ),
                     None => None,
+                },
+                warm_min_free_inodes_percent: match env(
+                    "SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT",
+                )
+                .filter(|v| !v.is_empty())
+                {
+                    Some(raw) => raw
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|p| *p < 100)
+                        .ok_or_else(|| ConfigError::InvalidWorkspaceWarmInodeFloor(raw.clone()))?,
+                    None => DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
                 },
                 // Helper container resources (ticket 16a7768 item 1),
                 // requests==limits on both wsfetch containers when set. Unset

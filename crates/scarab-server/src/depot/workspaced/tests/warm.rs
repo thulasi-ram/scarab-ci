@@ -1,17 +1,22 @@
 //! The warm tier: the recency key (git-bug cba7165), the space bound and its
 //! sweep, and writes that land warm-only.
 
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 
 use scarab_storage::{BlobHash, ObjectStore, StorageError, TreeEntry, TreeTarget};
+use scarab_storage_s3::pack::PackMemberKind;
 use scarab_storage_s3::S3Storage;
 
 use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::health::dir_size;
-use crate::depot::workspaced::warm::{relstat_victim, warm_evict_once};
+use crate::depot::workspaced::warm::{
+    evict_pass, inode_eviction_need, relstat_victim, warm_evict_once, DurableIndex, EvictGoal,
+    WarmInodes,
+};
 use crate::depot::workspaced::*;
 use crate::depot::workspaced::{touch_if_stale, warm_blob_path, warm_has};
 
@@ -23,8 +28,7 @@ use crate::depot::workspaced::tests::DepotHarness;
 /// git-bug 0ec3b39), and this pins that an unexpected one stays harmless.
 ///
 /// `alias` points at a sibling directory, so a walk that follows it counts
-/// `nested/big` twice and reports 2024. That is the assertion, because it
-/// fails cleanly.
+/// `nested/big` twice. That is the assertion, because it fails cleanly.
 ///
 /// The **worse** case is deliberately not fixtured here: a link to `.` or to
 /// an ancestor makes a following walk recurse without bound, and a test for
@@ -41,10 +45,62 @@ fn the_warm_size_walk_does_not_descend_a_symlink() {
     std::fs::write(root.join("small"), vec![b'y'; 24]).unwrap();
     std::os::unix::fs::symlink("nested", root.join("alias")).unwrap();
 
+    let on_disk = |p: &str| std::fs::metadata(root.join(p)).unwrap().blocks() * 512;
     assert_eq!(
         dir_size(root),
-        1024,
-        "only the two real files count: a followed `alias` reports 2024"
+        on_disk("nested/big") + on_disk("small"),
+        "only the two real files count: a followed `alias` counts `nested/big` twice"
+    );
+}
+
+/// The warm size is what the files take on disk, not their length
+/// (git-bug 6daae1d): a few hundred bytes of tree object still take a whole
+/// filesystem block, and a volume of 1.3M of them ran out of inodes while
+/// the length-summed gauge said 12 GB of 18. Asserted against the file's own
+/// `st_blocks` because block size varies by filesystem; 300 is not a
+/// multiple of 512, so the length can never pass for the block count.
+///
+/// Mutation killed: sum `len()` again in `dir_size` or `relstat_victim`.
+#[test]
+fn the_warm_size_counts_allocated_blocks_not_length() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cc".repeat(32));
+    std::fs::write(&path, vec![b't'; 300]).unwrap();
+    filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
+    let blocks = std::fs::metadata(&path).unwrap().blocks() * 512;
+    assert_ne!(blocks, 300, "the fixture must tell blocks from length");
+
+    assert_eq!(dir_size(dir.path()), blocks, "the gauge counts blocks");
+    assert_eq!(
+        relstat_victim(&path, std::time::Duration::ZERO),
+        Some(blocks),
+        "and the unlink phase subtracts the same measure"
+    );
+}
+
+/// The inode floor's arithmetic (git-bug 6daae1d), at the fn grain. Under
+/// the floor the need is the byte budget's evict-ahead rule applied to
+/// inodes; at or over it, nothing; and a filesystem with no inode table
+/// (`f_files == 0`) or a floor set to 0 never asks for an eviction.
+#[test]
+fn the_inode_floor_asks_for_evictions_only_under_it() {
+    let at = |free, total| WarmInodes { free, total };
+    // 100 inodes, 10% floor: the bound is 90 used, its low water 72 used,
+    // so a pass at 5 free must free 23 to reach 28 free.
+    assert_eq!(inode_eviction_need(at(5, 100), 10), 23);
+    assert_eq!(inode_eviction_need(at(10, 100), 10), 0, "at the floor");
+    assert_eq!(inode_eviction_need(at(50, 100), 10), 0, "over the floor");
+    // The reported install: every inode of a 20Gi ext4 volume used.
+    assert_eq!(inode_eviction_need(at(0, 1_310_720), 10), 367_001);
+    assert_eq!(
+        inode_eviction_need(at(0, 0), 10),
+        0,
+        "no inode table means no inode limit, never evict-everything"
+    );
+    assert_eq!(
+        inode_eviction_need(at(0, 100), 0),
+        0,
+        "0 turns the floor off"
     );
 }
 
@@ -230,6 +286,7 @@ async fn the_sweep_evicts_committed_durable_first_and_stops_at_low_water() {
         &h.state.warm_dir,
         &h.state.db,
         budget,
+        0,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
     )
     .await
@@ -300,7 +357,7 @@ async fn the_floor_the_hex_filter_and_the_probe_survive_a_zero_budget() {
     // Budget zero, floor in force: the fresh blob is untouchable and
     // nothing else under pressure is a legal victim.
     let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
-    warm_evict_once(&h.state.warm_dir, &h.state.db, 0, floor)
+    warm_evict_once(&h.state.warm_dir, &h.state.db, 0, 0, floor)
         .await
         .expect("pass 1");
     assert!(
@@ -311,7 +368,7 @@ async fn the_floor_the_hex_filter_and_the_probe_survive_a_zero_budget() {
     // Aged past the floor, the blob IS evicted — and the garbage and the
     // probe still are not.
     age_warm_files(&h.state.warm_dir, 7200);
-    warm_evict_once(&h.state.warm_dir, &h.state.db, 0, floor)
+    warm_evict_once(&h.state.warm_dir, &h.state.db, 0, 0, floor)
         .await
         .expect("pass 2");
     assert!(
@@ -351,6 +408,7 @@ async fn a_classify_failure_degrades_to_pure_lru_not_to_skip() {
         &h.state.warm_dir,
         &h.state.db,
         0,
+        0,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
     )
     .await
@@ -362,6 +420,134 @@ async fn a_classify_failure_degrades_to_pure_lru_not_to_skip() {
     assert!(
         WARM_EVICT_PASS_SKIPPED.load(Ordering::Relaxed) > skipped_before,
         "the degraded pass must leave evidence on the counter"
+    );
+}
+
+/// A pack index that answers from a fixed verdict and counts the questions.
+struct CountingIndex {
+    all_durable: bool,
+    questions: std::sync::atomic::AtomicU64,
+}
+
+impl CountingIndex {
+    fn new(all_durable: bool) -> Self {
+        Self {
+            all_durable,
+            questions: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn questions(&self) -> u64 {
+        self.questions.load(Ordering::Relaxed)
+    }
+}
+
+impl DurableIndex for CountingIndex {
+    async fn durable_of(
+        &self,
+        _kind: PackMemberKind,
+        hexes: &[&str],
+    ) -> Result<std::collections::HashSet<String>, WsError> {
+        self.questions.fetch_add(1, Ordering::Relaxed);
+        Ok(if self.all_durable {
+            hexes.iter().map(|h| h.to_string()).collect()
+        } else {
+            Default::default()
+        })
+    }
+}
+
+/// `n` warm blobs under `dir`, all past the age floor, oldest first.
+fn seed_aged_blobs(dir: &std::path::Path, n: u8) -> Vec<std::path::PathBuf> {
+    std::fs::create_dir_all(dir.join("blobs")).unwrap();
+    (0..n)
+        .map(|i| {
+            let path = dir.join("blobs").join(format!("{i:02x}").repeat(32));
+            std::fs::write(&path, [i; 100]).unwrap();
+            let then = filetime::FileTime::from_unix_time(
+                filetime::FileTime::now().unix_seconds() - 9_000 + i64::from(i) * 60,
+                0,
+            );
+            filetime::set_file_mtime(&path, then).unwrap();
+            path
+        })
+        .collect()
+}
+
+/// Inode pressure evicts with bytes far under budget (git-bug 6daae1d):
+/// the reported volume had every inode used at 12 GB of an 18 GB budget,
+/// and a byte-only sweep evicted nothing. The pass takes the inode answer
+/// as a count, so the test does not have to fill a filesystem's inode
+/// table. It unlinks what the floor asks for, oldest first, and with no
+/// inode need and bytes under budget it unlinks nothing.
+#[tokio::test]
+async fn inode_pressure_evicts_oldest_first_with_bytes_under_budget() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_aged_blobs(dir.path(), 3);
+    let index = CountingIndex::new(false);
+    let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
+    let goal = |inode_need| EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need,
+    };
+
+    evict_pass(dir.path(), &index, goal(0), floor, 10)
+        .await
+        .expect("pass 1");
+    assert!(
+        paths.iter().all(|p| p.exists()),
+        "under both bounds the pass must not unlink"
+    );
+    assert_eq!(index.questions(), 0, "nor ask the pack index anything");
+
+    evict_pass(dir.path(), &index, goal(1), floor, 10)
+        .await
+        .expect("pass 2");
+    assert!(
+        !paths[0].exists(),
+        "inode pressure must evict even with bytes under budget, oldest first"
+    );
+    assert!(
+        paths[1].exists() && paths[2].exists(),
+        "and stop once the inode need is met"
+    );
+}
+
+/// The sweep unlinks as each class answer returns and stops at its goal,
+/// instead of classifying every candidate first (git-bug 6daae1d: 1.31M
+/// candidates, 132 queries and 30-40 minutes at 100% inodes before the first
+/// unlink). Six durable candidates in chunks of two, two objects owed: one
+/// question, the two oldest gone, the rest kept.
+///
+/// Mutation killed: classify all chunks before unlinking (three questions).
+#[tokio::test]
+async fn the_sweep_unlinks_per_chunk_and_stops_at_its_goal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_aged_blobs(dir.path(), 6);
+    let index = CountingIndex::new(true);
+    let goal = EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 2,
+    };
+
+    evict_pass(
+        dir.path(),
+        &index,
+        goal,
+        std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+        2,
+    )
+    .await
+    .expect("the pass must run");
+
+    assert_eq!(index.questions(), 1, "one chunk answered the goal");
+    assert!(
+        !paths[0].exists() && !paths[1].exists(),
+        "the oldest chunk went"
+    );
+    assert!(
+        paths[2..].iter().all(|p| p.exists()),
+        "nothing past the goal is unlinked"
     );
 }
 
@@ -381,8 +567,8 @@ fn the_unlink_time_recheck_spares_a_rewarmed_victim() {
     filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
     assert_eq!(
         relstat_victim(&path, floor),
-        Some(12),
-        "a still-cold victim is confirmed with its fresh length"
+        Some(std::fs::metadata(&path).unwrap().blocks() * 512),
+        "a still-cold victim is confirmed with its fresh size on disk"
     );
 
     // Re-warmed between the walk and the unlink (the mtime is now inside

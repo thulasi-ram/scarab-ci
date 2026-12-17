@@ -144,7 +144,9 @@ use scarab_storage::{Cas, ObjectStore, StorageError};
 use scarab_storage_s3::S3Storage;
 use sha2::{Digest, Sha256};
 
-use crate::base::config::{BlobAuthzMode, Config, Role, StoreConfig};
+use crate::base::config::{
+    BlobAuthzMode, Config, Role, StoreConfig, DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
+};
 
 use crate::depot::workspaced::blob_authz::BlobAllowlist;
 use crate::depot::workspaced::blobs::{get_blob, head_blob, put_blob};
@@ -154,7 +156,7 @@ use crate::depot::workspaced::health::{healthz, metrics, readyz};
 use crate::depot::workspaced::pack::PackSession;
 use crate::depot::workspaced::reclaim::{pack_reclaim_pass, sweep_residue_once};
 use crate::depot::workspaced::trees::{get_flat, get_tree, put_tree};
-use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget};
+use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget, WarmLimits};
 
 /// How many hashes one `POST /v1/cas/have` may ask about. The client chunks;
 /// an uncapped batch is a trivially-mounted amplification.
@@ -230,6 +232,15 @@ static WARM_EVICTED_OBJECTS_DURABLE: AtomicU64 = AtomicU64::new(0);
 static WARM_EVICTED_OBJECTS_CACHE: AtomicU64 = AtomicU64::new(0);
 
 static WARM_EVICT_PASS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The warm filesystem's inodes as the last sweep pass read them (git-bug
+/// 6daae1d), and the floor the sweep keeps free, as a count. All 0 when
+/// `statvfs` failed or the filesystem has no inode table (`f_files == 0`).
+static WARM_INODES_FREE: AtomicU64 = AtomicU64::new(0);
+
+static WARM_INODES_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+static WARM_INODES_FLOOR: AtomicU64 = AtomicU64::new(0);
 
 /// How often the warm-tier size gauge is recomputed. Read on `/metrics` from an
 /// atomic rather than measured per scrape: a warm tier is tens of thousands of
@@ -493,7 +504,10 @@ pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
         ws.token_secret.clone(),
         db,
         Some(PACK_IDLE_LINGER),
-        ws.warm_budget_bytes,
+        WarmLimits {
+            budget_bytes: ws.warm_budget_bytes,
+            min_free_inodes_percent: ws.warm_min_free_inodes_percent,
+        },
         ws.blob_authz,
     )?;
     let listener = tokio::net::TcpListener::bind(&config.addr).await?;
@@ -609,7 +623,10 @@ pub fn router_with_pack_linger(
         token_secret,
         db,
         pack_linger,
-        None,
+        WarmLimits {
+            budget_bytes: None,
+            min_free_inodes_percent: DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
+        },
         BlobAuthzMode::Log,
     )
     .map(|(router, _)| router)
@@ -625,7 +642,7 @@ fn router_and_state(
     token_secret: Vec<u8>,
     db: sqlx::PgPool,
     pack_linger: Option<std::time::Duration>,
-    warm_budget_bytes: Option<u64>,
+    warm_limits: WarmLimits,
     blob_authz: BlobAuthzMode,
 ) -> Result<(Router, WorkspaceState), StorageError> {
     let warm_dir = warm_dir.as_ref().to_path_buf();
@@ -634,12 +651,13 @@ fn router_and_state(
 
     // The warm-tier size gauge + LRU sweep (git-bug cba7165; ADR-0066 §4 in
     // its post-0067 form). One walk per cadence answers the gauge AND, over
-    // the budget, evicts to the low-water mark — committed-durable content
-    // first (free: the packs serve it back), cache-only second (licensed
-    // loss). `None` = the statvfs-90% default ([`resolve_warm_budget`]).
+    // the byte budget or under the inode floor (git-bug 6daae1d), evicts to
+    // the low-water mark — committed-durable content first (free: the packs
+    // serve it back), cache-only second (licensed loss). A budget of `None`
+    // = the statvfs-90% default ([`resolve_warm_budget`]).
     {
         let state = state.clone();
-        let budget = resolve_warm_budget(&warm_dir, warm_budget_bytes);
+        let budget = resolve_warm_budget(&warm_dir, warm_limits.budget_bytes);
         WARM_BUDGET_BYTES.store(budget, Ordering::Relaxed);
         tokio::spawn(async move {
             loop {
@@ -647,6 +665,7 @@ fn router_and_state(
                     &state.warm_dir,
                     &state.db,
                     budget,
+                    warm_limits.min_free_inodes_percent,
                     std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
                 )
                 .await

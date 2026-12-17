@@ -474,6 +474,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
             data_dir: warm.path().to_string_lossy().into_owned(),
             fetcher_image: "ghcr.io/example/wsfetch:test".into(),
             warm_budget_bytes: None,
+            warm_min_free_inodes_percent: 10,
             helper_cpu_millis: None,
             helper_memory_mib: None,
             blob_authz: BlobAuthzMode::Log,

@@ -118,6 +118,13 @@ spec:
             - name: SCARAB_WORKSPACE_WARM_BUDGET_BYTES
               value: {{ . | quote }}
             {{- end }}
+            {{- if ne (toString .Values.workspace.warmMinFreeInodesPercent) "" }}
+            # Inode floor (git-bug 6daae1d). `if`, not `with`: 0 turns the
+            # floor off and must still render. Unset renders nothing and the
+            # service keeps 10% of the volume's inodes free.
+            - name: SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT
+              value: {{ .Values.workspace.warmMinFreeInodesPercent | toString | quote }}
+            {{- end }}
             {{- with .Values.workspace.blobAuthz }}
             # Blob-read authorization mode (ticket 52ef3aa). Unset renders
             # nothing and the service defaults to `log` (compute the

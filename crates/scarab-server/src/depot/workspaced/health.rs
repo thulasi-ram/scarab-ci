@@ -12,7 +12,8 @@ use crate::depot::workspaced::{
     WorkspaceState, PACK_RECLAIM_ORPHAN_BYTES, PACK_RECLAIM_ORPHAN_OBJECTS, PACK_RECLAIM_PACKS,
     PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS, WARM_BUDGET_BYTES, WARM_EVICTED_BYTES_CACHE,
     WARM_EVICTED_BYTES_DURABLE, WARM_EVICTED_OBJECTS_CACHE, WARM_EVICTED_OBJECTS_DURABLE,
-    WARM_EVICT_PASS_SKIPPED, WARM_READ_FAILED,
+    WARM_EVICT_PASS_SKIPPED, WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL,
+    WARM_READ_FAILED,
 };
 
 // ---------------------------------------------------------------------------
@@ -61,16 +62,19 @@ pub(super) async fn readyz(State(state): State<WorkspaceState>) -> Response {
 /// `GET /metrics` — Prometheus text exposition.
 ///
 /// `scarab_workspace_warm_used_bytes` against
-/// `scarab_workspace_warm_budget_bytes` is the pressure signal: the sweep
-/// (git-bug cba7165) holds used under budget by evicting to the low-water
-/// mark, and the evicted counters say what the bound is costing —
+/// `scarab_workspace_warm_budget_bytes`, and
+/// `scarab_workspace_warm_inodes_free` against
+/// `scarab_workspace_warm_inodes_floor`, are the pressure signals: the sweep
+/// (git-bug cba7165, 6daae1d) holds used under budget and free inodes over
+/// the floor by evicting to the low-water mark, and the evicted counters say
+/// what the bound is costing —
 /// `class="durable"` evictions are free (re-fetchable from packs),
 /// `class="cache_only"` evictions are real cache misses to come.
 pub(super) async fn metrics(State(state): State<WorkspaceState>) -> Response {
     let tier = scarab_storage::tiered::counters();
     let (would_deny_log, would_deny_enforce, blob_walks) = state.blob_allow.counters();
     let body = format!(
-        "# HELP scarab_workspace_warm_used_bytes Bytes held by the warm content-addressed tier.
+        "# HELP scarab_workspace_warm_used_bytes Bytes on disk (allocated blocks) held by the warm content-addressed tier.
 # TYPE scarab_workspace_warm_used_bytes gauge
 scarab_workspace_warm_used_bytes {}
 # HELP scarab_workspace_cold_fallback_total Reads served from cold because warm did not have them.
@@ -103,10 +107,19 @@ scarab_workspace_pack_reclaim_orphan_bytes_total {}
 # HELP scarab_workspace_pack_reclaim_pass_skipped_total Reclaim passes skipped or aborted on an error (fail-closed: nothing was deleted).
 # TYPE scarab_workspace_pack_reclaim_pass_skipped_total counter
 scarab_workspace_pack_reclaim_pass_skipped_total {}
-# HELP scarab_workspace_warm_budget_bytes The warm space bound in force (SCARAB_WORKSPACE_WARM_BUDGET_BYTES, or 90% of the volume's statvfs capacity).
+# HELP scarab_workspace_warm_budget_bytes The warm space bound in force, compared with bytes on disk (SCARAB_WORKSPACE_WARM_BUDGET_BYTES, or 90% of the volume's statvfs capacity).
 # TYPE scarab_workspace_warm_budget_bytes gauge
 scarab_workspace_warm_budget_bytes {}
-# HELP scarab_workspace_warm_evicted_bytes_total Bytes the warm LRU sweep evicted (git-bug cba7165).
+# HELP scarab_workspace_warm_inodes_free Free inodes on the warm filesystem (statvfs f_ffree) at the last sweep pass; 0 when statvfs failed.
+# TYPE scarab_workspace_warm_inodes_free gauge
+scarab_workspace_warm_inodes_free {}
+# HELP scarab_workspace_warm_inodes_total Inodes on the warm filesystem (statvfs f_files) at the last sweep pass; 0 when the filesystem has no inode table, and then no inode floor applies.
+# TYPE scarab_workspace_warm_inodes_total gauge
+scarab_workspace_warm_inodes_total {}
+# HELP scarab_workspace_warm_inodes_floor Free inodes the sweep keeps (SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT of the total); under it the sweep evicts.
+# TYPE scarab_workspace_warm_inodes_floor gauge
+scarab_workspace_warm_inodes_floor {}
+# HELP scarab_workspace_warm_evicted_bytes_total Bytes on disk the warm LRU sweep evicted (git-bug cba7165).
 # TYPE scarab_workspace_warm_evicted_bytes_total counter
 scarab_workspace_warm_evicted_bytes_total{{class=\"durable\"}} {}
 scarab_workspace_warm_evicted_bytes_total{{class=\"cache_only\"}} {}
@@ -137,6 +150,9 @@ scarab_depot_blob_authz_walks_total {}
         PACK_RECLAIM_ORPHAN_BYTES.load(Ordering::Relaxed),
         PACK_RECLAIM_PASS_SKIPPED.load(Ordering::Relaxed),
         WARM_BUDGET_BYTES.load(Ordering::Relaxed),
+        WARM_INODES_FREE.load(Ordering::Relaxed),
+        WARM_INODES_TOTAL.load(Ordering::Relaxed),
+        WARM_INODES_FLOOR.load(Ordering::Relaxed),
         WARM_EVICTED_BYTES_DURABLE.load(Ordering::Relaxed),
         WARM_EVICTED_BYTES_CACHE.load(Ordering::Relaxed),
         WARM_EVICTED_OBJECTS_DURABLE.load(Ordering::Relaxed),
@@ -154,8 +170,26 @@ scarab_depot_blob_authz_walks_total {}
     resp
 }
 
-/// Total bytes under `dir`, following no symlinks. Blocking; called from
-/// `spawn_blocking`.
+/// The space a file takes on disk: its allocated blocks (`st_blocks`, always
+/// 512-byte units), not its length. The warm tier is mostly small tree
+/// objects, and on ext4 each one takes a whole 4 KiB block whatever its
+/// length: a production volume held 1.3M trees of ~670 B, 870 MB by length
+/// and 5.3 GB on disk (git-bug 6daae1d). A bound summed over lengths never
+/// sees that. Off unix there is no block count, and the length stands in.
+pub(super) fn on_disk_bytes(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.blocks().saturating_mul(512)
+    }
+    #[cfg(not(unix))]
+    {
+        meta.len()
+    }
+}
+
+/// Total bytes on disk under `dir` ([`on_disk_bytes`] per file), following
+/// no symlinks. Blocking; called from `spawn_blocking`.
 ///
 /// **`DirEntry::metadata` is `lstat`, not `stat`** — unlike the free
 /// `fs::metadata`, it does not traverse a link. The warm tier holds `blobs/`
@@ -180,7 +214,7 @@ pub(super) fn dir_size(dir: &std::path::Path) -> u64 {
             if meta.is_dir() {
                 stack.push(item.path());
             } else if meta.is_file() {
-                total = total.saturating_add(meta.len());
+                total = total.saturating_add(on_disk_bytes(&meta));
             }
         }
     }
