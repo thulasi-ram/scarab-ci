@@ -1433,6 +1433,11 @@ decides, `{"attempt": "<id>"}`, with `"reason"` beside it for a reject. The wait
 latest attempt while it runs. A decision for a wait that has closed (a rerun or a retry opened
 another) is refused with 409, and the open wait is unchanged.
 
+Anyone who can write to the Run can reject a waiting gate, a person or an API token. A rejection
+of a `manual` gate turns off that gate's `skip_when` and `approve_when` for the rest of the Run:
+every later reach of it waits for a person. A new Run, whether triggered again or one that
+replaces a waiting Run, decides its conditions afresh.
+
 ### Approving by condition: `approve_when`
 
 A `manual` gate can approve itself when the steps before it allow it: when test coverage is at
@@ -1536,10 +1541,10 @@ When it is decided:
   does for any gate.
 - Again after a Rerun or a Retry that arms the gate again, from the new results. Approvals from
   an earlier wait do not carry over.
-- Never again in a Run in which a person rejected the gate. Every later reach of it in that Run,
-  whatever arms it again (a Retry, a Rerun of the gate or of a step before it, after its wait
-  expired or the Run was cancelled), waits for a person. The Run page says who rejected it. A new
-  Run decides afresh.
+- Never again in a Run in which the gate was rejected, by a person or an API token. Every later
+  reach of it in that Run, whatever arms it again (a Retry, a Rerun of the gate or of a step
+  before it, after its wait expired or the Run was cancelled), waits for a person. The Run page
+  says who rejected it. A new Run, triggered again or replacing a waiting one, decides afresh.
 - Once per combination for a gate in a `matrix`, from that combination's values.
 
 A condition approves whoever started the Run, an API token or an MCP agent included. Whoever
@@ -1631,11 +1636,12 @@ Reruns and Ask anyway:
 
 - A Rerun that reaches the Step again, a Rerun of the Step itself included, decides again from the
   new results.
-- A person's rejection holds for the rest of the Run. Once a person rejected a `manual` gate,
-  neither its `skip_when` nor its `approve_when` is decided again in that Run: every later reach
-  of the gate waits for a person, whatever arms it again (a Retry, a Rerun of the gate or of a
-  Step before it, after its wait expired or the Run was cancelled). The Run page says who
-  rejected it, on the gate and in its events. A new Run decides afresh.
+- A rejection holds for the rest of the Run. Once a `manual` gate was rejected, by a person or an
+  API token, neither its `skip_when` nor its `approve_when` is decided again in that Run: every
+  later reach of the gate waits for a person, whatever arms it again (a Retry, a Rerun of the
+  gate or of a Step before it, after its wait expired or the Run was cancelled). The Run page says
+  who rejected it, on the gate and in its events. A new Run, triggered again or replacing a
+  waiting one, decides afresh.
 - A gate that Scarab skipped because every Step after it had finished, with another Step failed,
   comes back when a Retry or Rerun of that other Step makes a Step after the gate wait again. It
   is the same reach: the decision stands, so a gate someone asked anyway waits for a person.
