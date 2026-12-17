@@ -1,0 +1,380 @@
+//! A Step's `skip_when` (ADR-0094) on the pure engine: decided once when the
+//! Step is reached, before a gate's wait and before a container Step's
+//! launch. True: the Step is Skipped by condition, the Steps after it are
+//! Skipped, and the Run settles `Succeeded`. Not true: a gate waits as
+//! without the key, a container Step runs, and one whose condition has no
+//! value fails with failure class `config`. A Rerun that reaches it again
+//! decides again; one behind it is refused; Ask anyway re-arms a gate
+//! without it.
+//!
+//! Classical: the real scheduler over the in-memory Db, a fake clock and a
+//! fake executor.
+
+use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
+use scarab_engine::{
+    ask_anyway, guarded_off_steps, release_gate, rerun_step, skip_when_reach, skipped_by_condition,
+    waiting_gates, AttemptOutcome, Clock, Db, Executor, FailureKind, RerunError, RunId, RunStatus,
+    Scheduler, SkipWhenReach, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+};
+use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
+use serde_json::json;
+
+fn run_id() -> RunId {
+    RunId("r1".into())
+}
+
+fn id(s: &str) -> StepId {
+    StepId(s.into())
+}
+
+fn spec() -> StepSpec {
+    serde_json::from_value(json!({ "image": "img", "command": ["x"], "env": [] })).unwrap()
+}
+
+/// One Step of a [`World`]: its id, its needs, whether it is a `manual`
+/// gate, and its `skip_when`.
+struct S<'a>(&'a str, &'a [&'a str], bool, Option<&'a str>);
+
+struct World {
+    db: InMemoryDb,
+    clock: FakeClock,
+    exec: FakeExecutor,
+}
+
+/// `skip_when` of the deploy Pipeline of ADR-0094 §1.
+const NO_CHANGES: &str = "outputs.build.changes == 0";
+
+impl World {
+    async fn new(steps: &[S<'_>]) -> World {
+        let w = World {
+            db: InMemoryDb::new(),
+            clock: FakeClock::new(1_000),
+            exec: FakeExecutor::new(),
+        };
+        let (db, run) = (&w.db, run_id());
+        db.create_run(&run, 1, 1, Timestamp(1_000)).await.unwrap();
+        let mut ir_steps = Vec::new();
+        for S(step, needs, gate, skip_when) in steps {
+            let needs_ids: Vec<StepId> = needs.iter().map(|n| id(n)).collect();
+            let stored = (!gate).then(spec);
+            db.create_step_run(
+                &run,
+                &id(step),
+                stored.as_ref(),
+                &needs_ids,
+                Timestamp(1_000),
+            )
+            .await
+            .unwrap();
+            let mut ir = json!({ "id": step, "needs": needs });
+            if *gate {
+                db.set_step_gate(&run, &id(step), "manual", None)
+                    .await
+                    .unwrap();
+                ir["gate"] = json!({ "kind": "manual" });
+            } else {
+                ir["image"] = json!("img");
+            }
+            if let Some(c) = skip_when {
+                ir["skip_when"] = json!(c);
+            }
+            ir_steps.push(ir);
+        }
+        db.store_run_ir(&run, &json!({ "ir_version": 5, "steps": ir_steps }))
+            .await
+            .unwrap();
+        w
+    }
+
+    /// `build` → `approve` (a `manual` gate with `skip_when`) → `deploy`.
+    async fn deploy_pipeline() -> World {
+        World::new(&[
+            S("build", &[], false, None),
+            S("approve", &["build"], true, Some(NO_CHANGES)),
+            S("deploy", &["approve"], false, None),
+        ])
+        .await
+    }
+
+    async fn tick(&self) {
+        Scheduler::new(
+            &self.db as &dyn Db,
+            &self.clock as &dyn Clock,
+            &self.exec as &dyn Executor,
+            "sched",
+        )
+        .with_outbox_visibility_ms(0)
+        .tick(&run_id())
+        .await
+        .unwrap();
+    }
+
+    /// `build` succeeds publishing `results`, and the scheduler runs until
+    /// nothing changes.
+    async fn build_publishes(&self, results: serde_json::Value) {
+        self.exec
+            .set_results("build", serde_json::from_value(results).unwrap());
+        self.settle().await;
+    }
+
+    /// Tick until the run stops moving, every Step that launches
+    /// succeeding. A gate Skipped by condition is never listed as waiting.
+    async fn settle(&self) {
+        for _ in 0..8 {
+            let steps = self.steps().await;
+            let skipped = skipped_by_condition(&self.events().await, &steps);
+            for g in waiting_gates(&steps) {
+                assert!(!skipped.contains(&g.step), "{} waits", g.step.0);
+            }
+            self.exec.script_outcome(ExecState::Succeeded);
+            self.tick().await;
+        }
+    }
+
+    async fn steps(&self) -> Vec<StepRun> {
+        self.db.steps_of_run(&run_id()).await.unwrap()
+    }
+
+    async fn step(&self, name: &str) -> StepRun {
+        self.steps()
+            .await
+            .into_iter()
+            .find(|s| s.step.0 == name)
+            .unwrap()
+    }
+
+    async fn events(&self) -> Vec<scarab_engine::EventKind> {
+        self.db.events(&run_id()).await.unwrap()
+    }
+
+    async fn reach(&self, step: &str) -> Option<SkipWhenReach> {
+        skip_when_reach(&self.events().await, &id(step))
+    }
+
+    async fn run_status(&self) -> Option<RunStatus> {
+        self.db.run_status(&run_id()).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_gate_skipped_by_condition_skips_the_steps_after_it_and_the_run_succeeds() {
+    let w = World::deploy_pipeline().await;
+    w.build_publishes(json!({ "changes": 0 })).await;
+
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Skipped);
+    assert!(
+        gate.attempts.is_empty(),
+        "no wait opened: {:?}",
+        gate.attempts
+    );
+    match w.reach("approve").await {
+        Some(SkipWhenReach::Skipped { condition }) => {
+            assert_eq!(condition.expression, NO_CHANGES);
+            assert_eq!(condition.values["outputs.build.changes"], json!(0));
+        }
+        other => panic!("not skipped by condition: {other:?}"),
+    }
+    assert_eq!(w.step("deploy").await.status, StepStatus::Skipped);
+    assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
+    assert!(
+        guarded_off_steps(&w.events().await).is_empty(),
+        "a skip by condition is never guarded off"
+    );
+}
+
+#[tokio::test]
+async fn a_gate_its_condition_does_not_skip_waits_for_a_person() {
+    let w = World::deploy_pipeline().await;
+    w.build_publishes(json!({ "changes": 3 })).await;
+
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Pending);
+    assert_eq!(gate.attempts.len(), 1);
+    assert_eq!(gate.attempts[0].outcome, AttemptOutcome::Running);
+    assert!(matches!(
+        w.reach("approve").await,
+        Some(SkipWhenReach::NotSkipped { error: false, .. })
+    ));
+    assert_eq!(w.run_status().await, Some(RunStatus::Suspended));
+    // Decided once for the reach: the record is not written again.
+    let records = w
+        .events()
+        .await
+        .iter()
+        .filter(|e| scarab_engine::SkipWhenNotSkipped::from_payload(&e.kind).is_some())
+        .count();
+    assert_eq!(records, 1);
+
+    release_gate(&w.db, &w.clock, &run_id(), &id("approve"), None)
+        .await
+        .unwrap();
+    w.settle().await;
+    assert_eq!(w.step("deploy").await.status, StepStatus::Succeeded);
+}
+
+/// A gate whose condition has no value is decided as without the key; a
+/// container Step whose condition has no value fails `config`, once.
+#[tokio::test]
+async fn a_condition_with_no_value_waits_on_a_gate_and_fails_a_container_step() {
+    let w = World::new(&[
+        S("build", &[], false, None),
+        S("approve", &["build"], true, Some(NO_CHANGES)),
+        S("apply", &["build"], false, Some(NO_CHANGES)),
+    ])
+    .await;
+    w.build_publishes(json!({})).await;
+
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Pending);
+    assert_eq!(gate.attempts[0].outcome, AttemptOutcome::Running);
+
+    let apply = w.step("apply").await;
+    assert_eq!(apply.status, StepStatus::Failed);
+    assert_eq!(
+        apply.attempts.len(),
+        1,
+        "never retried: {:?}",
+        apply.attempts
+    );
+    assert_eq!(apply.attempts[0].failure, Some(FailureKind::Config));
+    let detail = apply.attempts[0].failure_detail.clone().unwrap_or_default();
+    assert!(detail.contains(NO_CHANGES), "{detail}");
+    assert!(
+        detail.contains("`outputs.build.changes` has no value"),
+        "{detail}"
+    );
+    assert!(!apply.is_allowed_failure());
+}
+
+#[tokio::test]
+async fn a_container_step_its_condition_does_not_skip_runs() {
+    let w = World::new(&[
+        S("build", &[], false, None),
+        S("apply", &["build"], false, Some(NO_CHANGES)),
+    ])
+    .await;
+    w.build_publishes(json!({ "changes": 2 })).await;
+    assert_eq!(w.step("apply").await.status, StepStatus::Succeeded);
+    assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
+}
+
+#[tokio::test]
+async fn a_rerun_of_the_upstream_decides_again_and_a_rerun_behind_the_skip_is_refused() {
+    let w = World::deploy_pipeline().await;
+    w.build_publishes(json!({ "changes": 0 })).await;
+    assert_eq!(w.step("approve").await.status, StepStatus::Skipped);
+
+    let refused = rerun_step(&w.db, &w.clock, &run_id(), &id("deploy"), None).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(RerunError::BehindSkippedByCondition { step, skipped })
+                if step.0 == "deploy" && skipped.0 == "approve"
+        ),
+        "{refused:?}"
+    );
+
+    rerun_step(&w.db, &w.clock, &run_id(), &id("build"), Some("bob".into()))
+        .await
+        .unwrap();
+    w.build_publishes(json!({ "changes": 4 })).await;
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Pending, "decided again: it waits");
+    assert_eq!(
+        gate.attempts.last().unwrap().outcome,
+        AttemptOutcome::Running
+    );
+    assert_eq!(w.step("deploy").await.status, StepStatus::Pending);
+}
+
+#[tokio::test]
+async fn ask_anyway_re_arms_the_gate_without_its_condition() {
+    let w = World::deploy_pipeline().await;
+    w.build_publishes(json!({ "changes": 0 })).await;
+
+    // Refused on a Step that is not a gate, and on a gate not skipped by
+    // its condition.
+    let not_gate = ask_anyway(&w.db, &w.clock, None, &run_id(), &id("build"), None, None).await;
+    assert!(
+        matches!(not_gate, Err(RerunError::AskAnywayNotAGate(_))),
+        "{not_gate:?}"
+    );
+
+    ask_anyway(
+        &w.db,
+        &w.clock,
+        None,
+        &run_id(),
+        &id("approve"),
+        Some("alice".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        w.reach("approve").await,
+        Some(SkipWhenReach::AskedAnyway {
+            by: Some("alice".into())
+        })
+    );
+    w.settle().await;
+    let gate = w.step("approve").await;
+    assert_eq!(gate.status, StepStatus::Pending, "it waits for a person");
+    assert_eq!(gate.attempts.len(), 1);
+    assert_eq!(gate.attempts[0].outcome, AttemptOutcome::Running);
+    assert_eq!(w.step("deploy").await.status, StepStatus::Pending);
+    assert_eq!(w.run_status().await, Some(RunStatus::Suspended));
+
+    let again = ask_anyway(&w.db, &w.clock, None, &run_id(), &id("approve"), None, None).await;
+    assert!(
+        matches!(again, Err(RerunError::NotSkippedByCondition(_))),
+        "{again:?}"
+    );
+
+    release_gate(&w.db, &w.clock, &run_id(), &id("approve"), None)
+        .await
+        .unwrap();
+    w.settle().await;
+    assert_eq!(w.step("deploy").await.status, StepStatus::Succeeded);
+    assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
+}
+
+/// A Step with no needs is reached on the first pass, among the events Run
+/// creation's guarded-off skips are read from by position: its skip is
+/// still never read as guarded off, and a Rerun of it decides again.
+#[tokio::test]
+async fn a_step_with_no_needs_skipped_by_condition_is_not_guarded_off() {
+    let w = World::new(&[
+        S("lone", &[], false, Some("true")),
+        S("after", &["lone"], false, None),
+    ])
+    .await;
+    w.settle().await;
+
+    assert_eq!(w.step("lone").await.status, StepStatus::Skipped);
+    assert_eq!(w.step("after").await.status, StepStatus::Skipped);
+    assert_eq!(w.run_status().await, Some(RunStatus::Succeeded));
+    let events = w.events().await;
+    assert!(guarded_off_steps(&events).is_empty());
+    assert!(skipped_by_condition(&events, &w.steps().await).contains(&id("lone")));
+
+    let behind = rerun_step(&w.db, &w.clock, &run_id(), &id("after"), None).await;
+    assert!(
+        matches!(behind, Err(RerunError::BehindSkippedByCondition { .. })),
+        "{behind:?}"
+    );
+    rerun_step(&w.db, &w.clock, &run_id(), &id("lone"), None)
+        .await
+        .unwrap();
+    w.settle().await;
+    assert_eq!(w.step("lone").await.status, StepStatus::Skipped);
+    let skips = w
+        .events()
+        .await
+        .iter()
+        .filter(|e| scarab_engine::StepSkippedByCondition::from_payload(&e.kind).is_some())
+        .count();
+    assert_eq!(skips, 2, "the Rerun decided again");
+}
