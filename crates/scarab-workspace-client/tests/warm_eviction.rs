@@ -110,7 +110,7 @@ impl Harness {
             0,
             0,
             std::time::Duration::ZERO,
-            &Default::default(),
+            std::future::ready(Default::default()),
         )
         .await
         .expect("the evict pass must run");

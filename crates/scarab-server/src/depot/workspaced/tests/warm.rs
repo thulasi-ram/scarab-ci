@@ -288,7 +288,7 @@ async fn the_sweep_evicts_committed_durable_first_and_stops_at_low_water() {
         budget,
         0,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("the pass must run");
@@ -364,7 +364,7 @@ async fn the_floor_the_hex_filter_and_the_probe_survive_a_zero_budget() {
         0,
         0,
         floor,
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("pass 1");
@@ -382,7 +382,7 @@ async fn the_floor_the_hex_filter_and_the_probe_survive_a_zero_budget() {
         0,
         0,
         floor,
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("pass 2");
@@ -425,7 +425,7 @@ async fn a_classify_failure_degrades_to_pure_lru_not_to_skip() {
         0,
         0,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("a degraded pass still runs");
@@ -519,11 +519,11 @@ async fn inode_pressure_evicts_oldest_first_with_bytes_under_budget() {
     let goal = |inode_need| EvictGoal {
         budget_bytes: u64::MAX,
         inode_need,
-        under_pressure: false,
+        refused: false,
     };
-    let none = Default::default();
+    let none = || std::future::ready(Default::default());
 
-    evict_pass(dir.path(), &index, goal(0), floor, 10, &none)
+    evict_pass(dir.path(), &index, goal(0), floor, 10, none())
         .await
         .expect("pass 1");
     assert!(
@@ -532,7 +532,7 @@ async fn inode_pressure_evicts_oldest_first_with_bytes_under_budget() {
     );
     assert_eq!(index.questions(), 0, "nor ask the pack index anything");
 
-    evict_pass(dir.path(), &index, goal(1), floor, 10, &none)
+    evict_pass(dir.path(), &index, goal(1), floor, 10, none())
         .await
         .expect("pass 2");
     assert!(
@@ -560,7 +560,7 @@ async fn the_sweep_unlinks_per_chunk_and_stops_at_its_goal() {
     let goal = EvictGoal {
         budget_bytes: u64::MAX,
         inode_need: 2,
-        under_pressure: false,
+        refused: false,
     };
 
     evict_pass(
@@ -569,7 +569,7 @@ async fn the_sweep_unlinks_per_chunk_and_stops_at_its_goal() {
         goal,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
         2,
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("the pass must run");
@@ -854,14 +854,15 @@ async fn under_pressure_young_durable_objects_go_and_young_cache_only_stay() {
     let mut index = CountingIndex::new(false);
     index.durable.insert(durable_hex);
     let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
-    let goal = |under_pressure| EvictGoal {
-        budget_bytes: u64::MAX,
-        inode_need: 2,
-        under_pressure,
-    };
-    let none = Default::default();
+    let none = || std::future::ready(Default::default());
 
-    evict_pass(dir.path(), &index, goal(false), floor, 10, &none)
+    // Over the byte budget only: no pressure, the floor spares both.
+    let bytes_only = EvictGoal {
+        budget_bytes: 0,
+        inode_need: 0,
+        refused: false,
+    };
+    evict_pass(dir.path(), &index, bytes_only, floor, 10, none())
         .await
         .expect("pass 1");
     assert!(
@@ -869,7 +870,13 @@ async fn under_pressure_young_durable_objects_go_and_young_cache_only_stay() {
         "without pressure the floor spares both"
     );
 
-    evict_pass(dir.path(), &index, goal(true), floor, 10, &none)
+    // Under the inode floor: pressure.
+    let inodes = EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 2,
+        refused: false,
+    };
+    evict_pass(dir.path(), &index, inodes, floor, 10, none())
         .await
         .expect("pass 2");
     assert!(!paths[1].exists(), "under pressure the durable one goes");
@@ -887,7 +894,7 @@ async fn an_inode_need_the_warm_tier_cannot_repay_evicts_nothing() {
     let goal = EvictGoal {
         budget_bytes: u64::MAX,
         inode_need: 4,
-        under_pressure: true,
+        refused: false,
     };
     evict_pass(
         dir.path(),
@@ -895,7 +902,7 @@ async fn an_inode_need_the_warm_tier_cannot_repay_evicts_nothing() {
         goal,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
         10,
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("the pass must run");
@@ -913,7 +920,7 @@ async fn a_hung_class_question_degrades_to_oldest_first() {
     let goal = EvictGoal {
         budget_bytes: u64::MAX,
         inode_need: 1,
-        under_pressure: false,
+        refused: false,
     };
     let skipped_before = WARM_EVICT_PASS_SKIPPED.load(Ordering::Relaxed);
     evict_pass(
@@ -922,7 +929,7 @@ async fn a_hung_class_question_degrades_to_oldest_first() {
         goal,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
         10,
-        &Default::default(),
+        std::future::ready(Default::default()),
     )
     .await
     .expect("the pass must run");
@@ -942,7 +949,7 @@ async fn objects_of_a_drain_in_progress_are_spared() {
     let goal = EvictGoal {
         budget_bytes: u64::MAX,
         inode_need: 1,
-        under_pressure: true,
+        refused: false,
     };
     evict_pass(
         dir.path(),
@@ -950,7 +957,7 @@ async fn objects_of_a_drain_in_progress_are_spared() {
         goal,
         std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
         10,
-        &in_flight,
+        std::future::ready(in_flight),
     )
     .await
     .expect("the pass must run");
@@ -966,4 +973,80 @@ fn a_file_with_no_blocks_counts_its_length() {
     assert_eq!(blocks_or_len(0, 300), 300);
     assert_eq!(blocks_or_len(8, 300), 4096);
     assert_eq!(blocks_or_len(0, 0), 0);
+}
+
+/// A refused write with no bound asking for anything (a shared disk whose
+/// inode bound was dropped, a quota smaller than the volume, a budget above
+/// the real capacity) still frees space: a fifth of the objects the warm
+/// tier holds, oldest first. Without a refusal the same pass does nothing.
+#[tokio::test]
+async fn a_refused_write_alone_frees_a_fifth_of_the_warm_tier() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = seed_aged_blobs(dir.path(), 10);
+    let index = CountingIndex::new(true);
+    let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
+    let goal = |refused| EvictGoal {
+        budget_bytes: u64::MAX,
+        inode_need: 0,
+        refused,
+    };
+    let none = || std::future::ready(Default::default());
+
+    evict_pass(dir.path(), &index, goal(false), floor, 10, none())
+        .await
+        .expect("pass 1");
+    assert!(
+        paths.iter().all(|p| p.exists()),
+        "no refusal, nothing to do"
+    );
+
+    evict_pass(dir.path(), &index, goal(true), floor, 10, none())
+        .await
+        .expect("pass 2");
+    assert!(
+        !paths[0].exists() && !paths[1].exists(),
+        "a refusal frees the oldest fifth"
+    );
+    assert!(paths[2..].iter().all(|p| p.exists()), "and no more");
+}
+
+/// Only a pack session that appended within the age floor protects its
+/// objects. A session idle longer belongs to a drain that stopped (a killed
+/// Pod, a cancelled Run) and lives until the residue sweep aborts it a day
+/// later; protecting it would let never-recorded objects hold a full volume
+/// full that long.
+#[tokio::test]
+async fn an_idle_pack_session_does_not_protect_its_objects() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let blob = b"a drain's blob".to_vec();
+    let hash = hash_hex(&blob);
+    let fence = h.step_token("run-idle", "build", "a1");
+    let (status, body) = h
+        .put_raw_as(&fence, &format!("/v1/cas/blobs/{hash}"), blob)
+        .await;
+    assert!(status.is_success(), "{body}");
+    let floor = std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS);
+
+    assert!(
+        in_flight_objects(&h.state, floor).await.contains(&hash),
+        "a session that just appended protects its objects"
+    );
+
+    let sessions: Vec<_> = {
+        let map = h
+            .state
+            .packs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.values().cloned().collect()
+    };
+    for session in sessions {
+        session.lock().await.last_touched_ms -= 2 * 3_600_000;
+    }
+    assert!(
+        !in_flight_objects(&h.state, floor).await.contains(&hash),
+        "a session idle past the floor does not"
+    );
 }

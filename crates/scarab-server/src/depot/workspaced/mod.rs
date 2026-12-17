@@ -666,14 +666,16 @@ fn router_and_state(
         WARM_BUDGET_BYTES.store(budget, Ordering::Relaxed);
         tokio::spawn(async move {
             loop {
-                let in_flight = in_flight_objects(&state).await;
                 if let Some(used) = warm_evict_once(
                     &state.warm_dir,
                     &state.db,
                     budget,
                     warm_limits.min_free_inodes_percent,
                     std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
-                    &in_flight,
+                    in_flight_objects(
+                        &state,
+                        std::time::Duration::from_secs(WARM_EVICT_MIN_AGE_SECS),
+                    ),
                 )
                 .await
                 {
@@ -964,11 +966,20 @@ pub(super) fn rate_limited(last: &AtomicU64, every_secs: u64) -> bool {
             .is_ok()
 }
 
-/// The bare hex of every object an open pack session holds: the drains in
-/// progress on this replica. The warm sweep never unlinks these, so a drain
-/// longer than the eviction floor does not lose its own objects before its
-/// record (git-bug 6daae1d review).
-async fn in_flight_objects(state: &WorkspaceState) -> HashSet<String> {
+/// The bare hex of every object held by a pack session that appended within
+/// `active_within`: the drains in progress on this replica. The warm sweep
+/// never unlinks these, so a drain longer than the eviction floor does not
+/// lose its own objects before its record (git-bug 6daae1d review). A
+/// session idle longer than that belongs to a drain that stopped (a killed
+/// Pod, a cancelled Run): its objects get no protection, or a flood of
+/// never-recorded objects would hold the volume full until the residue
+/// sweep aborts the session a day later.
+async fn in_flight_objects(
+    state: &WorkspaceState,
+    active_within: std::time::Duration,
+) -> HashSet<String> {
+    let cutoff_ms =
+        now_ms().saturating_sub(i64::try_from(active_within.as_millis()).unwrap_or(i64::MAX));
     let sessions: Vec<Arc<tokio::sync::Mutex<PackSession>>> = {
         let map = state.packs.lock().unwrap_or_else(PoisonError::into_inner);
         map.values().cloned().collect()
@@ -983,6 +994,9 @@ async fn in_flight_objects(state: &WorkspaceState) -> HashSet<String> {
         else {
             continue;
         };
+        if session.last_touched_ms < cutoff_ms {
+            continue;
+        }
         held.extend(session.held_objects().map(str::to_string));
     }
     held

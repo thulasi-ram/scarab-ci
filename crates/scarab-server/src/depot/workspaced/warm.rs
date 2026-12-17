@@ -303,7 +303,7 @@ pub async fn warm_evict_once(
     budget_bytes: u64,
     min_free_inodes_percent: u8,
     min_age: std::time::Duration,
-    in_flight: &HashSet<String>,
+    in_flight: impl std::future::Future<Output = HashSet<String>>,
 ) -> Option<u64> {
     let inodes = warm_statvfs(warm_dir).map(|fs| fs.inodes);
     let inode_need = inodes
@@ -316,7 +316,7 @@ pub async fn warm_evict_once(
     let goal = EvictGoal {
         budget_bytes,
         inode_need,
-        under_pressure: inode_need > 0 || refused_since,
+        refused: refused_since,
     };
     let used = evict_pass(warm_dir, db, goal, min_age, HAVE_MAX_HASHES, in_flight).await;
     // Re-read after the pass so the gauges show what the eviction freed.
@@ -338,14 +338,16 @@ static WARM_PUT_FULL_SEEN: AtomicU64 = AtomicU64::new(0);
 /// the pass goes on to 80% of it), and `inode_need` objects unlinked for the
 /// inode floor ([`inode_eviction_need`]; 0 = no inode pressure).
 ///
-/// `under_pressure`: free inodes are under the floor, or a warm write was
-/// refused for space since the last pass. Then committed-durable objects may
-/// go regardless of the age floor (see [`evict_pass`]).
+/// `refused`: a warm write was refused for space since the last pass. With
+/// a positive inode need, that puts the pass **under pressure**:
+/// committed-durable objects may then go regardless of the age floor. With
+/// no bound asking for anything, it makes the pass evict a share of the warm
+/// tier on its own (see [`evict_pass`]).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct EvictGoal {
     pub(super) budget_bytes: u64,
     pub(super) inode_need: u64,
-    pub(super) under_pressure: bool,
+    pub(super) refused: bool,
 }
 
 /// Where an unlink phase stands against its goal: bytes still used, objects
@@ -376,9 +378,10 @@ static INODE_SHORTFALL_WARNED: AtomicU64 = AtomicU64::new(0);
 /// [`warm_evict_once`] with the inode answer already turned into a count,
 /// the class question behind a trait and its chunk size a parameter, so a
 /// test can put a pass under inode pressure without filling a filesystem's
-/// inode table, and count the class questions a pass asks. `in_flight` is
-/// the bare hex of every object an open pack session holds: a drain still
-/// in progress needs those, so no pass unlinks them.
+/// inode table, and count the class questions a pass asks. `in_flight`
+/// answers the bare hex of every object a recently active pack session
+/// holds: a drain still in progress needs those, so no pass unlinks them.
+/// It is awaited only when the pass goes over a bound.
 ///
 /// **Streaming** (git-bug 6daae1d): candidates are classified in chunks of
 /// `chunk`, oldest first, and each chunk's class A objects are unlinked as
@@ -392,8 +395,8 @@ static INODE_SHORTFALL_WARNED: AtomicU64 = AtomicU64::new(0);
 /// meet the goal. A chunk whose question fails or takes longer than
 /// [`CLASSIFY_TIMEOUT`] ends classification: the rest goes oldest first.
 ///
-/// **Under pressure** ([`EvictGoal::under_pressure`]) class A ignores the
-/// age floor. Class A is what the pack index holds in a COMMITTED pack: the
+/// **Under pressure** (a positive inode need, or [`EvictGoal::refused`])
+/// class A ignores the age floor. Class A is what the pack index holds in a COMMITTED pack: the
 /// drain record's transaction marks a pack committed only after its
 /// multipart upload completed and its commit pack landed (bytes before
 /// pointers, ADR-0067 part 10), and every content route falls through a warm
@@ -407,18 +410,25 @@ static INODE_SHORTFALL_WARNED: AtomicU64 = AtomicU64::new(0);
 /// holds) means something else on the filesystem uses the inodes: a shared
 /// disk. Evicting the whole cache every pass would not meet the floor, so
 /// the inode bound is dropped for the pass and a warning names the cause.
+///
+/// **A refused write with no bound asking** (a shared disk whose bound was
+/// dropped, `f_files == 0`, a quota smaller than the volume, a budget above
+/// the real capacity): the pass evicts a fifth of the objects the warm tier
+/// holds, the same share the byte bound's evict-ahead frees. Each pass that
+/// follows a new refusal frees another fifth, so the Depot keeps making room
+/// while writes fail and stops once they succeed.
 pub(super) async fn evict_pass(
     warm_dir: &std::path::Path,
     index: &impl DurableIndex,
     goal: EvictGoal,
     min_age: std::time::Duration,
     chunk: usize,
-    in_flight: &HashSet<String>,
+    in_flight: impl std::future::Future<Output = HashSet<String>>,
 ) -> Option<u64> {
     let EvictGoal {
         budget_bytes,
         mut inode_need,
-        under_pressure,
+        refused,
     } = goal;
     // Under-bound fast path: the gauge needs only bytes, so the common pass
     // is the cheap count-and-sum walk ([`dir_size`]) — no per-file
@@ -430,7 +440,7 @@ pub(super) async fn evict_pass(
         WARM_EVICT_PASS_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return None;
     };
-    if total <= budget_bytes && inode_need == 0 {
+    if total <= budget_bytes && inode_need == 0 && !refused {
         return Some(total);
     }
 
@@ -466,9 +476,15 @@ pub(super) async fn evict_pass(
         },
         inode_need,
     };
+    let under_pressure = inode_need > 0 || refused;
+    if progress.met() && refused {
+        // Writes are refused and no bound asks for anything: free a fifth.
+        progress.inode_need = (held / 5).max(1);
+    }
     if progress.met() {
         return Some(total);
     }
+    let in_flight = in_flight.await;
 
     // The min-age floor: everything younger is invisible to this pass,
     // except class A under pressure. Objects of a drain still in progress
