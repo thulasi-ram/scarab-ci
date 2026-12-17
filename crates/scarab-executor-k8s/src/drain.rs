@@ -137,23 +137,44 @@ pub(crate) fn evidence_lost_cause(cause: String, anchor_err: Option<String>) -> 
     }
 }
 
+/// What one failed drain says about the Depot's warm tier: `Some(true)` the
+/// Depot refused it for space (helper exit 13); `Some(false)` the Depot
+/// answered otherwise (a record, or the helper's own exit 10 or 12);
+/// `None` nothing is known about the Depot (the exec failed, never started,
+/// lost its status, or the helper died of a signal). The last kind is what
+/// the kubelet stopping the sidecar at its grace period looks like, and it
+/// must not clear a full-Depot mark.
+pub(crate) fn depot_full_evidence(record: bool, exec: &DrainExecOutcome) -> Option<bool> {
+    match exec {
+        DrainExecOutcome::Exit(code)
+            if *code == scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL =>
+        {
+            Some(true)
+        }
+        _ if record => Some(false),
+        DrainExecOutcome::Exit(10 | 12) => Some(false),
+        _ => None,
+    }
+}
+
 /// The change one drain failure makes to the Pod's
 /// [`ANNOTATION_WS_DRAIN_DEPOT_FULL`] mark, as a merge-patch value: set it
-/// (`"true"`) when this failure is a full Depot and the mark is absent,
-/// remove it (`null`) when this failure is something else and the mark is
-/// present, nothing otherwise. The mark then always describes the LATEST
-/// failure, so a Depot that freed space and a sidecar that died later for
-/// another reason is not reported as a full Depot.
+/// (`"true"`) when the Depot refused this drain for space and the mark is
+/// absent, remove it (`null`) when the Depot answered otherwise and the mark
+/// is present, nothing when nothing is known ([`depot_full_evidence`]). The
+/// mark then describes the Depot's latest answer, so a Depot that freed
+/// space and a sidecar lost later for another reason is not reported as a
+/// full Depot, and a sidecar stopped while the Depot stays full is.
 pub(crate) fn depot_full_mark(
     annotations: &std::collections::BTreeMap<String, String>,
-    depot_full: bool,
+    depot_full: Option<bool>,
 ) -> Option<serde_json::Value> {
     match (
         depot_full,
         annotations.contains_key(ANNOTATION_WS_DRAIN_DEPOT_FULL),
     ) {
-        (true, false) => Some(serde_json::Value::String("true".into())),
-        (false, true) => Some(serde_json::Value::Null),
+        (Some(true), false) => Some(serde_json::Value::String("true".into())),
+        (Some(false), true) => Some(serde_json::Value::Null),
         _ => None,
     }
 }
@@ -422,8 +443,9 @@ const WS_DRAIN_ESCALATION_MS: i64 = 5 * 60 * 1000;
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_drain, depot_full_mark, drain_failure_verdict, evidence_lost_cause, pod_fence,
-        select_drain_anchor, DrainDecision, DrainExecOutcome, DrainVerdict, WS_DRAIN_ESCALATION_MS,
+        classify_drain, depot_full_evidence, depot_full_mark, drain_failure_verdict,
+        evidence_lost_cause, pod_fence, select_drain_anchor, DrainDecision, DrainExecOutcome,
+        DrainVerdict, WS_DRAIN_ESCALATION_MS,
     };
     use crate::names::{pod_name, ANNOTATION_WS_DRAIN_DEPOT_FULL, STEP_CONTAINER};
     use crate::pod::build_pod;
@@ -800,10 +822,41 @@ mod tests {
         );
     }
 
-    /// The depot-full mark follows the latest drain failure: set by a full
-    /// Depot, kept while it stays full, removed by a failure of another kind.
+    /// The depot-full mark follows the Depot's latest answer: set by a full
+    /// Depot, kept while it stays full, removed when the Depot answered
+    /// otherwise, and left alone when the sidecar was stopped (an exec
+    /// failure or a signal exit says nothing about the Depot).
     #[test]
-    fn the_depot_full_mark_follows_the_latest_failure() {
+    fn the_depot_full_mark_follows_the_depots_latest_answer() {
+        let full = scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL;
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(full)),
+            Some(true)
+        );
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(10)),
+            Some(false)
+        );
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(12)),
+            Some(false)
+        );
+        assert_eq!(
+            depot_full_evidence(true, &DrainExecOutcome::Exit(137)),
+            Some(false)
+        );
+        assert_eq!(
+            depot_full_evidence(false, &DrainExecOutcome::Exit(137)),
+            None
+        );
+        assert_eq!(
+            depot_full_evidence(
+                false,
+                &DrainExecOutcome::Failure("container not running".into())
+            ),
+            None
+        );
+
         let none = std::collections::BTreeMap::new();
         let marked: std::collections::BTreeMap<String, String> = [(
             ANNOTATION_WS_DRAIN_DEPOT_FULL.to_string(),
@@ -811,16 +864,21 @@ mod tests {
         )]
         .into();
         assert_eq!(
-            depot_full_mark(&none, true),
+            depot_full_mark(&none, Some(true)),
             Some(serde_json::Value::String("true".into()))
         );
-        assert_eq!(depot_full_mark(&marked, true), None, "already marked");
+        assert_eq!(depot_full_mark(&marked, Some(true)), None, "already marked");
         assert_eq!(
-            depot_full_mark(&marked, false),
+            depot_full_mark(&marked, Some(false)),
             Some(serde_json::Value::Null),
-            "a later failure of another kind removes it"
+            "the Depot answered otherwise"
         );
-        assert_eq!(depot_full_mark(&none, false), None);
+        assert_eq!(
+            depot_full_mark(&marked, None),
+            None,
+            "the sidecar was stopped"
+        );
+        assert_eq!(depot_full_mark(&none, Some(false)), None);
     }
 
     /// Kills escalating a container that merely was not ready: an exec that

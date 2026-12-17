@@ -3,8 +3,8 @@
 
 use super::K8sExecutor;
 use crate::drain::{
-    classify_drain, depot_full_mark, drain_failure_verdict, evidence_lost_cause, pod_fence,
-    select_drain_anchor, DrainDecision, DrainExecOutcome, DrainVerdict, DriveErr,
+    classify_drain, depot_full_evidence, depot_full_mark, drain_failure_verdict,
+    evidence_lost_cause, pod_fence, select_drain_anchor, DrainDecision, DrainVerdict, DriveErr,
     DEPOT_WARM_FULL_CAUSE,
 };
 use crate::names::{
@@ -16,7 +16,6 @@ use crate::pod::workspace::{egress_release_cmd, ARTIFACTS_MOUNT_PATH};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, Patch, PatchParams};
-use scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL;
 
 impl K8sExecutor {
     /// Drive the workspace lifecycle for `pod` (ADR-0029/0045/0061). **One**
@@ -167,8 +166,7 @@ impl K8sExecutor {
                     let record = match depot.drain_record(&run, &step_id, &attempt).await {
                         Ok(record) => record,
                         Err(e) => {
-                            let depot_full =
-                                exec_outcome == DrainExecOutcome::Exit(EXIT_DRAIN_DEPOT_WARM_FULL);
+                            let depot_full = depot_full_evidence(false, &exec_outcome);
                             return Err(self
                                 .drain_failure(
                                     pods,
@@ -207,7 +205,7 @@ impl K8sExecutor {
                                     &name,
                                     &annotations,
                                     DEPOT_WARM_FULL_CAUSE.to_string(),
-                                    true,
+                                    Some(true),
                                 )
                                 .await);
                         }
@@ -220,7 +218,13 @@ impl K8sExecutor {
                                 _ => cause,
                             };
                             return Err(self
-                                .drain_failure(pods, &name, &annotations, cause, false)
+                                .drain_failure(
+                                    pods,
+                                    &name,
+                                    &annotations,
+                                    cause,
+                                    depot_full_evidence(record.is_some(), &exec_outcome),
+                                )
                                 .await);
                         }
                     };
@@ -430,7 +434,7 @@ impl K8sExecutor {
         name: &str,
         annotations: &std::collections::BTreeMap<String, String>,
         cause: String,
-        depot_full: bool,
+        depot_full: Option<bool>,
     ) -> DriveErr {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
