@@ -2,7 +2,7 @@
 //! drain attempt from its record and exec outcome, and when a failing drain
 //! stops being retried.
 
-use crate::names::{pod_name_for, STEP_CONTAINER};
+use crate::names::{pod_name_for, ANNOTATION_WS_DRAIN_DEPOT_FULL, STEP_CONTAINER};
 use k8s_openapi::api::core::v1::Pod;
 
 /// Is the named (init) container currently in a `running` state?
@@ -134,6 +134,27 @@ pub(crate) fn evidence_lost_cause(cause: String, anchor_err: Option<String>) -> 
             format!("{cause} — and the failure anchor could not be recorded on the Pod: {e}")
         }
         None => cause,
+    }
+}
+
+/// The change one drain failure makes to the Pod's
+/// [`ANNOTATION_WS_DRAIN_DEPOT_FULL`] mark, as a merge-patch value: set it
+/// (`"true"`) when this failure is a full Depot and the mark is absent,
+/// remove it (`null`) when this failure is something else and the mark is
+/// present, nothing otherwise. The mark then always describes the LATEST
+/// failure, so a Depot that freed space and a sidecar that died later for
+/// another reason is not reported as a full Depot.
+pub(crate) fn depot_full_mark(
+    annotations: &std::collections::BTreeMap<String, String>,
+    depot_full: bool,
+) -> Option<serde_json::Value> {
+    match (
+        depot_full,
+        annotations.contains_key(ANNOTATION_WS_DRAIN_DEPOT_FULL),
+    ) {
+        (true, false) => Some(serde_json::Value::String("true".into())),
+        (false, true) => Some(serde_json::Value::Null),
+        _ => None,
     }
 }
 
@@ -401,10 +422,10 @@ const WS_DRAIN_ESCALATION_MS: i64 = 5 * 60 * 1000;
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_drain, drain_failure_verdict, evidence_lost_cause, pod_fence, select_drain_anchor,
-        DrainDecision, DrainExecOutcome, DrainVerdict, WS_DRAIN_ESCALATION_MS,
+        classify_drain, depot_full_mark, drain_failure_verdict, evidence_lost_cause, pod_fence,
+        select_drain_anchor, DrainDecision, DrainExecOutcome, DrainVerdict, WS_DRAIN_ESCALATION_MS,
     };
-    use crate::names::{pod_name, STEP_CONTAINER};
+    use crate::names::{pod_name, ANNOTATION_WS_DRAIN_DEPOT_FULL, STEP_CONTAINER};
     use crate::pod::build_pod;
     use crate::pod::workspace::DEFAULT_STEP_TIMEOUT_SECS;
     use crate::test_support::{busybox, sample_fetch, step_with_attempt};
@@ -766,8 +787,8 @@ mod tests {
         }
     }
 
-    /// Kills escalating a container that merely was not ready: an exec that
-    /// never STARTED proves nothing about the image and must re-drive.
+    /// A drain the Depot refused for lack of space (helper exit 13, no
+    /// record) is its own decision, so the Pod can be marked (git-bug 6daae1d).
     #[test]
     fn a_full_depot_without_a_record_is_its_own_decision() {
         assert_eq!(
@@ -779,6 +800,31 @@ mod tests {
         );
     }
 
+    /// The depot-full mark follows the latest drain failure: set by a full
+    /// Depot, kept while it stays full, removed by a failure of another kind.
+    #[test]
+    fn the_depot_full_mark_follows_the_latest_failure() {
+        let none = std::collections::BTreeMap::new();
+        let marked: std::collections::BTreeMap<String, String> = [(
+            ANNOTATION_WS_DRAIN_DEPOT_FULL.to_string(),
+            "true".to_string(),
+        )]
+        .into();
+        assert_eq!(
+            depot_full_mark(&none, true),
+            Some(serde_json::Value::String("true".into()))
+        );
+        assert_eq!(depot_full_mark(&marked, true), None, "already marked");
+        assert_eq!(
+            depot_full_mark(&marked, false),
+            Some(serde_json::Value::Null),
+            "a later failure of another kind removes it"
+        );
+        assert_eq!(depot_full_mark(&none, false), None);
+    }
+
+    /// Kills escalating a container that merely was not ready: an exec that
+    /// never STARTED proves nothing about the image and must re-drive.
     #[test]
     fn an_exec_that_never_started_re_drives() {
         assert!(matches!(

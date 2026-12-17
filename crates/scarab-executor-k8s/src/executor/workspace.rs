@@ -3,8 +3,9 @@
 
 use super::K8sExecutor;
 use crate::drain::{
-    classify_drain, drain_failure_verdict, evidence_lost_cause, pod_fence, select_drain_anchor,
-    DrainDecision, DrainVerdict, DriveErr, DEPOT_WARM_FULL_CAUSE,
+    classify_drain, depot_full_mark, drain_failure_verdict, evidence_lost_cause, pod_fence,
+    select_drain_anchor, DrainDecision, DrainExecOutcome, DrainVerdict, DriveErr,
+    DEPOT_WARM_FULL_CAUSE,
 };
 use crate::names::{
     ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_ROOTS,
@@ -15,6 +16,7 @@ use crate::pod::workspace::{egress_release_cmd, ARTIFACTS_MOUNT_PATH};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, Patch, PatchParams};
+use scarab_workspace_client::EXIT_DRAIN_DEPOT_WARM_FULL;
 
 impl K8sExecutor {
     /// Drive the workspace lifecycle for `pod` (ADR-0029/0045/0061). **One**
@@ -165,14 +167,17 @@ impl K8sExecutor {
                     let record = match depot.drain_record(&run, &step_id, &attempt).await {
                         Ok(record) => record,
                         Err(e) => {
+                            let depot_full =
+                                exec_outcome == DrainExecOutcome::Exit(EXIT_DRAIN_DEPOT_WARM_FULL);
                             return Err(self
                                 .drain_failure(
                                     pods,
                                     &name,
                                     &annotations,
                                     format!("drain record fetch: {e}"),
+                                    depot_full,
                                 )
-                                .await)
+                                .await);
                         }
                     };
                     let rec = match classify_drain(record.as_ref(), &exec_outcome) {
@@ -192,36 +197,17 @@ impl K8sExecutor {
                             return Err(DriveErr::OutputContract(cause))
                         }
                         // The Depot is full: re-driven like any transient
-                        // failure, but first recorded on the Pod, so a
-                        // snapshot lost to the sidecar's grace period
-                        // names the full Depot (git-bug 6daae1d).
+                        // failure, and marked on the Pod, so a snapshot lost
+                        // to the sidecar's grace period names the full
+                        // Depot (git-bug 6daae1d).
                         DrainDecision::DepotWarmFull => {
-                            if !annotations.contains_key(ANNOTATION_WS_DRAIN_DEPOT_FULL) {
-                                let patch = serde_json::json!({
-                                    "metadata": { "annotations": {
-                                        ANNOTATION_WS_DRAIN_DEPOT_FULL: "true",
-                                    } }
-                                });
-                                // Best effort: a failed patch only costs the
-                                // specific wording, and the next failed drive
-                                // tries again.
-                                if let Err(e) = pods
-                                    .patch(&name, &PatchParams::default(), &Patch::Merge(&patch))
-                                    .await
-                                {
-                                    tracing::warn!(
-                                        pod = %name,
-                                        error = %e,
-                                        "could not record the full Depot on the Pod"
-                                    );
-                                }
-                            }
                             return Err(self
                                 .drain_failure(
                                     pods,
                                     &name,
                                     &annotations,
                                     DEPOT_WARM_FULL_CAUSE.to_string(),
+                                    true,
                                 )
                                 .await);
                         }
@@ -233,7 +219,9 @@ impl K8sExecutor {
                                 (None, Some(line)) => format!("{cause}; the helper said: {line}"),
                                 _ => cause,
                             };
-                            return Err(self.drain_failure(pods, &name, &annotations, cause).await);
+                            return Err(self
+                                .drain_failure(pods, &name, &annotations, cause, false)
+                                .await);
                         }
                     };
                     // Two coordinates leave this leg (ADR-0061 s8), both now
@@ -442,6 +430,7 @@ impl K8sExecutor {
         name: &str,
         annotations: &std::collections::BTreeMap<String, String>,
         cause: String,
+        depot_full: bool,
     ) -> DriveErr {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -451,17 +440,43 @@ impl K8sExecutor {
         // control-plane restarts — authoritative whenever it is readable /
         // writable). Idempotent write, only if absent: a later failed drive
         // must observe the ORIGINAL clock, never restart it.
+        //
+        // The depot-full mark rides the same patch: set by a failure that is
+        // a full Depot, removed by one that is not, so the lost-snapshot
+        // verdict reads the LATEST failure's cause ([`depot_full_mark`]).
+        let mark = depot_full_mark(annotations, depot_full);
         let annotation_anchor: Result<i64, String> = match annotations
             .get(ANNOTATION_WS_DRAIN_FIRST_FAILURE)
             .and_then(|v| v.parse::<i64>().ok())
         {
-            Some(first) => Ok(first),
+            Some(first) => {
+                if let Some(mark) = mark {
+                    let patch = serde_json::json!({
+                        "metadata": { "annotations": {
+                            ANNOTATION_WS_DRAIN_DEPOT_FULL: mark,
+                        } }
+                    });
+                    // Best effort: a failed patch costs only the wording of
+                    // a later lost-snapshot verdict; the next failure retries.
+                    if let Err(e) = pods
+                        .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+                        .await
+                    {
+                        tracing::warn!(pod = %name, error = %e, "could not update the depot-full mark");
+                    }
+                }
+                Ok(first)
+            }
             None => {
-                let patch = serde_json::json!({
-                    "metadata": { "annotations": {
-                        ANNOTATION_WS_DRAIN_FIRST_FAILURE: now_ms.to_string(),
-                    } }
-                });
+                let mut patched = serde_json::Map::new();
+                patched.insert(
+                    ANNOTATION_WS_DRAIN_FIRST_FAILURE.to_string(),
+                    serde_json::Value::String(now_ms.to_string()),
+                );
+                if let Some(mark) = mark {
+                    patched.insert(ANNOTATION_WS_DRAIN_DEPOT_FULL.to_string(), mark);
+                }
+                let patch = serde_json::json!({ "metadata": { "annotations": patched } });
                 match pods
                     .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
                     .await
