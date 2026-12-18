@@ -441,6 +441,24 @@ async fn a_cron_fire_reads_changed_paths_known_as_false() {
     assert_ne!(status("test"), scarab_engine::StepStatus::Skipped);
 }
 
+// A cron Run's inputs are their defaults, and a Step's `when:` in the
+// Pipeline file reads them.
+#[tokio::test]
+async fn a_cron_runs_top_level_when_reads_the_inputs_defaults() {
+    let h = H::new(
+        "on: { cron: { schedule: \"0 * * * *\" } }\ninterface:\n  inputs:\n    - { name: extra_version, type: string, required: false, default: \"\" }\nsteps:\n  - { id: extra, image: busybox, command: [\"true\"], when: \"inputs.extra_version != ''\" }\n  - { id: test, image: busybox, command: [\"true\"] }\n",
+    );
+    h.push("main", SHA1).await;
+    h.tick_at(T0 + 30 * MIN + 2_000).await;
+    h.tick_at(T0 + 30 * MIN + 7_000).await;
+    let runs = h.runs().await;
+    assert_eq!(runs.len(), 1, "the fire made its Run");
+    let steps = h.db.steps_of_run(&runs[0].run).await.unwrap();
+    let status = |id: &str| steps.iter().find(|s| s.step.0 == id).unwrap().status;
+    assert_eq!(status("extra"), scarab_engine::StepStatus::Skipped);
+    assert_ne!(status("test"), scarab_engine::StepStatus::Skipped);
+}
+
 /// A cron slot reads the repository from the forge with the connection's
 /// credential, so the forge id recorded when it was enabled is compared
 /// first, as a push's is (flow audit B11). A repository deleted and created

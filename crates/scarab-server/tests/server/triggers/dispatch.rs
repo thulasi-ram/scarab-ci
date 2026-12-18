@@ -261,6 +261,57 @@ async fn dispatch_manual_pins_resolved_sha_and_freezes_and_interpolates_params()
     );
 }
 
+/// A Step's `when:` in the Pipeline file reads the Run's inputs: a
+/// dispatch with the default guards it off, one that sets the input runs it.
+/// Before, every such dispatch was refused: `inputs` was not bound.
+#[tokio::test]
+async fn a_dispatched_runs_top_level_when_reads_its_inputs() {
+    const YAML: &str = r#"
+on: { manual: {} }
+interface:
+  inputs:
+    - { name: extra_version, type: string, required: false, default: "" }
+steps:
+  - { id: build, image: busybox }
+  - { id: extra, image: busybox, needs: [build], when: "inputs.extra_version != ''" }
+"#;
+    let forge = scarab_testkit::FakeForge::new()
+        .with_file(".scarab/ship.yaml", YAML)
+        .with_commit("refs/heads/main", "deadbeef");
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    for (params, skipped) in [
+        (std::collections::BTreeMap::new(), true),
+        (
+            std::collections::BTreeMap::from([("extra_version".to_string(), json!("1.2"))]),
+            false,
+        ),
+    ] {
+        let run = dispatch_run(
+            &forge,
+            db.as_ref(),
+            clock.as_ref(),
+            scarab_server::AdmissionPorts::governance(None),
+            "alice".into(),
+            repo(),
+            "refs/heads/main".into(),
+            "ship".into(),
+            params.clone(),
+            DispatchKind::Manual,
+            None,
+        )
+        .await
+        .expect("dispatch");
+        let steps = db.steps_of_run(&run).await.unwrap();
+        let extra = steps.iter().find(|s| s.step.0 == "extra").unwrap();
+        assert_eq!(
+            extra.status == scarab_engine::StepStatus::Skipped,
+            skipped,
+            "{params:?}: {extra:?}"
+        );
+    }
+}
+
 /// A Run triggered on a bound repo carries its project (`<org>/<repo>`) for
 /// the scheduler: the Cache (ADR-0065) keys and saves under it, and the
 /// per-project in-flight cap (ADR-0011) counts by it. Before, only tests

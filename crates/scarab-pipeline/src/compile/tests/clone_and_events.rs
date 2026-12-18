@@ -627,3 +627,90 @@ steps:
     assert!(!off.contains("nightly"));
     assert!(off.contains("meta"));
 }
+
+// --- a Pipeline file's `when:` reads the Run's inputs ---------------------
+
+/// A `when:` written in the Pipeline file reads the Run's launch
+/// parameters as `inputs`, for every trigger (ADR-0043 §5): its own, and an
+/// invoke Step's, which guards what it inlines.
+#[test]
+fn a_pipeline_files_when_reads_the_runs_inputs() {
+    let lib = "steps:\n  - { id: s, image: busybox }\n";
+    let yaml = r#"
+on: { manual: {}, push: {}, cron: { schedule: "0 3 * * *" } }
+interface:
+  inputs:
+    - { name: extra_version, type: string, required: false, default: "" }
+steps:
+  - { id: build, image: busybox }
+  - { id: extra, image: busybox, needs: [build], when: "inputs.extra_version != ''" }
+  - id: pkg
+    when: "inputs.extra_version == ''"
+    invoke: file:l.yaml
+"#;
+    let ir = compile_with(yaml, &libs(&[("l.yaml", lib)]));
+    for kind in ["manual", "push", "cron"] {
+        let ctx = json!({ "event": { "kind": kind } });
+        let unset = BTreeMap::from([("extra_version".to_string(), json!(""))]);
+        let off = GuardedOff::by_when(&ir, &ctx, &unset).unwrap();
+        assert!(off.contains("extra") && !off.contains("pkg/s"), "{kind}");
+        let set = BTreeMap::from([("extra_version".to_string(), json!("1.2"))]);
+        let off = GuardedOff::by_when(&ir, &ctx, &set).unwrap();
+        assert!(!off.contains("extra") && off.contains("pkg/s"), "{kind}");
+        assert!(!GuardedOff::by_when_or_running(&ir, &ctx, &set).contains("extra"));
+    }
+}
+
+/// A `when:` that reads both the inputs and unknown changed paths decides
+/// on the inputs alone when they settle it, and counts as true otherwise.
+#[test]
+fn a_when_reading_inputs_and_unknown_paths_decides_on_the_inputs() {
+    let ir = compile(
+        r#"
+on: { push: {} }
+interface:
+  inputs:
+    - { name: force, type: string, required: false, default: "" }
+steps:
+  - id: docs
+    image: busybox
+    when: "inputs.force == 'yes' || event.changed_paths.exists(p, p.startsWith('docs/'))"
+"#,
+    );
+    let ctx =
+        json!({ "event": { "kind": "push", "branch": "main", "changed_paths_known": false } });
+    let force = BTreeMap::from([("force".to_string(), json!("yes"))]);
+    assert!(
+        crate::changed_paths_unapplied_with_params(&ir, "push", &ctx, &force)
+            .unwrap()
+            .is_empty()
+    );
+    let plain = BTreeMap::from([("force".to_string(), json!(""))]);
+    assert_eq!(
+        crate::changed_paths_unapplied_with_params(&ir, "push", &ctx, &plain).unwrap(),
+        vec!["step `docs`".to_string()]
+    );
+    assert!(!GuardedOff::by_when(&ir, &ctx, &plain)
+        .unwrap()
+        .contains("docs"));
+}
+
+/// A `when:` is CEL already: a `${{ … }}` in it is not rendered, so a quoted
+/// one would compare its own text and always hold. The compiler refuses it.
+#[test]
+fn a_template_in_a_when_is_refused() {
+    let errs = errors(
+        r#"
+interface:
+  inputs:
+    - { name: x, type: string, required: false, default: "" }
+steps:
+  - { id: s, image: busybox, when: "'${{ inputs.x }}' != ''" }
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("step `s`") && e.contains("write `inputs.x` without")),
+        "{errs:?}"
+    );
+}

@@ -18,6 +18,16 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- A step's `when:` in the Pipeline file can read the Run's `inputs`. The compiler accepted
+  `when: "inputs.x != ''"`, and every Run of that Pipeline was then refused with
+  "Undeclared reference to 'inputs'": dispatched, pushed or scheduled. Only a library step's
+  `when:` had the inputs bound. A Run with no launch parameters reads each input's default.
+- A `${{ … }}` in a `when:`, `approve_when` or `skip_when` no longer compiles. A condition is CEL
+  and is never rendered, so `"'${{ inputs.x }}' != ''"` compared its own text and was always true.
+  Write the expression without `${{ }}`.
+
 ## [0.23.1] - 2026-12-18
 
 ### Bug Fixes

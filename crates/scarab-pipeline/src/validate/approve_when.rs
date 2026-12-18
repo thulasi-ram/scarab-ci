@@ -83,7 +83,7 @@ pub(crate) fn condition_problems(at: &str, expr: &str) -> Result<Vec<Read>, Vec<
     if expr.trim().is_empty() {
         return Err(vec![format!("{at} is empty")]);
     }
-    let reads = cel::check(expr)
+    let reads = cel::check_condition(expr)
         .and_then(|()| cel::reads(expr))
         .map_err(|e| vec![format!("{at}: {e}")])?;
     let problems: Vec<String> = ["secrets", "env"]
