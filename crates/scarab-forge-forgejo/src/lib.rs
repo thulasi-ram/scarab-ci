@@ -608,6 +608,28 @@ struct CompareFile {
     filename: Option<String>,
 }
 
+/// Whether a Forgejo compare answer for `{sha}...{branch}` lists a commit
+/// whose parents include `sha`. Forgejo lists the commits from the merge base
+/// of the two to the branch, so a commit of the branch with `sha` as a parent
+/// puts `sha` in the branch's history. An answer whose list is absent, or
+/// shorter than its `total_commits`, proves nothing. Pure, for tests without
+/// a network; it parses the whole body, so call it off the async runtime.
+pub fn compare_lists_child_of(body: &[u8], sha: &str) -> Result<bool, ForgeError> {
+    let answer: CompareAnswer = serde_json::from_slice(body).map_err(not_json)?;
+    let Some(commits) = &answer.commits else {
+        return Ok(false);
+    };
+    if answer.total_commits != Some(commits.len() as u64) {
+        return Ok(false);
+    }
+    Ok(commits.iter().any(|c| {
+        c.parents
+            .iter()
+            .flatten()
+            .any(|p| p.sha.as_deref() == Some(sha))
+    }))
+}
+
 /// The changed paths in a Forgejo compare answer,
 /// `GET /repos/{o}/{r}/compare/{before}...{after}` (ADR-0081 §2), for a push
 /// from `before` to `after`. Pure, so every rule is tested on fixtures
@@ -1067,6 +1089,58 @@ impl ForgePort for ForgejoForge {
             }
         }
         Ok(filter_refs(refs, query))
+    }
+
+    /// Whether `sha` is in `branch`'s history, on positive evidence only:
+    /// the branch points at it, or `GET /repos/{o}/{r}/compare/{sha}...{branch}`
+    /// lists a commit whose parents include it ([`compare_lists_child_of`]).
+    /// An empty list proves nothing: Forgejo answers one when the two share
+    /// no history (an orphan commit pushed with a pull request), and that
+    /// commit must stay fork code. A `404`, or an answer past
+    /// [`COMPARE_BODY_MAX_BYTES`](scarab_forge::COMPARE_BODY_MAX_BYTES), is
+    /// `false`.
+    async fn commit_in_branch(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        sha: &str,
+    ) -> Result<bool, ForgeError> {
+        let (Some(path), true) = (
+            scarab_forge::ref_name_path(branch),
+            scarab_forge::is_commit_sha(sha),
+        ) else {
+            return Ok(false);
+        };
+        if self
+            .ref_commit(repo, RefKind::Branch, branch)
+            .await?
+            .as_deref()
+            == Some(sha)
+        {
+            return Ok(true);
+        }
+        let url = self.url(&format!(
+            "/repos/{}/{}/compare/{sha}...{path}?verification=false",
+            repo.owner, repo.name
+        ));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let Some(body) = read_capped(resp, scarab_forge::COMPARE_BODY_MAX_BYTES).await? else {
+            return Ok(false);
+        };
+        if !status.is_success() {
+            return Err(ForgeError::Api(format!(
+                "{status}: {}",
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        let sha = sha.to_string();
+        tokio::task::spawn_blocking(move || compare_lists_child_of(&body, &sha))
+            .await
+            .map_err(|e| ForgeError::Api(e.to_string()))?
     }
 
     /// `GET /repos/{o}/{r}/branches/{name}` or `/tags/{name}` (`404` when there

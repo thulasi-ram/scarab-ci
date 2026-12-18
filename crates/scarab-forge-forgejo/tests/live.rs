@@ -569,3 +569,150 @@ async fn list_collaborators_includes_a_user_repos_owner() {
     assert!(me.permissions.admin);
     assert_eq!(me.external_id, user_id(&owner).await);
 }
+
+/// `commit_in_branch` against a real Forgejo's compare (GH 316): an older
+/// commit of `main` and `main`'s head are in `main`'s history; a commit on
+/// another branch is not. The adapter reads "no commits from the merge base
+/// to the commit" as "in the history", which is a guess about Forgejo's
+/// compare this pins.
+#[tokio::test]
+async fn commit_in_branch_reads_mains_history_from_the_compare() {
+    use scarab_forge::RefKind;
+    require_forgejo!();
+    let base = env("SCARAB_TEST_FORGEJO_URL");
+    let token = env("SCARAB_TEST_FORGEJO_TOKEN");
+    let owner = env("SCARAB_TEST_FORGEJO_OWNER");
+    let name = env("SCARAB_TEST_FORGEJO_HOOK_REPO");
+    let repo = RepoRef {
+        owner: owner.clone(),
+        name: name.clone(),
+    };
+    let client = http();
+    let forge = ForgejoForge::new(&base, &token);
+    let tag = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let head_of = |branch: String| {
+        let (forge, repo) = (&forge, &repo);
+        async move {
+            forge
+                .ref_commit(repo, RefKind::Branch, &branch)
+                .await
+                .expect("ref_commit")
+                .expect("the branch exists")
+        }
+    };
+
+    for step in ["a", "b"] {
+        commit_file(
+            &client,
+            &base,
+            &token,
+            &owner,
+            &name,
+            &format!("history/{tag}-{step}.txt"),
+            step,
+            &format!("history {step}"),
+        )
+        .await;
+    }
+    let head = head_of("main".into()).await;
+    let older = {
+        let commit: serde_json::Value = client
+            .get(format!(
+                "{base}/api/v1/repos/{owner}/{name}/git/commits/{head}"
+            ))
+            .header("authorization", format!("token {token}"))
+            .send()
+            .await
+            .expect("GET commit")
+            .json()
+            .await
+            .expect("commit JSON");
+        commit["parents"][0]["sha"]
+            .as_str()
+            .expect("main's head has a parent")
+            .to_string()
+    };
+
+    // A commit on a new branch made from main.
+    let topic = format!("topic-{tag}");
+    let resp = client
+        .post(format!(
+            "{base}/api/v1/repos/{owner}/{name}/contents/history/{tag}-topic.txt"
+        ))
+        .header("authorization", format!("token {token}"))
+        .json(&serde_json::json!({
+            "content": "dG9waWM=",
+            "message": "topic",
+            "branch": "main",
+            "new_branch": topic,
+        }))
+        .send()
+        .await
+        .expect("POST contents on a new branch");
+    assert!(resp.status().is_success(), "{}", resp.status());
+    let on_topic = head_of(topic).await;
+
+    let answer = |sha: String| {
+        let (forge, repo) = (&forge, &repo);
+        async move {
+            forge
+                .commit_in_branch(repo, "main", &sha)
+                .await
+                .expect("commit_in_branch")
+        }
+    };
+    assert!(
+        answer(older.clone()).await,
+        "an older commit of main: {older}"
+    );
+    assert!(answer(head.clone()).await, "main's head: {head}");
+    assert!(
+        !answer(on_topic.clone()).await,
+        "a commit on another branch: {on_topic}"
+    );
+
+    // An orphan commit: no history shared with main, as one pushed with a
+    // fork's pull request lands in the repository. Forgejo's compare lists
+    // no commits for it, which must not read as "in main".
+    let orphan = push_orphan_commit(&base, &token, &owner, &name, &format!("orphan-{tag}"));
+    assert!(!answer(orphan.clone()).await, "an orphan commit: {orphan}");
+}
+
+/// Push a commit with no parent to a new branch `branch` of `owner/name`
+/// with `git`, and return its SHA. The contents API cannot make one.
+fn push_orphan_commit(base: &str, token: &str, owner: &str, name: &str, branch: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("scarab-{branch}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the orphan repo dir");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args([
+                "-c",
+                "user.name=scarab-test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "orphan"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    let (scheme, host) = base.split_once("://").expect("a URL with a scheme");
+    let remote = format!("{scheme}://scarab-test:{token}@{host}/{owner}/{name}.git");
+    git(&["push", "-q", &remote, &format!("HEAD:refs/heads/{branch}")]);
+    let _ = std::fs::remove_dir_all(&dir);
+    sha
+}

@@ -223,6 +223,22 @@ pub trait ForgePort: Send + Sync {
             .map(|r| r.sha))
     }
 
+    /// Whether commit `sha` is in the history of branch `branch`: the branch
+    /// points at it or at a descendant of it. For fork detection at dispatch
+    /// (ADR-0086 §9, GH 316): a commit merged into the default branch is the
+    /// repository's code, whether or not a branch or tag still points at it.
+    /// `false` when the forge has no such branch or commit. The default
+    /// answers `false`, so a forge that cannot tell keeps such a commit fork
+    /// code.
+    async fn commit_in_branch(
+        &self,
+        _repo: &RepoRef,
+        _branch: &str,
+        _sha: &str,
+    ) -> Result<bool, ForgeError> {
+        Ok(false)
+    }
+
     /// The callback URLs of `repo`'s webhooks, as the forge lists them: what
     /// the server's start checks before it registers a hook again
     /// (pre-release review 0.14.0 C-6). Defaults to

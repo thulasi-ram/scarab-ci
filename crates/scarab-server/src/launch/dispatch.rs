@@ -101,6 +101,18 @@ pub enum DispatchError {
     /// environment applies, fail-closed. Surfaces the violation to the dispatcher.
     #[error("{0}")]
     ReasonRequired(String),
+    /// A deploy Pipeline under an Environment dispatched on fork code (GH
+    /// 316): fork code gets none of the Environment's secrets or cloud
+    /// identities, so the Run could neither push nor deploy, whoever
+    /// approves it.
+    #[error(
+        "commit `{commit}` is not the head of a branch or tag of this repository and not in \
+         its default branch's history, so it runs as code from a fork, and Environment \
+         `{environment}` gives code from a fork no secrets and no cloud identity: this deploy \
+         could not push or deploy. Dispatch a branch or tag of this repository that points at \
+         the commit; a pull request from another repository cannot deploy"
+    )]
+    ForkCodeDeploy { commit: String, environment: String },
     /// The pipeline names an Environment its Org does not have (ADR-0071
     /// §10) — fail-closed; the message says who can fix it.
     #[error("{}", Refusal::UnknownEnvironment { org: (.org), project: (.project), environment: (.environment) })]
@@ -174,6 +186,7 @@ impl From<DispatchError> for ApiError {
                 message: moved.to_string(),
             },
             refused @ (DispatchError::UnknownEnvironment { .. }
+            | DispatchError::ForkCodeDeploy { .. }
             | DispatchError::NotEligible { .. }
             | DispatchError::PolicyDenied { .. }
             | DispatchError::LibraryYanked(_)
@@ -206,9 +219,8 @@ fn ref_not_allowed(sym: &str) -> String {
     let mut text = format!("ref `{sym}` is not allowed to deploy to this environment");
     if !sym.starts_with("refs/") {
         text.push_str(
-            ": a commit matches no branch or tag pattern, and a run started at a commit \
-             rather than a branch or tag is treated as code from a fork; dispatch the \
-             branch or tag instead",
+            ": a commit matches no branch or tag pattern; dispatch the branch or tag \
+             instead",
         );
     }
     text
@@ -365,9 +377,13 @@ async fn resolve_dispatch_ref(
 ///   branch of this repository at this commit, and that branch is listed there
 ///   (an AGit pull request has no such branch).
 ///
+/// - or, typed as anything but a pull request or another `refs/…` ref (a
+///   SHA, in practice), the commit is in the history of the default branch
+///   (GH 316): an older `main` commit.
+///
 /// Everything else is fork code: another repository's pull request, any other
-/// `refs/…` ref, a SHA no branch or tag names. A forge error is returned, so
-/// the dispatch is refused rather than trusted.
+/// `refs/…` ref, a SHA that is in no branch or tag above. A forge error is
+/// returned, so the dispatch is refused rather than trusted.
 pub async fn dispatch_is_fork_code(
     forge: &dyn scarab_forge::ForgePort,
     repo: &scarab_forge::RepoRef,
@@ -403,7 +419,28 @@ pub async fn dispatch_is_fork_code(
     } else {
         (typed.to_string(), None)
     };
-    Ok(!ref_names_commit(forge, repo, &name, kind, sha).await?)
+    if ref_names_commit(forge, repo, &name, kind, sha).await? {
+        return Ok(false);
+    }
+    Ok(!in_default_branch(forge, repo, sha).await?)
+}
+
+/// Whether `sha` is in the history of the repository's default branch (GH
+/// 316). Only a person who could also make the commit a branch head can merge
+/// it there, so it is the repository's code as much as a branch head is: an
+/// older commit of `main` dispatched to roll a deploy back. A forge that
+/// cannot name its default branch keeps such a commit fork code.
+async fn in_default_branch(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    sha: &str,
+) -> Result<bool, scarab_forge::ForgeError> {
+    let branch = match forge.default_branch(repo).await {
+        Ok(branch) => branch,
+        Err(scarab_forge::ForgeError::Unsupported(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    forge.commit_in_branch(repo, &branch, sha).await
 }
 
 /// Whether the branch or tag called exactly `name` (of `kind`, when given)
@@ -647,6 +684,15 @@ pub async fn dispatch_run_via(
         return Err(DispatchError::NotDispatchable {
             pipeline,
             kind: kind.trigger_kind().as_str(),
+        });
+    }
+    // A deploy under an Environment can do nothing as fork code: refused
+    // here rather than sent through its approvals to a push that pushes
+    // nothing (GH 316).
+    if let Some(environment) = ir.environment.as_ref().filter(|_| fork && ir.is_deploy()) {
+        return Err(DispatchError::ForkCodeDeploy {
+            commit: short(&dispatched_sha).to_string(),
+            environment: environment.clone(),
         });
     }
 

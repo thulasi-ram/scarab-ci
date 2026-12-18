@@ -332,9 +332,7 @@ fn not_allowed(sym: &str) -> String {
 /// [`not_allowed`] for a commit, with the hint to dispatch a branch or tag.
 fn commit_not_allowed() -> String {
     format!(
-        "{}: a commit matches no branch or tag pattern, and a run started at a commit rather \
-         than a branch or tag is treated as code from a fork; dispatch the branch or tag \
-         instead",
+        "{}: a commit matches no branch or tag pattern; dispatch the branch or tag instead",
         not_allowed(&sha())
     )
 }
@@ -500,13 +498,20 @@ async fn a_malformed_sha_is_a_400() {
     assert_eq!(s.runs().await, 0);
 }
 
-/// A dispatch of a commit, of a short SHA or of another repository's pull
-/// request is fork code (ADR-0086 §9), so `ship` gets none of the secrets it
-/// declares. The Run detail says so for the Run
-/// and for `ship`, and not for `build`, which declares none. Kills: a
-/// lockout the Run page does not show.
+/// A dispatch of another repository's pull request is fork code (ADR-0086
+/// §9), so `ship` gets none of the secrets it declares. The Run detail says
+/// so for the Run and for `ship`, and not for `build`, which declares none.
+/// Kills: a lockout the Run page does not show. A dispatch of the commit
+/// `main` points at, by its SHA or a short SHA, is in `main`'s history and
+/// so the repository's code (GH 316): nothing is withheld.
 async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail(s: Server) {
-    for name in ["commit", "short-sha", "pull-request"] {
+    for name in ["commit", "short-sha"] {
+        let (status, text) = s.dispatch(&body(name)).await;
+        assert_eq!(status, StatusCode::CREATED, "{name}: {text}");
+        let detail = s.run_detail(&run_id(&text)).await;
+        assert_ne!(detail["secrets_withheld"], true, "{name}: {detail}");
+    }
+    for name in ["pull-request"] {
         let (status, text) = s.dispatch(&body(name)).await;
         assert_eq!(status, StatusCode::CREATED, "{name}: {text}");
         let run = run_id(&text);

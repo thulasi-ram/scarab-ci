@@ -698,6 +698,62 @@ impl ForgePort for GithubForge {
         Ok(filter_refs(refs, query))
     }
 
+    /// `GET /repos/{o}/{r}/compare/{branch}...{sha}?per_page=1`: `behind`
+    /// (the branch has `sha` and later commits) or `identical` (the branch
+    /// points at `sha`), with `sha` as the merge base, means `sha` is in the
+    /// branch's history. Either answer
+    /// lists no commits and no files, so a body past
+    /// [`FORGE_BODY_MAX_BYTES`](scarab_forge::FORGE_BODY_MAX_BYTES) is
+    /// another answer. A `404` (no such branch or commit) is `false`.
+    async fn commit_in_branch(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        sha: &str,
+    ) -> Result<bool, ForgeError> {
+        let (Some(path), true) = (
+            scarab_forge::ref_name_path(branch),
+            scarab_forge::is_commit_sha(sha),
+        ) else {
+            return Ok(false);
+        };
+        let token = self.auth_token_for(repo).await?;
+        let url = self.url(&format!(
+            "/repos/{}/{}/compare/{path}...{sha}?per_page=1",
+            repo.owner, repo.name
+        ));
+        let resp = self.send(|| self.client.get(&url), &token).await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let Some(body) = read_capped(resp, scarab_forge::FORGE_BODY_MAX_BYTES).await? else {
+            return Ok(false);
+        };
+        if !status.is_success() {
+            return Err(ForgeError::Api(format!(
+                "{status}: {}",
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        #[derive(serde::Deserialize)]
+        struct Compare {
+            status: String,
+            merge_base_commit: Option<MergeBase>,
+        }
+        #[derive(serde::Deserialize)]
+        struct MergeBase {
+            sha: Option<String>,
+        }
+        let answer: Compare = serde_json::from_slice(&body)
+            .map_err(|e| ForgeError::Api(format!("compare answer: {e}")))?;
+        // The status and the merge base must agree: `sha` is its own merge
+        // base with the branch exactly when it is in the branch's history.
+        let merge_base = answer.merge_base_commit.and_then(|m| m.sha);
+        Ok(matches!(answer.status.as_str(), "behind" | "identical")
+            && merge_base.as_deref() == Some(sha))
+    }
+
     /// `GET /repos/{o}/{r}/git/ref/{heads|tags}/{name}`, which matches the
     /// name exactly (`404` when there is no such ref). An answer whose `ref`
     /// is not `refs/{heads|tags}/{name}` is read as no such ref. An annotated

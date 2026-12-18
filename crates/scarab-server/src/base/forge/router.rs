@@ -418,6 +418,18 @@ impl ForgePort for RegistryForge {
             .await
     }
 
+    async fn commit_in_branch(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        sha: &str,
+    ) -> Result<bool, ForgeError> {
+        self.adapter_for(repo)
+            .await?
+            .commit_in_branch(repo, branch, sha)
+            .await
+    }
+
     /// Not routable: normalization has no repo until AFTER it runs. The
     /// per-forge webhook endpoints call their vendor's pure `normalize`
     /// directly (ADR-0046 routing); nothing should reach this.

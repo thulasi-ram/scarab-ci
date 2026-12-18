@@ -20,7 +20,8 @@ connected, no Run waits under `agent_started`. Choose `all` to hold Runs of fork
 people, API tokens and pull requests from forks.
 
 A Run is fork code when it builds a pull request from another repository, or a commit that no
-branch or tag of the repository points at (see [Runs](/scarab-ci/usage/runs/#starting-a-run-by-hand)).
+branch or tag of the repository points at and that is not in its default branch (see
+[Runs](/scarab-ci/usage/runs/#starting-a-run-by-hand)).
 Fork code gets no secrets whether or not this setting is on. The setting adds a person who
 decides whether the code runs at all.
 
