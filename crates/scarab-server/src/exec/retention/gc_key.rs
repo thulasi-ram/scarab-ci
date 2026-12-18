@@ -139,7 +139,10 @@ mod tests {
     #[test]
     fn keys_are_equal_exactly_when_their_cold_keys_are() {
         let upper = SHA.to_uppercase();
-        assert_eq!(GcKey::blob(SHA), GcKey::from_cold_key(&format!("blobs/{SHA}")).unwrap());
+        assert_eq!(
+            GcKey::blob(SHA),
+            GcKey::from_cold_key(&format!("blobs/{SHA}")).unwrap()
+        );
         assert_ne!(GcKey::blob(SHA), GcKey::blob(&upper));
         assert_ne!(GcKey::blob(SHA), GcKey::tree(SHA));
         assert_ne!(GcKey::blob("t1"), GcKey::blob("t2"));
