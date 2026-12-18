@@ -931,15 +931,25 @@ predicates).
 ## Conditions: `when`
 
 A `when:` CEL guard skips a step whose predicate is false; expressions read the run's context
-(e.g. `event`, including [`event.changed_paths`](#changed-files-eventchanged_paths), and any
-`matrix` coordinate):
+(e.g. `event`, including [`event.changed_paths`](#changed-files-eventchanged_paths), the Run's
+[`inputs`](#interface-interfaceinputs-and-outputs), and any `matrix` coordinate):
 
 ```yaml
 - id: deploy
   image: deployer
   needs: [build]
   when: "event.branch == 'main'"
+- id: extra
+  image: busybox
+  needs: [build]
+  when: "inputs.extra_version != ''"
 ```
+
+A Run started by a push, a cron slot or another trigger with no launch parameters reads each
+input's default. An input with no default is not set then, and a `when:` that reads it refuses
+the Run. A `when:` is an expression, not a template: write `inputs.x`, not
+`${{ inputs.x }}`. A `${{` in a `when:`, `approve_when` or `skip_when` does not compile, because it
+would be read as text and `'${{ inputs.x }}' != ''` would always be true.
 
 ### Guarded-off steps
 

@@ -681,14 +681,14 @@ pub(crate) fn validate_with(
         // Submit-time CEL: `when:` guards and every `${{ … }}` interpolation
         // must parse now, not fail mid-run (ADR-0009).
         if let Some(When(expr)) = &step.when {
-            if let Err(e) = cel::check(expr) {
+            if let Err(e) = cel::check_condition(expr) {
                 diagnostics.push(format!("step `{}`: when {e}", step.id));
             }
         }
         // An invoke Step's `when`, carried onto what it inlines (its own
         // `when` was checked where it is the Step's own).
         for g in step.guards.iter().filter(|g| g.caller_hops > 0) {
-            if let Err(e) = cel::check(&g.when) {
+            if let Err(e) = cel::check_condition(&g.when) {
                 diagnostics.push(format!("step `{}`: when {e}", step.id));
             }
         }
@@ -705,7 +705,7 @@ pub(crate) fn validate_with(
     // Submit-time CEL: each trigger's `when:` predicate must parse now.
     for (kind, filter) in &ir.triggers.0 {
         if let Some(expr) = &filter.when {
-            if let Err(e) = cel::check(expr) {
+            if let Err(e) = cel::check_condition(expr) {
                 diagnostics.push(format!("trigger `{kind}`: when {e}"));
             }
         }

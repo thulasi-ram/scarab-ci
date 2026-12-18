@@ -278,6 +278,26 @@ pub fn check(expr: &str) -> Result<(), PipelineError> {
     with_program(expr, |_| Ok(()))
 }
 
+/// [`check`] for a condition (a `when:`, `approve_when` or `skip_when`),
+/// which is a CEL expression and never rendered: a `${{ … }}` in it would
+/// stay as written, so `'${{ inputs.x }}' != ''` would compare its own text
+/// and always hold. Such a condition is refused.
+pub fn check_condition(expr: &str) -> Result<(), PipelineError> {
+    if let Some(start) = expr.find("${{") {
+        let inner = expr[start + 3..]
+            .split("}}")
+            .next()
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+            .unwrap_or("…");
+        return Err(PipelineError::Cel(format!(
+            "`{expr}` holds `${{{{`; a condition is CEL and is not rendered, so write \
+             `{inner}` without `${{{{ }}}}`"
+        )));
+    }
+    check(expr)
+}
+
 /// Check every `${{ … }}` expression embedded in `template` (and that each is
 /// terminated), without evaluating them.
 pub fn check_interpolation(template: &str) -> Result<(), PipelineError> {

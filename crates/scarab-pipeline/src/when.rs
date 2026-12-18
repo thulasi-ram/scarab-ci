@@ -83,6 +83,22 @@ fn with_event_fields(
     out
 }
 
+/// `ctx` with the Run's launch parameters `params` bound as `inputs`, which
+/// a Step's `when:` in the Pipeline file reads (ADR-0043 §5).
+fn with_inputs(
+    ctx: &serde_json::Value,
+    params: &BTreeMap<String, serde_json::Value>,
+) -> serde_json::Value {
+    let mut out = ctx.clone();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "inputs".into(),
+            serde_json::Value::Object(params.clone().into_iter().collect()),
+        );
+    }
+    out
+}
+
 /// Evaluate a `when:` against the trigger context `ctx` (git-bug 418f55e).
 ///
 /// `event.changed_paths` is absent from `ctx` when the paths are unknown.
@@ -215,7 +231,8 @@ pub fn reads_changed_paths(ir: &PipelineIr, kind: &str) -> bool {
 
 /// One `when:` that decides whether a Step runs, and where it is read.
 enum StepWhen<'a> {
-    /// Written in the Pipeline file: read against the trigger context.
+    /// Written in the Pipeline file: read against the trigger context, with
+    /// the Run's launch parameters as `inputs`.
     Run(&'a str),
     /// Written in a library: read in its scope ([`render::guard_holds`]),
     /// with the trigger's `event`.
@@ -244,7 +261,7 @@ impl StepWhen<'_> {
         params: &BTreeMap<String, serde_json::Value>,
     ) -> Result<WhenOutcome, PipelineError> {
         match self {
-            StepWhen::Run(expr) => eval_when(expr, ctx),
+            StepWhen::Run(expr) => eval_when(expr, &with_inputs(ctx, params)),
             StepWhen::Library { expr, scope } => {
                 eval_when_by(self.reads_changed_paths(), ctx, |ctx| {
                     let empty = serde_json::Map::new();
@@ -382,7 +399,7 @@ impl GuardedOff {
     /// context) with the Run's launch parameters `params`.
     ///
     /// A Step written in the Pipeline file is decided by its `when:` against
-    /// `ctx`. A Step or gate inlined from a library is decided by its
+    /// `ctx`, with `params` as `inputs`. A Step or gate inlined from a library is decided by its
     /// [`guards`](StepSpec::guards), outermost first, each in the scope it
     /// was written in (ADR-0076): an invoke Step's `when` in the Pipeline
     /// file against `ctx`, any other in its library scope, where a caller's

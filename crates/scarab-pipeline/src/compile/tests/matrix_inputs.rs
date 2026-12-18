@@ -633,10 +633,6 @@ fn ir_version_table() {
             "steps: [{ id: a, image: alpine, command: [echo], when: \"['a'].join() == 'a'\" }]",
         ),
         (
-            "a when holding a ${{ }} span",
-            "steps: [{ id: a, image: alpine, command: [echo], when: \"['a','b'].join('${{ 0 }}') != ''\" }]",
-        ),
-        (
             "trigger when",
             "on: { push: { when: \"['a'].join() == 'a'\" } }\nsteps: [{ id: a, image: alpine, command: [echo] }]",
         ),

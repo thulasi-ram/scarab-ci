@@ -18,6 +18,23 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-18
+
+### Breaking changes
+
+- A `${{ … }}` in a `when:`, `approve_when` or `skip_when` no longer compiles. A condition is CEL
+  and is never rendered, so `"'${{ inputs.x }}' != ''"` compared its own text and was always true.
+  Before you upgrade, write each such condition without `${{ }}` (`inputs.x != ''`); a Pipeline
+  that still has one is refused when it is pushed or dispatched, with an error that names the
+  expression to write.
+
+### Bug Fixes
+
+- A step's `when:` in the Pipeline file can read the Run's `inputs`. The compiler accepted
+  `when: "inputs.x != ''"`, and every Run of that Pipeline was then refused with
+  "Undeclared reference to 'inputs'": dispatched, pushed or scheduled. Only a library step's
+  `when:` had the inputs bound. A Run with no launch parameters reads each input's default.
+
 ## [0.23.1] - 2026-12-18
 
 ### Bug Fixes
@@ -4724,7 +4741,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...HEAD
+[0.23.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.21.1...v0.22.0

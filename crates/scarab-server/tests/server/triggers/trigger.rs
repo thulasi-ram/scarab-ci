@@ -509,6 +509,42 @@ steps:
     );
 }
 
+/// A push Run's inputs are their defaults, and a Step's `when:` in the
+/// Pipeline file reads them. Before, `inputs` was not bound there and the
+/// push started no Run.
+#[tokio::test]
+async fn a_push_runs_top_level_when_reads_the_inputs_defaults() {
+    use scarab_engine::StepStatus;
+    const CI: &str = r#"
+on: { push: {} }
+interface:
+  inputs:
+    - { name: extra_version, type: string, required: false, default: "" }
+steps:
+  - { id: build, image: busybox }
+  - { id: extra, image: busybox, needs: [build], when: "inputs.extra_version != ''" }
+  - { id: plain, image: busybox, needs: [build], when: "inputs.extra_version == ''" }
+"#;
+    let forge = FakeForge::new().with_file(".scarab/ci.yaml", CI);
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let run = trigger_run_from_event(
+        &forge,
+        db.as_ref(),
+        clock.as_ref(),
+        scarab_server::AdmissionPorts::governance(None),
+        &push("main"),
+    )
+    .await
+    .expect("trigger")
+    .pop()
+    .expect("the push starts a Run");
+    let steps = db.steps_of_run(&run).await.unwrap();
+    let status = |id: &str| steps.iter().find(|s| s.step.0 == id).unwrap().status;
+    assert_eq!(status("extra"), StepStatus::Skipped);
+    assert_ne!(status("plain"), StepStatus::Skipped);
+}
+
 /// A `when:`-excluded step's `Pending → Skipped` at run creation and its
 /// journal entry are ONE commit (git-bug 586187a; review fit-F10). They were
 /// a CAS then a separate append: a crash between left a Skipped step no
