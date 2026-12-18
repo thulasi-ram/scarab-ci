@@ -15,6 +15,9 @@ use scarab_engine::stores::{EvidenceStore, LeaseStore, RetentionStore};
 use scarab_engine::{Clock, Db, RunId, Timestamp};
 use scarab_storage::ObjectStore;
 
+mod gc_key;
+use gc_key::GcKey;
+
 /// The per-class TTLs (ADR-0030 defaults; env-overridable, ADR-0048).
 #[derive(Debug, Clone, Copy)]
 pub struct RetentionConfig {
@@ -645,15 +648,15 @@ const DURABLE_PROBE_CHUNK: usize = 5_000;
 /// Ask `depot` which marked keys the loose cold listing did not vouch for
 /// (not in `in_cold`) and the walk did not prove absent (not in
 /// `walk_missing`) are NOT durable in the pack index, [`DURABLE_PROBE_CHUNK`]
-/// addresses at a time. Returns those keys (`blobs/<h>`, `trees/<h>`); any
+/// addresses at a time. Returns those keys; any
 /// other probed key is durable in packs. One failed call fails the probe: a
 /// partial answer is no answer.
 async fn probe_durable(
     depot: &dyn DepotDurableIndex,
-    marked: &std::collections::HashMap<String, usize>,
-    in_cold: &std::collections::HashSet<String>,
-    walk_missing: &std::collections::HashSet<String>,
-) -> Result<std::collections::HashSet<String>, String> {
+    marked: &std::collections::HashMap<GcKey, usize>,
+    in_cold: &std::collections::HashSet<GcKey>,
+    walk_missing: &std::collections::HashSet<GcKey>,
+) -> Result<std::collections::HashSet<GcKey>, String> {
     let mut missing = std::collections::HashSet::new();
     let mut blobs = Vec::new();
     let mut trees = Vec::new();
@@ -664,10 +667,10 @@ async fn probe_durable(
             if in_cold.contains(key) || walk_missing.contains(key) {
                 continue;
             }
-            if let Some(hex) = key.strip_prefix("blobs/") {
-                blobs.push(hex.to_string());
-            } else if let Some(hex) = key.strip_prefix("trees/") {
-                trees.push(hex.to_string());
+            if key.is_blob() {
+                blobs.push(key.hash());
+            } else {
+                trees.push(key.hash());
             }
         }
         let full = blobs.len() + trees.len() >= DURABLE_PROBE_CHUNK;
@@ -676,8 +679,8 @@ async fn probe_durable(
             let (missing_blobs, missing_trees) = depot
                 .durable_missing(std::mem::take(&mut blobs), std::mem::take(&mut trees))
                 .await?;
-            missing.extend(missing_blobs.into_iter().map(|h| format!("blobs/{h}")));
-            missing.extend(missing_trees.into_iter().map(|h| format!("trees/{h}")));
+            missing.extend(missing_blobs.iter().map(|h| GcKey::blob(h)));
+            missing.extend(missing_trees.iter().map(|h| GcKey::tree(h)));
         }
         if key.is_none() {
             return Ok(missing);
@@ -751,17 +754,17 @@ pub async fn sweep_cas(
     // it. Walking per-root and recording provenance only on first insertion
     // keeps the shared-subtree short-circuit — and thus the walk cost —
     // exactly what it was; the provenance is the order the dedup already chose.
-    let mut marked: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut marked: std::collections::HashMap<GcKey, usize> = std::collections::HashMap::new();
     // Keys the walk itself proved absent from BOTH tiers (dangling roots, torn
     // inner trees). Each is reported on its own path below and must not ALSO
     // surface as cold residue: residue means "warm still has it, cold does
     // not", and these have neither.
-    let mut walk_missing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut walk_missing: std::collections::HashSet<GcKey> = std::collections::HashSet::new();
     let mut dangling_roots: Vec<String> = Vec::new();
     for (root_idx, (root, _)) in roots.iter().enumerate() {
         let mut frontier: Vec<String> = vec![root.clone()];
         while let Some(hash) = frontier.pop() {
-            let key = format!("trees/{hash}");
+            let key = GcKey::tree(&hash);
             if marked.contains_key(&key) {
                 continue; // shared subtree already walked (the dedup win)
             }
@@ -812,7 +815,7 @@ pub async fn sweep_cas(
             for entry in entries {
                 match entry.target {
                     scarab_storage::TreeTarget::Blob(b) => {
-                        marked.entry(format!("blobs/{}", b.0)).or_insert(root_idx);
+                        marked.entry(GcKey::blob(&b.0)).or_insert(root_idx);
                     }
                     scarab_storage::TreeTarget::Tree(t) => frontier.push(t.0),
                 }
@@ -843,15 +846,15 @@ pub async fn sweep_cas(
     // collects the full paginated stream) — so it doubles as the durable-set
     // census the residue diff below needs.
     let mut swept = 0u32;
-    let mut in_cold: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut in_cold: std::collections::HashSet<GcKey> = std::collections::HashSet::new();
     for prefix in ["trees/", "blobs/"] {
         let objects = store
             .list_objects(prefix)
             .await
             .map_err(|e| e.to_string())?;
         for obj in objects {
-            if marked.contains_key(&obj.key) {
-                in_cold.insert(obj.key);
+            if let Some(key) = GcKey::from_cold_key(&obj.key).filter(|k| marked.contains_key(k)) {
+                in_cold.insert(key);
                 continue;
             }
             if now.0 - obj.modified_ms < cfg.grace_ms {
@@ -898,7 +901,7 @@ pub async fn sweep_cas(
         None => None,
     };
     let durable_in_packs =
-        |key: &str| probe.as_ref().is_some_and(|missing| !missing.contains(key));
+        |key: &GcKey| probe.as_ref().is_some_and(|missing| !missing.contains(key));
     // Residue is `marked − cold listing`, and ONLY that direction: cold-extra
     // objects are the ordinary sweep candidates above, never residue. Every
     // entry here read fine through the tiered handle (i.e. warm still holds
@@ -914,7 +917,7 @@ pub async fn sweep_cas(
         }
         let (root, recorded_at) = &roots[*root_idx];
         let item = ColdResidue {
-            key: key.clone(),
+            key: key.to_string(),
             root: root.clone(),
             root_recorded_at: *recorded_at,
         };
