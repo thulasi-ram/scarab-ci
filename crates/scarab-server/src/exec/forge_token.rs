@@ -482,6 +482,10 @@ pub struct ForgeCredentialExecutor {
     /// from there (git-bug 2d78464). A launch whose token the ledger does
     /// not hold fails (see `launch`).
     logs: Arc<crate::logs::LogService>,
+    /// The operator's placement config: which profiles carry a registry
+    /// credential (`registry_auth_only`), so a Step that names one is not
+    /// told it runs without one.
+    placement: Option<Arc<scarab_executor_k8s::PlacementConfig>>,
 }
 
 impl ForgeCredentialExecutor {
@@ -503,7 +507,15 @@ impl ForgeCredentialExecutor {
             clock: Arc::new(crate::base::clock::SystemClock),
             identities: None,
             logs,
+            placement: None,
         }
+    }
+
+    /// Read which placement profiles carry a registry credential from the
+    /// operator's `placement` config, the one the k8s executor applies.
+    pub fn with_placement(mut self, placement: Arc<scarab_executor_k8s::PlacementConfig>) -> Self {
+        self.placement = Some(placement);
+        self
     }
 
     /// Compare recorded approver sets as Principal ids (ADR-0080 §3).
@@ -929,6 +941,7 @@ impl ForgeCredentialExecutor {
         step: &StepRun,
         config: &scarab_engine::RegistryAuthConfig,
         admission: Option<crate::exec::secret_executor::StepAdmission>,
+        profiles: &[String],
         withheld: &mut Vec<Withheld>,
     ) -> Result<scarab_engine::RegistryAuthConfig, ExecError> {
         let mut out = config.clone();
@@ -1032,7 +1045,14 @@ impl ForgeCredentialExecutor {
                 forge_derived,
             )
             .await?;
-        if json.is_none() && derived.is_none() && !config.owner.is_empty() {
+        // A profile that carries a registry credential gives this Step its
+        // login when no secret resolves (`registry_auth_only_applies`).
+        let profile_credential = self.placement.as_ref().is_some_and(|placement| {
+            profiles
+                .iter()
+                .any(|name| placement.carries_registry_credential(name))
+        });
+        if json.is_none() && derived.is_none() && !config.owner.is_empty() && !profile_credential {
             let set_for = match &ctx {
                 Some(ctx) => format!(
                     "Environment `{}`, this repository or its org",
@@ -1286,8 +1306,14 @@ impl Executor for ForgeCredentialExecutor {
                 let mut enriched = spec.clone();
                 if let Some(config) = &spec.registry_auth {
                     enriched.registry_auth = Some(
-                        self.step_registry_auth(step, config, admission, &mut withheld)
-                            .await?,
+                        self.step_registry_auth(
+                            step,
+                            config,
+                            admission,
+                            &spec.placement_profiles,
+                            &mut withheld,
+                        )
+                        .await?,
                     );
                 }
                 let fork = enriched

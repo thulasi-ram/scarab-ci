@@ -130,6 +130,8 @@ struct Stack {
     libraries: Arc<InMemoryLibraries>,
     secrets: Arc<FakeSecrets>,
     backend: Arc<FakeExecutor>,
+    /// The operator's placement config the credential layer reads.
+    placement: Option<Arc<scarab_executor_k8s::PlacementConfig>>,
     app: axum::Router,
     /// Keeps the Postgres test database alive.
     _pg: Option<crate::common::TestDb>,
@@ -170,6 +172,7 @@ impl Stack {
             libraries: Arc::new(InMemoryLibraries::new()),
             secrets: Arc::new(FakeSecrets::new()),
             backend: Arc::new(FakeExecutor::new()),
+            placement: None,
             app,
             _pg: pg,
         })
@@ -197,6 +200,7 @@ impl Stack {
             Arc::new(InMemoryObjectStore::new()),
             self.db.clone(),
         ));
+        let placement = self.placement.clone();
         let (db, clock, secrets, governance, forge, libraries) = (
             self.db.clone(),
             self.clock.clone(),
@@ -221,11 +225,15 @@ impl Stack {
                     .with_clock(clock)
             },
             move |with_secrets, ledger_logs| {
-                ForgeCredentialExecutor::new(with_secrets, forge, ledger_logs)
+                let exec = ForgeCredentialExecutor::new(with_secrets, forge, ledger_logs)
                     .with_secrets(secrets2)
                     .with_libraries(db2.clone(), libraries)
                     .with_environment_governance(db2, governance2)
-                    .with_clock(clock2)
+                    .with_clock(clock2);
+                match placement {
+                    Some(placement) => exec.with_placement(placement),
+                    None => exec,
+                }
             },
         )
     }
@@ -718,6 +726,56 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
         rolled_up(&detail, "registry_credential", "not_trusted"),
         [PUSH_STEP]
     );
+}
+
+/// A push Step routed to a placement profile that carries its registry
+/// login (`registry_auth_only`, the documented route to Amazon ECR, which
+/// needs no `REGISTRY_AUTH` at any scope) is not told it has no credential
+/// (GH 320). Without such a profile the notice stays.
+#[tokio::test]
+async fn a_push_step_whose_profile_carries_its_login_is_not_told_it_has_none() {
+    let yaml = format!(
+        r#"
+on:
+  push: {{}}
+steps:
+  - id: image
+    invoke: lib:{BUILD_NAME}
+    placement_profiles:
+      push: [ecr-push]
+    with:
+      image: "ghcr.io/acme/web:${{{{ event.sha }}}}"
+      push: true
+"#
+    );
+    let mut s = Stack::new(Store::InMemory, &yaml, Default::default())
+        .await
+        .unwrap();
+    s.placement = Some(Arc::new(scarab_executor_k8s::PlacementConfig {
+        profiles: vec![scarab_pipeline::PlacementProfile {
+            name: "ecr-push".into(),
+            default: false,
+            k8s: Some(serde_json::json!({"spec": {"serviceAccountName": "ecr-pusher"}})),
+            registry_auth_only: true,
+        }],
+        ..Default::default()
+    }));
+    s.install_build_library().await;
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    let detail = s.detail(&run).await;
+    let registry: Vec<_> = step_withheld(&detail, PUSH_STEP)
+        .into_iter()
+        .filter(|(kind, _, _)| kind == "registry_credential")
+        .collect();
+    assert_eq!(registry, [], "{detail}");
+
+    // A server whose placement config has no such profile.
+    s.placement = Some(Arc::new(scarab_executor_k8s::PlacementConfig::default()));
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    let detail = s.detail(&run).await;
+    reason(&detail, PUSH_STEP, "registry_credential", "not_set");
 }
 
 /// The build library from a source the org trusts for the build sandbox

@@ -30,6 +30,11 @@ release.yml uses that version's section as the GitHub Release text. See
   back after each pass, and the pass holds less: 40-byte object keys instead of strings, and the
   Depot durable-index probe sent 5,000 addresses at a time instead of all at once.
 
+- A push step routed to a placement profile marked `registry_auth_only` (the route to Amazon
+  ECR) no longer says it has no registry credential. The Run page warned that the push "fails at
+  the registry" and told people to set a `REGISTRY_AUTH` secret, whose presence stops the
+  profile's login from being used. The warning stays for a push step that has neither.
+
 ## [0.23.2] - 2026-12-18
 
 ### Breaking changes
