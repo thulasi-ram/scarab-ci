@@ -18,6 +18,18 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- The server's memory no longer grows every 5 minutes until its memory limit kills it. Each
+  CAS GC pass (the leader's, every 5 minutes) holds a set of every object reachable from every
+  workspace kept within retention, and frees it at the end. glibc kept each pass's freed memory
+  in a separate malloc arena, so the heap grew by about one such set per pass, with or without
+  Runs: a deployment whose steps drain a checkout of a few thousand files was killed at the
+  chart's 512 MiB limit within an hour. The server now lets glibc create at most two arenas (set
+  `MALLOC_ARENA_MAX` through `scarab.extraEnv` to choose another number) and hands freed memory
+  back after each pass, and the pass holds less: 40-byte object keys instead of strings, and the
+  Depot durable-index probe sent 5,000 addresses at a time instead of all at once.
+
 ## [0.23.2] - 2026-12-18
 
 ### Breaking changes

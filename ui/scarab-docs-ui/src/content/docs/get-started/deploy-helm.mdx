@@ -1026,6 +1026,12 @@ until another ends, and a read that loses its tail lease while it waits stops. I
 memory limit: the default 128 fits the chart's default limit of 512Mi, and a larger budget needs a
 larger `resources.limits.memory`.
 
+The server and the Depot let glibc's allocator create at most two memory arenas. glibc's default
+is eight per CPU, and each arena keeps what was freed in it, so a task that allocates a large set
+every few minutes, such as the CAS GC pass over every retained workspace, left a copy of its peak
+in each arena it ran in. To choose another number, set `MALLOC_ARENA_MAX` in `scarab.extraEnv`.
+The server also hands freed memory back to the system after each GC pass.
+
 To rotate a key:
 
 1. Add the new key after the active one on every replica, and roll them out.

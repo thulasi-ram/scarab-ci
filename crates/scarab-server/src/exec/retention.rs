@@ -15,6 +15,9 @@ use scarab_engine::stores::{EvidenceStore, LeaseStore, RetentionStore};
 use scarab_engine::{Clock, Db, RunId, Timestamp};
 use scarab_storage::ObjectStore;
 
+mod gc_key;
+use gc_key::GcKey;
+
 /// The per-class TTLs (ADR-0030 defaults; env-overridable, ADR-0048).
 #[derive(Debug, Clone, Copy)]
 pub struct RetentionConfig {
@@ -636,6 +639,55 @@ pub struct CasSweepReport {
 /// become a thousand-line spam when a whole volume tears.
 const RESIDUE_LOG_CAP: usize = 50;
 
+/// How many addresses one durable-index probe call carries. The probe covers
+/// nearly every marked object (a durable drain writes packs, not loose
+/// objects), so asking for the whole set at once held several copies of it
+/// for the length of the pass, on top of the mark set itself.
+const DURABLE_PROBE_CHUNK: usize = 5_000;
+
+/// Ask `depot` which marked keys the loose cold listing did not vouch for
+/// (not in `in_cold`) and the walk did not prove absent (not in
+/// `walk_missing`) are NOT durable in the pack index, [`DURABLE_PROBE_CHUNK`]
+/// addresses at a time. Returns those keys; any
+/// other probed key is durable in packs. One failed call fails the probe: a
+/// partial answer is no answer.
+async fn probe_durable(
+    depot: &dyn DepotDurableIndex,
+    marked: &std::collections::HashMap<GcKey, usize>,
+    in_cold: &std::collections::HashSet<GcKey>,
+    walk_missing: &std::collections::HashSet<GcKey>,
+) -> Result<std::collections::HashSet<GcKey>, String> {
+    let mut missing = std::collections::HashSet::new();
+    let mut blobs = Vec::new();
+    let mut trees = Vec::new();
+    let mut keys = marked.keys();
+    loop {
+        let key = keys.next();
+        if let Some(key) = key {
+            if in_cold.contains(key) || walk_missing.contains(key) {
+                continue;
+            }
+            if key.is_blob() {
+                blobs.push(key.hash());
+            } else {
+                trees.push(key.hash());
+            }
+        }
+        let full = blobs.len() + trees.len() >= DURABLE_PROBE_CHUNK;
+        let last = key.is_none() && !(blobs.is_empty() && trees.is_empty());
+        if full || last {
+            let (missing_blobs, missing_trees) = depot
+                .durable_missing(std::mem::take(&mut blobs), std::mem::take(&mut trees))
+                .await?;
+            missing.extend(missing_blobs.iter().map(|h| GcKey::blob(h)));
+            missing.extend(missing_trees.iter().map(|h| GcKey::tree(h)));
+        }
+        if key.is_none() {
+            return Ok(missing);
+        }
+    }
+}
+
 /// One mark-sweep pass over the workspace CAS (ADR-0050). Returns what it did
 /// and what it found missing ([`CasSweepReport`]). Leader-gated on its own
 /// lease; a non-leader replica returns an empty report.
@@ -702,17 +754,17 @@ pub async fn sweep_cas(
     // it. Walking per-root and recording provenance only on first insertion
     // keeps the shared-subtree short-circuit — and thus the walk cost —
     // exactly what it was; the provenance is the order the dedup already chose.
-    let mut marked: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut marked: std::collections::HashMap<GcKey, usize> = std::collections::HashMap::new();
     // Keys the walk itself proved absent from BOTH tiers (dangling roots, torn
     // inner trees). Each is reported on its own path below and must not ALSO
     // surface as cold residue: residue means "warm still has it, cold does
     // not", and these have neither.
-    let mut walk_missing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut walk_missing: std::collections::HashSet<GcKey> = std::collections::HashSet::new();
     let mut dangling_roots: Vec<String> = Vec::new();
     for (root_idx, (root, _)) in roots.iter().enumerate() {
         let mut frontier: Vec<String> = vec![root.clone()];
         while let Some(hash) = frontier.pop() {
-            let key = format!("trees/{hash}");
+            let key = GcKey::tree(&hash);
             if marked.contains_key(&key) {
                 continue; // shared subtree already walked (the dedup win)
             }
@@ -763,7 +815,7 @@ pub async fn sweep_cas(
             for entry in entries {
                 match entry.target {
                     scarab_storage::TreeTarget::Blob(b) => {
-                        marked.entry(format!("blobs/{}", b.0)).or_insert(root_idx);
+                        marked.entry(GcKey::blob(&b.0)).or_insert(root_idx);
                     }
                     scarab_storage::TreeTarget::Tree(t) => frontier.push(t.0),
                 }
@@ -794,15 +846,15 @@ pub async fn sweep_cas(
     // collects the full paginated stream) — so it doubles as the durable-set
     // census the residue diff below needs.
     let mut swept = 0u32;
-    let mut in_cold: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut in_cold: std::collections::HashSet<GcKey> = std::collections::HashSet::new();
     for prefix in ["trees/", "blobs/"] {
         let objects = store
             .list_objects(prefix)
             .await
             .map_err(|e| e.to_string())?;
         for obj in objects {
-            if marked.contains_key(&obj.key) {
-                in_cold.insert(obj.key);
+            if let Some(key) = GcKey::from_cold_key(&obj.key).filter(|k| marked.contains_key(k)) {
+                in_cold.insert(key);
                 continue;
             }
             if now.0 - obj.modified_ms < cfg.grace_ms {
@@ -826,52 +878,30 @@ pub async fn sweep_cas(
     // pass, like the residue gauges) tells the scraper these alarms may be
     // pack-durable false positives rather than real torn cold.
     crate::base::metrics::set_cas_gc_depot_probe_failed(false);
-    let mut durable_in_packs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(depot) = depot {
-        let mut blob_hexes = Vec::new();
-        let mut tree_hexes = Vec::new();
-        for key in marked.keys() {
-            if in_cold.contains(key) || walk_missing.contains(key) {
-                continue;
+    // Every marked key the loose listing could not vouch for is probed, so a
+    // probed key is durable in packs exactly when the probe did not name it
+    // missing. Only the missing keys are kept (few, on a healthy store), and
+    // the keys go out in chunks: the pass holds one chunk's copies at a time,
+    // never a second and third copy of the whole marked set.
+    let probe = match depot {
+        Some(depot) => match probe_durable(depot, &marked, &in_cold, &walk_missing).await {
+            Ok(missing) => Some(missing),
+            Err(e) => {
+                crate::base::metrics::set_cas_gc_depot_probe_failed(true);
+                tracing::warn!(
+                    error = %e,
+                    "cas gc: depot durable-index probe failed — torn-durability detection \
+                     stays ON (an unreachable Depot is not evidence the content is durable); \
+                     residue alarmed this pass may be durable in packs (false positives) — \
+                     fix the probe before trusting or dismissing the alarms"
+                );
+                None
             }
-            if let Some(hex) = key.strip_prefix("blobs/") {
-                blob_hexes.push(hex.to_string());
-            } else if let Some(hex) = key.strip_prefix("trees/") {
-                tree_hexes.push(hex.to_string());
-            }
-        }
-        if !blob_hexes.is_empty() || !tree_hexes.is_empty() {
-            match depot
-                .durable_missing(blob_hexes.clone(), tree_hexes.clone())
-                .await
-            {
-                Ok((missing_blobs, missing_trees)) => {
-                    durable_in_packs.extend(
-                        blob_hexes
-                            .iter()
-                            .filter(|h| !missing_blobs.contains(*h))
-                            .map(|h| format!("blobs/{h}")),
-                    );
-                    durable_in_packs.extend(
-                        tree_hexes
-                            .iter()
-                            .filter(|h| !missing_trees.contains(*h))
-                            .map(|h| format!("trees/{h}")),
-                    );
-                }
-                Err(e) => {
-                    crate::base::metrics::set_cas_gc_depot_probe_failed(true);
-                    tracing::warn!(
-                        error = %e,
-                        "cas gc: depot durable-index probe failed — torn-durability detection \
-                         stays ON (an unreachable Depot is not evidence the content is durable); \
-                         residue alarmed this pass may be durable in packs (false positives) — \
-                         fix the probe before trusting or dismissing the alarms"
-                    );
-                }
-            }
-        }
-    }
+        },
+        None => None,
+    };
+    let durable_in_packs =
+        |key: &GcKey| probe.as_ref().is_some_and(|missing| !missing.contains(key));
     // Residue is `marked − cold listing`, and ONLY that direction: cold-extra
     // objects are the ordinary sweep candidates above, never residue. Every
     // entry here read fine through the tiered handle (i.e. warm still holds
@@ -882,12 +912,12 @@ pub async fn sweep_cas(
     let mut residue: Vec<ColdResidue> = Vec::new();
     let mut suppressed_residue: Vec<ColdResidue> = Vec::new();
     for (key, root_idx) in &marked {
-        if in_cold.contains(key) || walk_missing.contains(key) || durable_in_packs.contains(key) {
+        if in_cold.contains(key) || walk_missing.contains(key) || durable_in_packs(key) {
             continue;
         }
         let (root, recorded_at) = &roots[*root_idx];
         let item = ColdResidue {
-            key: key.clone(),
+            key: key.to_string(),
             root: root.clone(),
             root_recorded_at: *recorded_at,
         };
@@ -1134,6 +1164,9 @@ pub fn spawn_sweeper(
             {
                 tracing::warn!(error = %e, "cas gc pass failed");
             }
+            // The pass freed its mark set: hand those pages back rather than
+            // keep them until the next pass.
+            crate::base::malloc::return_freed();
             tokio::time::sleep(interval).await;
         }
     })

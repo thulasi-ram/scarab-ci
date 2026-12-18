@@ -75,8 +75,17 @@ impl scarab_server::retention::DepotDurableIndex for DepotDurableProbe {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before the runtime starts any thread: a thread takes its malloc arena
+    // on its first allocation.
+    scarab_server::base::malloc::cap_arenas();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Structured logging (ADR-0053): EnvFilter honors RUST_LOG; the JSON
     // formatter is the production default — SCARAB_LOG_FORMAT=text opts into
     // the human-readable dev format.
