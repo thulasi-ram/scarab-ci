@@ -224,7 +224,8 @@ cache bucket or a private image pull. It gets one only when the Run builds the r
 code. It gets none when:</p>
 <ul>
 <li>the Run is fork code: a pull request from another repository, or a manual or API Run at a commit
-no branch or tag of the repository points at (see <a href="/scarab-ci/usage/runs/">Runs</a>);</li>
+no branch or tag of the repository points at and not in its default branch (see
+<a href="/scarab-ci/usage/runs/">Runs</a>);</li>
 <li>the Run is a manual or API Run created before Scarab recorded whether a dispatch is fork code,
 including a rerun of one;</li>
 <li>the Run is a follow-up whose chain of upstream Runs started from one of the Runs above;</li>

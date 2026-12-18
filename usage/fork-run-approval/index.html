@@ -81,7 +81,8 @@ A Run started through a plugin endpoint also counts as started by an app. While 
 connected, no Run waits under <code dir="auto">agent_started</code>. Choose <code dir="auto">all</code> to hold Runs of fork code started by
 people, API tokens and pull requests from forks.</p>
 <p>A Run is fork code when it builds a pull request from another repository, or a commit that no
-branch or tag of the repository points at (see <a href="/scarab-ci/usage/runs/#starting-a-run-by-hand">Runs</a>).
+branch or tag of the repository points at and that is not in its default branch (see
+<a href="/scarab-ci/usage/runs/#starting-a-run-by-hand">Runs</a>).
 Fork code gets no secrets whether or not this setting is on. The setting adds a person who
 decides whether the code runs at all.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="changing-it">Changing it</h2><a class="sl-anchor-link" href="#changing-it"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Changing it”</span></a></div>

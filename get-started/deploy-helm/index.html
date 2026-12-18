@@ -1672,6 +1672,11 @@ until another ends, and a read that loses its tail lease while it waits stops. I
 2 steps at a time, about 36 MiB each at the cap. Count the budget and 72 MiB in the server Pod’s
 memory limit: the default 128 fits the chart’s default limit of 512Mi, and a larger budget needs a
 larger <code dir="auto">resources.limits.memory</code>.</p>
+<p>The server and the Depot let glibc’s allocator create at most two memory arenas. glibc’s default
+is eight per CPU, and each arena keeps what was freed in it, so a task that allocates a large set
+every few minutes, such as the CAS GC pass over every retained workspace, left a copy of its peak
+in each arena it ran in. To choose another number, set <code dir="auto">MALLOC_ARENA_MAX</code> in <code dir="auto">scarab.extraEnv</code>.
+The server also hands freed memory back to the system after each GC pass.</p>
 <p>To rotate a key:</p>
 <ol>
 <li>Add the new key after the active one on every replica, and roll them out.</li>

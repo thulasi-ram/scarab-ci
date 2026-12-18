@@ -229,15 +229,26 @@ with a link to <a href="/scarab-ci/usage/pipeline-syntax/">Pipeline syntax</a> a
 ones with their defaults, then an optional reason, which becomes the Run’s title. The form checks
 that required inputs are set and that values have the right type and are allowed options; the
 pipeline’s <code dir="auto">validate:</code> rules run on the server when you press <strong>Run</strong>.</p>
-<p>A Run started at a commit rather than a branch or tag, or at a pull request from another repository,
-runs as <strong>fork code</strong>. It gets the limits a fork’s pull request gets: no secrets, no cloud identities
-(see <a href="/scarab-ci/usage/cloud-identities/">Cloud identities</a>), a read-only clone token and no image push, whoever started
-it. A Run is the repository’s own code only when the ref you name is a branch or tag of the
-repository and the forge says that branch or tag points at the commit the Run runs, or when it is
-<code dir="auto">refs/pull/&lt;n&gt;/head</code> and pull request <code dir="auto">n</code> comes from a branch of the repository at that commit.
-A commit SHA, short or full, is fork code even when a branch points at it: name the branch instead.
-When the forge cannot answer, the Run is refused. <code dir="auto">HEAD</code>, the CLI’s default ref, means the default
-branch.
+<p>A Run started at a commit that is not in the repository’s default branch, or at a pull request
+from another repository, runs as <strong>fork code</strong>. It gets the limits a fork’s pull request gets: no
+secrets, no cloud identities (see <a href="/scarab-ci/usage/cloud-identities/">Cloud identities</a>), a
+read-only clone token and no image push, whoever started it. A Run is the repository’s own code
+when:</p>
+<ul>
+<li>the ref you name is a branch or tag of the repository and the forge says that branch or tag
+points at the commit the Run runs;</li>
+<li>the ref is <code dir="auto">refs/pull/&lt;n&gt;/head</code> and pull request <code dir="auto">n</code> comes from a branch of the repository at that
+commit; or</li>
+<li>the commit, named by its SHA, short or full, is in the history of the default branch. Only
+someone who could make the commit a branch head can merge it into the default branch, so
+dispatching an older commit of <code dir="auto">main</code> runs the repository’s code. An Environment whose
+<code dir="auto">allowed_refs</code> lists branches or tags still refuses it: a commit matches no branch or tag
+pattern.</li>
+</ul>
+<p>A commit only on another branch, named by its SHA, is fork code: name the branch instead. A pipeline
+that names an Environment and is marked <code dir="auto">deploy: true</code> is refused at fork code before any Run is
+created, since it could neither push nor deploy. When the forge cannot answer, the Run is refused.
+<code dir="auto">HEAD</code>, the CLI’s default ref, means the default branch.
 An org can also hold every Run of fork code at an approval gate until someone with write on the
 repository approves it: see <a href="/scarab-ci/usage/fork-run-approval/">Fork Run approval</a>.</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="new-run-with-these-inputs">New run with these inputs</h3><a class="sl-anchor-link" href="#new-run-with-these-inputs"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “New run with these inputs”</span></a></div>
