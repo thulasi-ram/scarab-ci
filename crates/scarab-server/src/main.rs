@@ -1122,6 +1122,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // its Project (ADR-0071 §2).
                     .with_environment_governance(db.clone(), pg.clone())
                     .with_identities(pg.clone())
+                    // A Step whose placement profile carries its registry
+                    // login is not told it has none.
+                    .with_placement(Arc::new(placement.clone()))
                 },
             );
             // Local host processes finish instantly, so re-poll them quickly; k8s
