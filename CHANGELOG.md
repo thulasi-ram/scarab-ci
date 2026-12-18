@@ -39,11 +39,12 @@ release.yml uses that version's section as the GitHub Release text. See
   approval gate and the Environment approval gate, built, then pushed nothing while its push step
   reported success, and the next step failed with `No such key: push`. Scarab now asks the forge
   whether the commit is in the default branch (one compare request). A commit only on another
-  branch is still fork code.
+  branch is still fork code, and an Environment whose `allowed_refs` lists branches or tags still
+  refuses a commit SHA.
 - A pipeline that names an Environment and is marked `deploy: true` is refused when it is
-  dispatched on fork code, with a message that says to dispatch a branch or tag. Fork code gets
-  none of the Environment's secrets or cloud identities, so such a Run could neither push nor
-  deploy, whoever approved it.
+  dispatched on fork code, with a message that says to dispatch a branch or tag. Before, the Run
+  was created and could neither push nor deploy, whoever approved it: fork code gets none of the
+  Environment's secrets or cloud identities.
 
 ## [0.23.2] - 2026-12-18
 

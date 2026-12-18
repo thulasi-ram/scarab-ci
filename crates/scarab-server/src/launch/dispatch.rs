@@ -109,7 +109,8 @@ pub enum DispatchError {
         "commit `{commit}` is not the head of a branch or tag of this repository and not in \
          its default branch's history, so it runs as code from a fork, and Environment \
          `{environment}` gives code from a fork no secrets and no cloud identity: this deploy \
-         could not push or deploy. Dispatch a branch or tag that points at the commit"
+         could not push or deploy. Dispatch a branch or tag of this repository that points at \
+         the commit; a pull request from another repository cannot deploy"
     )]
     ForkCodeDeploy { commit: String, environment: String },
     /// The pipeline names an Environment its Org does not have (ADR-0071
@@ -376,9 +377,9 @@ async fn resolve_dispatch_ref(
 ///   branch of this repository at this commit, and that branch is listed there
 ///   (an AGit pull request has no such branch).
 ///
-/// - or, typed as anything but a pull request or another `refs/…` ref, the
-///   commit is in the history of the default branch (GH 316): a SHA of an
-///   older `main` commit, or a branch that has moved on since.
+/// - or, typed as anything but a pull request or another `refs/…` ref (a
+///   SHA, in practice), the commit is in the history of the default branch
+///   (GH 316): an older `main` commit.
 ///
 /// Everything else is fork code: another repository's pull request, any other
 /// `refs/…` ref, a SHA that is in no branch or tag above. A forge error is

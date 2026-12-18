@@ -180,37 +180,40 @@ async fn an_answer_for_another_ref_is_no_such_ref() {
 }
 
 /// `commit_in_branch` (GH 316): one compare of the branch against the
-/// commit. `behind` (the branch moved on from it) and `identical` (the
-/// branch points at it) are in the branch's history; `ahead` and `diverged`
-/// are not, nor is a branch or commit the forge does not have (404). A
-/// value that is not a commit SHA is never sent.
+/// commit. `behind` (the branch moved on from it) or `identical` (the branch
+/// points at it), with the commit as the merge base, is in the branch's
+/// history; `ahead`, `diverged`, a status whose merge base is another commit,
+/// and a branch or commit the forge does not have (404) are not. A value that
+/// is not a commit SHA is never sent.
 #[tokio::test]
-async fn commit_in_branch_is_one_compare_read_by_its_status() {
+async fn commit_in_branch_is_one_compare_read_by_its_status_and_merge_base() {
+    const OTHER: &str = "5555555555555555555555555555555555555555";
     let cases = [
-        (BRANCH, "behind", true),
-        (TAG_OBJECT, "identical", true),
-        (TAGGED, "ahead", false),
+        (BRANCH, "behind", BRANCH, true),
+        (TAG_OBJECT, "identical", TAG_OBJECT, true),
+        (TAGGED, "ahead", TAGGED, false),
+        (OTHER, "behind", BRANCH, false),
     ];
     let mut routes: HashMap<String, Value> = cases
         .iter()
-        .map(|(sha, status, _)| {
+        .map(|(sha, status, base, _)| {
             (
                 format!("/repos/acme/app/compare/main...{sha}?per_page=1"),
-                json!({ "status": status, "ahead_by": 0, "behind_by": 0 }),
+                json!({ "status": status, "merge_base_commit": { "sha": base } }),
             )
         })
         .collect();
     routes.insert(
         format!("/repos/acme/app/compare/release/1...{BRANCH}?per_page=1"),
-        json!({ "status": "diverged" }),
+        json!({ "status": "diverged", "merge_base_commit": { "sha": TAGGED } }),
     );
     let (base, seen) = serve(routes).await;
     let forge = GithubForge::new("ghp_test").with_base_url(&base);
-    for (sha, status, contained) in cases {
+    for (sha, status, _, contained) in cases {
         assert_eq!(
             forge.commit_in_branch(&repo(), "main", sha).await.unwrap(),
             contained,
-            "{status}"
+            "{sha} {status}"
         );
     }
     assert!(!forge

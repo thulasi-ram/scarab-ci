@@ -176,10 +176,11 @@ when:
   points at the commit the Run runs;
 - the ref is `refs/pull/<n>/head` and pull request `n` comes from a branch of the repository at that
   commit; or
-- the commit is in the history of the default branch, named by its SHA, short or full, or by a
-  branch or tag that has since moved. Only someone who could make the commit a branch head can merge
-  it into the default branch, so dispatching an older commit of `main` to roll a deploy back runs
-  the repository's code.
+- the commit, named by its SHA, short or full, is in the history of the default branch. Only
+  someone who could make the commit a branch head can merge it into the default branch, so
+  dispatching an older commit of `main` runs the repository's code. An Environment whose
+  `allowed_refs` lists branches or tags still refuses it: a commit matches no branch or tag
+  pattern.
 
 A commit only on another branch, named by its SHA, is fork code: name the branch instead. A pipeline
 that names an Environment and is marked `deploy: true` is refused at fork code before any Run is

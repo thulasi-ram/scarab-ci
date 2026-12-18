@@ -673,4 +673,46 @@ async fn commit_in_branch_reads_mains_history_from_the_compare() {
         !answer(on_topic.clone()).await,
         "a commit on another branch: {on_topic}"
     );
+
+    // An orphan commit: no history shared with main, as one pushed with a
+    // fork's pull request lands in the repository. Forgejo's compare lists
+    // no commits for it, which must not read as "in main".
+    let orphan = push_orphan_commit(&base, &token, &owner, &name, &format!("orphan-{tag}"));
+    assert!(!answer(orphan.clone()).await, "an orphan commit: {orphan}");
+}
+
+/// Push a commit with no parent to a new branch `branch` of `owner/name`
+/// with `git`, and return its SHA. The contents API cannot make one.
+fn push_orphan_commit(base: &str, token: &str, owner: &str, name: &str, branch: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("scarab-{branch}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the orphan repo dir");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args([
+                "-c",
+                "user.name=scarab-test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "orphan"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    let (scheme, host) = base.split_once("://").expect("a URL with a scheme");
+    let remote = format!("{scheme}://scarab-test:{token}@{host}/{owner}/{name}.git");
+    git(&["push", "-q", &remote, &format!("HEAD:refs/heads/{branch}")]);
+    let _ = std::fs::remove_dir_all(&dir);
+    sha
 }

@@ -136,38 +136,61 @@ async fn a_ref_name_no_git_ref_can_have_sends_no_request() {
     assert_eq!(seen.lock().unwrap().clone(), Vec::<String>::new());
 }
 
-/// `commit_in_branch` (GH 316): one compare of the branch against the
-/// commit. Forgejo lists the commits from the two's merge base to the
-/// commit, so none means the commit is in the branch's history; any listed
-/// commit, or a branch or commit the forge does not have (404), means it is
-/// not. A value that is not a commit SHA is never sent.
+/// `commit_in_branch` (GH 316), on positive evidence only: the branch points
+/// at the commit, or the compare from the commit to the branch lists a commit
+/// whose parents include it. An empty list, which Forgejo answers for a
+/// commit that shares no history with the branch (an orphan pushed with a
+/// pull request), a list shorter than its `total_commits`, a list with no
+/// such parent, and a 404 are not in the history. A value that is not a
+/// commit SHA is never sent.
 #[tokio::test]
-async fn commit_in_branch_is_one_compare_with_no_commits_listed() {
+async fn commit_in_branch_needs_the_branch_head_or_a_listed_child() {
+    const OLDER: &str = "4444444444444444444444444444444444444444";
+    const ORPHAN: &str = "5555555555555555555555555555555555555555";
+    const SHORT: &str = "6666666666666666666666666666666666666666";
+    let compare =
+        |sha: &str| format!("/api/v1/repos/acme/app/compare/{sha}...main?verification=false");
     let routes = HashMap::from([
         (
-            format!("/api/v1/repos/acme/app/compare/main...{BRANCH}?verification=false"),
+            "/api/v1/repos/acme/app/branches/main".to_string(),
+            json!({ "name": "main", "commit": { "id": BRANCH } }),
+        ),
+        (
+            compare(OLDER),
+            json!({ "total_commits": 1, "commits": [
+                { "sha": BRANCH, "files": [], "parents": [{ "sha": OLDER }] } ] }),
+        ),
+        (
+            compare(ORPHAN),
             json!({ "total_commits": 0, "commits": [] }),
         ),
         (
-            format!("/api/v1/repos/acme/app/compare/main...{TAGGED}?verification=false"),
-            json!({ "total_commits": 1,
-                    "commits": [{ "sha": TAGGED, "files": [], "parents": [] }] }),
+            compare(SHORT),
+            json!({ "total_commits": 2, "commits": [
+                { "sha": BRANCH, "files": [], "parents": [{ "sha": SHORT }] } ] }),
+        ),
+        (
+            compare(TAGGED),
+            json!({ "total_commits": 1, "commits": [
+                { "sha": BRANCH, "files": [], "parents": [{ "sha": TAG_OBJECT }] } ] }),
         ),
     ]);
     let (base, seen) = serve(routes).await;
     let forge = ForgejoForge::new(&base, "token");
-    assert!(forge
-        .commit_in_branch(&repo(), "main", BRANCH)
-        .await
-        .unwrap());
-    assert!(!forge
-        .commit_in_branch(&repo(), "main", TAGGED)
-        .await
-        .unwrap());
-    assert!(!forge
-        .commit_in_branch(&repo(), "main", TAG_OBJECT)
-        .await
-        .unwrap());
+    for (sha, contained, why) in [
+        (BRANCH, true, "the branch head"),
+        (OLDER, true, "a listed child"),
+        (ORPHAN, false, "an empty list"),
+        (SHORT, false, "a list shorter than total_commits"),
+        (TAGGED, false, "no listed child"),
+        ("7777777777777777777777777777777777777777", false, "a 404"),
+    ] {
+        assert_eq!(
+            forge.commit_in_branch(&repo(), "main", sha).await.unwrap(),
+            contained,
+            "{why}"
+        );
+    }
     let before = seen.lock().unwrap().len();
     assert!(!forge
         .commit_in_branch(&repo(), "main", "main~1")

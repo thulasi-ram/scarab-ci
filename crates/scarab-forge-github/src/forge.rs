@@ -700,7 +700,8 @@ impl ForgePort for GithubForge {
 
     /// `GET /repos/{o}/{r}/compare/{branch}...{sha}?per_page=1`: `behind`
     /// (the branch has `sha` and later commits) or `identical` (the branch
-    /// points at `sha`) means `sha` is in the branch's history. Either answer
+    /// points at `sha`), with `sha` as the merge base, means `sha` is in the
+    /// branch's history. Either answer
     /// lists no commits and no files, so a body past
     /// [`FORGE_BODY_MAX_BYTES`](scarab_forge::FORGE_BODY_MAX_BYTES) is
     /// another answer. A `404` (no such branch or commit) is `false`.
@@ -738,10 +739,19 @@ impl ForgePort for GithubForge {
         #[derive(serde::Deserialize)]
         struct Compare {
             status: String,
+            merge_base_commit: Option<MergeBase>,
+        }
+        #[derive(serde::Deserialize)]
+        struct MergeBase {
+            sha: Option<String>,
         }
         let answer: Compare = serde_json::from_slice(&body)
             .map_err(|e| ForgeError::Api(format!("compare answer: {e}")))?;
-        Ok(matches!(answer.status.as_str(), "behind" | "identical"))
+        // The status and the merge base must agree: `sha` is its own merge
+        // base with the branch exactly when it is in the branch's history.
+        let merge_base = answer.merge_base_commit.and_then(|m| m.sha);
+        Ok(matches!(answer.status.as_str(), "behind" | "identical")
+            && merge_base.as_deref() == Some(sha))
     }
 
     /// `GET /repos/{o}/{r}/git/ref/{heads|tags}/{name}`, which matches the
