@@ -1164,6 +1164,9 @@ pub fn spawn_sweeper(
             {
                 tracing::warn!(error = %e, "cas gc pass failed");
             }
+            // The pass freed its mark set: hand those pages back rather than
+            // keep them until the next pass.
+            crate::base::malloc::return_freed();
             tokio::time::sleep(interval).await;
         }
     })
