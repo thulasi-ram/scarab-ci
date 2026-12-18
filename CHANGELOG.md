@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.23.3] - 2026-12-18
+
 ### Bug Fixes
 
 - The server's memory no longer grows every 5 minutes until its memory limit kills it. Each
@@ -4769,7 +4771,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...HEAD
+[0.23.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...v0.23.3
 [0.23.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.22.0...v0.23.0
