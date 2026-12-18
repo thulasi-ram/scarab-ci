@@ -29,11 +29,21 @@ release.yml uses that version's section as the GitHub Release text. See
   `MALLOC_ARENA_MAX` through `scarab.extraEnv` to choose another number) and hands freed memory
   back after each pass, and the pass holds less: 40-byte object keys instead of strings, and the
   Depot durable-index probe sent 5,000 addresses at a time instead of all at once.
-
 - A push step routed to a placement profile marked `registry_auth_only` (the route to Amazon
   ECR) no longer says it has no registry credential. The Run page warned that the push "fails at
   the registry" and told people to set a `REGISTRY_AUTH` secret, whose presence stops the
   profile's login from being used. The warning stays for a push step that has neither.
+- A manual or API Run of a commit in the default branch's history is the repository's own code.
+  Before, a commit named by its SHA was fork code even when a branch pointed at it, so dispatching
+  an older commit of `main` to roll a deploy back ran with no secrets: it passed the Fork Run
+  approval gate and the Environment approval gate, built, then pushed nothing while its push step
+  reported success, and the next step failed with `No such key: push`. Scarab now asks the forge
+  whether the commit is in the default branch (one compare request). A commit only on another
+  branch is still fork code.
+- A pipeline that names an Environment and is marked `deploy: true` is refused when it is
+  dispatched on fork code, with a message that says to dispatch a branch or tag. Fork code gets
+  none of the Environment's secrets or cloud identities, so such a Run could neither push nor
+  deploy, whoever approved it.
 
 ## [0.23.2] - 2026-12-18
 

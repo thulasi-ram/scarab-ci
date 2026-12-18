@@ -569,3 +569,108 @@ async fn list_collaborators_includes_a_user_repos_owner() {
     assert!(me.permissions.admin);
     assert_eq!(me.external_id, user_id(&owner).await);
 }
+
+/// `commit_in_branch` against a real Forgejo's compare (GH 316): an older
+/// commit of `main` and `main`'s head are in `main`'s history; a commit on
+/// another branch is not. The adapter reads "no commits from the merge base
+/// to the commit" as "in the history", which is a guess about Forgejo's
+/// compare this pins.
+#[tokio::test]
+async fn commit_in_branch_reads_mains_history_from_the_compare() {
+    use scarab_forge::RefKind;
+    require_forgejo!();
+    let base = env("SCARAB_TEST_FORGEJO_URL");
+    let token = env("SCARAB_TEST_FORGEJO_TOKEN");
+    let owner = env("SCARAB_TEST_FORGEJO_OWNER");
+    let name = env("SCARAB_TEST_FORGEJO_HOOK_REPO");
+    let repo = RepoRef {
+        owner: owner.clone(),
+        name: name.clone(),
+    };
+    let client = http();
+    let forge = ForgejoForge::new(&base, &token);
+    let tag = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let head_of = |branch: String| {
+        let (forge, repo) = (&forge, &repo);
+        async move {
+            forge
+                .ref_commit(repo, RefKind::Branch, &branch)
+                .await
+                .expect("ref_commit")
+                .expect("the branch exists")
+        }
+    };
+
+    for step in ["a", "b"] {
+        commit_file(
+            &client,
+            &base,
+            &token,
+            &owner,
+            &name,
+            &format!("history/{tag}-{step}.txt"),
+            step,
+            &format!("history {step}"),
+        )
+        .await;
+    }
+    let head = head_of("main".into()).await;
+    let older = {
+        let commit: serde_json::Value = client
+            .get(format!(
+                "{base}/api/v1/repos/{owner}/{name}/git/commits/{head}"
+            ))
+            .header("authorization", format!("token {token}"))
+            .send()
+            .await
+            .expect("GET commit")
+            .json()
+            .await
+            .expect("commit JSON");
+        commit["parents"][0]["sha"]
+            .as_str()
+            .expect("main's head has a parent")
+            .to_string()
+    };
+
+    // A commit on a new branch made from main.
+    let topic = format!("topic-{tag}");
+    let resp = client
+        .post(format!(
+            "{base}/api/v1/repos/{owner}/{name}/contents/history/{tag}-topic.txt"
+        ))
+        .header("authorization", format!("token {token}"))
+        .json(&serde_json::json!({
+            "content": "dG9waWM=",
+            "message": "topic",
+            "branch": "main",
+            "new_branch": topic,
+        }))
+        .send()
+        .await
+        .expect("POST contents on a new branch");
+    assert!(resp.status().is_success(), "{}", resp.status());
+    let on_topic = head_of(topic).await;
+
+    let answer = |sha: String| {
+        let (forge, repo) = (&forge, &repo);
+        async move {
+            forge
+                .commit_in_branch(repo, "main", &sha)
+                .await
+                .expect("commit_in_branch")
+        }
+    };
+    assert!(
+        answer(older.clone()).await,
+        "an older commit of main: {older}"
+    );
+    assert!(answer(head.clone()).await, "main's head: {head}");
+    assert!(
+        !answer(on_topic.clone()).await,
+        "a commit on another branch: {on_topic}"
+    );
+}

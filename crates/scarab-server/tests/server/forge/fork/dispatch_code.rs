@@ -5,8 +5,9 @@
 //! because those limits keyed on a `pull_request` event marked `fork`. Now
 //! dispatch decides on the resolved commit: it is the repository's code only
 //! when a branch or tag of the repository (or the head of a pull request from
-//! one of its branches) names it. Everything else is fork code and its Run is
-//! locked out of the Environment's secrets, whoever dispatched it.
+//! one of its branches) names it, or it is in the default branch's history
+//! (GH 316). Everything else is fork code and its Run is locked out of the
+//! Environment's secrets, whoever dispatched it; a deploy Pipeline is refused.
 //!
 //! Hermetic: a FakeForge serves the Pipeline, InMemoryDb is the store.
 
@@ -237,6 +238,67 @@ async fn a_spelling_no_branch_or_tag_names_is_fork_code() {
             .unwrap_or_else(|e| panic!("{spelling}: {e}"));
         assert!(locked_out(&db, &run).await, "{spelling} must be fork code");
     }
+}
+
+/// An older commit of the default branch, which no branch or tag points at
+/// any more, is the repository's code (GH 316): a deploy rolled back by
+/// dispatching it gets its Environment's secrets. A commit only in another
+/// branch's history is still fork code.
+#[tokio::test]
+async fn a_commit_in_the_default_branchs_history_is_its_own_code() {
+    const OLDER: &str = "3333333333333333333333333333333333333333";
+    for spelling in [OLDER, "3333333"] {
+        let forge = FakeForge::new()
+            .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
+            .with_commit(spelling, OLDER)
+            .with_branch("main", HEAD)
+            .with_branch_history("main", &[OLDER]);
+        let db = InMemoryDb::new();
+        let run = dispatch(&forge, &db, spelling)
+            .await
+            .unwrap_or_else(|e| panic!("{spelling}: {e}"));
+        assert!(!locked_out(&db, &run).await, "{spelling}");
+        assert_eq!(pinned_sha(&db, &run).await, OLDER);
+    }
+
+    let forge = FakeForge::new()
+        .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
+        .with_commit(OLDER, OLDER)
+        .with_branch("main", HEAD)
+        .with_branch("topic", FORK)
+        .with_branch_history("topic", &[OLDER]);
+    let db = InMemoryDb::new();
+    let run = dispatch(&forge, &db, OLDER).await.expect("dispatch");
+    assert!(
+        locked_out(&db, &run).await,
+        "only the default branch counts"
+    );
+}
+
+/// A deploy Pipeline under an Environment dispatched on fork code is refused
+/// before any Run exists (GH 316): its approvals would have led to a push
+/// that pushes nothing. The same Pipeline without `deploy: true` still runs,
+/// locked out.
+#[tokio::test]
+async fn a_deploy_dispatched_on_fork_code_is_refused() {
+    let marked = DEPLOY_YAML.replace("environment: prod\n", "environment: prod\ndeploy: true\n");
+    assert_ne!(marked, DEPLOY_YAML);
+    let forge = FakeForge::new()
+        .with_file(".scarab/deploy.yaml", marked)
+        .with_commit(FORK, FORK)
+        .with_branch("main", HEAD);
+    let db = InMemoryDb::new();
+    let err = dispatch(&forge, &db, FORK).await.expect_err("refused");
+    assert!(
+        matches!(&err, DispatchError::ForkCodeDeploy { commit, environment }
+            if commit == "2222222" && environment == "prod"),
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains("Dispatch a branch or tag"),
+        "{err}"
+    );
+    assert!(db.list_runs(100).await.unwrap().is_empty(), "no Run");
 }
 
 #[tokio::test]

@@ -34,6 +34,9 @@ pub struct FakeForge {
     pr_origins: Mutex<HashMap<u64, scarab_forge::PullRequestOrigin>>,
     /// When set, [`pull_request_head`](ForgePort::pull_request_head) fails.
     pr_head_fails: Mutex<bool>,
+    /// Commits in a branch's history besides its head
+    /// ([`with_branch_history`](Self::with_branch_history)).
+    branch_history: Mutex<HashMap<String, std::collections::HashSet<String>>>,
     /// Refs whose [`latest_commit`](ForgePort::latest_commit) fails.
     latest_commit_fails: Mutex<std::collections::HashSet<String>>,
     /// When set, [`list_refs`](ForgePort::list_refs), and with it the
@@ -536,6 +539,18 @@ impl FakeForge {
         self
     }
 
+    /// Seed commits in the history of branch `name`, besides the commit it
+    /// points at, for [`commit_in_branch`](ForgePort::commit_in_branch).
+    pub fn with_branch_history(self, name: impl Into<String>, shas: &[&str]) -> Self {
+        self.branch_history
+            .lock()
+            .unwrap()
+            .entry(name.into())
+            .or_default()
+            .extend(shas.iter().map(|s| s.to_string()));
+        self
+    }
+
     /// Seed a tag [`list_refs`](ForgePort::list_refs) will return.
     pub fn with_tag(self, name: impl Into<String>, sha: impl Into<String>) -> Self {
         self.refs.lock().unwrap().push(ForgeRef {
@@ -911,6 +926,31 @@ impl ForgePort for FakeForge {
             replaces: hook.replaces.clone(),
         });
         Ok(())
+    }
+
+    /// In the branch's history: seeded by
+    /// [`with_branch_history`](FakeForge::with_branch_history), or the commit
+    /// the branch points at.
+    async fn commit_in_branch(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        sha: &str,
+    ) -> Result<bool, ForgeError> {
+        if self
+            .branch_history
+            .lock()
+            .unwrap()
+            .get(branch)
+            .is_some_and(|shas| shas.contains(sha))
+        {
+            return Ok(true);
+        }
+        Ok(self
+            .ref_commit(repo, RefKind::Branch, branch)
+            .await?
+            .as_deref()
+            == Some(sha))
     }
 
     /// A tag exists when it is seeded: by [`with_tag`](FakeForge::with_tag)

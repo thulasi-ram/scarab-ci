@@ -1069,6 +1069,46 @@ impl ForgePort for ForgejoForge {
         Ok(filter_refs(refs, query))
     }
 
+    /// `GET /repos/{o}/{r}/compare/{branch}...{sha}?verification=false`:
+    /// Forgejo lists the commits from the merge base of the two to `sha`, so
+    /// none (`total_commits` 0) means `sha` is the merge base: in the
+    /// branch's history. Such an answer is small, so a body past
+    /// [`FORGE_BODY_MAX_BYTES`](scarab_forge::FORGE_BODY_MAX_BYTES) is
+    /// another answer. A `404` (no such branch or commit) is `false`.
+    async fn commit_in_branch(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        sha: &str,
+    ) -> Result<bool, ForgeError> {
+        let (Some(path), true) = (
+            scarab_forge::ref_name_path(branch),
+            scarab_forge::is_commit_sha(sha),
+        ) else {
+            return Ok(false);
+        };
+        let url = self.url(&format!(
+            "/repos/{}/{}/compare/{path}...{sha}?verification=false",
+            repo.owner, repo.name
+        ));
+        let resp = self.send(|| self.client.get(&url)).await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let Some(body) = read_capped(resp, scarab_forge::FORGE_BODY_MAX_BYTES).await? else {
+            return Ok(false);
+        };
+        if !status.is_success() {
+            return Err(ForgeError::Api(format!(
+                "{status}: {}",
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        let answer: CompareAnswer = serde_json::from_slice(&body).map_err(not_json)?;
+        Ok(answer.total_commits == Some(0))
+    }
+
     /// `GET /repos/{o}/{r}/branches/{name}` or `/tags/{name}` (`404` when there
     /// is no such ref). The tip is read as [`list_refs`](Self::list_refs) reads
     /// it: `commit.id` for a branch, `commit.sha` for a tag, which is the

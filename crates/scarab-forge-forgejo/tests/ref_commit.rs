@@ -135,3 +135,47 @@ async fn a_ref_name_no_git_ref_can_have_sends_no_request() {
     }
     assert_eq!(seen.lock().unwrap().clone(), Vec::<String>::new());
 }
+
+/// `commit_in_branch` (GH 316): one compare of the branch against the
+/// commit. Forgejo lists the commits from the two's merge base to the
+/// commit, so none means the commit is in the branch's history; any listed
+/// commit, or a branch or commit the forge does not have (404), means it is
+/// not. A value that is not a commit SHA is never sent.
+#[tokio::test]
+async fn commit_in_branch_is_one_compare_with_no_commits_listed() {
+    let routes = HashMap::from([
+        (
+            format!("/api/v1/repos/acme/app/compare/main...{BRANCH}?verification=false"),
+            json!({ "total_commits": 0, "commits": [] }),
+        ),
+        (
+            format!("/api/v1/repos/acme/app/compare/main...{TAGGED}?verification=false"),
+            json!({ "total_commits": 1,
+                    "commits": [{ "sha": TAGGED, "files": [], "parents": [] }] }),
+        ),
+    ]);
+    let (base, seen) = serve(routes).await;
+    let forge = ForgejoForge::new(&base, "token");
+    assert!(forge
+        .commit_in_branch(&repo(), "main", BRANCH)
+        .await
+        .unwrap());
+    assert!(!forge
+        .commit_in_branch(&repo(), "main", TAGGED)
+        .await
+        .unwrap());
+    assert!(!forge
+        .commit_in_branch(&repo(), "main", TAG_OBJECT)
+        .await
+        .unwrap());
+    let before = seen.lock().unwrap().len();
+    assert!(!forge
+        .commit_in_branch(&repo(), "main", "main~1")
+        .await
+        .unwrap());
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        before,
+        "nothing sent for a non-SHA"
+    );
+}
