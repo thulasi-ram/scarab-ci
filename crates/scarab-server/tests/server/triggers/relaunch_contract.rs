@@ -255,9 +255,14 @@ async fn the_run_dialogs_relaunch_requests(s: Server) {
                 false,
                 json!({ "version": "1.2.0", "note": "", "replicas": 3, "skip_tests": false }),
             ),
+            // The dialog relaunches a pull request's Run at its commit. In
+            // this fixture that commit is also `main`'s head, so it is in
+            // `main`'s history and the repository's code (GH 316); a commit
+            // only on a pull request's branch stays fork code
+            // (`forge::fork::dispatch_code`).
             "pull-request-run" => (
                 sha(),
-                true,
+                false,
                 json!({ "version": "1.2.0", "note": "hello", "replicas": 2, "skip_tests": true }),
             ),
             "tag-run" => (
