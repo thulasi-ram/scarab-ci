@@ -75,8 +75,45 @@ impl scarab_server::retention::DepotDurableIndex for DepotDurableProbe {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before the runtime starts any thread: a thread takes its malloc arena
+    // on its first allocation.
+    cap_malloc_arenas();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+/// Let glibc create at most two malloc arenas, unless the operator set
+/// `MALLOC_ARENA_MAX` (or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`).
+///
+/// glibc's default is 8 per CPU, and each arena keeps the memory freed in it
+/// for its own thread's next allocation. A task here moves between the
+/// runtime's threads, so a periodic pass that allocates a large working set
+/// (the CAS GC mark: every object reachable from every retained workspace)
+/// left its peak behind in a different arena each time, and the heap grew by
+/// about one working set per pass until the Pod's limit killed it. With two
+/// arenas a pass reuses what the last one freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn cap_malloc_arenas() {
+    const ARENAS: libc::c_int = 2;
+    let operator_set = std::env::var_os("MALLOC_ARENA_MAX").is_some()
+        || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.arena_max"));
+    if !operator_set {
+        // SAFETY: mallopt only sets an allocator parameter, and this runs
+        // before the process starts a second thread.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, ARENAS);
+        }
+    }
+}
+
+/// Other allocators (musl, macOS) have no per-thread arenas to cap.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn cap_malloc_arenas() {}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Structured logging (ADR-0053): EnvFilter honors RUST_LOG; the JSON
     // formatter is the production default — SCARAB_LOG_FORMAT=text opts into
     // the human-readable dev format.
