@@ -191,7 +191,9 @@ and read its **Broker journal**. It lists each request the broker forwarded or r
 newest first: the path, the read rule that allowed it, the status, the bytes returned, and for a
 refusal the reason. Query parameter names are shown, their values are not. An org admin can read
 the same rows from `GET /v1/orgs/{org}/plugins/{name}/broker-journal`, filtered by `phase`
-(`refused`, `head` or `end`) or by `denied=true`, a page at a time with `before`.
+(`refused`, `head` or `end`), by `denied=true`, or by `slot` and `connection` given together, a
+page at a time with `before`. Each row's `connection` names the connection the request used,
+`default` for an installation with one Argo CD.
 
 ### Install the plugin
 
@@ -219,6 +221,37 @@ An org admin installs it like any other plugin ([Install a plugin](/scarab-ci/ge
 3. Bind the `argocd` slot to your Argo CD's URL with a bearer token, and add the installation to
    a plugin list (`plugins_allowed`, under Settings › Plugins › Plugin policies), which no
    plugin's gates run without.
+
+### Several Argo CD instances
+
+The plugin's manifest has one connection slot, `argocd`, without `multiple`, so each installation
+reaches one Argo CD. An org with five Argo CDs installs the plugin five times: five approvals,
+five upgrades per release and five Pods.
+
+Scarab lets a connection slot that declares `multiple` hold several named connections
+([Several connections in one slot](/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)).
+Once the plugin's manifest declares it on its `argocd` slot, group your Argo CDs into
+installations by how far you trust them to share a Pod:
+
+| Installation | Connections | Listed for |
+|---|---|---|
+| `argocd-prod` | `prod-us`, `prod-eu` | Runs that deploy to production |
+| `argocd-nonprod` | `staging`, `qa`, `dev` | every other Run |
+
+A sixth Argo CD in a group is then one more connection an org admin binds, with no new install.
+
+:::caution[Keep prod and staging in separate installations]
+Connections of one installation are not isolated from each other. The plugin's Pod can call every
+Argo CD bound in its installation, for any Run. What keeps a staging Run away from the prod Argo
+CDs is that their connections live in another installation, which has its own Pod and its own
+place in the [plugin lists](/scarab-ci/usage/policies/#library-and-plugin-policies), and that each
+token can read only what its Argo CD project role allows.
+:::
+
+Two things are not there yet: the plugin's manifest does not declare `multiple`, and a Run cannot
+choose a connection: a Pipeline whose `invoke:` names one is refused
+([Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)). Until both
+are, keep one installation per Argo CD, as above.
 
 ## What this doesn't cover
 
