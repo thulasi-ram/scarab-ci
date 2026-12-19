@@ -1,9 +1,11 @@
 //! Step kinds and blocks: concurrency, environments, gates, inputs,
 //! outputs, cache and `allow_failure`. The conditions decided when a Step is
 //! reached, a gate's `approve_when` and a Step's `skip_when`, are in
-//! [`conditions`].
+//! [`conditions`]; a matrix Step read as the list of its legs in the
+//! Pipeline file (ADR-0095 §1) is in [`matrix_lists`].
 
 mod conditions;
+mod matrix_lists;
 
 use super::{
     compile, compile_with, errors, errors_with, library_errors, libs, parse_error, step_by_id,

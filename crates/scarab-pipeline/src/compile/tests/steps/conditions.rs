@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 /// Decide `gate`'s condition as the engine does when it is reached, in a
 /// Run compiled at this version.
-fn decide(
+pub(super) fn decide(
     gate: &StepSpec,
     results: serde_json::Value,
     statuses: serde_json::Value,
@@ -31,7 +31,7 @@ fn decide(
 }
 
 /// [`decide`] in a Run stored at `ir_version`.
-fn decide_at(
+pub(super) fn decide_at(
     gate: &StepSpec,
     results: serde_json::Value,
     statuses: serde_json::Value,
@@ -238,7 +238,39 @@ steps:
     );
     assert!(!d.approved, "{d:?}");
     assert_eq!(d.reason.as_deref(), Some("`d/url` published no Result"));
+
+    // A Pipeline file's gate over a matrix need, stored before
+    // [`IR_VERSION_MATRIX_LISTS`] with no scope: no Step has the matrix
+    // Step's own id, so it waits whatever its legs did (ADR-0095 §1).
+    let ir = compile(MATRIX_APPROVE);
+    let mut gate = step_by_id(&ir, "approve").clone();
+    gate.scope = None;
+    let legs = json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" });
+    let zero = json!({ "plan[phase=base]": { "changes": 0 }, "plan[phase=app]": { "changes": 0 } });
+    for older in [
+        IR_VERSION_APPROVE_WHEN_OUTPUTS,
+        IR_VERSION_SKIP_WHEN,
+        IR_VERSION,
+    ] {
+        let d = decide_at(&gate, zero.clone(), legs.clone(), older);
+        assert!(!d.approved, "{older}: {d:?}");
+        assert_eq!(
+            d.reason.as_deref(),
+            Some("no Step `plan` succeeded upstream of the gate"),
+            "{older}"
+        );
+    }
 }
+
+/// A Pipeline file's gate whose `approve_when` reads its matrix need as a
+/// list.
+const MATRIX_APPROVE: &str = r#"
+steps:
+  - { id: plan, image: busybox, results: [changes], matrix: { dimensions: { phase: [base, app] } } }
+  - id: approve
+    needs: [plan]
+    gate: { kind: manual, approve_when: "outputs.plan.all(i, i.results.changes == 0)" }
+"#;
 
 #[test]
 fn a_condition_over_an_allowed_failure_waits_however_it_is_written() {
@@ -374,6 +406,27 @@ fn a_condition_over_a_matrix_need_with_no_instances_decides_no_value() {
             values: BTreeMap::from([("outputs.plan".to_string(), json!([]))]),
             reason: why.to_string(),
         }
+    );
+
+    // `run.steps.<id>` of such a matrix Step lists no legs either.
+    let scope = crate::scope::Scope {
+        run_lists: BTreeMap::from([("plan".to_string(), vec![])]),
+        ..crate::scope::Scope::run()
+    };
+    let d = decide_condition(
+        "run.steps.plan.all(i, i.status == 'succeeded')",
+        Some(&scope),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Results::new(),
+        &StepStatuses::new(),
+        &serde_json::Map::new(),
+        IR_VERSION_MATRIX_LISTS,
+    );
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(
+        d.reason.as_deref(),
+        Some("`run.steps.plan` lists no legs: its matrix keeps no combination")
     );
 }
 
@@ -560,7 +613,7 @@ steps:
 // reads, and what it decides when the Step is reached.
 
 /// Decide `step`'s `skip_when` as the engine does when it is reached.
-fn decide_skip(step: &StepSpec, results: serde_json::Value) -> SkipDecision {
+pub(super) fn decide_skip(step: &StepSpec, results: serde_json::Value) -> SkipDecision {
     let results: Results = serde_json::from_value(results).unwrap();
     let statuses: StepStatuses = results
         .keys()
@@ -640,7 +693,7 @@ fn has_turns_a_missing_result_into_false() {
 }
 
 /// ADR-0094's example: a gate reads every instance of a matrix need.
-const MATRIX_PLAN: &str = r#"
+pub(super) const MATRIX_PLAN: &str = r#"
 steps:
   - id: plan
     image: busybox
@@ -887,7 +940,10 @@ steps:
     let ir = compile(yaml);
     assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
     let apply = step_by_id(&ir, "apply");
-    assert!(apply.skip_scope.is_none());
+    assert!(serde_json::to_value(apply)
+        .unwrap()
+        .get("skip_scope")
+        .is_none());
     let scope = apply.scope.as_ref().expect("a scope with the list");
     assert!(matches!(
         scope.outputs.get("plan"),
@@ -1168,91 +1224,140 @@ fn an_approve_when_reads_outputs_through_a_callers_with() {
         d.reason.as_deref(),
         Some("`infra/plan[phase=app]` was an allowed failure")
     );
+
+    // The Pipeline file's own matrix need, read as a list by the `with:`
+    // (ADR-0095 §1).
+    let ir = compile_with(
+        "steps:\n  - { id: plan, image: busybox, results: [changes], allow_failure: { exit_codes: [1] }, matrix: { dimensions: { phase: [base, app] } } }\n  - { id: q, needs: [plan], invoke: file:.scarab/lib/g.yaml, with: { clean: \"${{ outputs.plan.all(i, i.results.changes == 0) }}\" } }\n",
+        &gate_lib,
+    );
+    assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
+    let gate = step_by_id(&ir, "q/approve");
+    let d = decide(
+        gate,
+        json!({ "plan[phase=base]": { "changes": 0 } }),
+        json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "failed" }),
+    );
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(
+        d.reason.as_deref(),
+        Some("`plan[phase=app]` was an allowed failure")
+    );
+    let d = decide(
+        gate,
+        json!({ "plan[phase=base]": { "changes": 0 }, "plan[phase=app]": { "changes": 0 } }),
+        json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" }),
+    );
+    assert!(d.approved, "{d:?}");
 }
 
 /// In an `approve_when`, a matrix Step's list is read only as its size or
 /// the range of a macro, each entry only as `<e>.status`,
 /// `<e>.matrix.<dimension>` or `<e>.results.<result>`, so no form asks
 /// whether a Result is missing. Reading statuses or coordinates needs no
-/// `results:`. `skip_when` keeps every form.
+/// `results:`; reading an entry's Result needs it declared. The same in a
+/// library and in the Pipeline file (ADR-0095 §1). `skip_when` keeps every
+/// form.
 #[test]
 fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
-    let lib = |results: &str, condition: &str| {
-        libs(&[(
-            ".scarab/lib/q.yaml",
-            &format!(
-                "steps:\n  - {{ id: plan, image: busybox, matrix: {{ dimensions: {{ phase: [base, app] }} }}{results} }}\n  - {{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n"
-            ),
-        )])
+    let steps = |results: &str, condition: &str| {
+        format!(
+            "steps:\n  - {{ id: plan, image: busybox, matrix: {{ dimensions: {{ phase: [base, app] }} }}{results} }}\n  - {{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n"
+        )
     };
     let caller = "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n";
     let declared = ", results: [changes]";
-    for ok in [
-        "size(outputs.plan.filter(i, has(i.results.changes) && i.results.changes > 0)) == 0",
-        "outputs.plan.filter(i, i.matrix.phase == 'app').all(j, j.results.changes == 0)",
-        "size(outputs.plan) == 2 && outputs.plan.exists(i, i.matrix.phase == 'app')",
-    ] {
-        compile_with(caller, &lib(declared, ok));
-    }
-    // Statuses and coordinates only: no `results:` needed.
-    compile_with(
-        caller,
-        &lib("", "outputs.plan.all(i, i.status == 'succeeded')"),
-    );
-    for (refused, why) in [
-        (
-            "outputs.plan.map(i, i.results).all(r, !has(r.changes))",
-            "reads the entry `i` of `outputs.plan` in another form",
-        ),
-        (
-            "outputs.plan.all(i, !('changes' in i.results))",
-            "reads the entry `i` of `outputs.plan` in another form",
-        ),
-        (
-            "!has(outputs.plan[0].results.changes)",
-            "indexes or reads a field of the list `outputs.plan`",
-        ),
-        (
-            "outputs.plan.all(i, [i].all(j, has(j.results.changes)))",
-            "uses the entry `i` of `outputs.plan` whole",
-        ),
-        (
-            "[outputs.plan].all(l, size(l) > 0)",
-            "uses the list `outputs.plan` whole",
-        ),
-    ] {
-        let e = errors_with(caller, &lib(declared, refused));
-        assert!(
-            e.iter().any(|d| d.starts_with("step `q/approve`: `gate.approve_when` ")
-                && d.contains(why)),
-            "{refused}: {e:?}"
-        );
-    }
-    // A Result read through a `filter` names a declared one.
-    let e = errors_with(
-        caller,
-        &lib(
+    for in_library in [true, false] {
+        let gate = if in_library { "q/approve" } else { "approve" };
+        let compiles = |results: &str, condition: &str| {
+            if in_library {
+                compile_with(
+                    caller,
+                    &libs(&[(".scarab/lib/q.yaml", &steps(results, condition))]),
+                );
+            } else {
+                compile(&steps(results, condition));
+            }
+        };
+        let refused = |results: &str, condition: &str| {
+            if in_library {
+                errors_with(
+                    caller,
+                    &libs(&[(".scarab/lib/q.yaml", &steps(results, condition))]),
+                )
+            } else {
+                errors(&steps(results, condition))
+            }
+        };
+        for ok in [
+            "size(outputs.plan.filter(i, has(i.results.changes) && i.results.changes > 0)) == 0",
+            "outputs.plan.filter(i, i.matrix.phase == 'app').all(j, j.results.changes == 0)",
+            "size(outputs.plan) == 2 && outputs.plan.exists(i, i.matrix.phase == 'app')",
+        ] {
+            compiles(declared, ok);
+        }
+        // Statuses and coordinates only: no `results:` needed.
+        compiles("", "outputs.plan.all(i, i.status == 'succeeded')");
+        for (results, condition, why) in [
+            (
+                declared,
+                "outputs.plan.map(i, i.results).all(r, !has(r.changes))",
+                "reads the entry `i` of `outputs.plan` in another form",
+            ),
+            (
+                declared,
+                "outputs.plan.all(i, !('changes' in i.results))",
+                "reads the entry `i` of `outputs.plan` in another form",
+            ),
+            (
+                declared,
+                "!has(outputs.plan[0].results.changes)",
+                "indexes or reads a field of the list `outputs.plan`",
+            ),
+            (
+                declared,
+                "outputs.plan.all(i, [i].all(j, has(j.results.changes)))",
+                "uses the entry `i` of `outputs.plan` whole",
+            ),
+            (
+                declared,
+                "[outputs.plan].all(l, size(l) > 0)",
+                "uses the list `outputs.plan` whole",
+            ),
+            (
+                "",
+                "outputs.plan.all(i, i.results.changes == 0)",
+                "reads the Results of `outputs.plan`, but step `plan` declares no `results:`",
+            ),
+        ] {
+            let e = refused(results, condition);
+            assert!(
+                e.iter().any(
+                    |d| d.starts_with(&format!("step `{gate}`: `gate.approve_when` "))
+                        && d.contains(why)
+                ),
+                "{gate}: {condition}: {e:?}"
+            );
+        }
+        // A Result read through a `filter` names a declared one.
+        let e = refused(
             declared,
             "outputs.plan.filter(i, true).all(j, j.results.chnges == 0)",
-        ),
-    );
-    assert!(
-        e.iter()
-            .any(|d| d.contains("reads `j.results.chnges` of `outputs.plan`")),
-        "{e:?}"
-    );
-    // A coordinate read names one of the matrix Step's dimensions, in any
-    // template or condition.
-    let e = errors_with(
-        caller,
-        &lib(declared, "outputs.plan.all(i, !has(i.matrix.nodim))"),
-    );
-    assert!(
-        e.iter().any(|d| d
-            == "step `q/approve`: reads `i.matrix.nodim` of `outputs.plan`, but step `plan` has \
-                no matrix dimension `nodim` (its dimensions: [phase])"),
-        "{e:?}"
-    );
+        );
+        assert!(
+            e.iter()
+                .any(|d| d.contains("reads `j.results.chnges` of `outputs.plan`")),
+            "{gate}: {e:?}"
+        );
+        // A coordinate read names one of the matrix Step's dimensions, in
+        // any template or condition.
+        let e = refused(declared, "outputs.plan.all(i, !has(i.matrix.nodim))");
+        let want = format!(
+            "step `{gate}`: reads `i.matrix.nodim` of `outputs.plan`, but step `plan` has no \
+             matrix dimension `nodim` (its dimensions: [phase])"
+        );
+        assert!(e.contains(&want), "{gate}: {e:?}");
+    }
     let e = errors(&MATRIX_PLAN.replace(
         "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)",
         "outputs.plan.exists(i, i.matrix.phse == 'app')",

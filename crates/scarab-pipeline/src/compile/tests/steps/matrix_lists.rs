@@ -1,0 +1,240 @@
+//! A matrix Step read as the list of its legs in the Pipeline file
+//! (ADR-0095 §1): `outputs.<id>` of a matrix need and `run.steps.<id>` of a
+//! matrix Step, in every template and condition, beside each leg by its id;
+//! and a Run stored before then, which keeps the reading it was compiled
+//! with.
+
+use super::super::{compile, errors, step_by_id};
+use super::conditions::{decide, decide_skip};
+use crate::ir::{PipelineIr, IR_VERSION_MATRIX_LISTS};
+use crate::render::condition::SkipDecision;
+use serde_json::json;
+
+/// `plan`, a matrix Step with legs `plan[phase=base]` and
+/// `plan[phase=app]` that declares `changes` (an allowed failure on exit
+/// 1), then `step`, written as a YAML flow map.
+fn plan_then(step: &str) -> String {
+    format!(
+        "steps:\n  - {{ id: plan, image: busybox, results: [changes], allow_failure: {{ exit_codes: [1] }}, matrix: {{ dimensions: {{ phase: [base, app] }} }} }}\n  - {step}\n"
+    )
+}
+
+/// The Results of the two legs of `plan`: `changes` of each.
+fn changes(base: i64, app: i64) -> serde_json::Value {
+    json!({
+        "plan[phase=base]": { "changes": base },
+        "plan[phase=app]": { "changes": app },
+    })
+}
+
+/// Both legs of `plan` succeeded.
+fn both_succeeded() -> serde_json::Value {
+    json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" })
+}
+
+/// A Run stored by a server before IR version 7 kept the scope its
+/// `skip_when` read in `skip_scope`. It still decodes, stores the same
+/// again, and its `skip_when` reads the matrix need as a list from there.
+#[test]
+fn a_run_stored_with_a_skip_scope_decodes_and_its_skip_when_reads_the_list() {
+    let leg = |phase: &str| json!({ "step": format!("plan[phase={phase}]"), "matrix": { "phase": phase } });
+    let plan = |phase: &str| {
+        json!({
+            "id": format!("plan[phase={phase}]"),
+            "image": "busybox",
+            "results": ["changes"],
+            "matrix_values": { "phase": phase },
+        })
+    };
+    let stored = json!({
+        "ir_version": 6,
+        "steps": [
+            plan("base"),
+            plan("app"),
+            {
+                "id": "approve",
+                "needs": ["plan[phase=base]", "plan[phase=app]"],
+                "gate": "manual",
+                "skip_when": "outputs.plan.all(i, i.results.changes == 0)",
+                "skip_scope": {
+                    "inputs": "run",
+                    "outputs": {
+                        "plan": { "instances": [leg("base"), leg("app")] },
+                        "plan[phase=app]": { "step": "plan[phase=app]" },
+                        "plan[phase=base]": { "step": "plan[phase=base]" },
+                    },
+                },
+            },
+        ],
+    });
+    let ir: PipelineIr = serde_json::from_value(stored.clone()).expect("a 0.23 IR decodes");
+    let gate = step_by_id(&ir, "approve");
+    assert!(gate.scope.is_none());
+    assert_eq!(
+        serde_json::to_value(&ir).unwrap()["steps"][2]["skip_scope"],
+        stored["steps"][2]["skip_scope"]
+    );
+    assert!(decide_skip(gate, changes(0, 0)).skips());
+    assert!(matches!(
+        decide_skip(gate, changes(0, 2)),
+        SkipDecision::NoSkip { .. }
+    ));
+}
+
+/// One condition reads the list and one leg by its id, as an
+/// `approve_when` and as a `skip_when`.
+#[test]
+fn a_condition_reads_the_list_beside_a_leg_by_id() {
+    const BOTH: &str = "outputs.plan.all(i, i.results.changes == 0) && \
+                        outputs['plan[phase=base]'].changes == 0";
+    let approve = compile(&plan_then(&format!(
+        "{{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"{BOTH}\" }} }}"
+    )));
+    let gate = step_by_id(&approve, "approve");
+    assert!(decide(gate, changes(0, 0), both_succeeded()).approved);
+    let d = decide(gate, changes(1, 0), both_succeeded());
+    assert!(!d.approved && d.reason.is_none(), "{d:?}");
+
+    let skip = compile(&plan_then(&format!(
+        "{{ id: approve, needs: [plan], gate: manual, skip_when: \"{BOTH}\" }}"
+    )));
+    let gate = step_by_id(&skip, "approve");
+    assert!(decide_skip(gate, changes(0, 0)).skips());
+    assert!(matches!(
+        decide_skip(gate, changes(1, 0)),
+        SkipDecision::NoSkip { .. }
+    ));
+}
+
+/// A field read on a matrix need's list is refused in every template and
+/// condition of the Pipeline file, with the `map` form that reads it.
+#[test]
+fn a_field_of_a_matrix_need_is_refused_in_every_template() {
+    for reader in [
+        r#"{ id: reader, needs: [plan], image: busybox, env: [[C, "${{ outputs.plan.changes }}"]] }"#,
+        r#"{ id: reader, needs: [plan], image: busybox, command: [echo, "${{ outputs.plan.changes }}"] }"#,
+        r#"{ id: reader, needs: [plan], gate: { kind: manual, approve_when: "outputs.plan.changes == 0" } }"#,
+    ] {
+        let e = errors(&plan_then(reader));
+        assert!(
+            e.iter().any(
+                |d| d.starts_with("step `reader`: reads `outputs.plan.changes`, but")
+                    && d.contains("so `outputs.plan` is a list of its legs")
+                    && d.contains("read `outputs.plan.map(i, i.results.changes)`")
+            ),
+            "{reader}: {e:?}"
+        );
+    }
+    // A Step given a scope for the list still reads every other Step by its
+    // id, and only a Step it needs.
+    let e = errors(
+        r#"
+steps:
+  - { id: lint, image: busybox, results: [n] }
+  - { id: plan, image: busybox, matrix: { dimensions: { phase: [base, app] } } }
+  - id: reader
+    needs: [plan]
+    image: busybox
+    env: [[A, "${{ size(outputs.plan) }}"], [N, "${{ outputs.lint.n }}"]]
+"#,
+    );
+    assert!(
+        e.iter()
+            .any(|d| d == "step `reader`: reads `outputs.lint.n` but does not `needs: [lint]`"),
+        "{e:?}"
+    );
+}
+
+/// A Pipeline file's gate decides over every leg of its matrix need: all
+/// succeeded with no change approves, a change leaves it to a person, and
+/// an allowed failure among them waits with the leg's id. Stored at IR
+/// version 7, so an older server does not decide it.
+#[test]
+fn an_approve_when_over_a_matrix_need_decides_in_the_pipeline_file() {
+    let ir = compile(&plan_then(
+        r#"{ id: approve, needs: [plan], gate: { kind: manual, approve_when: "outputs.plan.all(i, i.results.changes == 0)" } }"#,
+    ));
+    assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
+    let gate = step_by_id(&ir, "approve");
+    assert!(decide(gate, changes(0, 0), both_succeeded()).approved);
+    let d = decide(gate, changes(0, 2), both_succeeded());
+    assert!(!d.approved && d.reason.is_none(), "{d:?}");
+    let d = decide(
+        gate,
+        json!({ "plan[phase=base]": { "changes": 0 } }),
+        json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "failed" }),
+    );
+    assert!(!d.approved, "{d:?}");
+    assert_eq!(
+        d.reason.as_deref(),
+        Some("`plan[phase=app]` was an allowed failure")
+    );
+}
+
+/// `run.steps.<id>` of a matrix Step is the list of its legs, each
+/// `{matrix, status}`. An `approve_when` reads it only as it reads an
+/// `outputs` list, with no index; a field of the list, a Result of an
+/// entry and a dimension the Step does not have are refused. A status is
+/// not a Result: a failed leg makes `all` false, with no reason.
+#[test]
+fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
+    let gate = |condition: &str| {
+        plan_then(&format!(
+            "{{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}"
+        ))
+    };
+    for ok in [
+        "run.steps.plan.all(i, i.status == 'succeeded')",
+        "run.steps.plan.exists(i, i.matrix.phase == 'app' && i.status == 'failed')",
+        "size(run.steps.plan) == 2",
+        "run.steps.plan.filter(i, i.matrix.phase == 'base').all(j, j.status == 'succeeded')",
+        "run.steps['plan[phase=base]'].status == 'succeeded'",
+    ] {
+        compile(&gate(ok));
+    }
+    for (refused, why) in [
+        (
+            "run.steps.plan[0].status == 'succeeded'",
+            "indexes or reads a field of the list `run.steps.plan`, one entry per leg in \
+             expansion order; read it as `run.steps.plan.all(i, i.status == 'succeeded')`, or \
+             pick legs by their coordinate, \
+             `run.steps.plan.filter(i, i.matrix.<dimension> == '<value>')`",
+        ),
+        (
+            "run.steps.plan.status == 'succeeded'",
+            "reads `run.steps.plan.status`, but `plan` is a matrix Step, so `run.steps.plan` \
+             is a list of its legs",
+        ),
+        (
+            "run.steps.plan.all(i, i.results.changes == 0)",
+            "reads `i.results.changes` of `run.steps.plan`, whose entries hold each leg's \
+             `matrix` and `status` only",
+        ),
+        (
+            "run.steps.plan.all(i, i.matrix.nodim == 'x')",
+            "reads `i.matrix.nodim` of `run.steps.plan`, but step `plan` has no matrix \
+             dimension `nodim`",
+        ),
+    ] {
+        let e = errors(&gate(refused));
+        assert!(e.iter().any(|d| d.contains(why)), "{refused}: {e:?}");
+    }
+
+    let ir = compile(&gate("run.steps.plan.all(i, i.status == 'succeeded')"));
+    assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
+    let approve = step_by_id(&ir, "approve");
+    assert!(decide(approve, json!({}), both_succeeded()).approved);
+    let d = decide(
+        approve,
+        json!({}),
+        json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "failed" }),
+    );
+    assert!(!d.approved && d.reason.is_none(), "{d:?}");
+    assert_eq!(
+        d.values["run.steps.plan"],
+        json!([
+            { "matrix": { "phase": "base" }, "status": "succeeded" },
+            { "matrix": { "phase": "app" }, "status": "failed" },
+        ])
+    );
+}
