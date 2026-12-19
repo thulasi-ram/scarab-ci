@@ -433,9 +433,8 @@ pub(crate) fn bind_with(
                 let passed_down = exact_input_name(raw).filter(|n| {
                     !level.composed.contains(n)
                         && !bound_to_a_literal_not_a_name(n, level)
-                        && declared_input(n, level).is_some_and(|c| {
-                            connection_type_problem(c).is_none()
-                        })
+                        && declared_input(n, level)
+                            .is_some_and(|c| connection_type_problem(c).is_none())
                 });
                 if passed_down.is_none() {
                     composed.insert(p.name.clone());

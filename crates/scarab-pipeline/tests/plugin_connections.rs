@@ -533,6 +533,9 @@ fn a_launch_parameter_that_cannot_hold_a_name_is_refused_when_passed_down() {
         // Through a library between, too.
         let chained_yaml = yaml.replace("deploy.yaml", "outer.yaml");
         let errs = errors_with(&chained_yaml, &chained());
-        assert!(errs.iter().any(|e| e == BUILT), "{param} (chained)\n{errs:?}");
+        assert!(
+            errs.iter().any(|e| e == BUILT),
+            "{param} (chained)\n{errs:?}"
+        );
     }
 }
