@@ -32,6 +32,20 @@ async fn migrated_151(pool: &PgPool) -> bool {
         == 1
 }
 
+/// Runs the revert on one connection, expecting its guard to refuse, and
+/// rolls back the transaction the refusal left open, so that connection is
+/// not returned to the pool aborted.
+async fn refused_revert(pool: &PgPool) -> String {
+    let mut conn = pool.acquire().await.unwrap();
+    let refused = sqlx::raw_sql(REVERT)
+        .execute(&mut *conn)
+        .await
+        .expect_err("the revert's guard refuses")
+        .to_string();
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    refused
+}
+
 /// A stored choice that is not a map of names fails the read rather than
 /// reading as `default`. The revert refuses while a plugin gate of a Run
 /// that has not ended chose a connection other than `default`, the gate
@@ -83,8 +97,7 @@ async fn a_malformed_choice_fails_and_the_revert_waits_for_open_choices() {
         .await
         .unwrap();
 
-    let refused = sqlx::raw_sql(REVERT).execute(&pool).await;
-    let message = refused.expect_err("an open gate chose `qa`").to_string();
+    let message = refused_revert(&pool).await;
     assert!(message.contains("other than `default`"), "{message}");
     assert!(has_column(&pool).await && migrated_151(&pool).await);
 
@@ -94,11 +107,8 @@ async fn a_malformed_choice_fails_and_the_revert_waits_for_open_choices() {
         .execute(&pool)
         .await
         .unwrap();
-    let refused = sqlx::raw_sql(REVERT).execute(&pool).await;
-    assert!(
-        refused.is_err(),
-        "a Run that has not ended can rerun its gate"
-    );
+    let message = refused_revert(&pool).await;
+    assert!(message.contains("other than `default`"), "{message}");
     assert!(has_column(&pool).await && migrated_151(&pool).await);
 
     sqlx::query("UPDATE runs SET status = 'cancelled' WHERE id = $1")

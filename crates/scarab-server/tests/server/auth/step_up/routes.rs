@@ -1609,6 +1609,7 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         | ("POST", "/v1/orgs/{org}/github-apps/{app_id}/webhook-secret")
         | ("POST", "/v1/orgs/{org}/github-apps/{app_id}/sync")
         | ("POST", "/v1/orgs/{org}/plugins/{name}/enable")
+        | ("POST", "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume")
         | ("POST", "/v1/orgs/{org}/members/{id}/passkeys/reset") => None,
         (m, p) => panic!("add a well-formed request for the crown jewel {m} {p}"),
     };

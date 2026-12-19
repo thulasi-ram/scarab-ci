@@ -351,7 +351,9 @@ mod tests {
     /// SHA-256 is over them).
     #[test]
     fn a_link_slot_without_per_connection_of_writes_the_bytes_it_wrote_before() {
-        let json = r#"{"plugin":"argocd","capabilities":["use_connection","contribute_ui"],"connections":[{"name":"argocd","auth_schemes":["bearer"]}],"ui":[{"point":"step_panel","entry":"step.html","height":300}],"links":{"dashboard":{"description":"The app","prefill_from_connection":"argocd"},"docs":{"description":"Runbook"}}}"#;
+        // As serde writes a manifest from before (defaults included), so the
+        // round trip compares bytes for bytes.
+        let json = r#"{"plugin":"argocd","capabilities":["use_connection","contribute_ui"],"connections":[{"name":"argocd","auth_schemes":["bearer"],"read_rules":[]}],"config_keys":[],"ui":[{"point":"step_panel","tier":"framed","entry":"step.html","height":300}],"links":{"dashboard":{"description":"The app","prefill_from_connection":"argocd"},"docs":{"description":"Runbook"}}}"#;
         let m: PluginManifest = serde_json::from_str(json).unwrap();
         assert_eq!(m.links["dashboard"].per_connection_of, None);
         assert_eq!(serde_json::to_string(&m).unwrap(), json);

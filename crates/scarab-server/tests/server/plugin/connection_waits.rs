@@ -59,6 +59,9 @@ async fn removing_a_chosen_connection_is_409_until_its_wait_ends() {
         ("argocd", "default"),
         ("argocd", "qa"),
         ("argocd", "staging"),
+        // `grafana` holds `qa` too, and `default`, which the Step uses there
+        // because it names none (a slot without `default` refuses the Run).
+        ("grafana", "default"),
         ("grafana", "qa"),
     ])
     .await
