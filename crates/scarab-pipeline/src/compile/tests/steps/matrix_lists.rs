@@ -4,7 +4,7 @@
 //! and a Run stored before then, which keeps the reading it was compiled
 //! with.
 
-use super::super::{compile, errors, step_by_id};
+use super::super::{compile, errors, errors_with, libs, step_by_id};
 use super::conditions::{decide, decide_skip};
 use crate::ir::{PipelineIr, IR_VERSION_MATRIX_LISTS};
 use crate::render::condition::SkipDecision;
@@ -203,7 +203,21 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
         (
             "run.steps.plan.status == 'succeeded'",
             "reads `run.steps.plan.status`, but `plan` is a matrix Step, so `run.steps.plan` \
-             is a list of its legs",
+             is a list of its legs, each `{matrix, status}`; read \
+             `run.steps.plan.map(i, i.status)`",
+        ),
+        (
+            "run.steps.plan.map(i, i.status)[0] == 'succeeded'",
+            "indexes or reads a field of what a macro over the list `run.steps.plan` returns",
+        ),
+        (
+            "outputs.plan.map(i, i.status)[0] == 'succeeded'",
+            "indexes or reads a field of what a macro over the list `outputs.plan` returns",
+        ),
+        (
+            "run.steps.plan.all(i, i.status == 'succeeded') && \
+             run.steps['pl' + 'an'][0].status == 'succeeded'",
+            "reads `run.steps` with a computed name",
         ),
         (
             "run.steps.plan.all(i, i.results.changes == 0)",
@@ -219,6 +233,17 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
         let e = errors(&gate(refused));
         assert!(e.iter().any(|d| d.contains(why)), "{refused}: {e:?}");
     }
+
+    // Every leg must be upstream: needing one leg does not read the list.
+    let e = errors(&plan_then(
+        r#"{ id: approve, needs: ["plan[phase=base]"], gate: { kind: manual, approve_when: "run.steps.plan.exists(i, i.status == 'succeeded')" } }"#,
+    ));
+    assert!(
+        e.iter().any(|d| d.contains(
+            "reads `run.steps.plan`, but not every leg of `plan` is upstream of step `approve`"
+        )),
+        "{e:?}"
+    );
 
     let ir = compile(&gate("run.steps.plan.all(i, i.status == 'succeeded')"));
     assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
@@ -236,5 +261,105 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
             { "matrix": { "phase": "base" }, "status": "succeeded" },
             { "matrix": { "phase": "app" }, "status": "failed" },
         ])
+    );
+}
+
+/// `outputs.<id>` read whole, or with no field, is checked as a read with a
+/// field is: it names a Step of this Pipeline among the reader's `needs`,
+/// and a matrix Step's own id only when the reader needs it whole, since
+/// only then is it the list of its legs. Otherwise a condition would read
+/// `{}`, and `all` over it skip the Step.
+#[test]
+fn a_matrix_step_read_whole_must_be_needed_whole() {
+    let skip = |needs: &str, condition: &str| {
+        format!(
+            "steps:\n  - {{ id: build, image: busybox }}\n  - {{ id: plan, image: busybox, results: [changes], matrix: {{ dimensions: {{ phase: [base, app] }} }} }}\n  - {{ id: apply, image: busybox, needs: {needs}, skip_when: \"{condition}\" }}\n"
+        )
+    };
+    let all_zero = "outputs.plan.all(i, i.results.changes == 0)";
+    for (needs, why) in [
+        (
+            "[build]",
+            "step `apply`: reads `outputs.plan` but does not `needs: [plan]`",
+        ),
+        (
+            "[\"plan[phase=base]\"]",
+            "step `apply`: reads `outputs.plan`, but `plan` is a matrix Step this step does not \
+             need whole; `needs: [plan]` reads the list of its legs, or read one leg by its id, \
+             `outputs[\"plan[<dimension>=<value>]\"]`",
+        ),
+    ] {
+        let e = errors(&skip(needs, all_zero));
+        assert!(e.iter().any(|d| d == why), "{needs}: {e:?}");
+    }
+    let e = errors(&skip("[build]", "size(outputs.typo) == 0"));
+    assert!(
+        e.iter().any(
+            |d| d == "step `apply`: reads `outputs.typo`, which is not a Step of this Pipeline"
+        ),
+        "{e:?}"
+    );
+    compile(&skip("[plan]", all_zero));
+}
+
+/// A string a condition compares a leg's coordinate with names a value
+/// some leg has: a `filter` on a mistyped value keeps nothing, and `all`
+/// over nothing is true. In `approve_when`, `skip_when` and templates.
+#[test]
+fn a_coordinate_is_compared_only_with_a_value_a_leg_has() {
+    let filter = |value: &str| {
+        format!(
+            "run.steps.plan.filter(i, i.matrix.phase == '{value}').all(i, i.status == 'succeeded')"
+        )
+    };
+    let why = "compares `i.matrix.phase` of `run.steps.plan` with `hed`, which no leg of step \
+               `plan` has (its values of `phase`: [base, app])";
+    for step in [
+        format!(
+            "{{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{}\" }} }}",
+            filter("hed")
+        ),
+        format!(
+            "{{ id: s, needs: [plan], image: busybox, skip_when: \"{}\" }}",
+            filter("hed")
+        ),
+    ] {
+        let e = errors(&plan_then(&step));
+        assert!(e.iter().any(|d| d.contains(why)), "{step}: {e:?}");
+    }
+    let e = errors(&plan_then(
+        r#"{ id: s, needs: [plan], image: busybox, env: [[A, "${{ outputs.plan.exists(i, i.matrix.phase in ['base', 'hed']) }}"]] }"#,
+    ));
+    assert!(
+        e.iter()
+            .any(|d| d.contains("with `hed`, which no leg of step `plan` has")),
+        "{e:?}"
+    );
+    compile(&plan_then(&format!(
+        "{{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{}\" }} }}",
+        filter("app")
+    )));
+}
+
+/// A `with:` template reads a matrix need as the list of its legs too, so a
+/// field of it is refused.
+#[test]
+fn a_field_of_a_matrix_need_in_a_with_is_refused() {
+    let lib = libs(&[(
+        ".scarab/lib/l.yaml",
+        "interface:\n  inputs:\n    - { name: x, type: string }\nsteps:\n  - { id: s, image: busybox, env: [[X, \"${{ inputs.x }}\"]] }\n",
+    )]);
+    let e = errors_with(
+        &plan_then(
+            r#"{ id: c, needs: [plan], invoke: file:.scarab/lib/l.yaml, with: { x: "${{ outputs.plan.changes }}" } }"#,
+        ),
+        &lib,
+    );
+    assert!(
+        e.iter().any(
+            |d| d.starts_with("step `c`: reads `outputs.plan.changes`, but")
+                && d.contains("is a matrix Step, so `outputs.plan` is a list")
+        ),
+        "{e:?}"
     );
 }

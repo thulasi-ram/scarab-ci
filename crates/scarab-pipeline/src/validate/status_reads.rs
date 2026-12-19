@@ -65,7 +65,7 @@ fn upstream_of<'a>(t: &'a StepSpec, by_id: &BTreeMap<&str, &'a StepSpec>) -> BTr
 /// Step upstream of it, not an invoke Step's id, which names none. A
 /// library Step's names resolve through its scope to its library's own
 /// Steps. A matrix Step's own id reads as the list of its legs (ADR-0095
-/// §1), whose legs are upstream; a field of the list is refused. Any other
+/// §1), every leg of which is upstream; a field of the list is refused. Any other
 /// read of `run` is refused, since `run` holds only Step statuses.
 pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -104,14 +104,18 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                             push(matrix_status_read(&read, name, field), diagnostics);
                             continue;
                         }
+                        // Every leg: a list with a leg that has not
+                        // finished would read as missing it.
                         let upstream = upstream.get_or_insert_with(|| upstream_of(t, &by_id));
-                        if !legs.iter().any(|leg| upstream.contains(leg.step.as_str())) {
+                        if !legs.iter().all(|leg| upstream.contains(leg.step.as_str())) {
                             push(
                                 format!(
-                                    "{at} reads `run.steps.{name}`, but `{name}` is not upstream \
-                                     of step `{}`; a Step reads only the status of the Steps it \
-                                     needs, directly or through other Steps, since only those \
-                                     have finished when it launches",
+                                    "{at} reads `run.steps.{name}`, but not every leg of \
+                                     `{name}` is upstream of step `{}`; a Step reads only the \
+                                     status of the Steps it needs, directly or through other \
+                                     Steps, since only those have finished when it launches; \
+                                     write `needs: [{name}]`, or read one leg by its id, \
+                                     `run.steps[\"{name}[<dimension>=<value>]\"].status`",
                                     t.id
                                 ),
                                 diagnostics,

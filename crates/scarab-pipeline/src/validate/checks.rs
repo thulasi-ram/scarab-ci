@@ -554,8 +554,15 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                     loop_read_problems(expr, scope, &declared, reader, diagnostics);
                 }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
-                    let (Some(name), Some(field)) = (r.first, r.second) else {
+                    // A read with a computed name is checked where it is
+                    // decided (`validate_declared_reads`).
+                    let Some(name) = r.first else {
                         continue;
+                    };
+                    let field = r.second;
+                    let read = match &field {
+                        Some(f) => format!("outputs.{name}.{f}"),
+                        None => format!("outputs.{name}"),
                     };
                     let source = view.and_then(|v| v.get(&name));
                     let step = match source {
@@ -574,43 +581,64 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                             };
                             if !ir.steps.iter().any(|s| is(&s.id)) {
                                 diagnostics.push(format!(
-                                    "step `{reader}`: reads `outputs.{name}.{field}`, which is \
-                                     not a Step of this Pipeline"
+                                    "step `{reader}`: reads `{read}`, which is not a Step of \
+                                     this Pipeline"
                                 ));
                                 continue;
                             }
                             if !t.needs.0.iter().any(|n| is(n)) {
                                 diagnostics.push(format!(
-                                    "step `{reader}`: reads `outputs.{name}.{field}` but does \
-                                     not `needs: [{name}]`"
+                                    "step `{reader}`: reads `{read}` but does not `needs: \
+                                     [{name}]`"
+                                ));
+                                continue;
+                            }
+                            // A matrix Step's own id names no compiled Step:
+                            // it is the list of its legs only when the Step
+                            // needs it whole (ADR-0095 §1), and then the
+                            // scope holds the list.
+                            if !ir.steps.iter().any(|s| s.id == name) {
+                                diagnostics.push(format!(
+                                    "step `{reader}`: reads `{read}`, but `{name}` is a matrix \
+                                     Step this step does not need whole; `needs: [{name}]` \
+                                     reads the list of its legs, or read one leg by its id, \
+                                     `outputs[\"{name}[<dimension>=<value>]\"]`"
                                 ));
                                 continue;
                             }
                             name.clone()
                         }
                         Some(OutputSource::Step(id)) => id.clone(),
-                        Some(OutputSource::Invoke(exposed)) => match exposed.get(&field) {
-                            Some(id) => id.clone(),
-                            None => continue,
-                        },
+                        Some(OutputSource::Invoke(exposed)) => {
+                            match field.as_ref().and_then(|f| exposed.get(f)) {
+                                Some(id) => id.clone(),
+                                None => continue,
+                            }
+                        }
+                        // The list read whole is what it is for.
+                        Some(OutputSource::Instances(_)) if field.is_none() => continue,
                         // A list has no fields: each entry's results are
                         // under `results`.
                         Some(OutputSource::Instances(_)) => {
+                            let field = field.as_deref().unwrap_or_default();
                             diagnostics.push(format!(
-                                "step `{reader}`: reads `outputs.{name}.{field}`, but `{name}` \
-                                 is a matrix Step, so `outputs.{name}` is a list of its legs, \
-                                 each `{{matrix, results, status}}`; read \
+                                "step `{reader}`: reads `{read}`, but `{name}` is a matrix \
+                                 Step, so `outputs.{name}` is a list of its legs, each \
+                                 `{{matrix, results, status}}`; read \
                                  `outputs.{name}.map(i, i.results.{field})`, or one leg by its \
                                  id, `outputs[\"{name}[<dimension>=<value>]\"].{field}`"
                             ));
                             continue;
                         }
                     };
+                    let Some(field) = field else {
+                        continue;
+                    };
                     if let Some(results) = declared.get(step.as_str()) {
                         if !results.contains(&field) {
                             diagnostics.push(format!(
-                                "step `{reader}`: reads `outputs.{name}.{field}`, which step \
-                                 `{step}` does not declare (it declares results: [{}])",
+                                "step `{reader}`: reads `{read}`, which step `{step}` does not \
+                                 declare (it declares results: [{}])",
                                 results.join(", ")
                             ));
                         }
@@ -626,7 +654,9 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
 /// Result that Step declares, as `outputs.<id>.<name>` of a plain need
 /// must; a Step that declares nothing keeps the open map. Each
 /// `i.matrix.<name>` names one of its dimensions, through `outputs` or
-/// `run.steps` (ADR-0095 §1), and an entry of `run.steps.<id>` has no
+/// `run.steps` (ADR-0095 §1), and a string it is compared with (`==`,
+/// `!=`, `in [...]`) is a value some leg has, so a `filter` on a mistyped
+/// value does not keep nothing. An entry of `run.steps.<id>` has no
 /// `results`.
 fn loop_read_problems(
     expr: &str,
@@ -636,21 +666,24 @@ fn loop_read_problems(
     diagnostics: &mut Vec<String>,
 ) {
     for r in cel::loop_reads(expr).unwrap_or_default() {
-        let list = match r.run {
-            true => scope.run_lists.get(&r.list),
-            false => match scope.outputs.get(&r.list) {
+        let list_name = &r.list.name;
+        let legs = match r.list.run {
+            true => scope.run_lists.get(list_name),
+            false => match scope.outputs.get(list_name) {
                 Some(OutputSource::Instances(list)) => Some(list),
                 _ => None,
             },
         };
-        let Some(first) = list.and_then(|l| l.first()) else {
+        let Some(first) = legs.and_then(|l| l.first()) else {
             continue;
         };
-        let (var, part, name, list_name) = (&r.var, r.part, &r.name, &r.list);
-        let path = match r.run {
-            true => format!("run.steps.{list_name}"),
-            false => format!("outputs.{list_name}"),
-        };
+        let legs = legs.map(Vec::as_slice).unwrap_or_default();
+        let (var, part, name, path) = (&r.var, r.part, &r.name, r.list.path());
+        // The values the legs have for a dimension a condition compares.
+        let missing = r
+            .values
+            .iter()
+            .find(|v| !legs.iter().any(|leg| leg.matrix.get(name) == Some(*v)));
         let d = match part {
             // Every leg has the matrix Step's dimensions.
             "matrix" if !first.matrix.contains_key(name) => format!(
@@ -658,8 +691,27 @@ fn loop_read_problems(
                  `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
                 first.matrix.keys().cloned().collect::<Vec<_>>().join(", ")
             ),
+            // A value no leg has: a `filter` on it keeps nothing, and `all`
+            // over nothing is true.
+            "matrix" => match missing {
+                Some(value) => {
+                    let mut have: Vec<&str> = Vec::new();
+                    for v in legs.iter().filter_map(|leg| leg.matrix.get(name)) {
+                        if !have.contains(&v.as_str()) {
+                            have.push(v);
+                        }
+                    }
+                    format!(
+                        "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with \
+                         `{value}`, which no leg of step `{list_name}` has (its values of \
+                         `{name}`: [{}])",
+                        have.join(", ")
+                    )
+                }
+                None => continue,
+            },
             // An entry of `run.steps` holds a leg's coordinate and status.
-            "results" if r.run => format!(
+            "results" if r.list.run => format!(
                 "step `{reader}`: reads `{var}.results.{name}` of `{path}`, whose entries hold \
                  each leg's `matrix` and `status` only; read its Results through \
                  `outputs.{list_name}`"

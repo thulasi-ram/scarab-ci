@@ -738,16 +738,17 @@ impl ListName {
 /// `outputs.<list>` or `run.steps.<list>` (ADR-0095 §1, §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LoopRead {
-    /// The `<list>` the variable ranges over.
-    pub list: String,
-    /// The list is `run.steps.<list>`, not `outputs.<list>`.
-    pub run: bool,
+    /// The list the variable ranges over.
+    pub list: ListName,
     /// The variable, as written.
     pub var: String,
     /// `results` or `matrix`.
     pub part: &'static str,
     /// The Result or the dimension it reads.
     pub name: String,
+    /// The string literals a coordinate is compared with (`i.matrix.<name>
+    /// == 'app'`, `!=`, or `in ['a', 'b']`); empty for any other read.
+    pub values: Vec<String>,
 }
 
 /// Every [`LoopRead`] of `expr`, by the CEL parser. A variable bound again
@@ -886,16 +887,20 @@ impl ListWalk<'_> {
         self.problem.get_or_insert(why);
     }
 
+    /// Whether `list` is one of the lists the condition reads.
+    fn knows(&self, list: &ListName) -> bool {
+        match list.run {
+            true => self.run_lists.contains(list.name.as_str()),
+            false => self.lists.contains(list.name.as_str()),
+        }
+    }
+
     /// The list `e` is, when it is `outputs.<list>` or `run.steps.<list>`
     /// of a list, or a `filter` of one; the filter's condition is walked
     /// with its entry.
     fn list_of(&mut self, e: &IdedExpr, bound: &BTreeMap<String, ListName>) -> Option<ListName> {
         if let Some(list) = named_list(e) {
-            let known = match list.run {
-                true => self.run_lists,
-                false => self.lists,
-            };
-            if !known.contains(list.name.as_str()) {
+            if !self.knows(&list) {
                 return None;
             }
             if !list.run {
@@ -1059,7 +1064,26 @@ impl ListWalk<'_> {
                          `run.steps.{list}.filter(i, i.matrix.<dimension> == '<value>')`"
                     ))
                 }
+                [Some("steps"), None, ..] if !self.run_lists.is_empty() => self.refuse(
+                    "reads `run.steps` with a computed name; name the Step you read, \
+                     `run.steps.<id>`"
+                        .to_string(),
+                ),
                 _ => {}
+            },
+            // An index into what a macro over a list returns names a leg by
+            // its place too.
+            Expr::Comprehension(c) => match list_range(&c.iter_range).filter(|l| self.knows(l)) {
+                Some(list) => {
+                    let path = list.path();
+                    self.refuse(format!(
+                        "indexes or reads a field of what a macro over the list `{path}` \
+                             returns, one entry per leg in expansion order; read the list with \
+                             `all`, `exists` or `exists_one`, or pick legs by their \
+                             coordinate, `{path}.filter(i, i.matrix.<dimension> == '<value>')`"
+                    ))
+                }
+                None => self.walk(cur, bound),
             },
             _ => self.walk(cur, bound),
         }
@@ -1103,11 +1127,11 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<Loo
                     };
                     if let Some(part) = part {
                         out.push(LoopRead {
-                            list: list.name.clone(),
-                            run: list.run,
+                            list: list.clone(),
                             var: name.clone(),
                             part,
                             name: read.clone(),
+                            values: Vec::new(),
                         });
                     }
                 }
@@ -1142,6 +1166,7 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<Loo
             }
         }
         Expr::Call(c) => {
+            out.extend(compared_coordinate(c, bound));
             if let Some(t) = &c.target {
                 loop_walk(t, bound, out);
             }
@@ -1158,6 +1183,60 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<Loo
             .for_each(|x| loop_entry(&x.expr, bound, out)),
         Expr::Ident(_) | Expr::Select(_) | Expr::Literal(_) | Expr::Unspecified => {}
     }
+}
+
+/// The coordinate read `c` compares with string literals, with them:
+/// `<e>.matrix.<dimension>` of a variable `bound` to a list, `==` or `!=`
+/// a string literal (on either side), or `in` a list of string literals.
+fn compared_coordinate(
+    c: &cel::common::ast::CallExpr,
+    bound: &BTreeMap<String, ListName>,
+) -> Option<LoopRead> {
+    let literal = |e: &IdedExpr| match &e.expr {
+        Expr::Literal(LiteralValue::String(s)) => Some(s.inner().to_string()),
+        _ => None,
+    };
+    if c.target.is_some() {
+        return None;
+    }
+    let (read, values) = match (c.func_name.as_str(), c.args.as_slice()) {
+        (operators::EQUALS | operators::NOT_EQUALS, [a, b]) => {
+            match (coordinate_read(a, bound), coordinate_read(b, bound)) {
+                (Some(read), None) => (read, vec![literal(b)?]),
+                (None, Some(read)) => (read, vec![literal(a)?]),
+                _ => return None,
+            }
+        }
+        (operators::IN, [a, b]) => {
+            let read = coordinate_read(a, bound)?;
+            let Expr::List(l) = &b.expr else {
+                return None;
+            };
+            let values = l.elements.iter().map(literal).collect::<Option<Vec<_>>>()?;
+            (read, values)
+        }
+        _ => return None,
+    };
+    Some(LoopRead { values, ..read })
+}
+
+/// The read of `e` when it is `<e>.matrix.<dimension>` and nothing else, of
+/// a variable `bound` to a list.
+fn coordinate_read(e: &IdedExpr, bound: &BTreeMap<String, ListName>) -> Option<LoopRead> {
+    let (operand, dimension, _) = member_of(e)?;
+    let (var, part, _) = member_of(operand)?;
+    let Expr::Ident(name) = &var.expr else {
+        return None;
+    };
+    let list = bound.get(name)?;
+    let dimension = dimension?;
+    (part.as_deref() == Some("matrix")).then(|| LoopRead {
+        list: list.clone(),
+        var: name.clone(),
+        part: "matrix",
+        name: dimension,
+        values: Vec::new(),
+    })
 }
 
 fn loop_entry(e: &EntryExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<LoopRead>) {
