@@ -6,7 +6,8 @@
 use super::super::{compile, compile_with, errors, errors_with, library_errors, libs, step_by_id};
 use crate::compile::{compile_with_libraries, Libraries};
 use crate::ir::{
-    IR_VERSION, IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    IR_VERSION, IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_MATRIX_LISTS, IR_VERSION_SCOPED,
+    IR_VERSION_SKIP_WHEN,
 };
 use crate::params::Interface;
 use crate::render::condition::{decide_condition, ConditionDecision};
@@ -274,18 +275,20 @@ steps:
     }
     // A Step's status is not a Result: reading it is not covered.
     let ir = compile(&yaml.replace("CONDITION", "run.steps.scan.status == 'failed'"));
-    assert!(decide(step_by_id(&ir, "g"), json!({}), failed).approved);
-    // A Pipeline file's gate reads a matrix need by its own id: no Step has
-    // that id, so it has no status and its `{}` (where `all` is true) does
-    // not approve.
+    assert!(decide(step_by_id(&ir, "g"), json!({}), failed.clone()).approved);
+    // A Pipeline file's gate reads a matrix need as the list of its legs
+    // (ADR-0095 §1): a leg that is an allowed failure keeps it waiting, and
+    // legs that all succeeded with no change approve.
     let ir = compile(&yaml.replace("CONDITION", "outputs.plan.all(i, i.results.changes == 0)"));
-    let ok = json!({ "scan": "succeeded", "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" });
-    let d = decide(step_by_id(&ir, "g"), json!({}), ok);
+    let d = decide(step_by_id(&ir, "g"), results, failed);
     assert!(!d.approved, "{d:?}");
     assert_eq!(
         d.reason.as_deref(),
-        Some("no Step `plan` succeeded upstream of the gate")
+        Some("`plan[phase=app]` was an allowed failure")
     );
+    let ok = json!({ "scan": "succeeded", "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" });
+    let none = json!({ "plan[phase=base]": { "changes": 0 }, "plan[phase=app]": { "changes": 0 } });
+    assert!(decide(step_by_id(&ir, "g"), none, ok).approved);
 }
 
 #[test]
@@ -354,7 +357,7 @@ fn a_condition_over_a_matrix_need_with_no_instances_decides_no_value() {
         IR_VERSION_SKIP_WHEN,
     );
     assert!(!d.approved, "{d:?}");
-    let why = "`outputs.plan` lists no instances: its matrix keeps no combination";
+    let why = "`outputs.plan` lists no legs: its matrix keeps no combination";
     assert_eq!(d.reason.as_deref(), Some(why));
     let skip = decide_skip_when(
         expr,
@@ -868,9 +871,10 @@ fn an_approve_when_reads_only_declared_results() {
 }
 
 #[test]
-fn only_the_skip_when_reads_a_matrix_need_as_a_list() {
-    // A container Step whose other templates read the matrix need: they
-    // keep the reading they have without `skip_when`.
+fn a_matrix_need_is_a_list_in_the_steps_own_scope() {
+    // The `skip_when` and the other templates read one scope (ADR-0095 §1):
+    // the list in expansion order beside each leg by its id. The compiler
+    // writes no `skip_scope`.
     let yaml = r#"
 steps:
   - { id: plan, image: busybox, matrix: { dimensions: { phase: [base, app] } }, results: [changes] }
@@ -881,21 +885,27 @@ steps:
     skip_when: "outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)"
 "#;
     let ir = compile(yaml);
+    assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
+    let apply = step_by_id(&ir, "apply");
+    assert!(apply.skip_scope.is_none());
+    let scope = apply.scope.as_ref().expect("a scope with the list");
+    assert!(matches!(
+        scope.outputs.get("plan"),
+        Some(OutputSource::Instances(list))
+            if list.iter().map(|i| i.step.as_str()).collect::<Vec<_>>()
+                == ["plan[phase=base]", "plan[phase=app]"]
+    ));
+    assert!(matches!(
+        scope.outputs.get("plan[phase=app]"),
+        Some(OutputSource::Step(id)) if id == "plan[phase=app]"
+    ));
+    // Without the condition, a read of one leg by id needs no list.
     let without = compile(&yaml.replace(
         "    skip_when: \"outputs.plan.all(i, has(i.results.changes) && i.results.changes == 0)\"\n",
         "",
     ));
-    let apply = step_by_id(&ir, "apply");
-    assert_eq!(apply.scope, step_by_id(&without, "apply").scope);
-    assert!(apply.scope.is_none(), "{:?}", apply.scope);
-    let skip_scope = apply.skip_scope.as_ref().expect("a scope of its own");
-    assert!(matches!(
-        skip_scope.outputs.get("plan"),
-        Some(OutputSource::Instances(list)) if list.len() == 2
-    ));
-    // The approve gate of the ADR's example keeps no scope either.
+    assert!(step_by_id(&without, "apply").scope.is_none());
     let ir = compile(MATRIX_PLAN);
-    assert!(step_by_id(&ir, "approve").scope.is_none());
     assert!(decide_skip(
         step_by_id(&ir, "approve"),
         json!({ "plan[phase=app]": { "changes": 0 }, "plan[phase=base]": { "changes": 0 } }),

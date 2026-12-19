@@ -704,15 +704,15 @@ fn a_field_of_an_instance_list_is_refused() {
     assert!(
         errs.iter().any(|e| e.contains(
             "reads `outputs.build.image`, but `build` is a matrix Step, so `outputs.build` is \
-             a list of its instances, each `{matrix, results, status}`; read \
+             a list of its legs, each `{matrix, results, status}`; read \
              `outputs.build.map(i, i.results.image)`"
         )),
         "{errs:?}"
     );
 }
 
-/// A Pipeline file's own matrix Step is read per instance, as before:
-/// no list, and the IR version is unchanged.
+/// A Pipeline file's Step that reads its matrix need's legs only by id
+/// keeps no list, and the IR version is unchanged (ADR-0095 §1).
 #[test]
 fn a_pipeline_matrix_step_keeps_per_instance_outputs() {
     let ir = compile(
