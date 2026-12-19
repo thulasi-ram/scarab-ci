@@ -1,9 +1,9 @@
-# Handoff: ADR 0096 (several named connections per plugin slot), PR #326
+# Handoff: ADR 0097 (several named connections per plugin slot), PR #326
 
 ## Where things stand
 
 - **PR:** https://github.com/thulasi-ram/scarab-ci/pull/326, branch `docs/adr-0096-plugin-connections`, one commit `d595262b0`, docs only.
-- **ADR:** `docs/adr/0096-a-plugin-connection-slot-may-hold-several-named-connections.md`, status **Proposed**. It holds all 11 decisions, the consequences and the rejected alternatives. Read it; this handoff doesn't repeat it.
+- **ADR:** `docs/adr/0097-a-plugin-connection-slot-may-hold-several-named-connections.md`, status **Proposed**. It holds all 11 decisions, the consequences and the rejected alternatives. Read it; this handoff doesn't repeat it.
 - Also in the PR: the PluginConnection row of `CONTEXT.md`, and a row in `docs/adr/README.md`.
 - **Nothing is built.** The owner has to accept the ADR before any build starts. An ambiguous reply is not approval.
 - Repo: `/Users/thulasiram/workspace/personal/scrarab-ci` (product `scarab`). Read `CLAUDE.md`, `CONTEXT.md`, `docs/WRITING.md`.
@@ -69,7 +69,7 @@ Their final steer: "include our principles and how many times I have pushed back
 
 ## Open follow-ups
 
-1. **The owner accepts or amends ADR 0096 on PR #326.** On acceptance: set Status to Accepted in the ADR and in `docs/adr/README.md`. Merging: memory `merge-when-green-authorized` covers PRs once required checks are green (`just pr 326`). Confirm the owner wants a Proposed ADR merged before acceptance; earlier ADRs were merged as Accepted.
+1. **The owner accepts or amends ADR 0097 on PR #326.** On acceptance: set Status to Accepted in the ADR and in `docs/adr/README.md`. Merging: memory `merge-when-green-authorized` covers PRs once required checks are green (`just pr 326`). Confirm the owner wants a Proposed ADR merged before acceptance; earlier ADRs were merged as Accepted.
 2. **After acceptance:** slice the build into tracer-bullet issues. The consequences section lists the pieces: the connection table key `(installation, slot, name)`, the broker route and journal column, the `invoke:` map plus `connections:` in `scarab-pipeline`, the `run.create` input field (an `Option`, see memory `policy-input-fields-must-be-optional`), `whoami`, per-connection budget and suspend, link bindings per connection, the admin UI, the Run page and `scarab validate`.
 3. **`scarab-ci/plugin-argocd`:** include the connection in the `(app, image)` read cache key (`src/ui/mod.rs:85-88`), and adopt `multiple`, `whoami` and the new route in its next release.
 4. **Docs, once built:** `ui/scarab-docs-ui/src/content/docs/usage/deploying-with-argo-cd.mdx:~154-162` documents one installation per Argo CD. Update it to grouping by trust, with the warning that merged connections aren't isolated from each other.
@@ -97,7 +97,7 @@ The `plugin-argocd/` folder there is a clone of `scarab-ci/plugin-argocd` at `51
 
 ## Suggested skills
 
-- **`to-issues`**: once the owner accepts ADR 0096, to slice the build into tracer-bullet issues.
+- **`to-issues`**: once the owner accepts ADR 0097, to slice the build into tracer-bullet issues.
 - **`grill-with-docs`**: if the owner wants to reopen any decision. It keeps `CONTEXT.md` and the ADR in step.
 - **`bro`**: when explaining any decision to the owner. They asked for examples, cases and an analogy rather than dense rule sentences.
 - **`afk`**: if the owner hands off the build for unattended work after acceptance (memory `afk-orchestrator-thin`).

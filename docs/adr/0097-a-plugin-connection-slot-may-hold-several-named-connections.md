@@ -1,4 +1,4 @@
-# 0096. A plugin connection slot may hold several named connections; the installation stays the isolation boundary
+# 0097. A plugin connection slot may hold several named connections; the installation stays the isolation boundary
 
 - **Status:** Proposed
 - **Date:** 2026-12-19
