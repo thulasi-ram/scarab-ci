@@ -391,3 +391,121 @@ fn invoke_refs_lists_a_file_target_written_as_a_map() {
         [LIB_PATH.to_string(), ".scarab/lib/other.yaml".to_string()]
     );
 }
+
+// ---- review fixes: non-text values, strict decode, built text ----
+
+#[test]
+fn a_connection_that_is_not_text_is_refused_by_its_json() {
+    for value in ["123", "true", "null"] {
+        let invoke = format!(
+            "{{ plugin: argocd-prod/wait-live, connections: {{ argocd: {value} }} }}"
+        );
+        let errs = errors_with(&pipeline(&invoke), &libraries(None));
+        let want = format!(
+            "step `live`: `connections.argocd` must be text: a connection name or exactly \
+             `${{{{ inputs.<name> }}}}`, not `{value}`"
+        );
+        assert!(errs.contains(&want), "{value}: {errs:?}");
+    }
+}
+
+/// A stored gate whose connection is neither a name nor exactly one input
+/// read was not written by the compiler: it does not decode.
+#[test]
+fn a_stored_connection_that_is_not_a_name_or_an_input_read_does_not_decode() {
+    let stored = |connection: &str| {
+        serde_json::from_value::<PluginGateSpec>(json!({
+            "installation": "argocd-prod",
+            "gate": "wait-live",
+            "connections": { "argocd": connection },
+        }))
+    };
+    for bad in ["Prod!", "", "${{ inputs.argo }}-eu", "${{ secrets.TOKEN }}"] {
+        assert!(stored(bad).is_err(), "{bad:?} decoded");
+    }
+    assert_eq!(
+        stored("qa").unwrap().connections["argocd"],
+        ConnectionChoice::Name("qa".into())
+    );
+    assert_eq!(
+        stored("${{ inputs.argo }}").unwrap().connections["argocd"],
+        ConnectionChoice::Input("${{ inputs.argo }}".into())
+    );
+}
+
+const BUILT: &str = "library `.scarab/lib/deploy.yaml`, step `live`: `connections.argocd` reads \
+                     `inputs.argo`, which a caller's `with:` binds to text other than a \
+                     connection name or exactly `${{ inputs.<name> }}`; a connection comes only \
+                     from a name or a launch parameter passed down unchanged";
+
+/// `LIBRARY` at `LIB_PATH`, and `.scarab/lib/outer.yaml`, which passes its
+/// own input `argo` down to it unchanged.
+fn chained() -> Libraries {
+    let mut libs = libraries(Some(LIBRARY));
+    libs.files.insert(
+        ".scarab/lib/outer.yaml".into(),
+        "kind: library\n\
+         interface: { inputs: [{ name: argo, type: string }] }\n\
+         steps:\n  \
+           - { id: x, invoke: file:.scarab/lib/deploy.yaml, with: { argo: \"${{ inputs.argo }}\" } }\n"
+            .into(),
+    );
+    libs
+}
+
+/// A library input bound to text built from other values (an event field,
+/// a matrix coordinate), directly or through a library between, or to a
+/// literal that is not a name, cannot choose a connection.
+#[test]
+fn a_library_input_bound_to_built_text_cannot_choose_a_connection() {
+    let direct = |with: &str| {
+        format!("steps: [{{ id: d, invoke: file:.scarab/lib/deploy.yaml, with: {{ argo: {with} }} }}]")
+    };
+    let matrixed = "steps:\n  - id: d\n    invoke: file:.scarab/lib/deploy.yaml\n    \
+                    matrix: { dimensions: { env: [qa, prod] } }\n    \
+                    with: { argo: \"${{ matrix.env }}\" }\n";
+    let cases: Vec<(String, Libraries)> = vec![
+        (
+            direct("\"prod-${{ event.branch }}\""),
+            libraries(Some(LIBRARY)),
+        ),
+        (matrixed.to_string(), libraries(Some(LIBRARY))),
+        (
+            "steps: [{ id: d, invoke: file:.scarab/lib/outer.yaml, with: { argo: \"${{ event.branch }}\" } }]"
+                .to_string(),
+            chained(),
+        ),
+        (
+            "steps: [{ id: d, invoke: file:.scarab/lib/deploy.yaml }]".to_string(),
+            libraries(Some(&LIBRARY.replace(
+                "{ name: argo, type: string }",
+                "{ name: argo, type: string, required: false, default: Prod }",
+            ))),
+        ),
+    ];
+    for (yaml, libs) in cases {
+        let errs = errors_with(&yaml, &libs);
+        assert!(errs.iter().any(|e| e == BUILT), "{yaml}\n{errs:?}");
+    }
+}
+
+/// What passes: a literal name, and a launch parameter passed down whole
+/// through a library between.
+#[test]
+fn a_name_or_a_launch_parameter_passed_down_whole_chooses_a_connection() {
+    let literal = compile_with_libraries(
+        "steps: [{ id: d, invoke: file:.scarab/lib/deploy.yaml, with: { argo: qa } }]",
+        &libraries(Some(LIBRARY)),
+    )
+    .unwrap();
+    assert_eq!(literal.ir_version, IR_VERSION_PLUGIN_CONNECTIONS);
+
+    let yaml = "interface: { inputs: [{ name: env, type: string }] }\n\
+                steps: [{ id: d, invoke: file:.scarab/lib/outer.yaml, with: { argo: \"${{ inputs.env }}\" } }]\n";
+    let ir = compile_with_libraries(yaml, &chained()).unwrap();
+    assert_eq!(ir.ir_version, IR_VERSION_PLUGIN_CONNECTIONS);
+    assert_eq!(
+        plugin_gate(&ir, "d/x/live").connections["argocd"],
+        ConnectionChoice::Input("${{ inputs.argo }}".into())
+    );
+}
