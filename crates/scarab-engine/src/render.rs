@@ -114,16 +114,11 @@ pub async fn render_launch_spec(
                 .to_string(),
         ));
     }
-    let params = db.run_params(run).await?;
+    let (declared, params) = match text_params(ir.as_ref(), db.run_params(run).await?) {
+        Ok(read) => read,
+        Err(why) => return Ok(Err(why)),
+    };
     let event = db.run_event_facts(run).await?;
-    // The Run's declared inputs: their types decide which launch parameters
-    // may reach the command (ADR-0076, 2026-10-30). An IR whose interface
-    // does not read declares none, so no launch parameter reaches a command.
-    let declared: Vec<scarab_pipeline::ParamSpec> = ir
-        .as_ref()
-        .and_then(|ir| ir.get("interface")?.get("inputs").cloned())
-        .and_then(|inputs| serde_json::from_value(inputs).ok())
-        .unwrap_or_default();
     let has_template = spec.image.contains("${{")
         || spec.command.iter().any(|c| c.contains("${{"))
         || spec.env.iter().any(|(_, v)| v.contains("${{"));
@@ -162,6 +157,32 @@ pub async fn render_launch_spec(
         env: r.env,
         ..spec
     }))
+}
+
+/// The Run's declared inputs and its launch parameters as templates and
+/// conditions read them: a file input's stored value (`{filename, size,
+/// sha256}`) becomes its declared path ([`scarab_pipeline::text_view`], ADR
+/// 0096 §1). The declared types also decide which launch parameters may
+/// reach a command (ADR-0076, 2026-10-30); an IR whose interface does not
+/// read declares none, so no launch parameter reaches a command.
+/// `Err(reason)` when a value is still an object: a stored file with no
+/// declared file input to give its path, which must never render as JSON.
+fn text_params(
+    ir: Option<&serde_json::Value>,
+    stored: BTreeMap<String, serde_json::Value>,
+) -> Result<(Vec<scarab_pipeline::ParamSpec>, BTreeMap<String, serde_json::Value>), String> {
+    let declared: Vec<scarab_pipeline::ParamSpec> = ir
+        .and_then(|ir| ir.get("interface")?.get("inputs").cloned())
+        .and_then(|inputs| serde_json::from_value(inputs).ok())
+        .unwrap_or_default();
+    let params = scarab_pipeline::text_view(&declared, &stored);
+    if let Some(name) = params.iter().find(|(_, v)| v.is_object()).map(|(k, _)| k) {
+        return Err(format!(
+            "launch parameter `{name}` holds a file, but the Run's Pipeline declares no file \
+             input `{name}` to give its path"
+        ));
+    }
+    Ok((declared, params))
 }
 
 /// `Err(reason)` unless the stored IR's version is a whole number this
@@ -223,7 +244,10 @@ pub async fn render_gate_inputs(
         },
         None => return Ok(Err("its inputs are not in the Run's Pipeline".to_string())),
     };
-    let params = db.run_params(run).await?;
+    let params = match text_params(ir.as_ref(), db.run_params(run).await?) {
+        Ok((_, params)) => params,
+        Err(why) => return Ok(Err(why)),
+    };
     let event = db.run_event_facts(run).await?;
     let steps = db.steps_of_run(run).await?;
     let results = needs_results(db, run, needs, &steps).await?;
@@ -270,7 +294,10 @@ pub(crate) async fn decide_gate_condition(
         .and_then(|s| s.get("matrix_values"))
         .and_then(|m| serde_json::from_value(m.clone()).ok())
         .unwrap_or_default();
-    let params = db.run_params(run).await?;
+    let params = match text_params(ir.as_ref(), db.run_params(run).await?) {
+        Ok((_, params)) => params,
+        Err(why) => return Ok(not(why)),
+    };
     let event = db.run_event_facts(run).await?;
     let results = needs_results(db, run, &gate.needs, steps).await?;
     let statuses = upstream_statuses(&gate.step, steps);
@@ -419,7 +446,10 @@ pub(crate) async fn decide_skip_when(
         .and_then(|s| s.get("matrix_values"))
         .and_then(|m| serde_json::from_value(m.clone()).ok())
         .unwrap_or_default();
-    let params = db.run_params(run).await?;
+    let params = match text_params(ir.as_ref(), db.run_params(run).await?) {
+        Ok((_, params)) => params,
+        Err(why) => return Ok(no_value(why)),
+    };
     let event = db.run_event_facts(run).await?;
     let results = needs_results(db, run, &step.needs, steps).await?;
     let statuses = upstream_statuses(&step.step, steps);
