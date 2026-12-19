@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797707152,"nonce":"B7WVI3iJTGpN8Xav/88kw2RixtI=","message":"Built in PR #330 (merged 2026-12-20). Not released: v0.24.0 waits for file parameters and plugin connections.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1797707152,"nonce":"4U4OkQRBPH0ZZgsS1qCpdClPguY=","status":2}]}
