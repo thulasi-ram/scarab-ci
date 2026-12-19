@@ -387,7 +387,8 @@ pub(crate) fn drain_argv(
 #[cfg(test)]
 mod tests {
     use super::{
-        framed_command, helper_last_line, stream_sentinel, strip_stream_sentinel, HELPER_LINE_MAX,
+        drain_argv, framed_command, helper_last_line, stream_sentinel, strip_stream_sentinel,
+        HELPER_LINE_MAX,
     };
     use crate::executor::workspace::unpack_dir;
 
@@ -569,5 +570,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each flag of the drain argv is followed by its own value, in order,
+    /// so a value that starts with `-` stays the value of the flag before
+    /// it: the drain's parser takes the next argument as the value.
+    ///
+    /// Mutation killed: a flag pushed without its value, or values grouped
+    /// after their flags.
+    #[test]
+    fn the_drain_argv_keeps_each_flag_with_its_value() {
+        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
+        let argv = drain_argv(&s(&["dist"]), &s(&["target"]), &s(&["-x", "notes/release.md"]));
+        assert_eq!(
+            argv,
+            s(&[
+                "scarab-wsfetch",
+                "drain",
+                "--workspace",
+                "/workspace",
+                "--outputs",
+                "dist",
+                "--cache-dirs",
+                "target",
+                "--inherited-path",
+                "-x",
+                "--inherited-path",
+                "notes/release.md",
+            ])
+        );
     }
 }

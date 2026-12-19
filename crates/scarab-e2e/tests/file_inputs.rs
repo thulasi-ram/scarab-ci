@@ -3,11 +3,12 @@
 //! `notes/release.md`, and watch two Steps on the cluster.
 //!
 //! - `read` finds `SCARAB_PARAM_NOTES` set to the path and the bytes at the
-//!   path, then overwrites the file.
+//!   path, then overwrites the file and writes `other.txt`.
 //! - `next` (needs `read`) still finds the original bytes: it receives the
 //!   Run's file itself, after `read`'s snapshot.
-//! - `read`'s published snapshot has nothing at the path: it inherited
-//!   nothing there, so the drain's inherited-path rule publishes nothing.
+//! - `read`'s published snapshot holds `other.txt` and nothing at the
+//!   path: it inherited nothing there, so the drain's inherited-path rule
+//!   publishes nothing.
 //!   Without `--inherited-path` on the drain, `read`'s edited file would be
 //!   in that snapshot and this case fails.
 //! - The Run shows the pinned file, and the download serves its bytes.
@@ -38,7 +39,7 @@ steps:
     command:
       - sh
       - -c
-      - test "$SCARAB_PARAM_NOTES" = notes/release.md && test "$(cat notes/release.md)" = hello && echo changed > notes/release.md
+      - test "$SCARAB_PARAM_NOTES" = notes/release.md && test "$(cat notes/release.md)" = hello && echo changed > notes/release.md && echo other > other.txt
   - id: next
     needs: [read]
     image: busybox:latest
@@ -103,6 +104,26 @@ async fn a_file_input_reaches_pipeline_steps_and_never_a_step_snapshot() {
         "run {run}: `read` saw the file at its path with the path in SCARAB_PARAM_NOTES, \
          and `next` saw the original bytes; logs:\n{}",
         logs(&http, &base, &run).await
+    );
+
+    // --- `read`'s snapshot exists and is browsable -----------------------------
+    // Without this, a snapshot that was never published (or a Browse that
+    // answers 404 for everything) would pass the absence checks below.
+    let resp = http
+        .get(format!("{base}/v1/runs/{run}/steps/read/workspace"))
+        .send()
+        .await
+        .expect("GET read's workspace root");
+    assert_eq!(resp.status().as_u16(), 200, "GET read's workspace root");
+    let root: serde_json::Value = resp.json().await.expect("listing is JSON");
+    assert_eq!(root["available"], true, "{root}");
+    assert!(
+        root["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|e| e["name"] == "other.txt"),
+        "`read`'s snapshot must hold the other.txt it wrote: {root}"
     );
 
     // --- `read`'s snapshot holds nothing at the path ---------------------------

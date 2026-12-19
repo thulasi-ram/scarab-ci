@@ -172,12 +172,6 @@ pub struct IngestReport {
 mod tests {
     use super::*;
 
-    /// The DrainRecord wire shape, field for field, against the stage-1
-    /// contract. The Depot's handlers deserialize these exact names — this
-    /// test kills the mutation where a field here is renamed (or an error
-    /// kind's spelling drifts from `OutputContract|Ingest|RecordPost`) and the
-    /// rendezvous silently forks: the helper would post records the CP-side
-    /// deserializer drops or defaults.
     /// A Run-level file's fence never shares a key with a Step's fence,
     /// even one whose authored step id spells the same text.
     #[test]
@@ -192,6 +186,12 @@ mod tests {
         );
     }
 
+    /// The DrainRecord wire shape, field for field, against the stage-1
+    /// contract. The Depot's handlers deserialize these exact names — this
+    /// test kills the mutation where a field here is renamed (or an error
+    /// kind's spelling drifts from `OutputContract|Ingest|RecordPost`) and the
+    /// rendezvous silently forks: the helper would post records the CP-side
+    /// deserializer drops or defaults.
     #[test]
     fn a_drain_record_serialises_to_the_contract_field_names_exactly() {
         let rec = DrainRecord {
