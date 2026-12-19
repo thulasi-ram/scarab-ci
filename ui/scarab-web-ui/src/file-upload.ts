@@ -23,7 +23,7 @@ export type FieldState = {
   uploading: boolean;
   /** Bytes of `picked` sent so far. */
   sent: number;
-  /** Why the last upload failed; kept while Try again runs. */
+  /** Why the last upload failed; cleared when Try again starts. */
   error: string | null;
   /** The last upload stopped because the connection was lost. */
   stopped: boolean;
@@ -88,7 +88,7 @@ export function fileField(o: {
       const mine = new AbortController();
       running = mine;
       const picked = s.picked;
-      patch({ uploading: true, sent: 0, stopped: false, value: { kind: "uploading", filename: picked.name } });
+      patch({ uploading: true, sent: 0, error: null, stopped: false, value: { kind: "uploading", filename: picked.name } });
       const out = await o.upload(blob, {
         filename: picked.name,
         onProgress: (sent) => {

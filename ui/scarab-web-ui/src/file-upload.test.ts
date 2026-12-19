@@ -88,6 +88,7 @@ describe("the upload field", () => {
       "The connection to the server was lost. Try again starts the upload from the beginning.",
     );
     const again = w.field.upload();
+    expect(cardTitle(w.state(), 1024)).toBe("Uploading notes.md");
     expect(w.calls).toHaveLength(2);
     expect(w.calls[1]!.file).toBe(file);
     expect(w.state().sent).toBe(0);

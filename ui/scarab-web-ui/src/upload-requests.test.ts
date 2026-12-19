@@ -24,7 +24,7 @@ const server = vi.hoisted(() => {
   return state;
 });
 
-import { askAnyway, fetchRerunPlan, rerunStep, retryStep, uploadFile } from "./api/runs";
+import { askAnyway, fetchRerunPlan, filePrefill, rerunStep, retryStep, uploadFile, type RunStatus } from "./api/runs";
 import { fileExpiredText, isFileExpired } from "./rerun-confirm";
 
 /** A stand-in XMLHttpRequest: records what was set and sent, and answers
@@ -164,5 +164,38 @@ describe("a rerun of a run whose file expired", () => {
     expect(fileExpiredText([])).toBe(
       "The run's file has expired, so this run can't be rerun. Start a new run and upload the file again.",
     );
+  });
+});
+
+// "New run with these inputs" reuses the file of the run whose page it was
+// opened on: that run's id and number, never those of the run the file was
+// first uploaded to, which may expire first.
+describe("filePrefill", () => {
+  it("names the viewed run, not the run the file came from", () => {
+    const sha = "3f0c6d2b9a8e7f1c4d5b6a7e8f9c0d1b2a3e4f5c6d7b8a9e0f1c2d3b4a5e6f7c";
+    const file = {
+      name: "notes",
+      filename: "release.md",
+      size: 1234,
+      sha256: sha,
+      path: "notes/release.md",
+      from_run: { id: "r0", number: 6 },
+    };
+    const run = {
+      id: "r1",
+      status: "succeeded",
+      run_number: 7,
+      steps: [],
+      file_params: [file],
+      snapshot_retention: { expired: true, pinned: false, retention_days: 14, expires_at: 1_766_000_000_000 },
+    } as unknown as RunStatus;
+    expect(filePrefill(run)).toEqual({
+      run: "r1",
+      number: 7,
+      files: [file],
+      expired: true,
+      expiresAt: 1_766_000_000_000,
+      retentionDays: 14,
+    });
   });
 });

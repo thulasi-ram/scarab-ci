@@ -302,7 +302,10 @@ describe("mapServerError", () => {
     "`notes`: the file of Run #4 has expired; upload the file again",
     "`notes`: the file of Run #4 is 5 bytes, more than the 4 this input takes",
     "`notes`: the file of Run #4 does not match its record; upload the file again",
-    '`notes`: a file input takes `{"upload": "<id>"}` or `{"from_run": "<run id>", "param": "<input>"}`: upload the file',
+    // The server's whole text: `FILE_INPUT_HINT` in scarab-pipeline params.rs.
+    '`notes`: a file input takes `{"upload": "<id>"}` or `{"from_run": "<run id>", "param": "<input>"}`: ' +
+      'upload the file with `POST /v1/repos/{org}/{repo}/uploads`, then pass `{"upload": "<id>"}`, ' +
+      'or reuse a Run\'s file with `{"from_run": "<run id>", "param": "<input>"}`',
   ]) {
     it(`attaches \`${line.slice(10, 50)}…\` to the field`, () => {
       const m = mapServerError(at(line), names);
