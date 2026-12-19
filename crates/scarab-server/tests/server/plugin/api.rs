@@ -1091,3 +1091,208 @@ async fn a_plugin_dispatch_cannot_name_an_upload() {
     assert!(w.pg.list_runs(100).await.unwrap().is_empty());
     w.cleanup().await;
 }
+
+/// A workspace CAS that holds nothing: every Run's file has expired.
+struct EmptyCas;
+
+#[async_trait::async_trait]
+impl scarab_storage::Cas for EmptyCas {
+    async fn put_blob(
+        &self,
+        _data: &[u8],
+    ) -> Result<scarab_storage::BlobHash, scarab_storage::StorageError> {
+        unreachable!("a refused reuse stores nothing")
+    }
+    async fn get_blob(
+        &self,
+        _hash: &scarab_storage::BlobHash,
+    ) -> Result<Vec<u8>, scarab_storage::StorageError> {
+        Err(scarab_storage::StorageError::NotFound)
+    }
+    async fn put_tree(
+        &self,
+        _entries: Vec<scarab_storage::TreeEntry>,
+    ) -> Result<scarab_storage::TreeHash, scarab_storage::StorageError> {
+        unreachable!("a refused reuse stores nothing")
+    }
+    async fn tree_entries(
+        &self,
+        _hash: &scarab_storage::TreeHash,
+    ) -> Result<Vec<scarab_storage::TreeEntry>, scarab_storage::StorageError> {
+        Err(scarab_storage::StorageError::NotFound)
+    }
+    async fn materialize(
+        &self,
+        _tree: &scarab_storage::TreeHash,
+        _path: &str,
+    ) -> Result<(), scarab_storage::StorageError> {
+        unreachable!("a refused reuse stores nothing")
+    }
+    async fn ingest(
+        &self,
+        _path: &str,
+    ) -> Result<scarab_storage::Snapshot, scarab_storage::StorageError> {
+        unreachable!("a refused reuse stores nothing")
+    }
+}
+
+/// A Run `id` of `acme/web` created from `pipeline`, with its file input
+/// `notes` stored at `root-<id>`, as a dispatch leaves it.
+async fn seed_file_run(pg: &PostgresDb, id: &str, project: &str, pipeline: &str) -> RunId {
+    use scarab_engine::Timestamp;
+    let run = RunId(id.into());
+    pg.create_run(&run, 1, 1, Timestamp(1)).await.unwrap();
+    pg.set_run_tenant(&run, "acme", project).await.unwrap();
+    pg.set_run_pipeline_source(
+        &run,
+        &scarab_engine::RunPipelineSource {
+            path: pipeline.into(),
+            source: String::new(),
+            sha: None,
+        },
+    )
+    .await
+    .unwrap();
+    pg.set_run_params(
+        &run,
+        &[(
+            "notes".to_string(),
+            json!({ "filename": "notes.md", "size": 5, "sha256": "ab".repeat(32) }),
+        )]
+        .into(),
+    )
+    .await
+    .unwrap();
+    pg.insert_run_file_roots(
+        &run,
+        &[scarab_engine::ports::RunFileRoot {
+            param: "notes".into(),
+            path: "notes/release.md".into(),
+            root: format!("root-{id}"),
+            upload_id: None,
+            from_run: None,
+        }],
+        Timestamp(1),
+    )
+    .await
+    .unwrap();
+    run
+}
+
+/// A Plugin dispatching for its caller may reuse a Run's file only from a
+/// Run of the same Pipeline file, for the same input. Another Project's
+/// Run gets the generic 400, which names nothing of it; another Pipeline's
+/// Run or another input is 403; the same Pipeline and input get past the
+/// rule (here to "expired": the store holds nothing). No Run is written.
+/// Kills: the rule keyed on `oauth` tokens only; the rule checked before
+/// the tenant (an agent reads other Projects' Pipeline paths); "same
+/// Pipeline" compared by `name:` rather than the file.
+#[tokio::test]
+async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
+    let Some(w) = world().await else {
+        return;
+    };
+    w.fetcher.serve(
+        &source('2'),
+        &endpoint_manifest(&["run.cancel", "repo.dispatch"]),
+    );
+    upgrade(&w, '2', &image('b')).await;
+    let mcp = w.installation("mcp").await;
+    let token = oauth_token(
+        "t-reuse",
+        Scope::Org("acme".into()),
+        &audience(&mcp, "mcp"),
+        None,
+    );
+    put_token(&w.pg, &token).await;
+    let value = "scarab_dch_h-reuse";
+    DelegatedCallStore::put_delegated_caller_handle(
+        &*w.pg,
+        &DelegatedCallerHandle {
+            id: "h-reuse".into(),
+            installation_id: mcp.id.clone(),
+            org: "acme".into(),
+            token_id: "t-reuse".into(),
+            operations: vec!["repo.dispatch".into()],
+            writes_left: 10,
+            calls_left: 50,
+            created_at: CLOCK_START_MS,
+            heartbeat_at: CLOCK_START_MS,
+            expires_at: CLOCK_START_MS + 10 * 60 * 1000,
+        },
+        &delegated_caller_handle_hash(value),
+    )
+    .await
+    .unwrap();
+    let notes = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, \
+                 path: notes/release.md }\nsteps: [{ id: read, image: busybox }]\n";
+    let forge = FakeForge::new()
+        .with_file(".scarab/notes.yaml", notes)
+        .with_commit("refs/heads/main", &"1".repeat(40));
+    let broker = broker::router(
+        w.st.clone()
+            .with_forge(Arc::new(forge))
+            .with_artifact_store(Arc::new(InMemoryObjectStore::new()))
+            .with_run_file_depot(Some(Arc::new(
+                scarab_server::run_files::RunFileDepot::new("http://127.0.0.1:9", b"s".to_vec()),
+            )))
+            .with_workspace_cas(Arc::new(EmptyCas)),
+    );
+    seed_file_run(&w.pg, "other-project", "api", ".scarab/secret-name.yaml").await;
+    seed_file_run(&w.pg, "other-pipeline", "web", ".scarab/deploy.yaml").await;
+    seed_file_run(&w.pg, "same", "web", ".scarab/notes.yaml").await;
+    let runs = w.pg.list_runs(100).await.unwrap().len();
+
+    let dispatch = |run: &str, param: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/repos/acme/web/dispatch")
+            .header("authorization", format!("Bearer tok-{}", mcp.id))
+            .header(DELEGATED_CALLER_HANDLE_HEADER, value)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "ref": "refs/heads/main",
+                    "pipeline": "notes",
+                    "params": { "notes": { "from_run": run, "param": param } }
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+
+    let (status, body) = read(send(&broker, dispatch("other-project", "notes")).await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains(
+            "Run `other-project` has no file `notes` in this Project that this Run can reuse"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("secret-name"), "{body}");
+
+    let (status, body) = read(send(&broker, dispatch("other-pipeline", "notes")).await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body,
+        "`notes`: an agent may reuse a file only from a Run of this pipeline \
+         (`.scarab/notes.yaml`); Run `other-pipeline` ran `.scarab/deploy.yaml`"
+    );
+
+    let (status, body) = read(send(&broker, dispatch("same", "other")).await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body,
+        "`notes`: an agent may reuse only the file of the same input; `param` is `other`"
+    );
+
+    let (status, body) = read(send(&broker, dispatch("same", "notes")).await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("`notes`: the file of Run `same` has expired; upload the file again"),
+        "{body}"
+    );
+
+    assert_eq!(w.pg.list_runs(100).await.unwrap().len(), runs);
+    w.cleanup().await;
+}
