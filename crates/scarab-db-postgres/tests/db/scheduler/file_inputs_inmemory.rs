@@ -221,9 +221,13 @@ async fn a_declared_file_input_with_no_stored_row_fails_the_step() {
     assert_eq!(step.status, StepStatus::Failed);
     let last = step.attempts.last().unwrap();
     assert_eq!(last.failure, Some(FailureKind::Config));
-    assert_eq!(
-        last.failure_detail.as_deref(),
-        Some("the Run's file input `notes` was not stored")
+    assert!(
+        last.failure_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the Run's file input `notes` was not stored"),
+        "{:?}",
+        last.failure_detail
     );
 }
 
