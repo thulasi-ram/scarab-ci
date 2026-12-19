@@ -28,18 +28,20 @@ async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     }
 }
 
-/// 0146 as the migrator runs it: inside a transaction of its own.
-async fn apply_0146_in_a_transaction(pool: &PgPool) {
+/// 0146 as the migrator runs it: inside a transaction of its own. The
+/// transaction is spelled in the script, run on the pool, so the future can
+/// be spawned (a `&mut *tx` executor inside `tokio::spawn` is not `Send`
+/// for every lifetime).
+async fn apply_0146_in_a_transaction(pool: PgPool) {
     let m = MIGRATOR
         .iter()
         .find(|m| m.version == VERSION)
         .expect("migration 0146 exists");
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&m.sql)
-        .execute(&mut *tx)
+    let script = format!("BEGIN;\n{}\nCOMMIT;", m.sql);
+    sqlx::raw_sql(&script)
+        .execute(&pool)
         .await
         .unwrap_or_else(|e| panic!("apply migration 0146: {e}"));
-    tx.commit().await.unwrap();
 }
 
 fn manifest(slot: &str, scheme: &str, multiple: bool) -> String {
@@ -198,10 +200,7 @@ async fn a_bind_in_flight_while_0146_runs_is_copied_not_lost() {
         .await
         .unwrap();
 
-    let migrating = tokio::spawn({
-        let pool = pool.clone();
-        async move { apply_0146_in_a_transaction(&pool).await }
-    });
+    let migrating = tokio::spawn(apply_0146_in_a_transaction(pool.clone()));
     wait_until_blocked(&pool, "%plugin_slot_connections%").await;
     older.commit().await.unwrap();
     migrating.await.unwrap();
