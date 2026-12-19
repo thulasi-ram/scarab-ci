@@ -248,10 +248,28 @@ place in the [plugin lists](/scarab-ci/usage/policies/#library-and-plugin-polici
 token can read only what its Argo CD project role allows.
 :::
 
-Two things are not there yet: the plugin's manifest does not declare `multiple`, and a Run cannot
-choose a connection: a Pipeline whose `invoke:` names one is refused
-([Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)). Until both
-are, keep one installation per Argo CD, as above.
+Each step then picks its Argo CD by name, and a step that names none uses `default`
+([Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)):
+
+```yaml
+  - id: live
+    needs: [bump]
+    invoke:
+      plugin: argocd-nonprod/wait-live
+      connections: { argocd: qa }
+    with:
+      app: payments-api
+      image: ${{ outputs.bump.image }}
+    gate: { expires_after: 1800 }
+```
+
+A Policy can keep each Environment's Runs on its own Argo CDs
+([Rules over chosen connections](/scarab-ci/usage/policies/#rules-over-chosen-connections)), and
+[Moving to fewer installations](/scarab-ci/get-started/deploy-helm/#moving-to-fewer-installations)
+lists the steps from five installations to two.
+
+The plugin's manifest does not declare `multiple` yet. Until a release of the plugin does, keep
+one installation per Argo CD, as above.
 
 ## What this doesn't cover
 

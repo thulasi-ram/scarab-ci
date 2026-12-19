@@ -61,6 +61,7 @@ map from slot name to what the link opens:
 | the key | The slot name your page sends: a DNS-1123 label (lowercase letters, digits and `-`, at most 63). |
 | `description` | What the link opens, as the admin reads it: one line of 1-200 characters, with no control character, no line or paragraph separator and no Unicode format character (zero-width characters, bidi marks and overrides, soft hyphen, BOM, tag characters). |
 | `prefill_from_connection` | Optional. One of your connection slots. When the link slot is not set, the form that sets it starts from that connection's base URL. Nothing is set from it until the admin saves. |
+| `per_connection_of` | Optional. One of your connection slots that declares `multiple`: the link is then set once per connection of that slot ([A link per connection](#a-link-per-connection)). |
 
 `links` needs `contribute_ui`, and a manifest has at most 8 slots. The install review lists each
 slot with its description. An upgrade that adds a slot is a wider upgrade, and asks for a
@@ -87,6 +88,41 @@ surrounding spaces do not count as a change. If someone else sets, changes or cl
 between the server's check and its write, the save is refused with 409 and nothing is saved; the
 page reads the links again. Clearing works on any slot that has a base URL, including one a newer
 manifest no longer declares.
+
+### A link per connection
+
+A connection slot that declares `multiple` holds several connections, such as one per Argo CD
+([Several connections in one slot](/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)).
+A link to the Argo CD UI then depends on which Argo CD a gate chose. Declare the link slot with
+`per_connection_of`, naming that connection slot:
+
+```json
+"links": {
+  "dashboard": { "description": "The Application in Argo CD", "per_connection_of": "argocd" }
+}
+```
+
+- An org admin sets one base URL per connection of the slot with
+  `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}` and
+  `{"base_url": "https://argocd-qa.example.com"}`, and clears it with `DELETE` on the same path.
+  The passkey rules above apply to each connection's base URL on its own. The connection must be
+  bound (404 otherwise); a name other than `default` on a slot without `per_connection_of` is
+  refused with 400. `PUT` and `DELETE …/links/{slot}` set and clear the base URL of `default`.
+- A link's base URL is set apart from the connection's own: the viewer's browser opens the link,
+  and the broker's destination is often an address only the cluster reaches.
+- A `step_panel` frame opens the link of the connection its gate chose: `links` in its context
+  names the slot only when that connection has a base URL. A connection with no base URL offers
+  no link, as a slot that is not set does.
+- A `run_panel` frame can show gates that chose different connections. Its context lists, in
+  `connection_links`, each such slot with the connections its gates in this Run chose that have a
+  base URL, and the frame names the connection when it opens one (below).
+- `GET /v1/orgs/{org}/plugins/{name}/links` gives each slot's `per_connection_of` and, in
+  `connections`, each connection's binding and last base URL. Base URLs set before link slots had
+  connections are the slot's `default`.
+- `per_connection_of` must name a connection slot of the same manifest that declares
+  `multiple`; any other value is refused. An upgrade that adds it asks for a passkey, as an added
+  link slot does. An upgrade that removes or changes it is refused (409) while the slot has a base
+  URL for a connection other than `default`.
 
 Servers before 0.13.1 set any slot with no passkey and keep no last base URL. During a rolling
 upgrade to 0.13.1, an older replica can still set or clear a slot that way, and a slot it set and
@@ -171,7 +207,8 @@ Scarab adds the header `x-scarab-frame-context` to each data call: base64url of 
   "point": "step_panel",
   "step": "live",
   "attempt": "a1",
-  "gate": { "state": "open", "resolved_at": null, "inputs": { "namespace": "payments", "rollout": "api" } }
+  "gate": { "state": "open", "resolved_at": null, "connections": { "argocd": "qa" },
+            "inputs": { "namespace": "payments", "rollout": "api" } }
 }
 ```
 
@@ -195,11 +232,14 @@ not `open`.
   it is reached; `resolved_at` is `null` while it is open.
 - `gate.inputs` appear only once the current wait is reached, never before, and are those it
   was reached with.
+- `gate.connections` is the gate's chosen connection in each connection slot your manifest
+  declares: the name its step gave, or `default` for a slot it named none for. The Run decided it
+  when it was created.
 - The header is at most 8 KiB. When the gates' inputs would make it larger, Scarab leaves
   `inputs` out and sets `"inputs_omitted": true` in that gate's `gate` object, next to `state`.
   The key is absent otherwise. Read the inputs from your own backend then.
 - A `run_panel` context has `gates` instead of `step`, `attempt` and `gate`: one entry
-  `{step, attempt, state, resolved_at, inputs?, inputs_omitted?}` for each of your gates in the
+  `{step, attempt, state, resolved_at, connections, inputs?, inputs_omitted?}` for each of your gates in the
   Run, with the gate's fields beside `step` rather than under `gate`.
 
 Read the gate's inputs from this header, not from the page: the header comes from Scarab, the
@@ -234,7 +274,11 @@ The context:
 
 `links` names the link slots an admin set, never their URLs. Show a link only for a slot in it.
 
-A `run_panel` context has `gates: [{id, status, gate_state}]` instead of `step`. The Run page
+A plugin gate's entry also has `connections`, its chosen connection in each slot, when your
+manifest declares a connection slot. A `run_panel` context has `gates: [{id, status, gate_state,
+connections}]` instead of `step`, and `connection_links` when a link slot is set per connection
+([A link per connection](#a-link-per-connection)): `{"dashboard": ["dev", "qa"]}`, names only,
+never URLs. The Run page
 sends a new context when the theme or palette changes, when a gate's state changes, and a minute
 before the token ends (with a new token). It does not reload your page to do so.
 
@@ -277,6 +321,17 @@ telling your page, unless:
   under the base URL's path.
 
 A query and a fragment in `path` are kept, and may hold `;` and those encodings.
+
+For a link slot set per connection, a `run_panel` frame adds `connection`, one of the names
+`connection_links` lists for the slot:
+
+```js
+parent.postMessage({ type: "scarab:open-link", v: 1, link: "dashboard", connection: "qa", path: "/applications/payments" }, "*");
+```
+
+The Run page then opens that connection's base URL, and nothing when the connection has none. A
+message with `connection` never opens the slot's plain base URL, and one without it never opens a
+connection's. A `step_panel` frame names no connection: its `links` already give its gate's.
 
 What this guarantees: the URL that opens has the base URL's origin, and its path starts with the
 base URL's path prefix, as the browser parses it. A literal `..` that would climb out of the prefix

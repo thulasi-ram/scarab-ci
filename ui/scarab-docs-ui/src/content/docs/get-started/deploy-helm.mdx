@@ -1244,9 +1244,12 @@ or connection slot the new manifest no longer declares is dropped. The fetch's a
 credential: each connection of a dropped slot, and each whose auth scheme its slot no longer
 allows. `diff.multiple` lists the slots that gain or lose `multiple`. An upgrade that removes
 `multiple` from a slot is refused (409, at the fetch and at the upgrade) while the slot holds a
-connection other than `default`, and the message names them; remove them first. Scarab keeps
-the version the upgrade replaced (image, manifest, source and who approved it) and restarts the
-plugin with the new image after the isolation probe passes again.
+connection other than `default`, and the message names them; remove them first. The fetch's
+answer also lists, in `open_waits_on_deleted_connections`, the open waits of the installation's
+gates whose chosen connection the upgrade deletes: each with its Run, step, when it opened and
+its chosen connections. The upgrade does not refuse them; those waits can then only expire or be
+rejected. Scarab keeps the version the upgrade replaced (image, manifest, source and who approved
+it) and restarts the plugin with the new image after the isolation probe passes again.
 
 #### Several connections in one slot
 
@@ -1286,6 +1289,10 @@ destination and credential and cuts the plugin's open response streams on that c
 seconds. Removing it does the same, and from then on the broker answers requests that name it with
 404. The slot's other connections are not touched.
 
+Removing a connection is refused with 409 (`connection_chosen_by_open_waits`) while an open wait
+of one of the installation's gates chose it, and the message names the Runs and steps. Remove it
+once those waits end, or reject them first. Binding the name again is not refused.
+
 `GET /v1/orgs/{org}/plugins/{name}/connections` lists each slot with `multiple` and
 `connections`: every connection bound in it, `default` first, then by name, with its base URL,
 auth scheme, whether its credential is set, and `last_call_at`, when the broker last forwarded a
@@ -1301,8 +1308,53 @@ use its gates, and what the token each connection holds may do. Keep connections
 one Pod share, such as prod and staging, in separate installations.
 :::
 
-A Run cannot choose a connection yet. A Pipeline whose `invoke:` names one compiles, and its Runs
-are refused (see [Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)).
+A step chooses a connection with `connections:` beside `invoke: { plugin: … }`, and a step that
+names none uses `default`. The Run decides it when it is created, and keeps it for its reruns (see
+[Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)).
+
+#### Suspend a connection
+
+An org admin can stop the plugin's calls to one connection without removing it:
+
+```sh
+curl -X POST "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connections/qa/suspend"
+curl -X POST "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connections/qa/resume"
+```
+
+- While a connection is suspended, the broker refuses each request that names it with 403
+  (`suspended`), journaled as refused with reason `suspended`, and cuts its open response streams
+  within about 5 seconds. A step credential exchange through a suspended passthrough connection
+  is refused the same way, so a step that needs it fails at launch with that reason.
+- The binding stays, and so do the open waits that chose it. Run creation does not refuse a Run
+  that chooses a suspended connection. After a resume, the plugin's calls go through again and
+  the waits carry on.
+- Suspending asks for no passkey, as turning a plugin off does. Resuming asks for your passkey, as
+  turning a plugin back on does. Suspending or resuming one connection does not touch the slot's
+  other connections.
+- The connection list shows `suspended_by` and `suspended_at` on a suspended connection. Binding
+  the name again keeps it suspended; removing it and binding it anew does not.
+- Turning the installation off still stops every connection at once.
+
+#### Moving to fewer installations
+
+To move from one installation per instance (five Argo CD installations, say) to a few
+installations with several connections each:
+
+1. Upgrade one installation in place to a release whose slot declares `multiple` (its binding
+   becomes `default`), or install a new one.
+2. Bind the other connections, and list the installation in the
+   [plugin lists](/scarab-ci/usage/policies/#library-and-plugin-policies) of the Runs that may use
+   its gates.
+3. Move pipelines one repository at a time to `invoke: { plugin: argocd-nonprod/wait-live,
+   connections: { argocd: staging } }`. A repository not moved yet keeps using its old
+   installation.
+4. When the old installations have no open waits, uninstall them. A Pipeline that still names one
+   is refused at Run creation; it is never sent to another installation.
+
+`GET /v1/orgs/{org}/plugins/{name}/open-waits` lists an installation's open waits, oldest Run
+first, at most 100 (`truncated` says when there are more): each with its `run_id`, `step`,
+`waiting_since` and chosen `connections`. Uninstalling does not refuse an installation with open
+waits: those waits can then only expire or be rejected.
 
 #### What a plugin sees of its connections
 
@@ -1318,18 +1370,33 @@ This part is for plugin authors.
   of the connection that answered. The broker sets it after it drops the upstream's own copy, so
   an upstream cannot set it. Key every cache of a connection's data on the connection, so a reply
   read for one connection never answers a request about another.
-- **`whoami`.** `GET /_scarab/plugin/v1/whoami` lists, in `connections`, the names bound in each
-  declared slot, sorted; an unbound slot lists none. It never returns a URL or a credential:
+- **`whoami`.** `GET /_scarab/plugin/v1/whoami` lists, in `connections`, the connections bound in
+  each declared slot, sorted by name, each with whether it is suspended; an unbound slot lists
+  none. It never returns a URL or a credential:
 
   ```json
   { "name": "argocd-nonprod", "plugin": "argocd", "principal": "plugin:argocd-nonprod", …,
-    "connections": { "argocd": ["default", "dev", "qa", "staging"] } }
+    "connections": { "argocd": [ { "name": "default", "suspended": false },
+                                 { "name": "qa", "suspended": true } ] } }
   ```
 
+  Read it again on your standby check, and stop calling a suspended connection until it is not.
   It reads Scarab's database, so each call spends one request of the installation's broker
   budget (600 a minute per server replica) and is refused with 429 once that is spent. It holds
-  none of the 16 in-flight slots, so it answers while open streams hold all of them. It answers
-  503 when the database does not answer.
+  no in-flight slot, so it answers while open streams hold all of them. It answers 503 when the
+  database does not answer.
+- **Budget.** Each connection has its own budget on each server replica: 16 requests in flight
+  and 600 a minute. One busy connection does not hold back the others; a replica forwards at most
+  256 requests at once across all installations. A request counts against its connection once
+  the broker has found the connection bound; `whoami`, and a request that names a connection the
+  slot does not hold, count against the installation's 600 a minute.
+- **Pending waits.** Each wait the gates list returns (`GET /v1/orgs/{org}/gates?pending=true&releaser=me`)
+  has `connections`, the chosen connection of each slot your manifest declares:
+  `{"argocd": "qa"}`, or `default` for a slot the step named none for, and for every slot of a
+  wait from before Runs chose connections. Call `…/slots/argocd/connections/qa/…` to read for it.
+  The choice is made when the Run is created and a rerun keeps it.
+- **Frame context.** The `x-scarab-frame-context` header of a data call gives each gate's
+  `connections` the same way ([Plugin UI](/scarab-ci/usage/plugin-ui/#how-your-page-is-served)).
 - **Broker journal.** Each row has `connection`: the name the request sent, `default` for the
   short route and for rows written before named connections. `GET
   /v1/orgs/{org}/plugins/{name}/broker-journal` filters by `slot` and `connection`, given together
