@@ -534,11 +534,24 @@ pub(super) async fn only_gate_waits(
     steps: &[StepRun],
     fork_gates: &mut ForkGates,
 ) -> Result<bool, DbError> {
-    if GateHolds::new(steps, Vec::new()).only_waits_outstanding() {
+    // The unneeded marks are read as admission reads them: a gate Skipped as
+    // no longer needed is not refused, so a Step that needs it does not
+    // count as outstanding work, and the Run does not reopen for it.
+    if GateHolds::new(steps, Vec::new())
+        .reading_unneeded(db, run)
+        .await?
+        .only_waits_outstanding()
+    {
         return Ok(true);
     }
     let gates = fork_gates.of(db, run, steps).await?;
-    Ok(!gates.is_empty() && GateHolds::new(steps, gates).only_waits_outstanding())
+    if gates.is_empty() {
+        return Ok(false);
+    }
+    Ok(GateHolds::new(steps, gates)
+        .reading_unneeded(db, run)
+        .await?
+        .only_waits_outstanding())
 }
 
 /// Where a Step stands behind the Run's Fork Run approval gates.
@@ -686,9 +699,10 @@ impl<'a> GateHolds<'a> {
     /// non-terminal `needs`, or by a Fork Run approval gate upstream that
     /// has not Succeeded ([`fork_hold`](Self::fork_hold), as admission holds
     /// it). A step held for any other reason — a `uses:` readiness hold, a
-    /// Pending step a dead upstream will Skip next pass — keeps the run
-    /// `Running`: only a gate wait is a near-zero-cost durable wait
-    /// (re-evaluated every pass, Suspended or not).
+    /// Pending step a dead upstream will Skip next pass, even one that is
+    /// also behind a waiting gate — keeps the run `Running`: only a gate wait
+    /// is a near-zero-cost durable wait (re-evaluated every pass, Suspended
+    /// or not).
     pub(super) fn only_waits_outstanding(&self) -> bool {
         let steps = self.steps;
         let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
@@ -708,6 +722,11 @@ impl<'a> GateHolds<'a> {
             }
             if s.status != StepStatus::Pending {
                 return false; // Ready or Running: real work is in flight.
+            }
+            // A need was refused: admission Skips the Step, and then a gate
+            // it waits on may be no longer needed (git-bug 92fb685).
+            if self.need_refused(s) {
+                return false;
             }
             if !behind_waiting_gate(&s.step, &by_id, &waiting, &mut memo)
                 && self.fork_hold(&s.step) != ForkHold::Waits
