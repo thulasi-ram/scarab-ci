@@ -106,9 +106,13 @@ const SHOTS = [
     size: [1485, 812],
     files: ["ui/scarab-docs-ui/src/assets/file-input-run-again.jpg"],
     async act(page) {
-      await page.getByRole("tab", { name: /Inputs/ }).click();
-      await page.getByRole("button", { name: "New run with these inputs" }).first().click();
-      await page.getByRole("dialog", { name: "Run release-notes" }).getByText("from Run #126").waitFor();
+      // The Inputs tab's bar holds the button; the header's is "New run".
+      await page.getByRole("tab", { name: /^Inputs/ }).click();
+      await page.locator(".ri-bar").getByRole("button", { name: "New run with these inputs" }).click();
+      const dialog = page.getByRole("dialog", { name: "Run release-notes" });
+      await dialog.waitFor();
+      // The file field folds to the earlier run's file, linking that run.
+      await dialog.locator(".fp-done").getByRole("link", { name: "Run #126" }).waitFor();
     },
   },
   {
@@ -118,8 +122,8 @@ const SHOTS = [
     size: [1485, 812],
     files: ["ui/scarab-docs-ui/src/assets/file-input-run-page.jpg"],
     async act(page) {
-      await page.getByRole("tab", { name: /Inputs/ }).click();
-      await page.getByRole("columnheader", { name: "File" }).waitFor();
+      await page.getByRole("tab", { name: /^Inputs/ }).click();
+      await page.locator(".ri-files").getByRole("link", { name: "Download" }).waitFor();
     },
   },
 ];
