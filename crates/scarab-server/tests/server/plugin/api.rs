@@ -1332,7 +1332,7 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     let (status, body) = read(send(&broker, dispatch_with(no_read, "same", "notes")).await).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(
-        body.contains("`notes`: this token may not read Runs (`run.read`)"),
+        body.contains("`notes`: this token or Plugin call may not read Runs (`run.read`)"),
         "{body}"
     );
 

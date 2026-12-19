@@ -363,8 +363,8 @@ pub(crate) async fn check<'a>(
             FileRequest::Upload(_) if !claimant.may_claim => return Err(FileRefusal::App),
             FileRequest::FromRun { .. } if !claimant.may_read_runs => {
                 return Err(FileRefusal::AgentReuse(format!(
-                    "`{}`: this token may not read Runs (`run.read`), so it cannot reuse a Run's \
-                     file",
+                    "`{}`: this token or Plugin call may not read Runs (`run.read`), so it \
+                     cannot reuse a Run's file",
                     spec.name
                 )))
             }

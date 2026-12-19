@@ -189,7 +189,7 @@ fn read_local(name: &str, path: &std::path::Path, max_size: u64) -> Result<Local
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .and_then(|f| f.take(max_size + 1).read_to_end(&mut bytes))
+        .and_then(|f| f.take(max_size.saturating_add(1)).read_to_end(&mut bytes))
         .map_err(cannot)?;
     if bytes.len() as u64 > max_size {
         return Err(too_large(bytes.len() as u64));

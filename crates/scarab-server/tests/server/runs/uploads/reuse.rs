@@ -282,7 +282,7 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
     assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
     assert_eq!(
         b.as_str().unwrap_or_default(),
-        "`notes`: this token may not read Runs (`run.read`), so it cannot reuse a Run's file"
+        "`notes`: this token or Plugin call may not read Runs (`run.read`), so it cannot reuse a Run's file"
     );
 
     // The store no longer holds the file: expired, for this Project's Run
