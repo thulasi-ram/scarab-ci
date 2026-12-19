@@ -119,6 +119,7 @@ fn base() -> RunCreateInput {
             skip_when: None,
             environment_approval_gate: None,
             upstream_skip_when: None,
+            connections: None,
         }]),
         services: None,
         file_inputs: EmptyIfAbsent(cap(vec![])),
@@ -329,6 +330,7 @@ fn every_plugin_gate_is_refused() {
         skip_when: None,
         environment_approval_gate: None,
         upstream_skip_when: None,
+        connections: None,
     }]);
     assert!(applies(&s, when, &input));
 }
@@ -451,6 +453,7 @@ fn payments_projects_get_one_plugin() {
             skip_when: None,
             environment_approval_gate: None,
             upstream_skip_when: None,
+            connections: None,
         }]);
         input
     };
@@ -1074,6 +1077,7 @@ fn a_rule_refuses_skip_when_on_an_environment_approval_gate() {
         skip_when: Some("outputs.plan.changes == 0".into()),
         environment_approval_gate: Some(true),
         upstream_skip_when: None,
+        connections: None,
     }]);
     assert!(applies(&s, when, &input));
 
