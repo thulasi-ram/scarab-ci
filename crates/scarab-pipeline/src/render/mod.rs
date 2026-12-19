@@ -1748,4 +1748,41 @@ mod tests {
             assert_eq!(serde_json::to_string(&m).unwrap(), text);
         }
     }
+
+    /// A library file input bound to the Run's file input renders as the
+    /// library's own path, in `inputs` and in `SCARAB_PARAM_<NAME>`, and
+    /// passes the command rule. Nothing is evaluated: the Run's stored
+    /// value for `notes` is never read.
+    /// Kills: the `File` arm inserting the Pipeline's path or the input's
+    /// name, or rendering the binding as a template.
+    #[test]
+    fn a_file_binding_renders_as_the_library_path() {
+        let placement = crate::scope::FilePlacement::new("notes", "docs/in.md", None);
+        let scope = library(vec![("doc", ParamType::File, BoundValue::File(placement))]);
+        let mut notes = param("notes", ParamType::File);
+        notes.path = Some("notes/release.md".into());
+        let params = map(json!({ "notes": "notes/release.md" }));
+        let r = launch_declared(
+            &[notes],
+            &["cat", "${{ inputs.doc }}"],
+            Some(&scope),
+            &BTreeMap::new(),
+            &params,
+            &Results::default(),
+        )
+        .unwrap();
+        assert_eq!(r.command, ["cat", "docs/in.md"]);
+        assert_eq!(
+            r.env,
+            [("SCARAB_PARAM_DOC".to_string(), "docs/in.md".to_string())]
+        );
+        // A file binding is stored as `{"file": …}`, and loads back.
+        let text = serde_json::to_string(&scope.inputs).unwrap();
+        assert!(
+            text.contains(r#""doc":{"value":{"file":{"input":"notes","path":"docs/in.md"}}}"#),
+            "{text}"
+        );
+        let back: ScopeInputs = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, scope.inputs);
+    }
 }
