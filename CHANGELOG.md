@@ -49,12 +49,13 @@ release.yml uses that version's section as the GitHub Release text. See
     not need, or of a matrix step it needs only one leg of;
   - `run.steps.<id>` of a matrix step whose every leg is not upstream of the step, such as a step
     that needs one leg, `needs: ["plan[phase=base]"]`;
-  - in a Pipeline file, a `filter` over a matrix step's legs, decided by their coordinates alone,
-    that keeps no leg, such as `run.steps.plan.filter(i, i.matrix.phase == 'hed')`; and a
-    coordinate compared with a number or a bool, such as `i.matrix.node == 18`;
+  - in a Pipeline file, a coordinate compared with a value no leg has, such as
+    `i.matrix.phase == 'hed'`, and a `filter` whose conditions on coordinates keep no leg; in any
+    file, a coordinate compared with a number or a bool, such as `i.matrix.node == 18`;
   - in a `gate.approve_when`, what `map` or `filter` over a matrix list returns, read other than
-    with `size`, `all`, `exists`, `exists_one`, `filter` or `map`: an index
-    (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`.
+    with `size`, `all`, `exists`, `exists_one`, `filter`, `map` or `in`: an index
+    (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`; and, inside a condition over a
+    matrix list, a macro over another value or a list or map built from an entry.
 
 ### Features
 
