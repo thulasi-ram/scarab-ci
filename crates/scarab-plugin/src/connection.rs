@@ -29,7 +29,9 @@
 //!   canonically**, never the raw text the Plugin sent, so the upstream sees
 //!   exactly the request the rule admitted.
 
-use crate::{is_dns1123_label, ConnectionSlot, PluginError, RequestRule};
+use std::collections::BTreeMap;
+
+use crate::{is_dns1123_label, ConnectionSlot, PluginError, PluginManifest, RequestRule};
 
 /// How long a broker journal entry is kept (owner default 9: 14 days). The
 /// retention sweeper prunes older rows under its leader lease.
@@ -71,6 +73,35 @@ pub fn validate_connection_name(name: &str) -> Result<(), PluginError> {
              or `-`, starting and ending with a letter or digit"
         )))
     }
+}
+
+/// The connection a plugin gate chose in `slot`, from its stored choice
+/// (`step_runs.gate_connections`, ADR 0097 §3): [`DEFAULT_CONNECTION`]
+/// where it holds none. NULL on a gate created before the choice was
+/// stored, and a slot an upgrade added since, both read as `default`.
+pub fn chosen_connection<'a>(stored: Option<&'a BTreeMap<String, String>>, slot: &str) -> &'a str {
+    stored
+        .and_then(|chosen| chosen.get(slot))
+        .map_or(DEFAULT_CONNECTION, String::as_str)
+}
+
+/// The chosen connection of every connection slot `manifest` declares,
+/// from a gate's stored choice ([`chosen_connection`] for each slot). A
+/// stored slot the manifest no longer declares is left out.
+pub fn chosen_connections(
+    manifest: &PluginManifest,
+    stored: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    manifest
+        .connections
+        .iter()
+        .map(|slot| {
+            (
+                slot.name.clone(),
+                chosen_connection(stored, &slot.name).to_string(),
+            )
+        })
+        .collect()
 }
 
 /// How the broker presents a PluginConnection's credential upstream

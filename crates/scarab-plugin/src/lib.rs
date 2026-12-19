@@ -41,12 +41,12 @@ mod upgrade;
 pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, TrustRefusal};
 
 pub use connection::{
-    match_read_request, validate_connection_name, BrokerJournalEntry, BrokerJournalFilter,
-    BrokerJournalPhase, BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme,
-    ReadRequestMatch, ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, DEFAULT_CONNECTION,
-    MAX_CONNECTIONS_PER_SLOT, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
-    MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS, MAX_PROXY_PATH_SEGMENTS,
-    MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
+    chosen_connection, chosen_connections, match_read_request, validate_connection_name,
+    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, BrokerJournalRecord,
+    PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch, ReadRequestRefusal,
+    BROKER_JOURNAL_RETENTION_MS, DEFAULT_CONNECTION, MAX_CONNECTIONS_PER_SLOT,
+    MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+    MAX_PROXY_PATH_CHARS, MAX_PROXY_PATH_SEGMENTS, MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
 };
 
 pub use delegation::{
