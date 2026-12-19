@@ -7,7 +7,8 @@
 //! diff; only a same-or-narrower manifest on the installed digest is exempt.) Wider
 //! means
 //! the new manifest asks for something the installed one did not: a
-//! capability, a connection slot, an auth scheme on a slot, a read rule, or a
+//! capability, a connection slot, several connections in a slot (`multiple`),
+//! an auth scheme on a slot, a read rule, or a
 //! gate (a gate whose definition changed counts as added), an endpoint
 //! operation (one whose match, `may` or writes changed counts as added:
 //! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
@@ -59,6 +60,11 @@ pub struct ManifestDiff {
     pub capabilities: SetDiff<PluginCapability>,
     /// Connection slot names.
     pub connections: SetDiff<String>,
+    /// The names of the slots that declare `multiple` (ADR 0097 §8).
+    /// `added` widens: the slot may then hold several connections. `removed`
+    /// does not, but the store refuses the upgrade while such a slot, kept,
+    /// holds a connection other than `default`.
+    pub multiple: SetDiff<String>,
     /// `<slot>: <scheme>`.
     pub auth_schemes: SetDiff<String>,
     /// `<slot>: <method> <path>[ ?<key>&<key>…]`.
@@ -168,6 +174,13 @@ impl ManifestDiff {
         let slots = |m: &PluginManifest| -> Vec<String> {
             m.connections.iter().map(|s| s.name.clone()).collect()
         };
+        let multiple = |m: &PluginManifest| -> Vec<String> {
+            m.connections
+                .iter()
+                .filter(|s| s.multiple)
+                .map(|s| s.name.clone())
+                .collect()
+        };
         let schemes = |m: &PluginManifest| -> Vec<String> {
             m.connections
                 .iter()
@@ -276,6 +289,7 @@ impl ManifestDiff {
             step_credential: SetDiff::of(&step_credential(old), &step_credential(new)),
             capabilities: SetDiff::of(&old.capabilities, &new.capabilities),
             connections: SetDiff::of(&slots(old), &slots(new)),
+            multiple: SetDiff::of(&multiple(old), &multiple(new)),
             auth_schemes: SetDiff::of(&schemes(old), &schemes(new)),
             read_rules: SetDiff::of(&rules(old), &rules(new)),
             config_keys: SetDiff::of(&old.config_keys, &new.config_keys),
@@ -325,6 +339,9 @@ impl ManifestDiff {
         }
         for s in &self.connections.added {
             out.push(format!("adds connection slot `{s}`"));
+        }
+        for s in &self.multiple.added {
+            out.push(format!("lets connection slot `{s}` hold several connections"));
         }
         for s in &self.auth_schemes.added {
             out.push(format!("adds auth scheme `{s}`"));
@@ -596,6 +613,7 @@ mod tests {
                     rule("/api/version", &[]),
                     rule("/api/v1/applications", &["projects"]),
                 ],
+                multiple: false,
             }],
             config_keys: vec!["ARGOCD_UI_URL".into()],
             gates: BTreeMap::from([(
@@ -664,6 +682,7 @@ mod tests {
                         name: "github".into(),
                         auth_schemes: vec!["bearer".into()],
                         read_rules: vec![],
+                        multiple: false,
                     })
                 }),
                 "adds connection slot `github`",

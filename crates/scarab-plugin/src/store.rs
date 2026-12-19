@@ -133,6 +133,13 @@ pub enum PluginStoreError {
     /// (another admin's edit landed first). Nothing was written.
     #[error("plugin installation `{0}` changed meanwhile; reload it and try again")]
     Changed(String),
+    /// Refused by what is stored (ADR 0097 §8): a connection past a slot's
+    /// [`MAX_CONNECTIONS_PER_SLOT`](crate::MAX_CONNECTIONS_PER_SLOT), or an
+    /// upgrade that drops a slot's `multiple` while the slot holds a
+    /// connection other than [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION).
+    /// The message names what is in the way. Nothing was written.
+    #[error("{0}")]
+    Conflict(String),
     /// The store is saturated: no connection was free in time, or a lock
     /// wait passed its timeout. Nothing was recorded; retry later.
     #[error("plugin store busy: {0}")]
@@ -223,13 +230,18 @@ pub trait PluginStore: Send + Sync {
     /// transaction: the version it
     /// replaces is recorded ([`Self::installation_versions`]); config keys,
     /// connection slots and link bindings the new manifest does not declare
-    /// are dropped, and so is a connection binding whose auth scheme its slot
-    /// no longer allows (a bearer binding of a slot that is now passthrough),
-    /// with its stored credential (a dropped link slot keeps its last base
+    /// are dropped (every connection of a dropped slot), and so is a
+    /// connection binding whose auth scheme its slot no longer allows (a
+    /// bearer binding of a slot that is now passthrough), with its stored
+    /// credential (a dropped link slot keeps its last base
     /// URL, as a clear does: [`LinkSlotState::Cleared`]);
     /// the state version is bumped and the runtime record reset to `pending`
     /// with no probe, so the runtime proves isolation again before the new
     /// image starts and a status decided for the old one never lands.
+    /// [`PluginStoreError::Conflict`] when a slot the new manifest keeps
+    /// without `multiple` holds a connection other than
+    /// [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION), checked under the
+    /// installation's lock (so a bind cannot slip in); nothing is written.
     /// `None` if there is no such installation.
     async fn upgrade_installation(
         &self,
@@ -274,39 +286,60 @@ pub trait PluginStore: Send + Sync {
         at: i64,
     ) -> Result<Option<PluginUninstall>, PluginStoreError>;
 
-    /// Bind (or re-bind) a PluginConnection, replacing the slot's previous
-    /// binding whole. Returns the previous binding's `credential_ref`, whose
-    /// secret the caller now deletes. [`PluginStoreError::NotFound`] if the
-    /// installation is gone (an uninstall won the race), or if the manifest
-    /// it has under its lock declares no such slot (an upgrade that dropped
-    /// it won the race); nothing is stored then.
+    /// Bind (or re-bind) the connection `(slot, name)` of a
+    /// PluginConnection, replacing that connection's previous binding whole.
+    /// Returns the previous binding's `credential_ref`, whose secret the
+    /// caller now deletes. Checked under the installation's lock, against
+    /// the manifest read there (so an upgrade that lands first is seen):
+    /// [`PluginStoreError::NotFound`] if the installation is gone (an
+    /// uninstall won the race) or its manifest declares no such slot (an
+    /// upgrade that dropped it won the race);
+    /// [`PluginStoreError::Invalid`] for a name that is not a connection
+    /// name ([`crate::validate_connection_name`]) or a name other than
+    /// [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION) on a slot without
+    /// `multiple`; [`PluginStoreError::Conflict`] for a new name on a slot
+    /// that holds [`MAX_CONNECTIONS_PER_SLOT`](crate::MAX_CONNECTIONS_PER_SLOT)
+    /// already. Nothing is stored on an error.
     async fn put_connection(
         &self,
         connection: &PluginConnection,
     ) -> Result<Option<String>, PluginStoreError>;
 
-    /// The installation's PluginConnections, by slot.
+    /// The installation's PluginConnections, by slot, then by name.
     async fn connections(
         &self,
         installation_id: &str,
     ) -> Result<Vec<PluginConnection>, PluginStoreError>;
 
-    /// One binding — what the broker reads on every proxied request, and
-    /// re-reads while a response streams, so a re-bind or unbind reaches a
-    /// stream already open.
+    /// One connection, by slot and name — what the broker reads on every
+    /// proxied request, and re-reads while a response streams, so a re-bind
+    /// or unbind reaches a stream already open. Never another name's row.
     async fn connection(
         &self,
         installation_id: &str,
         slot: &str,
+        name: &str,
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
-    /// Unbind a slot. Returns the removed binding (its secret is the
-    /// caller's to delete); `None` if it was not bound.
+    /// Unbind one connection of a slot, the slot's other connections kept.
+    /// Returns the removed binding (its secret is the caller's to delete);
+    /// `None` if it was not bound.
     async fn delete_connection(
         &self,
         installation_id: &str,
         slot: &str,
+        name: &str,
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
+
+    /// When each of the installation's bound connections was last called
+    /// through the broker: `(slot, name, started_at)` of its newest journal
+    /// row, Unix-ms. A row written before the journal recorded the connection
+    /// counts for [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION). A
+    /// connection with no journal row is absent.
+    async fn connection_last_calls(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<(String, String, i64)>, PluginStoreError>;
 
     /// Bind (or re-bind) a link slot to its base URL, replacing the slot's
     /// previous binding, and remember it as the slot's last base URL —

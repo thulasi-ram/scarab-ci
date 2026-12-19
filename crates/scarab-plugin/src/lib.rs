@@ -41,11 +41,12 @@ mod upgrade;
 pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, TrustRefusal};
 
 pub use connection::{
-    match_read_request, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
-    BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch,
-    ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, MAX_CONNECTION_BASE_URL_CHARS,
-    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS,
-    MAX_PROXY_PATH_SEGMENTS, MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
+    match_read_request, validate_connection_name, BrokerJournalEntry, BrokerJournalFilter,
+    BrokerJournalPhase, BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme,
+    ReadRequestMatch, ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, DEFAULT_CONNECTION,
+    MAX_CONNECTIONS_PER_SLOT, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
+    MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS, MAX_PROXY_PATH_SEGMENTS,
+    MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
 };
 
 pub use delegation::{
@@ -316,6 +317,11 @@ pub struct ConnectionSlot {
     pub auth_schemes: Vec<String>,
     #[serde(default)]
     pub read_rules: Vec<RequestRule>,
+    /// May the slot hold several named connections (ADR 0097 §8)? Without
+    /// it the slot holds only [`DEFAULT_CONNECTION`]. Absent when false, so
+    /// the SHA-256 of a manifest approved before it existed does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
 }
 
 /// The auth schemes a slot may name (ADR-0072 §5): `bearer`, which the
@@ -753,6 +759,13 @@ impl ConnectionSlot {
                 return invalid(format!(
                     "connection slot `{}` is a passthrough slot (`none`): it carries only step \
                      credential exchange requests and takes no read rules",
+                    self.name
+                ));
+            }
+            if self.multiple {
+                return invalid(format!(
+                    "connection slot `{}` is a passthrough slot (`none`): it cannot hold several \
+                     connections",
                     self.name
                 ));
             }
@@ -1259,6 +1272,7 @@ mod tests {
                     rule("GET", "/api/v1/applications"),
                     rule("GET", "/api/v1/applications/*/managed-resources"),
                 ],
+                multiple: false,
             }],
             config_keys: vec!["ARGOCD_UI_URL".into()],
             gates: BTreeMap::new(),
