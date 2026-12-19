@@ -51,6 +51,8 @@ pub enum Inherited {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InheritedEntry {
     pub blob: BlobHash,
+    /// Byte length, as the upstream listing reports it.
+    pub size: u64,
     pub mode: Option<u32>,
     pub mtime_ms: Option<i64>,
     /// The path's parent directories in the same root, outermost first, so a
@@ -83,10 +85,10 @@ pub async fn inherited_entries(
     }
     // The graft publishes these blobs, and the Depot commits the record only
     // when every published blob is durable: copy the ones that are not.
-    let blobs: BTreeSet<String> = found
+    let blobs: BTreeMap<String, u64> = found
         .values()
         .filter_map(|f| match f {
-            Inherited::Entry(e) => Some(e.blob.0.clone()),
+            Inherited::Entry(e) => Some((e.blob.0.clone(), e.size)),
             _ => None,
         })
         .collect();
@@ -131,6 +133,7 @@ fn absorb(found: &mut BTreeMap<String, Inherited>, root: usize, manifest: &FlatM
             .collect();
         *slot = Inherited::Entry(InheritedEntry {
             blob: entry.blob.clone(),
+            size: entry.size,
             mode: entry.mode,
             mtime_ms: entry.mtime_ms,
             parents,
