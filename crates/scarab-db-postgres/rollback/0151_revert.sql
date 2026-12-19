@@ -6,8 +6,9 @@
 -- Which connection each plugin gate chose is lost. A server before 0151
 -- lists no `connections` on a pending wait, and a plugin then calls
 -- `default`, so this script refuses to run while a plugin gate of a Run
--- that has not ended chose a connection other than `default`: let those
--- Runs end, or cancel them, first. It counts the ended Runs whose plugin
+-- that has not ended (its gate ended or not: the Run can still rerun it)
+-- chose a connection other than `default`: let those Runs end, or cancel
+-- them, first. It counts the ended Runs whose plugin
 -- gate chose another connection: after this revert, do not rerun such a
 -- Run (a rerun reopens it, and its plugin would call `default`).
 --
@@ -42,7 +43,6 @@ BEGIN
               JOIN runs r ON r.id = s.run_id,
                    jsonb_each_text(s.gate_connections) c
              WHERE s.gate_kind = 'plugin'
-               AND s.status = 'pending'
                AND r.status IN ('pending', 'running', 'suspended')
                AND c.value <> 'default'
         ) THEN
@@ -51,9 +51,11 @@ BEGIN
                 'plugin: let those Runs end, or cancel them; nothing was changed';
         END IF;
         SELECT count(DISTINCT s.run_id) INTO ended
-          FROM step_runs s,
+          FROM step_runs s
+          JOIN runs r ON r.id = s.run_id,
                jsonb_each_text(s.gate_connections) c
          WHERE s.gate_kind = 'plugin'
+           AND r.status NOT IN ('pending', 'running', 'suspended')
            AND c.value <> 'default';
         IF ended > 0 THEN
             RAISE NOTICE '% ended Runs have a plugin gate that chose a connection other than '

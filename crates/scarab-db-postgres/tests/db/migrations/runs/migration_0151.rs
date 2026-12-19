@@ -34,8 +34,8 @@ async fn migrated_151(pool: &PgPool) -> bool {
 
 /// A stored choice that is not a map of names fails the read rather than
 /// reading as `default`. The revert refuses while a plugin gate of a Run
-/// that has not ended chose a connection other than `default`, changing
-/// nothing; once that Run is cancelled it drops the column and its
+/// that has not ended chose a connection other than `default`, the gate
+/// pending or ended, changing nothing; once that Run is cancelled it drops the column and its
 /// migration row, and a second run changes nothing.
 /// Kills: a malformed choice read as `default` (a wait sent to a connection
 /// nobody chose); a revert without the guard (an older server tells the
@@ -83,6 +83,16 @@ async fn a_malformed_choice_fails_and_the_revert_waits_for_open_choices() {
     let refused = sqlx::raw_sql(REVERT).execute(&pool).await;
     let message = refused.expect_err("an open gate chose `qa`").to_string();
     assert!(message.contains("other than `default`"), "{message}");
+    assert!(has_column(&pool).await && migrated_151(&pool).await);
+
+    // A gate that ended in a Run that has not: the Run can still rerun it.
+    sqlx::query("UPDATE step_runs SET status = 'failed' WHERE run_id = $1")
+        .bind(&run.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let refused = sqlx::raw_sql(REVERT).execute(&pool).await;
+    assert!(refused.is_err(), "a Run that has not ended can rerun its gate");
     assert!(has_column(&pool).await && migrated_151(&pool).await);
 
     sqlx::query("UPDATE runs SET status = 'cancelled' WHERE id = $1")
