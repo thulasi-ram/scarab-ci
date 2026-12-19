@@ -884,6 +884,7 @@ fn a_plugin_gate_cannot_allow_failure() {
             PluginGateDef {
                 interface: Interface::default(),
                 manifest_sha256: "a".repeat(64),
+                connection_slots: None,
             },
         )]),
         ..Default::default()

@@ -7,7 +7,8 @@
 //! diff; only a same-or-narrower manifest on the installed digest is exempt.) Wider
 //! means
 //! the new manifest asks for something the installed one did not: a
-//! capability, a connection slot, an auth scheme on a slot, a read rule, or a
+//! capability, a connection slot, several connections in a slot (`multiple`),
+//! an auth scheme on a slot, a read rule, or a
 //! gate (a gate whose definition changed counts as added), an endpoint
 //! operation (one whose match, `may` or writes changed counts as added:
 //! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
@@ -22,7 +23,12 @@
 //! kept as it was. The server decides this from the two manifests it holds,
 //! never from what a client says.
 
-use crate::{image_repository, LinkSlot, PluginCapability, PluginInstallation, PluginManifest};
+use std::collections::BTreeMap;
+
+use crate::{
+    image_repository, LinkSlot, PluginCapability, PluginConnection, PluginInstallation,
+    PluginManifest, DEFAULT_CONNECTION,
+};
 
 /// One group of a [`ManifestDiff`]: what only the new manifest has, what
 /// only the installed one has, and what both have.
@@ -59,6 +65,11 @@ pub struct ManifestDiff {
     pub capabilities: SetDiff<PluginCapability>,
     /// Connection slot names.
     pub connections: SetDiff<String>,
+    /// The names of the slots that declare `multiple` (ADR 0097 §8).
+    /// `added` widens: the slot may then hold several connections. `removed`
+    /// does not, but the store refuses the upgrade while such a slot, kept,
+    /// holds a connection other than `default`.
+    pub multiple: SetDiff<String>,
     /// `<slot>: <scheme>`.
     pub auth_schemes: SetDiff<String>,
     /// `<slot>: <method> <path>[ ?<key>&<key>…]`.
@@ -168,6 +179,13 @@ impl ManifestDiff {
         let slots = |m: &PluginManifest| -> Vec<String> {
             m.connections.iter().map(|s| s.name.clone()).collect()
         };
+        let multiple = |m: &PluginManifest| -> Vec<String> {
+            m.connections
+                .iter()
+                .filter(|s| s.multiple)
+                .map(|s| s.name.clone())
+                .collect()
+        };
         let schemes = |m: &PluginManifest| -> Vec<String> {
             m.connections
                 .iter()
@@ -276,6 +294,7 @@ impl ManifestDiff {
             step_credential: SetDiff::of(&step_credential(old), &step_credential(new)),
             capabilities: SetDiff::of(&old.capabilities, &new.capabilities),
             connections: SetDiff::of(&slots(old), &slots(new)),
+            multiple: SetDiff::of(&multiple(old), &multiple(new)),
             auth_schemes: SetDiff::of(&schemes(old), &schemes(new)),
             read_rules: SetDiff::of(&rules(old), &rules(new)),
             config_keys: SetDiff::of(&old.config_keys, &new.config_keys),
@@ -325,6 +344,11 @@ impl ManifestDiff {
         }
         for s in &self.connections.added {
             out.push(format!("adds connection slot `{s}`"));
+        }
+        for s in &self.multiple.added {
+            out.push(format!(
+                "lets connection slot `{s}` hold several connections"
+            ));
         }
         for s in &self.auth_schemes.added {
             out.push(format!("adds auth scheme `{s}`"));
@@ -401,6 +425,58 @@ impl ManifestDiff {
     pub fn widens(&self) -> bool {
         !self.widenings().is_empty()
     }
+}
+
+/// The connections an upgrade to `manifest` deletes, of those `bound`, as
+/// `(slot, name)` in the order given: every connection of a slot the
+/// manifest no longer declares, and each whose auth scheme its slot no longer
+/// lists (a bearer binding of a slot that is now passthrough, flow audit
+/// 0.18.0 L12). A binding kept there would be shown as bound while the
+/// broker refuses every request on it, its credential still stored.
+///
+/// `Err` names the connections in the way when a slot the manifest keeps
+/// without `multiple` holds one other than [`DEFAULT_CONNECTION`] (ADR 0097
+/// §8): such a slot holds only `default`, and deleting the others without a
+/// word would cut whatever names them. The upgrade review and the store both
+/// decide from this, so what the review lists is what the upgrade deletes.
+pub fn connections_an_upgrade_deletes(
+    manifest: &PluginManifest,
+    bound: &[PluginConnection],
+) -> Result<Vec<(String, String)>, String> {
+    let mut in_the_way: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut deleted = Vec::new();
+    for c in bound {
+        let Some(slot) = manifest.connections.iter().find(|s| s.name == c.slot) else {
+            deleted.push((c.slot.clone(), c.name.clone()));
+            continue;
+        };
+        if !slot.multiple && c.name != DEFAULT_CONNECTION {
+            in_the_way
+                .entry(c.slot.as_str())
+                .or_default()
+                .push(format!("`{}`", c.name));
+        } else if !slot
+            .auth_schemes
+            .iter()
+            .any(|a| a == c.auth_scheme.as_str())
+        {
+            deleted.push((c.slot.clone(), c.name.clone()));
+        }
+    }
+    if in_the_way.is_empty() {
+        return Ok(deleted);
+    }
+    let slots: Vec<String> = in_the_way
+        .into_iter()
+        .map(|(slot, mut names)| {
+            names.sort();
+            format!("connection slot `{slot}` holds {}", names.join(", "))
+        })
+        .collect();
+    Err(format!(
+        "{}: remove them before an upgrade that drops `multiple`",
+        slots.join("; ")
+    ))
 }
 
 /// What an endpoint operation lets a request do: `may: repo.dispatch,
@@ -596,6 +672,7 @@ mod tests {
                     rule("/api/version", &[]),
                     rule("/api/v1/applications", &["projects"]),
                 ],
+                multiple: false,
             }],
             config_keys: vec!["ARGOCD_UI_URL".into()],
             gates: BTreeMap::from([(
@@ -619,6 +696,99 @@ mod tests {
         assert_eq!(d.read_rules.unchanged.len(), 2);
         assert_eq!(d.gates.unchanged, vec!["wait-live".to_string()]);
         assert!(!d.widens());
+    }
+
+    fn bound(slot: &str, name: &str, scheme: &str) -> PluginConnection {
+        PluginConnection {
+            installation_id: "0000000001".into(),
+            slot: slot.into(),
+            name: name.into(),
+            base_url: "https://argo.test".into(),
+            auth_scheme: crate::PluginConnectionAuthScheme::parse(scheme).unwrap(),
+            credential_ref: format!("pc-{slot}-{name}"),
+            ca_pem: None,
+            updated_by: "amy".into(),
+            updated_at: 1,
+        }
+    }
+
+    fn pair(slot: &str, name: &str) -> (String, String) {
+        (slot.to_string(), name.to_string())
+    }
+
+    /// A kept slot turned passthrough deletes its bearer `default`, as a
+    /// dropped slot deletes every connection it held; a binding the slot
+    /// still allows stays.
+    /// Kills: a review or a store that keeps a bearer binding the broker
+    /// will refuse, or deletes one it would still serve.
+    #[test]
+    fn an_upgrade_deletes_dropped_slots_and_schemes_their_slot_no_longer_lists() {
+        let mut new = manifest();
+        new.connections[0].auth_schemes = vec!["none".into()];
+        new.connections[0].read_rules.clear();
+        let kept = ConnectionSlot {
+            name: "github".into(),
+            auth_schemes: vec!["bearer".into()],
+            read_rules: vec![],
+            multiple: false,
+        };
+        new.connections.push(kept);
+        let bound = [
+            bound("argocd", DEFAULT_CONNECTION, "bearer"),
+            bound("github", DEFAULT_CONNECTION, "bearer"),
+            bound("gone", DEFAULT_CONNECTION, "bearer"),
+            bound("gone", "qa", "bearer"),
+        ];
+        assert_eq!(
+            connections_an_upgrade_deletes(&new, &bound),
+            Ok(vec![
+                pair("argocd", DEFAULT_CONNECTION),
+                pair("gone", DEFAULT_CONNECTION),
+                pair("gone", "qa"),
+            ])
+        );
+    }
+
+    /// A kept slot without `multiple` that holds other names refuses the
+    /// upgrade, naming them per slot; with `multiple` kept it does not.
+    #[test]
+    fn an_upgrade_that_drops_multiple_is_refused_while_other_names_are_bound() {
+        let bound = [
+            bound("argocd", DEFAULT_CONNECTION, "bearer"),
+            bound("argocd", "staging", "bearer"),
+            bound("argocd", "qa", "bearer"),
+        ];
+        assert_eq!(
+            connections_an_upgrade_deletes(&manifest(), &bound),
+            Err(
+                "connection slot `argocd` holds `qa`, `staging`: remove them before an upgrade \
+                 that drops `multiple`"
+                    .to_string()
+            )
+        );
+        let mut several = manifest();
+        several.connections[0].multiple = true;
+        assert_eq!(connections_an_upgrade_deletes(&several, &bound), Ok(vec![]));
+    }
+
+    /// ADR 0097 §8: letting a slot hold several connections asks for more,
+    /// so it needs a step-up; taking `multiple` away does not widen (the
+    /// store refuses it while other names are bound).
+    #[test]
+    fn letting_a_slot_hold_several_connections_widens_and_taking_it_away_does_not() {
+        let mut several = manifest();
+        several.connections[0].multiple = true;
+        let d = ManifestDiff::between(&manifest(), &several);
+        assert_eq!(d.multiple.added, vec!["argocd".to_string()]);
+        assert_eq!(
+            d.widenings(),
+            vec!["lets connection slot `argocd` hold several connections".to_string()]
+        );
+
+        let back = ManifestDiff::between(&several, &manifest());
+        assert_eq!(back.multiple.removed, vec!["argocd".to_string()]);
+        assert!(back.multiple.added.is_empty());
+        assert!(!back.widens());
     }
 
     #[test]
@@ -664,6 +834,7 @@ mod tests {
                         name: "github".into(),
                         auth_schemes: vec!["bearer".into()],
                         read_rules: vec![],
+                        multiple: false,
                     })
                 }),
                 "adds connection slot `github`",

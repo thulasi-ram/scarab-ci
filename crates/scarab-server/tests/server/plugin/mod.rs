@@ -1,5 +1,7 @@
 mod api;
+mod broker_connections;
 mod broker_proxy;
+mod connections;
 mod endpoint_oauth;
 mod frame;
 mod gates;

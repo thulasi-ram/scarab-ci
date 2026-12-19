@@ -11,7 +11,7 @@ pub(crate) mod matrix;
 mod tests;
 
 use crate::compile::inline::inline_invokes;
-use crate::compile::library::{parse_invoke_target, InvokeTarget};
+use crate::compile::library::{invoke_of, InvokeTarget};
 use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_SOURCE_BYTES,
@@ -23,7 +23,8 @@ use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_INSTANCES,
-    IR_VERSION_MATRIX_LISTS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    IR_VERSION_MATRIX_LISTS, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
+    IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -324,8 +325,8 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         .filter(|s| s.build.is_some())
         .map(|s| (s.id.clone(), s.needs.0.clone()))
         .collect();
-    let authored_steps =
-        inline_invokes(&authored.steps, libs).map_err(PipelineError::Validation)?;
+    let authored_steps = inline_invokes(&authored.steps, &authored.interface.inputs, libs)
+        .map_err(PipelineError::Validation)?;
 
     let mut diagnostics = Vec::new();
     let mut expanded: Vec<StepSpec> = Vec::new();
@@ -525,6 +526,15 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         .any(|p| p.r#type == ParamType::File)
     {
         ir.ir_version = ir.ir_version.max(IR_VERSION_FILE_PARAMS);
+    }
+    // Nor may a server that cannot read the connection a plugin gate names
+    // (ADR 0097 §2). A gate that names none keeps the version.
+    if ir.steps.iter().any(|s| {
+        s.plugin_gate
+            .as_ref()
+            .is_some_and(|g| !g.connections.is_empty())
+    }) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_PLUGIN_CONNECTIONS);
     }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
@@ -778,11 +788,9 @@ pub fn invoke_refs(yaml: &str) -> Vec<String> {
     };
     let mut out: Vec<String> = Vec::new();
     for step in &authored.steps {
-        if let Some(raw) = &step.invoke {
-            if let Ok(InvokeTarget::File(key)) = parse_invoke_target(raw) {
-                if !out.contains(&key) {
-                    out.push(key);
-                }
+        if let Some(Ok(InvokeTarget::File(key))) = invoke_of(step) {
+            if !out.contains(&key) {
+                out.push(key);
             }
         }
     }
@@ -820,8 +828,7 @@ pub fn unresolved_library_stubs<'a>(
             continue;
         };
         for step in &authored.steps {
-            let Some(Ok(InvokeTarget::Lib(name))) = step.invoke.as_deref().map(parse_invoke_target)
-            else {
+            let Some(Ok(InvokeTarget::Lib(name))) = invoke_of(step) else {
                 continue;
             };
             if installed.contains_key(&name) {
@@ -895,9 +902,7 @@ pub fn unresolved_plugin_gate_stubs<'a>(
             continue;
         };
         for step in &authored.steps {
-            let Some(Ok(InvokeTarget::Plugin(name))) =
-                step.invoke.as_deref().map(parse_invoke_target)
-            else {
+            let Some(Ok(InvokeTarget::Plugin(name))) = invoke_of(step) else {
                 continue;
             };
             let entry = wanted.entry(name).or_default();
@@ -938,6 +943,7 @@ pub fn unresolved_plugin_gate_stubs<'a>(
                     outputs: outputs.into_iter().map(OutputSpec::named).collect(),
                 },
                 manifest_sha256: "0".repeat(64),
+                connection_slots: None,
             };
             (name, def)
         })

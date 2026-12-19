@@ -1,5 +1,10 @@
 //! The CredentialBroker's read proxy (ADR-0072 §5, MMP slice d3):
-//! `GET|HEAD /_scarab/plugin/v1/connections/{slot}/{*path}`.
+//! `GET|HEAD /_scarab/plugin/v1/slots/{slot}/connections/{connection}/{*path}`
+//! (ADR 0097 §6), and `GET|HEAD /_scarab/plugin/v1/connections/{slot}/{*path}`,
+//! the short form that reaches the slot's connection `default` and no other.
+//! A name the slot does not hold is a 404, never another connection; every
+//! forwarded response says which connection answered in
+//! [`CONNECTION_HEADER`].
 //!
 //! For each request a Plugin sends, the broker
 //!
@@ -80,8 +85,9 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use scarab_plugin::{
-    match_read_request, BrokerJournalEntry, ConnectionSlot, InstallationState, PluginCapability,
-    PluginConnection, PluginStore, ReadRequestMatch, ReadRequestRefusal,
+    match_read_request, validate_connection_name, BrokerJournalEntry, ConnectionSlot,
+    InstallationState, PluginCapability, PluginConnection, PluginStore, ReadRequestMatch,
+    ReadRequestRefusal, DEFAULT_CONNECTION,
 };
 
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
@@ -94,8 +100,8 @@ use crate::plugin::broker_proxy::limits::{IdleCache, InstallationPermits, Limit}
 use crate::plugin::broker_proxy::stream::{body_stream, response_is_encoded, Pump};
 use crate::plugin::broker_proxy::upstream::{
     denied_destination, denied_destination_refusal, forwardable_request_headers,
-    forwardable_response_headers, has_body, split_connection_path, upstream_address_allowed,
-    upstream_client_with, upstream_url,
+    forwardable_response_headers, has_body, split_broker_path, upstream_address_allowed,
+    upstream_client_with, upstream_url, BrokerTarget,
 };
 
 /// How often an open response stream re-reads the kill switch and its
@@ -195,9 +201,21 @@ pub const RESPONSE_HEADERS: [&str; 10] = [
     "expires",
 ];
 
-/// The route's path, as `broker::router` registers it.
+/// The response header that names the connection a forwarded response came
+/// through (ADR 0097 §4, §6), so a plugin can key its caches on it. Set by
+/// the broker from the stored binding after the [`RESPONSE_HEADERS`]
+/// allowlist, which drops an upstream's own: an upstream cannot forge it.
+pub const CONNECTION_HEADER: &str = "x-scarab-connection";
+
+/// The short route's path, as `broker::router` registers it: the slot's
+/// connection `default`.
 pub fn route_path() -> String {
     format!("{BROKER_PREFIX}/connections/{{slot}}/{{*path}}")
+}
+
+/// The named route's path, as `broker::router` registers it (ADR 0097 §6).
+pub fn slot_connection_route_path() -> String {
+    format!("{BROKER_PREFIX}/slots/{{slot}}/connections/{{connection}}/{{*path}}")
 }
 
 /// Marks a response as the upstream's own: the broker's 500-scrubber
@@ -232,6 +250,9 @@ pub struct BrokerProxy {
     credentials: Mutex<IdleCache<Arc<Vec<u8>>>>,
     /// Whether upstream connections may go to loopback (tests only).
     loopback_allowed: bool,
+    /// How often an open stream re-checks the kill switch and its binding
+    /// ([`KILL_RECHECK_INTERVAL`] but in tests).
+    recheck_interval: Duration,
     /// The clock the journal and the kill-switch recheck read.
     clock: Arc<dyn Clock>,
     /// Where bound connections' credentials are read. `None`: every
@@ -248,7 +269,8 @@ impl BrokerProxy {
     /// writes the queued journal at shutdown. Without a runtime there is no
     /// writer (and no handle), and the proxy refuses every request (503): it
     /// never forwards what it cannot journal. `loopback_allowed` lets
-    /// upstream connections go to loopback, for a test's fake upstream.
+    /// upstream connections go to loopback, for a test's fake upstream;
+    /// `recheck_interval` is how often an open stream re-checks.
     pub(crate) fn spawn_with_drain(
         store: Arc<dyn PluginStore>,
         clock: Arc<dyn Clock>,
@@ -256,6 +278,7 @@ impl BrokerProxy {
         exchanges: Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
         journal_queue: usize,
         loopback_allowed: bool,
+        recheck_interval: Duration,
     ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
         let mut drain = None;
         let journal = tokio::runtime::Handle::try_current().ok().map(|rt| {
@@ -279,6 +302,7 @@ impl BrokerProxy {
             clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
             credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
             loopback_allowed,
+            recheck_interval,
             clock,
             secrets,
             exchanges,
@@ -314,6 +338,18 @@ impl BrokerProxy {
     /// journaled here (the delegated-call journal records the refusal).
     pub(crate) fn try_plugin_api_permit(&self, installation_id: &str) -> Option<ProxyPermit> {
         self.try_permit(installation_id).ok()
+    }
+
+    /// Spend one request of `installation_id`'s per-minute budget, holding
+    /// no in-flight permit: for the broker's `whoami`, a short store read
+    /// that must answer while the installation's streams hold every permit.
+    /// `false` once the minute's budget is spent.
+    pub(crate) fn try_spend_rate(&self, installation_id: &str) -> bool {
+        self.permits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_spend(installation_id, Instant::now())
+            .is_ok()
     }
 
     fn cached_credential(&self, credential_ref: &str) -> Option<Arc<Vec<u8>>> {
@@ -408,11 +444,13 @@ impl BrokerProxy {
     }
 
     /// Is the stream still allowed to run: the installation enabled, and
-    /// the connection still bound to the credential it started with?
+    /// the connection `(slot, connection)` still bound to the credential it
+    /// started with?
     async fn still_authorised(
         &self,
         installation_id: &str,
         slot: &str,
+        connection: &str,
         credential_ref: &str,
     ) -> Result<(), Recheck> {
         match self.store.installation_by_id(installation_id).await {
@@ -433,7 +471,11 @@ impl BrokerProxy {
                 ))
             }
         }
-        match self.store.connection(installation_id, slot).await {
+        match self
+            .store
+            .connection(installation_id, slot, connection)
+            .await
+        {
             Ok(Some(c)) if c.credential_ref == credential_ref => Ok(()),
             Ok(_) => {
                 self.forget_credential(credential_ref);
@@ -471,12 +513,19 @@ pub(crate) async fn take_permit(
         Err(limit) => limit,
     };
     let started = Instant::now();
-    let (slot, path) = split_connection_path(uri_path)
-        .or_else(|| split_exchange_path(uri_path))
-        .unwrap_or(("", String::new()));
+    // The slot and connection the path names, as sent; both empty when it
+    // names none, so the row never reads as `default`.
+    let (slot, connection, path) = match split_broker_path(uri_path) {
+        Some(t) => (t.slot, t.connection, t.path),
+        None => match split_exchange_path(uri_path) {
+            Some((slot, path)) => (slot, DEFAULT_CONNECTION, path),
+            None => ("", "", String::new()),
+        },
+    };
     let draft = Draft::new(
         installation_id,
         slot,
+        connection,
         method,
         &path,
         proxy.now_ms().await,
@@ -545,9 +594,11 @@ impl Refusal {
     }
 }
 
-/// `GET|HEAD /_scarab/plugin/v1/connections/{slot}/{*path}` — authenticated,
-/// kill-switch-checked and holding one of the installation's permits
-/// (`broker::authenticate`) before it runs.
+/// `GET|HEAD /_scarab/plugin/v1/slots/{slot}/connections/{connection}/{*path}`
+/// and its short form `…/connections/{slot}/{*path}` (`default`) —
+/// authenticated, kill-switch-checked and holding one of the installation's
+/// permits (`broker::authenticate`) before it runs. Both routes come here;
+/// the path is read raw ([`split_broker_path`]), never through `Path`.
 pub(crate) async fn proxy(
     Extension(proxy): Extension<Arc<BrokerProxy>>,
     Extension(PluginCaller(installation)): Extension<PluginCaller>,
@@ -556,12 +607,21 @@ pub(crate) async fn proxy(
 ) -> Response {
     let started = Instant::now();
     let started_at = proxy.now_ms().await;
-    let Some((slot_raw, raw_path)) = split_connection_path(req.uri().path()) else {
+    let Some(BrokerTarget {
+        slot: slot_raw,
+        connection: connection_raw,
+        named,
+        path: raw_path,
+    }) = split_broker_path(req.uri().path())
+    else {
         return (StatusCode::NOT_FOUND, "no such broker route").into_response();
     };
+    // Owned: the request is dropped before the upstream is called.
+    let connection_raw = connection_raw.to_owned();
     let mut draft = Draft::new(
         &installation.id,
         slot_raw,
+        &connection_raw,
         req.method().as_str(),
         &raw_path,
         started_at,
@@ -602,6 +662,15 @@ pub(crate) async fn proxy(
             Refusal::new(StatusCode::NOT_FOUND, "unknown slot", message),
         );
     };
+    // A name that cannot be one (compared raw: `%71a` is not `qa`), or one
+    // other than `default` in a slot that holds only `default`, is refused
+    // before any store read. The store holds no such row either.
+    if named
+        && (validate_connection_name(&connection_raw).is_err()
+            || (connection_raw != DEFAULT_CONNECTION && !slot.multiple))
+    {
+        return refuse(&draft, unknown_connection(slot, &draft.connection));
+    }
     if has_body(req.headers()) {
         return refuse(
             &draft,
@@ -663,8 +732,13 @@ pub(crate) async fn proxy(
     // The request body (none, checked above) is dropped here, never read.
     drop(req);
 
+    let wanted = Wanted {
+        slot,
+        connection: &connection_raw,
+        named,
+    };
     let (connection, credential, upstream) =
-        match send_upstream(&proxy, &installation.id, slot, &matched, method, headers).await {
+        match send_upstream(&proxy, &installation.id, &wanted, &matched, method, headers).await {
             Ok(sent) => sent,
             Err(refusal) => {
                 journal_slot.send(draft.refused(refusal.status, refusal.reason));
@@ -673,7 +747,14 @@ pub(crate) async fn proxy(
         };
 
     let status = upstream.status();
-    let response_headers = forwardable_response_headers(upstream.headers(), credential.as_bytes());
+    let mut response_headers =
+        forwardable_response_headers(upstream.headers(), credential.as_bytes());
+    // After the allowlist, from the stored row: an upstream's own
+    // `x-scarab-connection` was dropped above and cannot stand in for it.
+    // A stored name is a DNS-1123 label, so always a valid header value.
+    if let Ok(name) = HeaderValue::from_str(&connection.name) {
+        response_headers.insert(CONNECTION_HEADER, name);
+    }
     journal_slot.send(draft.head(status));
 
     let cut = Arc::new(AtomicBool::new(false));
@@ -682,6 +763,7 @@ pub(crate) async fn proxy(
         proxy: proxy.clone(),
         installation_id: installation.id.clone(),
         slot: slot.name.clone(),
+        connection: connection.name.clone(),
         credential_ref: connection.credential_ref.clone(),
         credential: credential.into_bytes(),
         cut: cut.clone(),
@@ -700,17 +782,39 @@ pub(crate) async fn proxy(
     resp
 }
 
+/// The connection a request asked for: its slot, its name as sent (already
+/// a valid name), and whether the path named it.
+struct Wanted<'a> {
+    slot: &'a ConnectionSlot,
+    connection: &'a str,
+    named: bool,
+}
+
+/// The 404 for a connection the slot does not hold, whatever the reason:
+/// the body names the slot, never another connection it holds.
+fn unknown_connection(slot: &ConnectionSlot, connection: &str) -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown connection",
+        format!(
+            "connection slot `{}` has no connection `{connection}`",
+            slot.name
+        ),
+    )
+}
+
 /// The bound connection, its credential, and the upstream's response head —
 /// or why not.
 async fn send_upstream(
     proxy: &BrokerProxy,
     installation_id: &str,
-    slot: &ConnectionSlot,
+    wanted: &Wanted<'_>,
     matched: &ReadRequestMatch<'_>,
     method: axum::http::Method,
     mut headers: HeaderMap,
 ) -> Result<(PluginConnection, String, reqwest::Response), Refusal> {
-    let (connection, credential) = proxy.bound_credential(installation_id, slot).await?;
+    let slot = wanted.slot;
+    let (connection, credential) = proxy.bound_credential(installation_id, wanted).await?;
     // Validated as visible ASCII at bind time; refuse rather than send a
     // malformed header if the store holds anything else.
     let credential = String::from_utf8(credential).map_err(|_| unusable_credential())?;
@@ -822,19 +926,31 @@ fn unusable_credential() -> Refusal {
 }
 
 impl BrokerProxy {
-    /// The slot's binding and its credential's bytes. A re-bind between the
-    /// two reads deletes the secret the first read names; the binding is then
-    /// read once more, so a valid re-bind is not mistaken for a missing
-    /// credential.
+    /// The named connection's binding and its credential's bytes — that
+    /// connection's and no other's: an unbound name is never served another
+    /// name's binding. A re-bind between the two reads deletes the secret
+    /// the first read names; the binding is then read once more, so a valid
+    /// re-bind is not mistaken for a missing credential.
     async fn bound_credential(
         &self,
         installation_id: &str,
-        slot: &ConnectionSlot,
+        wanted: &Wanted<'_>,
     ) -> Result<(PluginConnection, Vec<u8>), Refusal> {
+        let slot = wanted.slot;
         let mut reread = false;
         loop {
-            let connection = match self.store.connection(installation_id, &slot.name).await {
+            let connection = match self
+                .store
+                .connection(installation_id, &slot.name, wanted.connection)
+                .await
+            {
                 Ok(Some(c)) => c,
+                // The long route names the connection: one the slot does not
+                // hold is unknown, as a malformed name is. The short route
+                // keeps its 409, so installed plugins see no change.
+                Ok(None) if wanted.named => {
+                    return Err(unknown_connection(slot, wanted.connection))
+                }
                 Ok(None) => {
                     return Err(Refusal::new(
                         StatusCode::CONFLICT,
@@ -887,6 +1003,7 @@ impl BrokerProxy {
                     tracing::error!(
                         installation = %installation_id,
                         slot = %slot.name,
+                        connection = %connection.name,
                         scope = PLUGIN_CONNECTION_CREDENTIALS_ORG,
                         "broker: a bound connection's credential is missing from the secret store"
                     );

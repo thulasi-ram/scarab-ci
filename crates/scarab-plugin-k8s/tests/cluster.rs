@@ -528,6 +528,7 @@ fn installation(image: &str) -> PluginInstallation {
                     path: "/api/version".into(),
                     query: vec![],
                 }],
+                multiple: false,
             }],
             config_keys: vec![],
             gates: Default::default(),

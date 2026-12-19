@@ -6129,6 +6129,24 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "slot",
+            "in": "query",
+            "description": "Only rows that named this connection slot. Given with `connection`:\na name may be bound in two slots.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "query",
+            "description": "Only rows that named this connection in `slot`; given with `slot`.\nRows from before named connections read as `default`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6143,7 +6161,7 @@
             }
           },
           "400": {
-            "description": "an unreadable query parameter"
+            "description": "an unreadable query parameter, or only one of `slot` and `connection`"
           },
           "403": {
             "description": "not an org admin"
@@ -6293,6 +6311,9 @@
           },
           "404": {
             "description": "no such installation, or plugins or the secret store not configured"
+          },
+          "409": {
+            "description": "the slot already holds the most connections it may"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -6690,6 +6711,173 @@
         ]
       }
     },
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}": {
+      "put": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Bind a named plugin connection's destination and credential",
+        "description": "The credential is written through to the secret store under a fresh\nserver-minted key and is never readable back. A response stream the\nplugin has open on this connection's old binding is cut within seconds;\nthe slot's other connections are not touched.",
+        "operationId": "put_plugin_slot_connection",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's connection slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "the connection's name in the slot: a DNS-1123 label, `default` for the one a step that names none uses",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPluginConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSlotConnectionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "unknown slot, a name that is not a DNS-1123 label, a name other than `default` in a slot that does not declare `multiple`, or a malformed base URL, credential or CA"
+          },
+          "403": {
+            "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such installation, or plugins or the secret store not configured"
+          },
+          "409": {
+            "description": "the slot already holds the most connections it may"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Remove a named plugin connection and delete its credential",
+        "operationId": "delete_plugin_slot_connection",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's connection slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "the connection's name in the slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removed"
+          },
+          "400": {
+            "description": "a slot the manifest does not declare, with nothing of that name bound to it"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation or connection, or plugins not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/plugins/{name}/storage": {
       "put": {
         "tags": [
@@ -6894,7 +7082,7 @@
             "description": "no such installation, or plugins not configured"
           },
           "409": {
-            "description": "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest"
+            "description": "plugins are off, the installation changed since the review, the source no longer reads as the reviewed manifest, or the manifest drops `multiple` from a connection slot that holds connections other than `default`"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -6966,6 +7154,9 @@
           },
           "404": {
             "description": "no such installation, or plugins not configured"
+          },
+          "409": {
+            "description": "the manifest drops `multiple` from a connection slot that holds connections other than `default`"
           }
         },
         "security": [
@@ -13288,6 +13479,7 @@
           "request_id",
           "phase",
           "slot",
+          "connection",
           "method",
           "path",
           "query_keys",
@@ -13302,6 +13494,10 @@
             "format": "int64",
             "description": "Response body bytes delivered to the plugin (`end` rows).",
             "minimum": 0
+          },
+          "connection": {
+            "type": "string",
+            "description": "The connection in the slot the request named, as sent (it may name\nno real connection): `default` on the short route, and on rows from\nbefore named connections; empty when the path named no slot."
           },
           "denied_reason": {
             "type": [
@@ -13952,7 +14148,8 @@
         "required": [
           "name",
           "auth_schemes",
-          "read_rules"
+          "read_rules",
+          "multiple"
         ],
         "properties": {
           "auth_schemes": {
@@ -13960,6 +14157,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "multiple": {
+            "type": "boolean",
+            "description": "The slot may hold several named connections, not only `default`."
           },
           "name": {
             "type": "string"
@@ -15298,6 +15499,7 @@
           "current_manifest_sha256",
           "current_image",
           "diff",
+          "deleted_connections",
           "step_up_reasons",
           "needs_step_up"
         ],
@@ -15319,6 +15521,13 @@
           "current_manifest_sha256": {
             "type": "string",
             "description": "The installed manifest's hash: pass it to `…/upgrade` as\n`expected_current_sha256`."
+          },
+          "deleted_connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The connections the upgrade deletes with their credentials, as\n`<slot>/<name>`: every connection bound in a slot the new manifest\ndoes not declare, and each whose auth scheme its slot no longer\nlists."
           },
           "diff": {
             "$ref": "#/components/schemas/ManifestDiffDto"
@@ -16655,6 +16864,7 @@
         "required": [
           "capabilities",
           "connections",
+          "multiple",
           "auth_schemes",
           "read_rules",
           "config_keys",
@@ -16721,6 +16931,10 @@
               "$ref": "#/components/schemas/LinkSlotChangeDto"
             },
             "description": "Link slots in both manifests whose description or\n`prefill_from_connection` changed, as each manifest has them; their\nbindings are kept."
+          },
+          "multiple": {
+            "$ref": "#/components/schemas/ManifestDiffGroupDto",
+            "description": "Names of the connection slots that declare `multiple`: may hold\nseveral named connections. An added one asks for a step-up."
           },
           "new_endpoint_operations": {
             "type": "array",
@@ -18251,14 +18465,16 @@
       },
       "PluginConnectionDto": {
         "type": "object",
-        "description": "One connection slot of an installation and what an admin bound to it.\nNever carries the credential, nor its secret key.",
+        "description": "One connection slot of an installation and what an admin bound in it.\nIts top-level binding fields describe the slot's connection `default`;\n`connections` lists every connection bound in it. Never carries a\ncredential, nor its secret key.",
         "required": [
           "slot",
           "auth_schemes",
           "read_rules",
           "configured",
           "credential_set",
-          "insecure_http"
+          "insecure_http",
+          "multiple",
+          "connections"
         ],
         "properties": {
           "auth_scheme": {
@@ -18292,6 +18508,13 @@
             "type": "boolean",
             "description": "Whether an admin has bound it. Unbound, the broker answers the\nplugin's requests on it with 409."
           },
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginSlotConnectionDto"
+            },
+            "description": "Every connection bound in the slot, `default` first, then by name."
+          },
           "credential_set": {
             "type": "boolean",
             "description": "Whether the credential is present in the secret store. Write-only:\nno endpoint returns it."
@@ -18299,6 +18522,10 @@
           "insecure_http": {
             "type": "boolean",
             "description": "`base_url` is plain `http://`: the credential crosses the network in\nthe clear. Allowed (an in-cluster Service, say); the UI warns."
+          },
+          "multiple": {
+            "type": "boolean",
+            "description": "The slot may hold several named connections, not only `default`."
           },
           "read_rules": {
             "type": "array",
@@ -18765,6 +18992,63 @@
               "$ref": "#/components/schemas/PluginUiContributionDto"
             },
             "description": "The pages it shows on the Run page, each in a sandboxed frame. Empty\nwithout `contribute_ui`."
+          }
+        }
+      },
+      "PluginSlotConnectionDto": {
+        "type": "object",
+        "description": "One named connection bound in a slot (ADR 0097 §5). Never carries the\ncredential, nor its secret key.",
+        "required": [
+          "name",
+          "base_url",
+          "auth_scheme",
+          "credential_set",
+          "insecure_http",
+          "updated_by",
+          "updated_at"
+        ],
+        "properties": {
+          "auth_scheme": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string",
+            "description": "Where every request on it goes — and nowhere else."
+          },
+          "ca_pem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The CA certificates (PEM) that are the ONLY trust anchors for\n`base_url`; absent = the platform's roots."
+          },
+          "credential_set": {
+            "type": "boolean",
+            "description": "Whether the credential is present in the secret store. Write-only:\nno endpoint returns it."
+          },
+          "insecure_http": {
+            "type": "boolean",
+            "description": "`base_url` is plain `http://`: the credential crosses the network in\nthe clear."
+          },
+          "last_call_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the plugin's last request through it was forwarded, from the\nbroker journal's last 14 days (Unix-ms); absent when none was."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name in the slot: a DNS-1123 label; `default` is the one a step\nthat names none uses."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix-ms."
+          },
+          "updated_by": {
+            "type": "string"
           }
         }
       },
@@ -20017,7 +20301,7 @@
       },
       "PutPluginConnectionRequest": {
         "type": "object",
-        "description": "`PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}`: bind the slot's\ndestination and credential, replacing any previous binding whole.",
+        "description": "`PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}` (the slot's\n`default`) and `PUT …/slots/{slot}/connections/{connection}`: bind the\nconnection's destination and credential, replacing any previous binding\nof that name whole.",
         "required": [
           "base_url"
         ],
@@ -20190,7 +20474,7 @@
           },
           "reason_kind": {
             "type": "string",
-            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`registry_credential`, `cloud_identity`, `approval_gate`, `schedule`\nor `upstream` (a loop or too long a chain of follow-ups)."
+            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`registry_credential`, `cloud_identity`, `approval_gate`,\n`plugin_connection`, `schedule` or `upstream` (a loop or too long a\nchain of follow-ups)."
           },
           "sha": {
             "type": [
@@ -21231,6 +21515,13 @@
               },
               "connection": {
                 "$ref": "#/components/schemas/SecretMatchConnectionKind"
+              },
+              "connection_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The connection's name in the plugin connection slot (`default`,\n`qa`); absent for a forge connection."
               },
               "id": {
                 "type": "string",

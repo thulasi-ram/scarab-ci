@@ -163,13 +163,49 @@ pub(super) fn denied_destination_refusal(slot: &str) -> Refusal {
     )
 }
 
-/// `…/connections/{slot}/{rest}` → (`slot`, `/{rest}`), both still exactly
-/// as sent (percent-encoded). Axum's `Path` would decode them, and the
-/// matcher must see the raw text to refuse `%2F` and friends.
-pub(super) fn split_connection_path(path: &str) -> Option<(&str, String)> {
-    let rest = path.strip_prefix(&format!("{BROKER_PREFIX}/connections/"))?;
-    let (slot, tail) = rest.split_once('/')?;
-    Some((slot, format!("/{tail}")))
+/// What a read-proxy path names: the slot, the connection in it, and the
+/// path after them.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct BrokerTarget<'a> {
+    pub(super) slot: &'a str,
+    /// The connection's name as sent: `default` on the short route.
+    pub(super) connection: &'a str,
+    /// Whether the path named the connection (the long route). The short
+    /// route reaches `default` only, and keeps its 409 when that is unbound.
+    pub(super) named: bool,
+    /// `/{rest}`, as sent.
+    pub(super) path: String,
+}
+
+/// `…/connections/{slot}/{rest}` → (`slot`, `default`, `/{rest}`), and
+/// `…/slots/{slot}/connections/{name}/{rest}` → (`slot`, `name`,
+/// `/{rest}`) (ADR 0097 §6). Every segment stays exactly as sent
+/// (percent-encoded): Axum's `Path` would decode them, the matcher must see
+/// the raw text to refuse `%2F` and friends, and a name is compared raw, so
+/// `%71a` never reaches `qa`. The two prefixes differ in their first
+/// segment, so no path reads as both, and the manifest never changes how a
+/// path is read. `None` for anything else, an empty slot or name included.
+pub(super) fn split_broker_path(path: &str) -> Option<BrokerTarget<'_>> {
+    let rest = path.strip_prefix(BROKER_PREFIX)?;
+    if let Some(rest) = rest.strip_prefix("/connections/") {
+        let (slot, tail) = rest.split_once('/')?;
+        return (!slot.is_empty()).then(|| BrokerTarget {
+            slot,
+            connection: scarab_plugin::DEFAULT_CONNECTION,
+            named: false,
+            path: format!("/{tail}"),
+        });
+    }
+    let rest = rest.strip_prefix("/slots/")?;
+    let (slot, rest) = rest.split_once('/')?;
+    let rest = rest.strip_prefix("connections/")?;
+    let (connection, tail) = rest.split_once('/')?;
+    (!slot.is_empty() && !connection.is_empty()).then(|| BrokerTarget {
+        slot,
+        connection,
+        named: true,
+        path: format!("/{tail}"),
+    })
 }
 
 /// The header names a `Connection` header marks hop-by-hop: dropped even if
@@ -317,6 +353,7 @@ mod tests {
         PluginConnection {
             installation_id: "0000000001".into(),
             slot: "argocd".into(),
+            name: "default".into(),
             base_url: base_url.into(),
             auth_scheme: PluginConnectionAuthScheme::Bearer,
             credential_ref: "pc-x".into(),
@@ -437,18 +474,61 @@ mod tests {
         assert!(has_body(&h));
     }
 
+    /// [`split_broker_path`] of `BROKER_PREFIX` + `p`, owned: (slot,
+    /// connection, named, path).
+    fn split(p: &str) -> Option<(String, String, bool, String)> {
+        let path = format!("{BROKER_PREFIX}{p}");
+        split_broker_path(&path).map(|t| {
+            (
+                t.slot.to_string(),
+                t.connection.to_string(),
+                t.named,
+                t.path,
+            )
+        })
+    }
+
+    fn owned(
+        slot: &str,
+        connection: &str,
+        named: bool,
+        path: &str,
+    ) -> (String, String, bool, String) {
+        (slot.into(), connection.into(), named, path.into())
+    }
+
     #[test]
     fn the_slot_and_path_are_split_raw() {
         assert_eq!(
-            split_connection_path(&format!(
-                "{BROKER_PREFIX}/connections/argocd/api/v1/applications/a%2Fb"
-            )),
-            Some(("argocd", "/api/v1/applications/a%2Fb".to_string()))
+            split("/connections/argocd/api/v1/applications/a%2Fb"),
+            Some(owned(
+                "argocd",
+                "default",
+                false,
+                "/api/v1/applications/a%2Fb"
+            ))
+        );
+        assert_eq!(split("/connections/argocd"), None);
+        assert_eq!(split("/connections//api"), None);
+    }
+
+    /// The long route names the connection, raw: `%71a` is not `qa`, and an
+    /// empty name is no route at all.
+    #[test]
+    fn the_named_route_splits_slot_name_and_path_raw() {
+        assert_eq!(
+            split("/slots/argocd/connections/qa/api/version"),
+            Some(owned("argocd", "qa", true, "/api/version"))
         );
         assert_eq!(
-            split_connection_path(&format!("{BROKER_PREFIX}/connections/argocd")),
-            None
+            split("/slots/argocd/connections/%71a/api").map(|t| t.1),
+            Some("%71a".to_string())
         );
+        assert_eq!(split("/slots/argocd/connections//api"), None);
+        assert_eq!(split("/slots//connections/qa/api"), None);
+        assert_eq!(split("/slots/argocd/connections/qa"), None);
+        assert_eq!(split("/slots/argocd/qa/api"), None);
+        assert_eq!(split("/step-credential/connections/sessions/x"), None);
     }
 
     #[test]

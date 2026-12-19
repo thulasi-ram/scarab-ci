@@ -35,6 +35,7 @@ fn wait_live() -> PluginGateDef {
             ],
         },
         manifest_sha256: "a".repeat(64),
+        connection_slots: None,
     }
 }
 

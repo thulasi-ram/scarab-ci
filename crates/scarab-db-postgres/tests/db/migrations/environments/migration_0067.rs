@@ -149,7 +149,8 @@ async fn the_drop_removes_the_record_and_leaves_plugins_and_environments_intact(
     for (kept, rows) in [
         ("plugin_installation_names", 1),
         ("plugin_installations", 1),
-        ("plugin_connections", 1),
+        // 0146 moved the binding to plugin_slot_connections, as `default`.
+        ("plugin_slot_connections", 1),
         ("plugin_broker_journal", 1),
         ("org_environments", 1),
         ("environment_project_overlays", 1),

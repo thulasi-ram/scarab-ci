@@ -8,7 +8,7 @@ use scarab_plugin::{
     BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, ItemChange,
     LinkSlot, LinkSlotChange, ManifestDiff, PluginCapability, PluginConnection, PluginInstallation,
     PluginManifest, PluginStorage, PluginStorageState, RequestRule, RuntimeStatus, SetDiff,
-    PLUGIN_STORAGE_OWNER_ANNOTATION,
+    DEFAULT_CONNECTION, PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -77,6 +77,8 @@ pub struct ConnectionSlotDto {
     pub name: String,
     pub auth_schemes: Vec<String>,
     pub read_rules: Vec<RequestRuleDto>,
+    /// The slot may hold several named connections, not only `default`.
+    pub multiple: bool,
 }
 
 /// What the plugin asks for — exactly what an admin approves with the
@@ -201,6 +203,7 @@ impl From<&PluginManifest> for PluginManifestDto {
                     name: s.name.clone(),
                     auth_schemes: s.auth_schemes.clone(),
                     read_rules: s.read_rules.iter().map(RequestRuleDto::from).collect(),
+                    multiple: s.multiple,
                 })
                 .collect(),
             config_keys: m.config_keys.clone(),
@@ -575,6 +578,9 @@ pub struct ManifestDiffDto {
     pub capabilities: ManifestDiffGroupDto,
     /// Connection slot names.
     pub connections: ManifestDiffGroupDto,
+    /// Names of the connection slots that declare `multiple`: may hold
+    /// several named connections. An added one asks for a step-up.
+    pub multiple: ManifestDiffGroupDto,
     /// `<slot>: <scheme>`.
     pub auth_schemes: ManifestDiffGroupDto,
     /// `<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key
@@ -682,6 +688,7 @@ impl From<&ManifestDiff> for ManifestDiffDto {
         Self {
             capabilities: (&d.capabilities).into(),
             connections: (&d.connections).into(),
+            multiple: (&d.multiple).into(),
             auth_schemes: (&d.auth_schemes).into(),
             read_rules: (&d.read_rules).into(),
             config_keys: (&d.config_keys).into(),
@@ -728,6 +735,11 @@ pub struct FetchedPluginUpgradeDto {
     pub current_manifest_sha256: String,
     pub current_image: String,
     pub diff: ManifestDiffDto,
+    /// The connections the upgrade deletes with their credentials, as
+    /// `<slot>/<name>`: every connection bound in a slot the new manifest
+    /// does not declare, and each whose auth scheme its slot no longer
+    /// lists.
+    pub deleted_connections: Vec<String>,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
     /// manifest asks for that the installed one did not, and a new image
     /// (any digest other than the installed one is new code); else a source
@@ -767,8 +779,10 @@ pub struct UninstalledPluginDto {
     pub name: String,
 }
 
-/// One connection slot of an installation and what an admin bound to it.
-/// Never carries the credential, nor its secret key.
+/// One connection slot of an installation and what an admin bound in it.
+/// Its top-level binding fields describe the slot's connection `default`;
+/// `connections` lists every connection bound in it. Never carries a
+/// credential, nor its secret key.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PluginConnectionDto {
     /// The manifest's slot name.
@@ -797,30 +811,101 @@ pub struct PluginConnectionDto {
     pub updated_by: Option<String>,
     /// Unix-ms.
     pub updated_at: Option<i64>,
+    /// The slot may hold several named connections, not only `default`.
+    pub multiple: bool,
+    /// Every connection bound in the slot, `default` first, then by name.
+    pub connections: Vec<PluginSlotConnectionDto>,
 }
 
+/// One named connection bound in a slot (ADR 0097 §5). Never carries the
+/// credential, nor its secret key.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PluginSlotConnectionDto {
+    /// Its name in the slot: a DNS-1123 label; `default` is the one a step
+    /// that names none uses.
+    pub name: String,
+    /// Where every request on it goes — and nowhere else.
+    pub base_url: String,
+    pub auth_scheme: String,
+    /// Whether the credential is present in the secret store. Write-only:
+    /// no endpoint returns it.
+    pub credential_set: bool,
+    /// The CA certificates (PEM) that are the ONLY trust anchors for
+    /// `base_url`; absent = the platform's roots.
+    pub ca_pem: Option<String>,
+    /// `base_url` is plain `http://`: the credential crosses the network in
+    /// the clear.
+    pub insecure_http: bool,
+    pub updated_by: String,
+    /// Unix-ms.
+    pub updated_at: i64,
+    /// When the plugin's last request through it was forwarded, from the
+    /// broker journal's last 14 days (Unix-ms); absent when none was.
+    pub last_call_at: Option<i64>,
+}
+
+/// A slot as the list shows it, from every binding of the installation
+/// (`bound`) and each connection's newest call (`last_calls`, Unix-ms by
+/// slot and name).
 pub(super) fn connection_dto(
     slot: &ConnectionSlot,
-    bound: Option<&PluginConnection>,
+    bound: &[PluginConnection],
     credential_keys: &std::collections::BTreeSet<String>,
+    last_calls: &BTreeMap<(String, String), i64>,
 ) -> PluginConnectionDto {
+    let mut in_slot: Vec<&PluginConnection> =
+        bound.iter().filter(|c| c.slot == slot.name).collect();
+    in_slot.sort_by(|a, b| {
+        (a.name != DEFAULT_CONNECTION, &a.name).cmp(&(b.name != DEFAULT_CONNECTION, &b.name))
+    });
+    let default = in_slot
+        .iter()
+        .copied()
+        .find(|c| c.name == DEFAULT_CONNECTION);
     PluginConnectionDto {
         slot: slot.name.clone(),
         auth_schemes: slot.auth_schemes.clone(),
         read_rules: slot.read_rules.iter().map(RequestRuleDto::from).collect(),
-        configured: bound.is_some(),
-        base_url: bound.map(|c| c.base_url.clone()),
-        auth_scheme: bound.map(|c| c.auth_scheme.as_str().to_string()),
-        credential_set: bound.is_some_and(|c| credential_keys.contains(&c.credential_ref)),
-        ca_pem: bound.and_then(|c| c.ca_pem.clone()),
-        insecure_http: bound.is_some_and(|c| c.base_url.starts_with("http://")),
-        updated_by: bound.map(|c| c.updated_by.clone()),
-        updated_at: bound.map(|c| c.updated_at),
+        configured: default.is_some(),
+        base_url: default.map(|c| c.base_url.clone()),
+        auth_scheme: default.map(|c| c.auth_scheme.as_str().to_string()),
+        credential_set: default.is_some_and(|c| credential_keys.contains(&c.credential_ref)),
+        ca_pem: default.and_then(|c| c.ca_pem.clone()),
+        insecure_http: default.is_some_and(|c| c.base_url.starts_with("http://")),
+        updated_by: default.map(|c| c.updated_by.clone()),
+        updated_at: default.map(|c| c.updated_at),
+        multiple: slot.multiple,
+        connections: in_slot
+            .into_iter()
+            .map(|c| slot_connection_dto(c, credential_keys, last_calls))
+            .collect(),
     }
 }
 
-/// `PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}`: bind the slot's
-/// destination and credential, replacing any previous binding whole.
+/// One binding as the API shows it, with its newest call from `last_calls`
+/// (Unix-ms by slot and name).
+pub(super) fn slot_connection_dto(
+    c: &PluginConnection,
+    credential_keys: &std::collections::BTreeSet<String>,
+    last_calls: &BTreeMap<(String, String), i64>,
+) -> PluginSlotConnectionDto {
+    PluginSlotConnectionDto {
+        name: c.name.clone(),
+        base_url: c.base_url.clone(),
+        auth_scheme: c.auth_scheme.as_str().to_string(),
+        credential_set: credential_keys.contains(&c.credential_ref),
+        ca_pem: c.ca_pem.clone(),
+        insecure_http: c.base_url.starts_with("http://"),
+        updated_by: c.updated_by.clone(),
+        updated_at: c.updated_at,
+        last_call_at: last_calls.get(&(c.slot.clone(), c.name.clone())).copied(),
+    }
+}
+
+/// `PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}` (the slot's
+/// `default`) and `PUT …/slots/{slot}/connections/{connection}`: bind the
+/// connection's destination and credential, replacing any previous binding
+/// of that name whole.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PutPluginConnectionRequest {
@@ -885,6 +970,10 @@ pub struct BrokerJournalEntryDto {
     pub phase: BrokerJournalPhaseDto,
     /// The connection slot the request named (it may name no real slot).
     pub slot: String,
+    /// The connection in the slot the request named, as sent (it may name
+    /// no real connection): `default` on the short route, and on rows from
+    /// before named connections; empty when the path named no slot.
+    pub connection: String,
     pub method: String,
     /// The request path after the slot, as the plugin sent it.
     pub path: String,
@@ -929,6 +1018,12 @@ pub struct BrokerJournalQuery {
     /// `true`: only rows with a `denied_reason` (refusals and streams that
     /// ended short).
     pub denied: Option<bool>,
+    /// Only rows that named this connection slot. Given with `connection`:
+    /// a name may be bound in two slots.
+    pub slot: Option<String>,
+    /// Only rows that named this connection in `slot`; given with `slot`.
+    /// Rows from before named connections read as `default`.
+    pub connection: Option<String>,
 }
 
 pub(super) const BROKER_JOURNAL_DEFAULT_LIMIT: u32 = 100;
@@ -954,6 +1049,7 @@ pub(super) fn broker_journal_dto(record: BrokerJournalRecord) -> BrokerJournalEn
         request_id: e.request_id,
         phase: e.phase.into(),
         slot: e.slot,
+        connection: e.connection,
         method: e.method,
         path: e.path,
         upstream_path: e.upstream_path,
@@ -968,12 +1064,30 @@ pub(super) fn broker_journal_dto(record: BrokerJournalRecord) -> BrokerJournalEn
 
 impl crate::base::people::ShowsPeople for PluginConnectionDto {
     fn refs(&self) -> Vec<&str> {
-        self.updated_by.as_deref().into_iter().collect()
+        let mut refs: Vec<&str> = self.updated_by.as_deref().into_iter().collect();
+        refs.extend(
+            self.connections
+                .iter()
+                .flat_map(crate::base::people::ShowsPeople::refs),
+        );
+        refs
     }
     fn show(&mut self, people: &crate::base::people::People) {
         if let Some(by) = &mut self.updated_by {
             people.show_one(by);
         }
+        for c in &mut self.connections {
+            crate::base::people::ShowsPeople::show(c, people);
+        }
+    }
+}
+
+impl crate::base::people::ShowsPeople for PluginSlotConnectionDto {
+    fn refs(&self) -> Vec<&str> {
+        vec![self.updated_by.as_str()]
+    }
+    fn show(&mut self, people: &crate::base::people::People) {
+        people.show_one(&mut self.updated_by);
     }
 }
 

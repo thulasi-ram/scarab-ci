@@ -29,7 +29,7 @@
 //!   canonically**, never the raw text the Plugin sent, so the upstream sees
 //!   exactly the request the rule admitted.
 
-use crate::{ConnectionSlot, RequestRule};
+use crate::{is_dns1123_label, ConnectionSlot, PluginError, RequestRule};
 
 /// How long a broker journal entry is kept (owner default 9: 14 days). The
 /// retention sweeper prunes older rows under its leader lease.
@@ -50,6 +50,28 @@ pub const MAX_CONNECTION_CA_PEM_BYTES: usize = 64 * 1024;
 /// The longest credential the broker will inject. A bearer token is a
 /// header value; a few KiB covers JWTs with fat claims.
 pub const MAX_CONNECTION_CREDENTIAL_BYTES: usize = 8 * 1024;
+
+/// The connection a slot holds when it holds one, and the one a request,
+/// a step or a binding that names none means (ADR 0097 §5). A slot without
+/// [`ConnectionSlot::multiple`] holds only this one.
+pub const DEFAULT_CONNECTION: &str = "default";
+
+/// The most connections one slot may hold (ADR 0097 §8).
+pub const MAX_CONNECTIONS_PER_SLOT: usize = 32;
+
+/// The connection-name rule (ADR 0097 §5): a DNS-1123 label, so a name is
+/// safe as a broker path segment, a URL path parameter and a journal value
+/// without any encoding.
+pub fn validate_connection_name(name: &str) -> Result<(), PluginError> {
+    if is_dns1123_label(name) {
+        Ok(())
+    } else {
+        Err(PluginError::Invalid(format!(
+            "connection name `{name}` must be a DNS-1123 label: 1-63 lowercase letters, digits \
+             or `-`, starting and ending with a letter or digit"
+        )))
+    }
+}
 
 /// How the broker presents a PluginConnection's credential upstream
 /// ([`crate::KNOWN_AUTH_SCHEMES`]).
@@ -83,7 +105,8 @@ impl PluginConnectionAuthScheme {
 }
 
 /// An org admin's binding of a credential to the one destination it may be
-/// used against, for one connection slot of one installation (ADR-0072 §5).
+/// used against, for one named connection of one connection slot of one
+/// installation (ADR-0072 §5, ADR 0097 §5).
 ///
 /// The credential's bytes live in the SecretProvider; the row holds only
 /// `credential_ref`, a server-minted handle that is never shown. Every edit
@@ -94,6 +117,10 @@ pub struct PluginConnection {
     pub installation_id: String,
     /// The manifest's [`ConnectionSlot::name`].
     pub slot: String,
+    /// Its name in the slot ([`validate_connection_name`]), fixed once bound:
+    /// a different name is a different binding. [`DEFAULT_CONNECTION`] is the
+    /// one a request or step that names none uses.
+    pub name: String,
     /// `http(s)://host[:port][/prefix]`, no trailing `/`, no userinfo, query
     /// or fragment. Every proxied request goes here and nowhere else.
     pub base_url: String,
@@ -154,6 +181,11 @@ pub struct BrokerJournalEntry {
     pub installation_id: String,
     /// The slot as the request named it (bounded; may name no real slot).
     pub slot: String,
+    /// The connection as the request named it (bounded; may name none the
+    /// slot holds): [`DEFAULT_CONNECTION`] for a request on the short route,
+    /// and on rows written before the journal recorded it. Empty on a row
+    /// whose path did not parse (its slot is empty too).
+    pub connection: String,
     pub method: String,
     /// The request path after the slot, as sent (bounded).
     pub path: String,
@@ -190,7 +222,7 @@ pub struct BrokerJournalRecord {
 
 /// Which of an installation's journal rows a read returns: newest first, at
 /// most `limit` of them, all older than `before` when that is set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BrokerJournalFilter {
     /// The page size; `0` reads the store's default page.
     pub limit: usize,
@@ -201,6 +233,13 @@ pub struct BrokerJournalFilter {
     /// Only rows with a `denied_reason`: refusals and streams that ended
     /// short.
     pub denied_only: bool,
+    /// Only rows whose request named this slot and [`Self::connection`]:
+    /// one connection. Set both or neither (a name may exist in two slots);
+    /// the store refuses one alone as
+    /// [`PluginStoreError::Invalid`](crate::PluginStoreError::Invalid).
+    pub slot: Option<String>,
+    /// The connection [`Self::slot`] names.
+    pub connection: Option<String>,
 }
 
 impl BrokerJournalFilter {
@@ -553,6 +592,7 @@ mod tests {
                 rule("GET", "/api/v1/applications/*/managed-resources"),
                 rule("HEAD", "/api/v1/stream/applications"),
             ],
+            multiple: false,
         }
     }
 
@@ -809,6 +849,7 @@ mod tests {
             name: "wide".into(),
             auth_schemes: vec!["bearer".into()],
             read_rules: vec![rule("GET", &"/*".repeat(MAX_PROXY_PATH_SEGMENTS))],
+            multiple: false,
         };
         let at_cap = "/a".repeat(MAX_PROXY_PATH_SEGMENTS);
         assert!(match_read_request(&slot, "GET", &at_cap, None).is_ok());
@@ -831,6 +872,35 @@ mod tests {
             match_read_request(&slot, "GET", "/a", Some(&many)),
             Err(ReadRequestRefusal::QueryRefused(_))
         ));
+    }
+
+    /// ADR 0097 §5: a connection name is a DNS-1123 label, so it is one
+    /// broker path segment that never needs decoding.
+    #[test]
+    fn a_connection_name_is_a_dns_1123_label() {
+        let longest = "a".repeat(63);
+        for ok in ["default", "qa", "prod-us", "9", longest.as_str()] {
+            assert_eq!(validate_connection_name(ok), Ok(()), "{ok}");
+        }
+        let too_long = "a".repeat(64);
+        for bad in [
+            "",
+            "-x",
+            "x-",
+            "Qa",
+            "a_b",
+            too_long.as_str(),
+            "a/b",
+            "%71a",
+            "a.b",
+            "..",
+            "qa ",
+        ] {
+            assert!(
+                matches!(validate_connection_name(bad), Err(PluginError::Invalid(_))),
+                "{bad:?} was admitted"
+            );
+        }
     }
 
     #[test]

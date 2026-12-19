@@ -41,11 +41,12 @@ mod upgrade;
 pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, TrustRefusal};
 
 pub use connection::{
-    match_read_request, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
-    BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch,
-    ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, MAX_CONNECTION_BASE_URL_CHARS,
-    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS,
-    MAX_PROXY_PATH_SEGMENTS, MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
+    match_read_request, validate_connection_name, BrokerJournalEntry, BrokerJournalFilter,
+    BrokerJournalPhase, BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme,
+    ReadRequestMatch, ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, DEFAULT_CONNECTION,
+    MAX_CONNECTIONS_PER_SLOT, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
+    MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS, MAX_PROXY_PATH_SEGMENTS,
+    MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
 };
 
 pub use delegation::{
@@ -96,7 +97,9 @@ pub use ui::{
     UiPath, MAX_UI_CONTRIBUTIONS, MAX_UI_ENTRY_CHARS, UI_DATA_SEGMENT, UI_PATH_PREFIX,
 };
 
-pub use upgrade::{ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff};
+pub use upgrade::{
+    connections_an_upgrade_deletes, ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff,
+};
 
 /// The longest installation or plugin name: a DNS-1123 label. Both name
 /// Kubernetes objects in slice (d2).
@@ -316,6 +319,11 @@ pub struct ConnectionSlot {
     pub auth_schemes: Vec<String>,
     #[serde(default)]
     pub read_rules: Vec<RequestRule>,
+    /// May the slot hold several named connections (ADR 0097 §8)? Without
+    /// it the slot holds only [`DEFAULT_CONNECTION`]. Absent when false, so
+    /// the SHA-256 of a manifest approved before it existed does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
 }
 
 /// The auth schemes a slot may name (ADR-0072 §5): `bearer`, which the
@@ -753,6 +761,13 @@ impl ConnectionSlot {
                 return invalid(format!(
                     "connection slot `{}` is a passthrough slot (`none`): it carries only step \
                      credential exchange requests and takes no read rules",
+                    self.name
+                ));
+            }
+            if self.multiple {
+                return invalid(format!(
+                    "connection slot `{}` is a passthrough slot (`none`): it cannot hold several \
+                     connections",
                     self.name
                 ));
             }
@@ -1259,6 +1274,7 @@ mod tests {
                     rule("GET", "/api/v1/applications"),
                     rule("GET", "/api/v1/applications/*/managed-resources"),
                 ],
+                multiple: false,
             }],
             config_keys: vec!["ARGOCD_UI_URL".into()],
             gates: BTreeMap::new(),
@@ -1645,6 +1661,53 @@ mod tests {
         let m: PluginManifest = serde_json::from_str(json).unwrap();
         assert!(m.ui.is_empty());
         assert_eq!(serde_json::to_string(&m).unwrap(), json);
+    }
+
+    /// ADR 0097 §8: `multiple` is absent unless true, so a manifest approved
+    /// before it existed writes the bytes it wrote before (its SHA-256 is
+    /// over them), also when it spells `multiple: false` out. True is kept.
+    #[test]
+    fn a_slot_without_multiple_writes_the_bytes_it_wrote_before() {
+        let json = r#"{"plugin":"p","capabilities":["use_connection"],"connections":[{"name":"api","auth_schemes":["bearer"],"read_rules":[{"method":"GET","path":"/version"}]}],"config_keys":["X"]}"#;
+        let m: PluginManifest = serde_json::from_str(json).unwrap();
+        assert!(!m.connections[0].multiple);
+        assert_eq!(serde_json::to_string(&m).unwrap(), json);
+
+        let explicit = json.replace(r#""read_rules""#, r#""multiple":false,"read_rules""#);
+        let spelled: PluginManifest = serde_json::from_str(&explicit).unwrap();
+        assert_eq!(serde_json::to_string(&spelled).unwrap(), json);
+
+        let mut wide = m.clone();
+        wide.connections[0].multiple = true;
+        let written = serde_json::to_string(&wide).unwrap();
+        assert!(written.contains(r#""multiple":true"#), "{written}");
+        assert_eq!(
+            serde_json::from_str::<PluginManifest>(&written).unwrap(),
+            wide
+        );
+    }
+
+    /// A passthrough slot carries one exchange's requests to one destination
+    /// (ADR-0090): it cannot hold several connections. A bearer slot can.
+    #[test]
+    fn multiple_is_refused_on_a_passthrough_slot_and_allowed_on_a_bearer_slot() {
+        let mut bearer = argo_like();
+        bearer.connections[0].multiple = true;
+        assert_eq!(bearer.validate(), Ok(()));
+
+        let mut passthrough = argo_like();
+        passthrough.connections[0] = ConnectionSlot {
+            name: "aws".into(),
+            auth_schemes: vec!["none".into()],
+            read_rules: vec![],
+            multiple: true,
+        };
+        assert!(matches!(
+            passthrough.validate(),
+            Err(PluginError::InvalidManifest(msg))
+                if msg == "connection slot `aws` is a passthrough slot (`none`): it cannot hold \
+                           several connections"
+        ));
     }
 
     /// `contribute_ui` and its `ui` entries come together, and are admitted

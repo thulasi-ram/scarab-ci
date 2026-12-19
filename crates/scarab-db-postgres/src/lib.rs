@@ -112,6 +112,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY runs_replace_waiting_idx ON runs (concurrency_group, created_at) \
          WHERE concurrency_policy = 'replace-waiting'",
     ),
+    (
+        "plugin_broker_journal_connection_idx",
+        "CREATE INDEX CONCURRENTLY plugin_broker_journal_connection_idx \
+         ON plugin_broker_journal (installation_id, slot, connection, id DESC)",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

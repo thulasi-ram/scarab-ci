@@ -1,7 +1,10 @@
-//! Parsing what an `invoke:` calls (a repository file, an installed library or
-//! a plugin gate) and the path a repository library resolves to.
+//! Reading what an `invoke:` calls (a repository file, an installed library or
+//! a plugin gate), written as a string or a map with `connections:`, and the
+//! path a repository library resolves to.
 
 use crate::ir::library_name_error;
+use crate::step::{ConnectionChoice, Invoke, StepSpec};
+use std::collections::BTreeMap;
 
 /// What an `invoke:` names (ADR-0076 §1), parsed from its prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +34,175 @@ impl InvokeTarget {
 /// with the invoke step's own id.
 pub(crate) fn is_plugin_invoke(raw: &str) -> bool {
     matches!(parse_invoke_target(raw), Ok(InvokeTarget::Plugin(_)))
+}
+
+/// Whether `step` is a node at its own level, read as a Step by its id: a
+/// Step that invokes nothing, or a plugin gate. A library invoke is read
+/// through the outputs it exposes instead.
+pub(crate) fn is_own_node(step: &StepSpec) -> bool {
+    matches!(invoke_of(step), None | Some(Ok(InvokeTarget::Plugin(_))))
+}
+
+/// The kinds of target the map form of `invoke:` names, each the prefix of
+/// the short form.
+const KINDS: [&str; 3] = ["plugin", "lib", "file"];
+
+/// What an `invoke:` says, read from its short string or its map (ADR 0097
+/// §2): the target with its prefix, `connections:` as written, and what is
+/// wrong with the value. The map's problems are kept here, not refused by
+/// serde, so the compiler names the Step.
+pub(crate) struct ReadInvoke {
+    /// The target with its prefix (`plugin:<installation>/<gate>`), when
+    /// the value names exactly one kind.
+    target: Option<String>,
+    /// `connections:` as written, slot to text. Empty when absent.
+    connections: BTreeMap<String, String>,
+    /// What is wrong with the value, each a sentence without the Step.
+    problems: Vec<String>,
+}
+
+impl ReadInvoke {
+    /// Read `invoke` as written.
+    pub(crate) fn of(invoke: &Invoke) -> Self {
+        match invoke.written() {
+            serde_json::Value::String(text) => ReadInvoke {
+                target: Some(text.clone()),
+                connections: BTreeMap::new(),
+                problems: Vec::new(),
+            },
+            serde_json::Value::Object(map) => read_map(map),
+            other => ReadInvoke {
+                target: None,
+                connections: BTreeMap::new(),
+                problems: vec![format!(
+                    "`invoke:` must be a target with its prefix (`plugin:<installation>/<gate>`, \
+                     `lib:<name>`, `file:<path>`) or a map naming one of `plugin:`, `lib:` or \
+                     `file:`, not `{other}`"
+                )],
+            },
+        }
+    }
+
+    /// The target with its prefix (`file:…`, `lib:…`, `plugin:…`) as the
+    /// short form writes it; `None` when the value names no kind or two.
+    pub(crate) fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    /// What is wrong with the value: no kind or two, an unknown key, a kind
+    /// or a connection that is not text, `connections:` that is not a map
+    /// or stands beside `lib:` or `file:`. Each names no Step.
+    pub(crate) fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    /// Each `connections:` entry, slot to the connection it chooses, or to
+    /// the refusal of text that is neither a connection name nor exactly
+    /// `${{ inputs.<name> }}`.
+    pub(crate) fn connection_choices(&self) -> Vec<(&str, Result<ConnectionChoice, String>)> {
+        self.connections
+            .iter()
+            .map(|(slot, text)| {
+                let choice = ConnectionChoice::parse(text).ok_or_else(|| {
+                    format!(
+                        "`connections.{slot}` must be a connection name or exactly \
+                         `${{{{ inputs.<name> }}}}`, not `{text}`"
+                    )
+                });
+                (slot.as_str(), choice)
+            })
+            .collect()
+    }
+}
+
+/// The map form of `invoke:`: exactly one of `plugin:`, `lib:` or `file:`,
+/// and `connections:` beside `plugin:` only.
+fn read_map(map: &serde_json::Map<String, serde_json::Value>) -> ReadInvoke {
+    let mut problems = Vec::new();
+    let mut kinds: Vec<(&str, &serde_json::Value)> = Vec::new();
+    let mut connections = BTreeMap::new();
+    let mut has_connections = false;
+    for (key, value) in map {
+        if let Some(kind) = KINDS.iter().copied().find(|k| *k == key.as_str()) {
+            kinds.push((kind, value));
+        } else if key == "connections" {
+            has_connections = true;
+            match value {
+                serde_json::Value::Object(slots) => {
+                    for (slot, v) in slots {
+                        match v {
+                            serde_json::Value::String(text) => {
+                                connections.insert(slot.clone(), text.clone());
+                            }
+                            // A number, a bool or null is not a name,
+                            // even where its text would be one.
+                            other => problems.push(format!(
+                                "`connections.{slot}` must be text: a connection name or \
+                                 exactly `${{{{ inputs.<name> }}}}`, not `{other}`"
+                            )),
+                        }
+                    }
+                }
+                _ => problems.push(
+                    "`connections:` must be a map from a connection slot to a connection \
+                     name"
+                        .to_string(),
+                ),
+            }
+        } else {
+            problems.push(format!(
+                "`invoke:` has an unknown key `{key}`; it takes one of `plugin:`, `lib:` or \
+                 `file:`, and `connections:` beside `plugin:`"
+            ));
+        }
+    }
+    // In the order `KINDS` lists them, however the map was written.
+    kinds.sort_by_key(|(kind, _)| KINDS.iter().position(|k| k == kind));
+    let target = match kinds.as_slice() {
+        [] => {
+            problems.push(
+                "`invoke:` names no target; name one of `plugin:`, `lib:` or `file:`".to_string(),
+            );
+            None
+        }
+        [(kind, value)] => match value {
+            serde_json::Value::String(rest) => {
+                if has_connections && *kind != "plugin" {
+                    problems.push("`connections:` is allowed only beside `plugin:`".to_string());
+                }
+                Some(format!("{kind}:{rest}"))
+            }
+            _ => {
+                problems.push(format!(
+                    "`invoke:`'s `{kind}:` must be text: the target it names"
+                ));
+                None
+            }
+        },
+        many => {
+            let named: Vec<String> = many.iter().map(|(k, _)| format!("`{k}:`")).collect();
+            problems.push(format!(
+                "`invoke:` names {}; name one of `plugin:`, `lib:` or `file:`",
+                named.join(" and ")
+            ));
+            None
+        }
+    };
+    ReadInvoke {
+        target,
+        connections,
+        problems,
+    }
+}
+
+/// What `step`'s `invoke:` names: `None` when it invokes nothing, an error
+/// when the value or its target does not read.
+pub(crate) fn invoke_of(step: &StepSpec) -> Option<Result<InvokeTarget, String>> {
+    let read = ReadInvoke::of(step.invoke.as_ref()?);
+    Some(match read.target() {
+        Some(target) => parse_invoke_target(target),
+        None => Err(read.problems().join("; ")),
+    })
 }
 
 /// Parse an `invoke:` value into its [`InvokeTarget`] (ADR-0076 §1). Every

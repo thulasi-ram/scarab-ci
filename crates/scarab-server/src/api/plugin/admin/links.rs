@@ -31,7 +31,8 @@ use crate::plugin::store::plugin_store_api_error;
 use crate::step_up::ops::url_lines;
 use crate::step_up::GuardCtx;
 
-use super::{normalize_connection_base_url, org_admin, store};
+use super::connections::normalize_connection_base_url;
+use super::{org_admin, store};
 
 /// One link slot of an installation and the base URL bound to it.
 #[derive(Debug, Serialize, ToSchema)]
