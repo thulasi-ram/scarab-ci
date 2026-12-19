@@ -1,11 +1,17 @@
-//! `impl UploadStore for PostgresDb`: the `uploads` rows (migration 0144).
+//! `impl UploadStore for PostgresDb`: the `uploads` rows (migration 0144);
+//! and `impl RunFileStore`: the `run_file_inputs` rows (migration 0145).
 
-use scarab_engine::ports::{Inserted, SignedInVia, Upload, UploadStore, UploadTotals};
+use scarab_engine::ports::{
+    Claim, Inserted, RunFileRoot, RunFileStore, SignedInVia, Upload, UploadOwner, UploadStore,
+    UploadTotals,
+};
 
 use crate::*;
 
 const UPLOAD_COLUMNS: &str = "id, org, project, object_key, sha256, size, filename, uploader, \
      signed_in_via, api_token_id, created_at, expires_at, claimed_by_run";
+
+const UNIQUE_VIOLATION: &str = "23505";
 
 fn upload_from_row(row: &sqlx::postgres::PgRow) -> Result<Upload, DbError> {
     let via: String = row.get("signed_in_via");
@@ -146,5 +152,166 @@ impl UploadStore for PostgresDb {
         .await
         .map_err(db_err)?;
         rows.iter().map(upload_from_row).collect()
+    }
+
+    async fn claim_uploads(
+        &self,
+        ids: &[String],
+        run: &RunId,
+        owner: &UploadOwner,
+        now: Timestamp,
+    ) -> Result<Claim, DbError> {
+        if ids.is_empty() {
+            return Ok(Claim::Claimed(Vec::new()));
+        }
+        // The CTE locks the rows in id order, so two claims naming the
+        // same Uploads wait on each other instead of deadlocking; the
+        // UPDATE re-checks `claimed_by_run IS NULL`, the compare-and-set:
+        // a row another claim took while this waited no longer matches.
+        // The sweep's delete locks only rows expired 15 minutes before
+        // `now`, which this never locks. The org and Project compare
+        // ignoring ASCII case (see `UploadOwner`).
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let rows = sqlx::query(
+            r#"WITH want AS (
+                 SELECT id FROM uploads
+                 WHERE id = ANY($1) AND claimed_by_run IS NULL
+                   AND uploader = $3
+                   AND lower(org COLLATE "C") = lower($4 COLLATE "C")
+                   AND lower(project COLLATE "C") = lower($5 COLLATE "C")
+                   AND expires_at > $6
+                   AND EXISTS (SELECT 1 FROM runs
+                               WHERE id = $2 AND creating AND status = 'pending')
+                 ORDER BY id
+                 FOR UPDATE
+             )
+             UPDATE uploads u SET claimed_by_run = $2
+             FROM want w
+             WHERE u.id = w.id AND u.claimed_by_run IS NULL
+             RETURNING u.*"#,
+        )
+        .bind(ids)
+        .bind(&run.0)
+        .bind(&owner.uploader)
+        .bind(&owner.org)
+        .bind(&owner.project)
+        .bind(now.0)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if rows.len() != ids.len() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(Claim::Lost);
+        }
+        let mut claimed = rows
+            .iter()
+            .map(upload_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit().await.map_err(db_err)?;
+        claimed.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(Claim::Claimed(claimed))
+    }
+
+    async fn release_upload_claims(&self, run: &RunId) -> Result<u32, DbError> {
+        let done = sqlx::query("UPDATE uploads SET claimed_by_run = NULL WHERE claimed_by_run = $1")
+            .bind(&run.0)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
+    }
+
+    async fn release_claims_of_ended_creations(
+        &self,
+        after: Timestamp,
+        limit: u32,
+    ) -> Result<u32, DbError> {
+        // As the sweep's delete: the CTE locks what it picks, and the
+        // UPDATE repeats the join and every predicate. Under READ COMMITTED
+        // a row whose claim moved to another Run while this waited on its
+        // lock is read again after that commits, and no longer joins an
+        // ended creation; an UPDATE that re-checked only the id would free
+        // a live Run's claim.
+        let done = sqlx::query(
+            "WITH freed AS (
+                 SELECT u.id FROM uploads u JOIN runs r ON r.id = u.claimed_by_run
+                 WHERE u.claimed_by_run IS NOT NULL AND u.expires_at > $1
+                   AND r.creating AND r.status <> 'pending'
+                 ORDER BY u.expires_at, u.id
+                 LIMIT $2
+                 FOR UPDATE OF u
+             )
+             UPDATE uploads u SET claimed_by_run = NULL
+             FROM freed f, runs r
+             WHERE u.id = f.id AND u.claimed_by_run = r.id
+               AND r.creating AND r.status <> 'pending'",
+        )
+        .bind(after.0)
+        .bind(i64::from(limit))
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
+    }
+}
+
+#[async_trait]
+impl RunFileStore for PostgresDb {
+    async fn insert_run_file_roots(
+        &self,
+        run: &RunId,
+        rows: &[RunFileRoot],
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let params: Vec<&str> = rows.iter().map(|r| r.param.as_str()).collect();
+        let paths: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+        let roots: Vec<&str> = rows.iter().map(|r| r.root.as_str()).collect();
+        let uploads: Vec<Option<&str>> = rows.iter().map(|r| r.upload_id.as_deref()).collect();
+        // One statement: every row or none.
+        sqlx::query(
+            "INSERT INTO run_file_inputs (run_id, param, path, root, upload_id, created_at)
+             SELECT $1, t.param, t.path, t.root, t.upload_id, $6
+             FROM UNNEST($2::TEXT[], $3::TEXT[], $4::TEXT[], $5::TEXT[])
+                  AS t(param, path, root, upload_id)",
+        )
+        .bind(&run.0)
+        .bind(&params)
+        .bind(&paths)
+        .bind(&roots)
+        .bind(&uploads)
+        .bind(now.0)
+        .execute(self.pool())
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::Database(d) if d.code().as_deref() == Some(UNIQUE_VIOLATION) => {
+                DbError::Conflict
+            }
+            other => db_err(other),
+        })?;
+        Ok(())
+    }
+
+    async fn run_file_roots(&self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT param, path, root, upload_id FROM run_file_inputs
+               WHERE run_id = $1
+               ORDER BY path COLLATE "C", param COLLATE "C""#,
+        )
+        .bind(&run.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| RunFileRoot {
+                param: r.get("param"),
+                path: r.get("path"),
+                root: r.get("root"),
+                upload_id: r.get("upload_id"),
+            })
+            .collect())
     }
 }
