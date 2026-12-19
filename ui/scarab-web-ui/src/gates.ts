@@ -199,8 +199,8 @@ export function conditionNotApproved(s: GateStatusLike): GateConditionLike | nul
  *  condition never decided (a need failed). */
 export type GateConditionLines = {
   expression: string;
-  /** The values it read (`conditionReads`). */
-  reads: string[];
+  /** The values it read (`conditionReadItems`). */
+  reads: ConditionRead[];
   verdict: string | null;
 };
 
@@ -215,7 +215,7 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
   else if (!c && sc?.state === "asked_again") verdict = `not decided for this wait: ${askedAgainText(sc)}`;
   else if (!c && sc?.state === "asked_anyway") verdict = "not decided for this wait: a person was asked";
   else if (!c && isGateOpen(s)) verdict = "decided when the gate is reached";
-  return { expression, reads: conditionReads(c?.values), verdict };
+  return { expression, reads: conditionReadItems(c?.values), verdict };
 }
 
 // --- Skipped by condition ----------------------------------------------------
@@ -267,7 +267,7 @@ export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines
   else if (c?.state === "asked_again") verdict = askedAgainText(c);
   else if (s.status === "pending") verdict = "decided when the step is reached";
   const asked = c?.state === "asked_anyway" || c?.state === "asked_again";
-  return { expression, reads: asked ? [] : conditionReads(c?.values), verdict };
+  return { expression, reads: asked ? [] : conditionReadItems(c?.values), verdict };
 }
 
 /** Can a person Ask anyway on this Step now? A `manual` gate its

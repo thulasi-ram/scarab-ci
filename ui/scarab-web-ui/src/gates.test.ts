@@ -698,7 +698,7 @@ describe("a gate approved by condition", () => {
     });
     expect(gateConditionLines(approved)).toEqual({
       expression: "outputs.coverage.percent >= 80",
-      reads: ["outputs.coverage.percent = 91.2"],
+      reads: [{ path: "outputs.coverage.percent", text: "91.2", long: false }],
       verdict: null,
     });
     expect(tryWords(1, { id: "a1", outcome: "succeeded" }, "Wait", approved.gate_resolution)).toBe(
@@ -776,7 +776,7 @@ describe("a step skipped by condition", () => {
   it("shows the condition, what it read, and that it skipped the step; a gate offers Ask anyway", () => {
     expect(skipConditionLines(skipped)).toEqual({
       expression,
-      reads: ["outputs.plan = []"],
+      reads: [{ path: "outputs.plan", text: "[]", long: false }],
       verdict: "skipped by condition",
     });
     expect(canAskAnyway(skipped)).toBe(true);
@@ -812,6 +812,15 @@ describe("a step skipped by condition", () => {
       reads: [],
       verdict: "asks a person: c.lee rejected it earlier in this run",
     });
+  });
+
+  it("keeps a whole list it read off the line, indented", () => {
+    const plan = [
+      { matrix: { phase: "base" }, results: { changes: 0 }, status: "succeeded" },
+      { matrix: { phase: "app" }, results: { changes: 0 }, status: "succeeded" },
+    ];
+    const lines = skipConditionLines({ ...skipped, skip_condition: { ...skipped.skip_condition, values: { "outputs.plan": plan } } });
+    expect(lines?.reads).toEqual([{ path: "outputs.plan", text: JSON.stringify(plan, null, 2), long: true }]);
   });
 
   it("a step not reached yet shows its condition, undecided", () => {

@@ -6,6 +6,7 @@
 // for every gate kind; a gate whose needs are unmet lists with both disabled.
 import { createSignal, For, Show } from "solid-js";
 import { approveGate, rejectGate, type StepStatus } from "../api/client";
+import ConditionReads from "./ConditionReads";
 import {
   actionableGateIds,
   actionableGates,
@@ -182,34 +183,14 @@ export default function RunGateBar(props: {
                     for the line (a whole list) goes below, indented, in a
                     box that scrolls. */}
                 <Show when={conditionNotApproved(g())}>
-                  {(c) => {
-                    const reads = () => conditionReadItems(c().values);
-                    const short = () => reads().filter((r) => !r.long);
-                    const long = () => reads().filter((r) => r.long);
-                    return (
-                      <>
-                        <span class="gate-cond">
-                          <span class="mono">{c().expression}</span>
-                          <Show when={short().length > 0}>
-                            <span class="mono"> · {short().map((r) => `${r.path} = ${r.text}`).join(", ")}</span>
-                          </Show>
-                          {` · ${conditionVerdictText(c())}`}
-                        </span>
-                        <Show when={long().length > 0}>
-                          <div class="gate-cond-long">
-                            <For each={long()}>
-                              {(r) => (
-                                <div>
-                                  <span class="mono">{r.path} =</span>
-                                  <pre class="mono" tabindex="0">{r.text}</pre>
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                      </>
-                    );
-                  }}
+                  {(c) => (
+                    <ConditionReads
+                      class="gate-cond"
+                      lead={<span class="mono">{c().expression}</span>}
+                      reads={conditionReadItems(c().values)}
+                      verdict={conditionVerdictText(c())}
+                    />
+                  )}
                 </Show>
                 <Show when={approvalReleaseIn(g(), props.now)}>
                   {(left) => (

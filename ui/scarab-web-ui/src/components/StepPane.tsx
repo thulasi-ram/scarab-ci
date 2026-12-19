@@ -83,6 +83,7 @@ import TryStrip from "./TryStrip";
 import { StepWithheld } from "./Withheld";
 import { type FilmstripTry } from "../attempts";
 import Pill from "./Pill";
+import ConditionReads from "./ConditionReads";
 import { LogError, LogLoading, LogMarkerRow, LogSkeleton } from "./LogStates";
 
 export type PaneTab = "error" | "logs" | "results" | "workspace" | "source" | "gate";
@@ -880,18 +881,24 @@ export default function StepPane(props: {
             <Show when={props.gateCondition}>
               {(c) => (
                 <div class="gate-status gate-cond-line">
-                  {`approve_when: ${c().expression}`}
-                  <Show when={c().reads.length > 0}>{` · read ${c().reads.join(", ")}`}</Show>
-                  <Show when={c().verdict}>{(v) => ` · ${v()}`}</Show>
+                  <ConditionReads
+                    lead={`approve_when: ${c().expression}`}
+                    reads={c().reads}
+                    readsLabel="read "
+                    verdict={c().verdict}
+                  />
                 </div>
               )}
             </Show>
             <Show when={props.skipCondition}>
               {(c) => (
                 <div class="gate-status gate-cond-line" role="status">
-                  {`skip_when: ${c().expression}`}
-                  <Show when={c().reads.length > 0}>{` · read ${c().reads.join(", ")}`}</Show>
-                  <Show when={c().verdict}>{(v) => ` · ${v()}`}</Show>
+                  <ConditionReads
+                    lead={`skip_when: ${c().expression}`}
+                    reads={c().reads}
+                    readsLabel="read "
+                    verdict={c().verdict}
+                  />
                 </div>
               )}
             </Show>
