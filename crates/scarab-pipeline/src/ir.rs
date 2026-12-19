@@ -201,7 +201,7 @@ impl PipelineIr {
     pub fn file_placements(&self) -> Vec<FilePlacement> {
         let declared = &self.interface.inputs;
         let mut all = file_placements(None, declared);
-        for step in self.steps.iter().filter(|s| s.gate.is_none()) {
+        for step in self.steps.iter().filter(|s| !s.is_gate()) {
             all.extend(file_placements(step.scope.as_ref(), declared));
         }
         let mut kept: std::collections::BTreeMap<(String, String), Option<u64>> =

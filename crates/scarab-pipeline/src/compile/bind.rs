@@ -63,9 +63,18 @@ pub(super) fn plugin_gate_nodes(
     let before = diagnostics.len();
     params::validate_param_specs(&def.interface.inputs, &what, diagnostics);
     check_with(step, &what, &def.interface.inputs, diagnostics);
+    // A plugin gate takes no file (`validate_gate_interface` says so), so a
+    // file input of its interface is not bound, and not reported twice.
+    let bindable: Vec<ParamSpec> = def
+        .interface
+        .inputs
+        .iter()
+        .filter(|p| p.r#type != ParamType::File)
+        .cloned()
+        .collect();
     let bound = bind_with(
         step,
-        &def.interface.inputs,
+        &bindable,
         &what,
         level,
         siblings,
@@ -400,6 +409,20 @@ pub(crate) fn bind_with(
     let mut with_templates: Vec<&str> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     for p in inputs {
+        // A file input is bound to the caller's file input, never rendered
+        // (ADR 0096 §4). Missing, it is reported by `check_with`.
+        if p.r#type == ParamType::File {
+            if let Some(raw) = step.with.get(&p.name) {
+                match bind_file(p, raw, level) {
+                    Ok(Some(b)) => {
+                        bindings.insert(p.name.clone(), b);
+                    }
+                    Ok(None) => {}
+                    Err(e) => diagnostics.push(format!("{at} `with.{}`: {e}", p.name)),
+                }
+            }
+            continue;
+        }
         let value = match step.with.get(&p.name) {
             Some(raw) if raw.contains("${{") => {
                 if let Err(e) = cel::check_interpolation(raw) {
@@ -513,6 +536,74 @@ pub(crate) fn bind_with(
         caller_run_steps,
         with_needs,
     }
+}
+
+/// Bind the library file input `p` to the caller's file input that `raw`
+/// names (ADR 0096 §4). `raw` must be exactly `${{ inputs.<name> }}` of a
+/// file input: one the Pipeline declares, or one the caller, itself a
+/// library, has bound to a file, which names the Run's file input in turn.
+/// `Ok(None)` when the problem was already reported: `p` has no `path:`, or
+/// the caller's own file input is not bound.
+fn bind_file(p: &ParamSpec, raw: &str, level: &Level<'_>) -> Result<Option<Binding>, String> {
+    let Some(path) = p.path.as_deref() else {
+        return Ok(None);
+    };
+    let Some(x) = exact_input_name(raw) else {
+        return Err(format!(
+            "`{}` is a file input; bind it to one of your file inputs as \
+             `${{{{ inputs.<name> }}}}`; a literal, a digest, an expression or a `matrix` value \
+             is not a file",
+            p.name
+        ));
+    };
+    let (input, outer_max) = match level.library {
+        None => match declared_input(&x, level) {
+            None => return Err(format!("`inputs.{x}` is not an input of this pipeline")),
+            Some(c) if c.r#type != ParamType::File => {
+                return Err(format!(
+                    "`inputs.{x}` is a `{}` input, not a file input",
+                    c.r#type.as_str()
+                ))
+            }
+            Some(_) => (x, None),
+        },
+        Some((label, _)) => {
+            let bound = match &level.scope.inputs {
+                ScopeInputs::Bound(bindings) => bindings.get(&x),
+                ScopeInputs::Run => None,
+            };
+            match bound.map(|b| &b.value) {
+                Some(BoundValue::File(pl)) => (pl.input().to_string(), pl.max_size()),
+                Some(_) => {
+                    return Err(format!(
+                        "`inputs.{x}` is not a file input of library `{label}`"
+                    ))
+                }
+                None => match declared_input(&x, level) {
+                    // Declared and not bound: its caller's `with:` was
+                    // reported already.
+                    Some(c) if c.r#type == ParamType::File => return Ok(None),
+                    Some(_) => {
+                        return Err(format!(
+                            "`inputs.{x}` is not a file input of library `{label}`"
+                        ))
+                    }
+                    None => {
+                        return Err(format!(
+                            "`inputs.{x}` is not an input of library `{label}`"
+                        ))
+                    }
+                },
+            }
+        }
+    };
+    let max_size = match (p.max_size, outer_max) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    Ok(Some(Binding::file(crate::scope::FilePlacement::new(
+        input, path, max_size,
+    ))))
 }
 
 /// The scope that the templates written at one level of `invoke:` nesting

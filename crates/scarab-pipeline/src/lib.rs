@@ -80,7 +80,7 @@ pub use ir::{
 };
 pub use params::{
     file_input_text, is_hidden_char, text_view, Interface, OutputSpec, ParamSpec, ParamType,
-    FILE_INPUT_HINT, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
+    FILE_INPUT_HINT, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS, MAX_FILE_PLACEMENTS,
 };
 pub use scope::ValueSource;
 pub use step::{

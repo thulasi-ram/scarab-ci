@@ -955,7 +955,8 @@ pub fn unresolved_plugin_gate_stubs<'a>(
 /// `lib:` and `plugin:` targets), every `lib:` it invokes is in `installed`,
 /// and it compiles when invoked. Each input the library requires with no
 /// default is bound to a template, as a caller's `${{ … }}` would be, so the
-/// check needs no values for them; defaults are checked as written.
+/// check needs no values for them; defaults are checked as written. A file
+/// input is bound to a file input of the check's own Pipeline.
 ///
 /// `installed` is the org's other installations; `content` is checked under
 /// `qualified` in their place, so an upgrade is checked against the rest of
@@ -982,7 +983,20 @@ pub fn check_installed_library(
     let mut with = serde_json::Map::new();
     for p in &lib.interface.inputs {
         if p.required && p.default.is_none() {
-            inputs.push(serde_json::json!({ "name": p.name, "type": "string" }));
+            // A file input binds only a file input of its caller (ADR 0096
+            // §4). One byte is the smallest limit, so no library input's
+            // `max_size`, here or in a library it invokes, is below it.
+            inputs.push(if p.r#type == ParamType::File {
+                serde_json::json!({
+                    "name": p.name,
+                    "type": "file",
+                    "path": format!("library-check/{}.in", p.name),
+                    "required": true,
+                    "max_size": 1,
+                })
+            } else {
+                serde_json::json!({ "name": p.name, "type": "string" })
+            });
             with.insert(
                 p.name.clone(),
                 serde_json::Value::String(format!("${{{{ inputs.{} }}}}", p.name)),
