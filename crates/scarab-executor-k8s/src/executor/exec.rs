@@ -186,6 +186,7 @@ impl K8sExecutor {
         pod: &str,
         output_globs: &[String],
         cache_dirs: &[String],
+        inherited_paths: &[String],
     ) -> (DrainExecOutcome, Option<String>) {
         // No read timeout: the command can run quietly for minutes.
         let pods = &self.stream_pods_or(pods);
@@ -206,6 +207,14 @@ impl K8sExecutor {
         for dir in cache_dirs {
             cmd.push("--cache-dirs".to_string());
             cmd.push(dir.clone());
+        }
+        // The Run's file input paths (ADR 0096 §4), from the Pod annotation:
+        // at each one the drain publishes what the Step inherited, never the
+        // file. An image from before the flag exits 10 on it, so a skewed Pod
+        // fails instead of publishing the file.
+        for path in inherited_paths {
+            cmd.push(scarab_workspace_client::INHERITED_PATH_FLAG.to_string());
+            cmd.push(path.clone());
         }
         let params = AttachParams::default()
             .container(WORKSPACE_EGRESS_CONTAINER)

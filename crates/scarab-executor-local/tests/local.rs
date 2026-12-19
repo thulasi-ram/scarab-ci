@@ -35,6 +35,7 @@ fn spec(cmd: &[&str]) -> StepSpec {
         k8s_overlay: None,
         service_take: None,
         registry_auth_decided_off: false,
+        run_file_roots: Vec::new(),
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         credential_server_token: None,

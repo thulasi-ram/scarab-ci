@@ -10,7 +10,8 @@ pub(crate) mod workspace;
 
 use crate::names::{
     forge_token_secret_name, registry_secret_name, sanitize_label, ANNOTATION_ARTIFACT_GLOBS,
-    ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS,
+    ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_FILE_INPUTS, ANNOTATION_WS_INPUTS,
+    ANNOTATION_WS_OUTPUTS,
     RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::secrets::{
@@ -22,7 +23,7 @@ use crate::pod::services::{
     service_pinned_gid, service_sidecar, service_uses_label, SERVICE_TAKE_LABEL,
 };
 use crate::pod::workspace::{
-    workspace_fetch_container, workspace_token_volume, ARTIFACTS_MOUNT_PATH, ARTIFACTS_VOLUME,
+    run_level_marks, snapshot_roots, workspace_fetch_container, workspace_token_volume, ARTIFACTS_MOUNT_PATH, ARTIFACTS_VOLUME,
     CTL_MOUNT_PATH, CTL_VOLUME, DEFAULT_WSFETCH_IMAGE, RESULTS_MOUNT_PATH, RESULTS_VOLUME,
     WORKSPACE_GID, WORKSPACE_MOUNT_PATH, WORKSPACE_TERMINATION_GRACE_SECS, WORKSPACE_TOKEN_VOLUME,
     WORKSPACE_VOLUME,
@@ -492,6 +493,17 @@ pub fn build_pod(
                 spec.workspace_outputs.join(","),
             );
         }
+        // The Run's file inputs this Step receives (ADR 0096 §4), `[{path,
+        // root}]`: evidence of what the Pod was fed, and the transport of
+        // the drain's `--inherited-path` flags, so an adopted Pod drains the
+        // same way after a control-plane restart.
+        if !spec.run_file_roots.is_empty() {
+            annotations.insert(
+                ANNOTATION_FILE_INPUTS.to_string(),
+                serde_json::to_string(&spec.run_file_roots)
+                    .expect("a list of path/root pairs serialises"),
+            );
+        }
         // The cache context (ADR-0065 s1) rides the Pod for the same reason:
         // the drain's --cache-dirs and the settle-side upsert's key must be
         // identical after a control-plane restart. Written only when the key
@@ -519,12 +531,16 @@ pub fn build_pod(
             .as_ref()
             .map(|c| c.restore.as_slice())
             .unwrap_or(&[]);
-        if !spec.workspace_inputs.is_empty() || !cache_restore.is_empty() {
+        // The roots are the Step's inputs, then its Run-level file roots.
+        let roots = snapshot_roots(spec);
+        let marks = run_level_marks(spec);
+        if !roots.is_empty() || !cache_restore.is_empty() {
             if let Some(fetch) = fetch {
                 init_containers.push(workspace_fetch_container(
                     name,
                     fetch,
-                    &spec.workspace_inputs,
+                    &roots,
+                    marks.as_deref(),
                     cache_restore,
                     fetch.cache_restore_home_url(spec).as_deref(),
                     &ws,
@@ -573,6 +589,18 @@ pub fn build_pod(
                 scarab_workspace_client::TRANSFER_BYTE_BUDGET_ENV,
                 &budget.to_string(),
             ));
+        }
+        // The drain's inherited-path rule (ADR 0096 §4) reads the merged
+        // roots and the Run-level marks from this container: with
+        // `--inherited-path` and either one missing it fails closed. Only a
+        // Step that receives a file gets them, so every other Pod is as it
+        // was.
+        if let Some(marks) = &marks {
+            egress_env.push(env_var(
+                scarab_workspace_client::SNAPSHOT_ROOTS_ENV,
+                &roots.join(","),
+            ));
+            egress_env.push(env_var(scarab_workspace_client::RUN_LEVEL_ROOTS_ENV, marks));
         }
         let mut egress_mounts = match artifacts_mount.clone() {
             Some(am) => vec![ws, ctl, am],
