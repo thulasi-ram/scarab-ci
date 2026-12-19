@@ -3,7 +3,7 @@
 //! claims for its file inputs.
 
 use async_trait::async_trait;
-use scarab_engine::ports::{Upload, UploadTotals};
+use scarab_engine::ports::{Inserted, Upload, UploadTotals};
 use scarab_engine::stores::{RunCreationStore, UploadStore};
 use scarab_engine::{DbError, RunId, RunStatus, Timestamp};
 
@@ -381,12 +381,24 @@ impl InMemoryState {
 }
 
 impl InMemoryState {
-    fn insert_upload(&mut self, upload: &Upload) -> Result<(), DbError> {
+    /// Count and insert under the one state lock, as Postgres takes the
+    /// uploader's advisory lock for both.
+    fn insert_upload(&mut self, upload: &Upload, limit: UploadTotals) -> Result<Inserted, DbError> {
         if self.uploads.contains_key(&upload.id) {
             return Err(DbError::Conflict);
         }
+        let held = self.unclaimed_uploads_of(&upload.uploader, upload.created_at);
+        if held.count >= limit.count || held.bytes.saturating_add(upload.size) > limit.bytes {
+            return Ok(Inserted::OverLimit);
+        }
         self.uploads.insert(upload.id.clone(), upload.clone());
-        Ok(())
+        Ok(Inserted::Stored)
+    }
+
+    fn forget_upload(&mut self, id: &str) {
+        if self.uploads.get(id).is_some_and(|u| u.claimed_by_run.is_none()) {
+            self.uploads.remove(id);
+        }
     }
 
     fn upload(&self, id: &str) -> Option<Upload> {
@@ -426,8 +438,17 @@ impl InMemoryState {
 
 #[async_trait]
 impl UploadStore for InMemoryDb {
-    async fn insert_upload(&self, upload: &Upload) -> Result<(), DbError> {
-        self.state().insert_upload(upload)
+    async fn insert_upload(
+        &self,
+        upload: &Upload,
+        limit: UploadTotals,
+    ) -> Result<Inserted, DbError> {
+        self.state().insert_upload(upload, limit)
+    }
+
+    async fn forget_upload(&self, id: &str) -> Result<(), DbError> {
+        self.state().forget_upload(id);
+        Ok(())
     }
 
     async fn upload(&self, id: &str) -> Result<Option<Upload>, DbError> {

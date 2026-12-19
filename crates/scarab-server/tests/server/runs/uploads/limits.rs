@@ -126,36 +126,112 @@ async fn uploads_in_progress_are_limited_per_person_and_per_replica() {
     assert_eq!(w.objects().await, 4);
 }
 
-/// A body that stops arriving is cut off at the time limit, answered 408,
-/// stores nothing, and gives its slot back.
-/// Kills: no time limit (a slow client holds a slot and up to the cap of
+/// A body that never finishes is cut off at the total time limit,
+/// answered 408, stores nothing, and gives its slot back.
+/// Kills: no total limit (a slow client holds a slot and up to the cap of
 /// memory for ever), or a slot kept after the cut.
 #[tokio::test(start_paused = true)]
 async fn a_stalled_body_times_out_and_frees_its_slot() {
     let w = world(UploadLimits {
         per_person: 1,
         body_timeout: Duration::from_secs(60),
+        idle_timeout: Duration::from_secs(3600),
         ..UploadLimits::default()
     })
     .await;
     let wes = w.h.browser_session(scoped("wes")).await;
     // The sender stays alive and sends nothing: the body never ends.
     let (body, _polled, _tx) = gated_body();
-    let (st, answer) =
-        w.h.send(upload_req(&uri("slow", ""), Auth::Cookie(&wes), body))
-            .await;
+    let (st, answer) = w
+        .h
+        .send(upload_req(&uri("slow", ""), Auth::Cookie(&wes), body))
+        .await;
     assert_eq!(st, StatusCode::REQUEST_TIMEOUT, "{answer}");
     assert_eq!(answer["code"], "upload_timed_out", "{answer}");
+    assert!(
+        answer["message"].as_str().unwrap().contains("within 60 seconds"),
+        "{answer}"
+    );
     assert_eq!(w.objects().await, 0);
+    assert_eq!(w.rows_of("wes").await, 0);
 
-    let (st, answer) =
-        w.h.send(upload_req(
-            &uri("next", ""),
-            Auth::Cookie(&wes),
-            Body::from("x"),
-        ))
+    let (st, answer) = w
+        .h
+        .send(upload_req(&uri("next", ""), Auth::Cookie(&wes), Body::from("x")))
         .await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
+}
+
+/// A body that sends a chunk and then goes quiet is cut off at the idle
+/// limit, long before the total one, and its slot is free again.
+/// Kills: an idle limit that is not applied to each chunk, so a client
+/// that sends one byte holds the slot for the whole total limit.
+#[tokio::test(start_paused = true)]
+async fn an_idle_body_times_out_and_frees_its_slot() {
+    let w = world(UploadLimits {
+        per_person: 1,
+        body_timeout: Duration::from_secs(3600),
+        idle_timeout: Duration::from_millis(50),
+        ..UploadLimits::default()
+    })
+    .await;
+    let wes = w.h.browser_session(scoped("wes")).await;
+    let (body, _polled, tx) = gated_body();
+    tx.send(Ok(Bytes::from_static(b"first"))).await.unwrap();
+    let (st, answer) = w
+        .h
+        .send(upload_req(&uri("idle", ""), Auth::Cookie(&wes), body))
+        .await;
+    assert_eq!(st, StatusCode::REQUEST_TIMEOUT, "{answer}");
+    assert!(
+        answer["message"].as_str().unwrap().contains("no bytes arrived"),
+        "{answer}"
+    );
+    assert_eq!(w.objects().await, 0);
+    drop(tx);
+
+    let (st, answer) = w
+        .h
+        .send(upload_req(&uri("next", ""), Auth::Cookie(&wes), Body::from("x")))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{answer}");
+}
+
+/// A file that cannot be stored is 503 and leaves nothing: its row is
+/// deleted again, so it does not count against the person's cap.
+/// Kills: the id answered before the file is stored (a Run would claim an
+/// Upload with no bytes); a row left behind by a failed put that holds a
+/// place under the cap for a day.
+#[tokio::test]
+async fn a_file_that_cannot_be_stored_leaves_no_row() {
+    let registry = registry().await;
+    let store = Arc::new(FailingPut::default());
+    let (r, s) = (registry.clone(), store.clone());
+    let h = harness_with(move |st| {
+        st.with_forge_connections(r)
+            .with_artifact_store(s)
+            .with_upload_limits(UploadLimits {
+                unclaimed_count: 1,
+                ..UploadLimits::default()
+            })
+    });
+    h.grant("wes", Scope::Org("acme".into()), Role::Member)
+        .await;
+    let wes = h.browser_session(scoped("wes")).await;
+    for name in ["one", "two"] {
+        let (st, answer) = h
+            .send(upload_req(&uri(name, ""), Auth::Cookie(&wes), Body::from("x")))
+            .await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{name}: {answer}");
+    }
+    use scarab_engine::stores::UploadStore;
+    let held = h
+        .db
+        .unclaimed_uploads_of("wes", Timestamp(h.now().await))
+        .await
+        .unwrap();
+    assert_eq!(held.count, 0, "a failed upload left its row");
+    assert_eq!(store.deletes(), 2, "each failed put's key was deleted");
 }
 
 /// A person's unclaimed Uploads are capped by count and by bytes, counted

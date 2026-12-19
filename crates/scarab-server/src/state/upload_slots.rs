@@ -35,14 +35,17 @@ pub struct UploadLimits {
     pub unclaimed_bytes: u64,
     /// How long reading one body may take.
     pub body_timeout: Duration,
+    /// How long the body may go without a byte arriving.
+    pub idle_timeout: Duration,
 }
 
 impl UploadLimits {
-    pub const DEFAULT_PER_PERSON: usize = 2;
+    pub const DEFAULT_PER_PERSON: usize = 1;
     pub const DEFAULT_REPLICA: usize = 4;
     pub const DEFAULT_UNCLAIMED_COUNT: u64 = 16;
     pub const DEFAULT_UNCLAIMED_BYTES: u64 = 64 * 1024 * 1024;
-    pub const DEFAULT_BODY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+    pub const DEFAULT_BODY_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+    pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
     /// The defaults, with `max_bytes` as the cap.
     pub fn with_max_bytes(max_bytes: u64) -> Self {
@@ -62,6 +65,7 @@ impl Default for UploadLimits {
             unclaimed_count: Self::DEFAULT_UNCLAIMED_COUNT,
             unclaimed_bytes: Self::DEFAULT_UNCLAIMED_BYTES,
             body_timeout: Self::DEFAULT_BODY_TIMEOUT,
+            idle_timeout: Self::DEFAULT_IDLE_TIMEOUT,
         }
     }
 }

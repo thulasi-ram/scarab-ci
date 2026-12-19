@@ -14,7 +14,7 @@ use std::sync::Arc;
 use scarab_engine::ports::{UploadStore, UPLOAD_SWEEP_GRACE_MS};
 use scarab_engine::stores::LeaseStore;
 use scarab_engine::{Clock, Timestamp};
-use scarab_storage::ObjectStore;
+use scarab_storage::{ObjectStore, StorageError};
 
 use super::{RETENTION_LEASE, RETENTION_LEASE_TTL_MS};
 
@@ -46,9 +46,13 @@ pub async fn sweep_uploads(
     let mut failed = 0usize;
     for upload in &taken {
         // The row is gone: an object left behind is the lifecycle rule's.
-        if let Err(e) = store.delete(&upload.object_key).await {
-            failed += 1;
-            tracing::warn!(key = %upload.object_key, error = %e, "upload sweep: could not delete the object");
+        // No object is fine: a put that never finished stored none.
+        match store.delete(&upload.object_key).await {
+            Ok(()) | Err(StorageError::NotFound) => {}
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(key = %upload.object_key, error = %e, "upload sweep: could not delete the object");
+            }
         }
     }
     if failed > 0 {

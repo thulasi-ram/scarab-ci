@@ -3,7 +3,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::{SignedInVia, Upload, UploadStore};
+use scarab_engine::ports::{SignedInVia, Upload, UploadStore, UploadTotals};
 use scarab_engine::Timestamp;
 use sqlx::PgPool;
 
@@ -92,7 +92,7 @@ async fn migration_0144_checks_signed_in_via_and_its_revert_runs_twice() {
         expires_at: Timestamp(2),
         claimed_by_run: None,
     };
-    db.insert_upload(&row).await.unwrap();
+    db.insert_upload(&row, UploadTotals::UNLIMITED).await.unwrap();
     assert_eq!(db.upload("u1").await.unwrap(), Some(row));
     tdb.cleanup().await;
 }

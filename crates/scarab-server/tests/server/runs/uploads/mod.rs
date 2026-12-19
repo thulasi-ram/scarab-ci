@@ -110,6 +110,39 @@ impl World {
     }
 }
 
+/// An object store whose every put fails, counting the deletes it is
+/// asked for.
+#[derive(Default)]
+struct FailingPut {
+    deletes: std::sync::atomic::AtomicUsize,
+}
+
+impl FailingPut {
+    fn deletes(&self) -> usize {
+        self.deletes.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl scarab_storage::ObjectStore for FailingPut {
+    async fn get(&self, _key: &str) -> Result<Vec<u8>, scarab_storage::StorageError> {
+        Err(scarab_storage::StorageError::NotFound)
+    }
+    async fn put(&self, _key: &str, _data: Vec<u8>) -> Result<(), scarab_storage::StorageError> {
+        Err(scarab_storage::StorageError::Backend("the bucket is down".into()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), scarab_storage::StorageError> {
+        self.deletes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    async fn list_objects(
+        &self,
+        _prefix: &str,
+    ) -> Result<Vec<scarab_storage::StoredObject>, scarab_storage::StorageError> {
+        Ok(Vec::new())
+    }
+}
+
 /// How a request authenticates.
 enum Auth<'a> {
     Nobody,

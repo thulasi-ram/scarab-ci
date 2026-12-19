@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::common::{fresh_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::{SignedInVia, Upload, UploadStore, UploadTotals};
+use scarab_engine::ports::{Inserted, SignedInVia, Upload, UploadStore, UploadTotals};
 use scarab_engine::{RunId, Timestamp};
 use scarab_testkit::InMemoryDb;
 
@@ -42,10 +42,10 @@ async fn contract(db: &dyn UploadStore) {
     let d = upload("d", "amy", 80, 150, None);
     let e = upload("e", "bob", 160, 300, None);
     for u in [&a, &b, &c, &d, &e] {
-        db.insert_upload(u).await.unwrap();
+        db.insert_upload(u, UploadTotals::UNLIMITED).await.unwrap();
     }
     assert!(
-        db.insert_upload(&a).await.is_err(),
+        db.insert_upload(&a, UploadTotals::UNLIMITED).await.is_err(),
         "a second row with one id"
     );
     assert_eq!(db.upload("a").await.unwrap(), Some(a.clone()));
@@ -112,6 +112,108 @@ async fn upload_store_contract_on_postgres() {
     tdb.cleanup().await;
 }
 
+/// The insert counts the uploader's unclaimed, unexpired Uploads and
+/// stores the new one only within the limit; a forgotten Upload stops
+/// counting, a claimed one is never forgotten.
+/// Kills: a limit that counts claimed or expired rows, or another person's;
+/// a byte limit that leaves out the new file, or is off by one; a refused
+/// insert that stores the row anyway; `forget_upload` deleting a claimed
+/// row.
+async fn insert_limit_contract(db: &dyn UploadStore) {
+    let limit = UploadTotals {
+        count: 2,
+        bytes: 25,
+    };
+    // Rows that never count: expired at the new rows' `created_at` (1), and claimed.
+    db.insert_upload(&upload("old", "amy", 100, 1, None), UploadTotals::UNLIMITED)
+        .await
+        .unwrap();
+    db.insert_upload(&upload("cl", "amy", 100, 900, Some("r1")), UploadTotals::UNLIMITED)
+        .await
+        .unwrap();
+    let insert = |id: &'static str, size: u64| async move {
+        db.insert_upload(&upload(id, "amy", size, 200, None), limit)
+            .await
+            .unwrap()
+    };
+    assert_eq!(insert("a", 10).await, Inserted::Stored);
+    assert_eq!(insert("big", 16).await, Inserted::OverLimit, "10 + 16 > 25");
+    assert_eq!(db.upload("big").await.unwrap(), None);
+    assert_eq!(insert("b", 15).await, Inserted::Stored, "10 + 15 = 25");
+    assert_eq!(insert("c", 0).await, Inserted::OverLimit, "two held");
+    assert_eq!(
+        db.insert_upload(&upload("bob-1", "bob", 25, 200, None), limit)
+            .await
+            .unwrap(),
+        Inserted::Stored,
+        "bob's count is his own"
+    );
+
+    db.forget_upload("cl").await.unwrap();
+    assert!(db.upload("cl").await.unwrap().is_some(), "a claimed Upload stays");
+    db.forget_upload("b").await.unwrap();
+    db.forget_upload("nope").await.unwrap();
+    assert_eq!(db.upload("b").await.unwrap(), None);
+    assert_eq!(insert("c", 0).await, Inserted::Stored);
+}
+
+#[tokio::test]
+async fn upload_insert_limit_in_memory() {
+    insert_limit_contract(&InMemoryDb::new()).await;
+}
+
+#[tokio::test]
+async fn upload_insert_limit_on_postgres() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    insert_limit_contract(&db).await;
+    tdb.cleanup().await;
+}
+
+/// Eight inserts of one person at once against a limit of two store
+/// exactly two.
+/// Kills: a count and an insert that are two steps, where every insert
+/// counts the rows before any of them commits.
+#[tokio::test]
+async fn concurrent_inserts_never_pass_the_limit_on_postgres() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    let limit = UploadTotals {
+        count: 2,
+        bytes: u64::MAX,
+    };
+    let mut inserts = tokio::task::JoinSet::new();
+    for i in 0..8 {
+        let db = db.clone();
+        inserts.spawn(async move {
+            db.insert_upload(&upload(&format!("u{i}"), "amy", 1, 200, None), limit)
+                .await
+                .unwrap()
+        });
+    }
+    let mut stored = 0;
+    while let Some(done) = inserts.join_next().await {
+        if done.unwrap() == Inserted::Stored {
+            stored += 1;
+        }
+    }
+    assert_eq!(stored, 2);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM uploads")
+        .fetch_one(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+    tdb.cleanup().await;
+}
+
 /// A Run's claim holds the Upload's row lock (its transaction is still
 /// open) when the sweep's delete reaches the row. The delete waits, the
 /// claim commits, and the delete then finds the row claimed: it takes
@@ -129,7 +231,7 @@ async fn the_sweep_never_deletes_an_upload_a_claim_holds() {
     let pool = tdb.pool.clone();
     let db = Arc::new(PostgresDb::with_pool(pool.clone()));
     db.migrate().await.unwrap();
-    db.insert_upload(&upload("u1", "amy", 10, 100, None))
+    db.insert_upload(&upload("u1", "amy", 10, 100, None), UploadTotals::UNLIMITED)
         .await
         .unwrap();
 

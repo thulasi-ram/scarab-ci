@@ -258,3 +258,33 @@ async fn the_stored_file_name_has_no_control_or_bidi_characters() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{answer}");
     assert!(!polled.load(Ordering::SeqCst));
 }
+
+/// A Project whose repository its connection no longer reaches is 409, as a
+/// dispatch of it is, before the body is read: no Run of it could take the
+/// file.
+/// Kills: a file parked against a repository no Run can start from.
+#[tokio::test]
+async fn an_upload_to_an_unreachable_repository_is_409() {
+    let w = world(UploadLimits::default()).await;
+    let wes = w.h.browser_session(scoped("wes")).await;
+    scarab_forge::ForgeConnectionStore::mark_repo_unreachable(
+        w.registry.as_ref(),
+        "fj",
+        &scarab_forge::RepoRef {
+            owner: "acme".into(),
+            name: "Web".into(),
+        },
+        5,
+    )
+    .await
+    .unwrap();
+    let (body, polled) = tripwire_body();
+    let (st, answer) = w
+        .h
+        .send(upload_req(&uri("x", ""), Auth::Cookie(&wes), body))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{answer}");
+    assert!(!polled.load(Ordering::SeqCst), "the body was read");
+    assert_eq!(w.objects().await, 0);
+    assert_eq!(w.rows_of("wes").await, 0);
+}

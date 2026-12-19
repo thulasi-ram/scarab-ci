@@ -489,7 +489,11 @@ pub(crate) async fn create_run(
 /// `409` when `owner/name` is bound but its connection no longer reaches it
 /// (the GitHub App's installation stopped covering it): a Run of it could
 /// not read its Pipeline, clone or post a status, so none is started.
-async fn refuse_unreachable_repo(st: &AppState, owner: &str, name: &str) -> Result<(), ApiError> {
+pub(crate) async fn refuse_unreachable_repo(
+    st: &AppState,
+    owner: &str,
+    name: &str,
+) -> Result<(), ApiError> {
     let Some(connections) = st.connections.as_ref() else {
         return Ok(());
     };

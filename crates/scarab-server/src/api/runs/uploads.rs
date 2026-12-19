@@ -7,9 +7,12 @@
 //! body is read: the caller, its role, the CSRF token of a cookie session
 //! and the token's operation list (in [`authorize_scoped_caller`]), that the
 //! caller is a person and not an app, the file name, that the Project
-//! exists, the person's unclaimed Uploads, and a slot on this replica
-//! ([`UploadSlots`](crate::state::UploadSlots)). The body is then read into
-//! memory, at most the cap, within a time limit, and stored in one put.
+//! exists and its repository is reachable, the person's unclaimed Uploads,
+//! and a slot on this replica ([`UploadSlots`](crate::state::UploadSlots)).
+//! The body is then read into memory, at most the cap, within a total and
+//! an idle time limit. The row is stored next, counted against the person's
+//! cap in the same step, and then the file in one put; the id is answered
+//! only once both are stored. A put that fails deletes the row again.
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -20,17 +23,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use scarab_engine::ports::{SignedInVia, Upload, UPLOAD_TTL_MS};
+use scarab_engine::ports::{Inserted, SignedInVia, Upload, UploadTotals, UPLOAD_TTL_MS};
 use scarab_engine::{DbError, Timestamp};
 use scarab_identity::{Action, PrincipalTokenKind};
 
 use crate::auth::{authorize_scoped_caller, AuthVia, Caller};
+use crate::api::runs::create::refuse_unreachable_repo;
 use crate::base::error::ApiError;
 use crate::state::{AppState, NoSlot};
 
 /// The most characters a file name may have, after
 /// [`clean_filename`] removed what it removes.
 pub const MAX_FILENAME_CHARS: usize = 255;
+
+/// How long storing the file in object storage may take: 503 after it.
+const STORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `?filename=<name>[&max_size=<bytes>]`. Another key is 400.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -79,13 +86,14 @@ pub struct UploadResponse {
     ),
     responses(
         (status = 201, description = "Stored. It is deleted 24 hours later unless a Run took it", body = UploadResponse),
-        (status = 400, description = "no `filename`, a `filename` empty once control and bidirectional characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early"),
+        (status = 400, description = "no `filename`, a `filename` empty once control, bidirectional and other invisible characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early"),
         (status = 403, description = "the caller may not write in the Project, a cookie request without its CSRF token, an API token whose operation list does not name `repo.upload`, or an app (an OAuth token or a Plugin): only a person uploads a file"),
         (status = 404, description = "the org has no such Project"),
-        (status = 408, description = "the body was not received within 5 minutes; nothing is stored"),
+        (status = 408, description = "the body was not received within 2 minutes, or no bytes arrived for 30 seconds; nothing is stored. JSON `{code: \"upload_timed_out\", message}`"),
+        (status = 409, description = "the repository is unreachable: its forge connection no longer covers it, so no Run of it could take the file"),
         (status = 413, description = "the body is larger than the server's cap (`SCARAB_FILE_PARAM_MAX_BYTES`, at most 10 MiB) or the request's `max_size`; nothing is stored. JSON `{code: \"upload_too_large\", message}`"),
         (status = 429, description = "the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later"),
-        (status = 503, description = "this server reads as many uploads as it allows at once, or has no object storage; try again later")
+        (status = 503, description = "this server reads as many uploads as it allows at once, has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later")
     )
 )]
 pub(crate) async fn upload(
@@ -140,31 +148,25 @@ pub(crate) async fn upload(
         ),
     })?;
 
-    let bytes = tokio::time::timeout(limits.body_timeout, read_capped(body, cap, declared))
-        .await
-        .map_err(|_| ApiError::Coded {
-            status: StatusCode::REQUEST_TIMEOUT,
-            code: "upload_timed_out",
-            message: format!(
-                "the file was not received within {} seconds; nothing is stored",
-                limits.body_timeout.as_secs()
-            ),
-        })??;
+    let bytes = tokio::time::timeout(
+        limits.body_timeout,
+        read_capped(body, cap, declared, limits.idle_timeout),
+    )
+    .await
+    .map_err(|_| {
+        timed_out(format!(
+            "the file was not received within {} seconds",
+            limits.body_timeout.as_secs()
+        ))
+    })??;
     let size = bytes.len() as u64;
-    if held.bytes + size > limits.unclaimed_bytes {
-        return Err(unclaimed_full(
-            limits.unclaimed_count,
-            limits.unclaimed_bytes,
-        ));
-    }
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
 
+    // The row first, under the per-person cap, so two uploads at once cannot
+    // both pass it; the file second. A handler dropped between the two
+    // leaves a row with no object, which counts until the sweep deletes it.
     let id = uuid::Uuid::new_v4().to_string();
     let object_key = format!("uploads/{id}");
-    store
-        .put(&object_key, bytes)
-        .await
-        .map_err(|e| ApiError::Unavailable(format!("could not store the file: {e}")))?;
     let row = Upload {
         id: id.clone(),
         org,
@@ -183,12 +185,33 @@ pub(crate) async fn upload(
         expires_at: Timestamp(now.0 + UPLOAD_TTL_MS),
         claimed_by_run: None,
     };
-    if let Err(e) = st.db.insert_upload(&row).await {
-        // Best effort: the bucket's lifecycle rule removes what this misses.
-        if let Err(del) = store.delete(&object_key).await {
-            tracing::warn!(key = %object_key, error = %del, "upload: could not delete the object of a row that was not stored");
+    let limit = UploadTotals {
+        count: limits.unclaimed_count,
+        bytes: limits.unclaimed_bytes,
+    };
+    if st.db.insert_upload(&row, limit).await? == Inserted::OverLimit {
+        return Err(unclaimed_full(
+            limits.unclaimed_count,
+            limits.unclaimed_bytes,
+        ));
+    }
+    let stored = match tokio::time::timeout(STORE_TIMEOUT, store.put(&object_key, bytes)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("could not store the file: {e}")),
+        Err(_) => Err(format!(
+            "could not store the file within {} seconds",
+            STORE_TIMEOUT.as_secs()
+        )),
+    };
+    if let Err(why) = stored {
+        // Best effort: what is left is the sweep's and the lifecycle rule's.
+        if let Err(e) = store.delete(&object_key).await {
+            tracing::warn!(key = %object_key, error = %e, "upload: could not delete a file that was not stored");
         }
-        return Err(ApiError::Db(e));
+        if let Err(e) = st.db.forget_upload(&id).await {
+            tracing::warn!(upload = %id, error = %e, "upload: could not delete the row of a file that was not stored");
+        }
+        return Err(ApiError::Unavailable(format!("{why}; nothing is kept")));
     }
     Ok((
         StatusCode::CREATED,
@@ -232,17 +255,20 @@ fn signed_in_via(caller: &Caller) -> SignedInVia {
 
 /// The Project `repo` of `org`, spelled as the forge registry stores it, so
 /// the Run that claims the Upload compares the same names. 404 when the org
-/// has no such Project, or the server has no registry to ask.
+/// has no such Project, or the server has no registry to ask; 409 when its
+/// connection no longer reaches the repository, as a dispatch answers.
 async fn stored_project(st: &AppState, org: &str, repo: &str) -> Result<String, ApiError> {
     let not_found = || ApiError::NotFoundWith(format!("`{org}` has no project `{repo}`"));
     let Some(connections) = st.connections.as_deref() else {
         return Err(not_found());
     };
-    connections
+    let project = connections
         .project_named(org, repo)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
-        .ok_or_else(not_found)
+        .ok_or_else(not_found)?;
+    refuse_unreachable_repo(st, org, &project).await?;
+    Ok(project)
 }
 
 /// The request's `Content-Length`, when it has a readable one.
@@ -256,14 +282,26 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
         .ok()
 }
 
-/// Read `body` into memory: 413 at the first chunk past `cap`. The buffer is
-/// allocated once at `cap` (or the declared length, which the HTTP layer
-/// holds the body to), so it never grows by doubling.
-async fn read_capped(body: Body, cap: u64, declared: Option<u64>) -> Result<Vec<u8>, ApiError> {
+/// Read `body` into memory: 413 at the first chunk past `cap`, 408 when no
+/// chunk arrives for `idle`. The buffer is allocated once at `cap` (or the
+/// declared length, which the HTTP layer holds the body to), so it never
+/// grows by doubling.
+async fn read_capped(
+    body: Body,
+    cap: u64,
+    declared: Option<u64>,
+    idle: std::time::Duration,
+) -> Result<Vec<u8>, ApiError> {
     let reserve = declared.map_or(cap, |n| n.min(cap));
     let mut buf: Vec<u8> = Vec::with_capacity(reserve as usize);
     let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::time::timeout(idle, stream.next()).await.map_err(|_| {
+            timed_out(format!("no bytes arrived for {} seconds", idle.as_secs()))
+        })?;
+        let Some(chunk) = next else {
+            break;
+        };
         let chunk = chunk.map_err(|e| {
             ApiError::BadRequest(format!(
                 "the file's body ended early: {e}; nothing is stored"
@@ -275,6 +313,14 @@ async fn read_capped(body: Body, cap: u64, declared: Option<u64>) -> Result<Vec<
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
+}
+
+fn timed_out(what: String) -> ApiError {
+    ApiError::Coded {
+        status: StatusCode::REQUEST_TIMEOUT,
+        code: "upload_timed_out",
+        message: format!("{what}; nothing is stored"),
+    }
 }
 
 fn too_large(cap: u64) -> ApiError {
@@ -292,28 +338,20 @@ fn unclaimed_full(count: u64, bytes: u64) -> ApiError {
     ))
 }
 
-/// Is `c` a bidirectional formatting character: the Arabic letter mark,
-/// the left-to-right and right-to-left marks, embeddings, overrides and
-/// isolates? Each can make a shown name read differently from its bytes.
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
-/// `raw` with control characters (Unicode `Cc`) and bidirectional
-/// formatting characters removed, then trimmed. Err when nothing is left or
-/// more than [`MAX_FILENAME_CHARS`] characters are. Path separators stay:
-/// the name is only shown, never used as a path.
+/// `raw` with the characters a file input's path may not hold removed
+/// ([`scarab_pipeline::is_hidden_char`]: controls, bidirectional formatting,
+/// zero-width and line and paragraph separators, each of which can make a
+/// shown name read differently from its bytes), then trimmed. Err when
+/// nothing is left or more than [`MAX_FILENAME_CHARS`] characters are. Path
+/// separators stay: the name is only shown, never used as a path.
 pub(crate) fn clean_filename(raw: &str) -> Result<String, &'static str> {
     let kept: String = raw
         .chars()
-        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .filter(|c| !scarab_pipeline::is_hidden_char(*c))
         .collect();
     let name = kept.trim();
     if name.is_empty() {
-        return Err("`filename` is empty once control and bidirectional characters are removed");
+        return Err("`filename` is empty once control, bidirectional and other invisible characters are removed");
     }
     if name.chars().count() > MAX_FILENAME_CHARS {
         return Err("`filename` is longer than 255 characters");
@@ -336,7 +374,8 @@ mod tests {
             "release.md"
         );
         for c in [
-            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202D}', '\u{2069}',
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202D}', '\u{2069}', '\u{200B}',
+            '\u{2028}', '\u{FEFF}',
         ] {
             assert_eq!(clean_filename(&format!("a{c}b")).unwrap(), "ab", "{c:?}");
         }

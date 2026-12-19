@@ -1,6 +1,6 @@
 //! `impl UploadStore for PostgresDb`: the `uploads` rows (migration 0144).
 
-use scarab_engine::ports::{SignedInVia, Upload, UploadStore, UploadTotals};
+use scarab_engine::ports::{Inserted, SignedInVia, Upload, UploadStore, UploadTotals};
 
 use crate::*;
 
@@ -30,14 +30,26 @@ fn upload_from_row(row: &sqlx::postgres::PgRow) -> Result<Upload, DbError> {
 
 #[async_trait]
 impl UploadStore for PostgresDb {
-    async fn insert_upload(&self, u: &Upload) -> Result<(), DbError> {
+    async fn insert_upload(&self, u: &Upload, limit: UploadTotals) -> Result<Inserted, DbError> {
         let size = i64::try_from(u.size)
             .map_err(|_| DbError::Other(format!("upload {}: size out of range", u.id)))?;
-        sqlx::query(
+        let cap = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        // One uploader's inserts take turns, so the count below sees every
+        // row another one committed.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("uploads:{}", u.uploader))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let done = sqlx::query(
             "INSERT INTO uploads (id, org, project, object_key, sha256, size, filename, uploader,
                                   signed_in_via, api_token_id, created_at, expires_at,
                                   claimed_by_run)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+             WHERE (SELECT COUNT(*) < $14 AND COALESCE(SUM(size), 0) + $6 <= $15
+                    FROM uploads
+                    WHERE uploader = $8 AND claimed_by_run IS NULL AND expires_at > $11)",
         )
         .bind(&u.id)
         .bind(&u.org)
@@ -52,9 +64,25 @@ impl UploadStore for PostgresDb {
         .bind(u.created_at.0)
         .bind(u.expires_at.0)
         .bind(u.claimed_by_run.as_ref().map(|r| r.0.as_str()))
-        .execute(self.pool())
+        .bind(cap(limit.count))
+        .bind(cap(limit.bytes))
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(if done.rows_affected() == 1 {
+            Inserted::Stored
+        } else {
+            Inserted::OverLimit
+        })
+    }
+
+    async fn forget_upload(&self, id: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM uploads WHERE id = $1 AND claimed_by_run IS NULL")
+            .bind(id)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 

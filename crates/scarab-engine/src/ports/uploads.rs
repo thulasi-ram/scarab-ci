@@ -97,11 +97,37 @@ pub struct UploadTotals {
     pub bytes: u64,
 }
 
+impl UploadTotals {
+    /// No cap: what a caller that counts nothing passes as a limit.
+    pub const UNLIMITED: Self = Self {
+        count: u64::MAX,
+        bytes: u64::MAX,
+    };
+}
+
+/// What [`UploadStore::insert_upload`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inserted {
+    Stored,
+    /// Not stored: the uploader's unclaimed, unexpired Uploads would pass
+    /// the limit with it.
+    OverLimit,
+}
+
 /// The Upload rows.
 #[async_trait]
 pub trait UploadStore: Send + Sync {
-    /// Store a new Upload. Its id is new: a second insert of one id fails.
-    async fn insert_upload(&self, upload: &Upload) -> Result<(), DbError>;
+    /// Store a new Upload unless its uploader already holds `limit.count`
+    /// unclaimed Uploads that expire after its `created_at`, or those and
+    /// it together would hold more than `limit.bytes`. The count and the
+    /// insert are one step per uploader: two inserts at once cannot both
+    /// pass the limit. Its id is new: a second insert of one id fails.
+    async fn insert_upload(&self, upload: &Upload, limit: UploadTotals)
+        -> Result<Inserted, DbError>;
+
+    /// Delete the unclaimed Upload `id`: one whose file could not be
+    /// stored. A claimed Upload is kept. No-op when there is none.
+    async fn forget_upload(&self, id: &str) -> Result<(), DbError>;
 
     /// The Upload `id`, claimed or not; `None` when there is none.
     async fn upload(&self, id: &str) -> Result<Option<Upload>, DbError>;
