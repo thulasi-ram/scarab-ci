@@ -4,7 +4,7 @@
 // (params.test.ts) covers them. The `validate:` CEL predicate is DELIBERATELY
 // not evaluated here: static constraints only (required / type / options), CEL
 // is server-only.
-import { formatSize } from "./format";
+import { formatDeclaredSize, formatSize } from "./format";
 
 /** The closed parameter vocabulary — each maps to one bounded widget. A
  * `file` input is a file picker that uploads the file before the run starts
@@ -189,6 +189,11 @@ export function validateField(spec: ParamSpec, value: FieldValue): string | null
     if (f.kind === "none") return "choose a file";
     if (f.kind === "uploading") return "wait for the upload to finish";
     if (f.kind === "reuse" && f.expired) return "this file has expired; choose the file again";
+    // An earlier run's file can be larger than the input takes now.
+    const size = f.kind === "reuse" ? f.file.size : f.kind === "uploaded" ? f.size : 0;
+    if (spec.max_size !== undefined && size > spec.max_size) {
+      return `this file is larger than the ${formatDeclaredSize(spec.max_size)} this input takes`;
+    }
     return null;
   }
   const s = typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
