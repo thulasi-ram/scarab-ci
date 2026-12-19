@@ -12,9 +12,12 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use scarab_engine::RunId;
+use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
+use scarab_server::test_support::manifest_sha256;
 
+use super::connections::{multi_at, multi_manifest};
 use super::gate_connections::{gate_pipeline, multi_world, MultiWorld};
-use super::gates::{attempt_of, call, release};
+use super::gates::{attempt_of, call, image, release};
 
 /// `DELETE /v1/orgs/acme/plugins/argo{path}`.
 async fn remove(w: &MultiWorld, path: &str) -> (StatusCode, Value) {
@@ -45,9 +48,11 @@ async fn end_wait(w: &MultiWorld, run: &RunId) {
 
 /// ADR 0097 §5: removing `argocd/qa` while an open wait chose it is 409,
 /// naming the Run and the step; `argocd/staging` and `grafana/qa`, which
-/// the wait did not choose, go; once the wait ends, `argocd/qa` goes too.
-/// Kills: no check; a check by name alone (`grafana/qa`); counting ended
-/// waits.
+/// the wait did not choose, go, and so does `argocd/qa` of an installation
+/// of the same name in another org; once the wait ends, `argocd/qa` goes
+/// too. Kills: no check; a check by name alone (`grafana/qa`); the waits
+/// read without the org (the releaser `plugin:argo` is the same in both);
+/// counting ended waits.
 #[tokio::test]
 async fn removing_a_chosen_connection_is_409_until_its_wait_ends() {
     let Some(w) = multi_world(&[
@@ -78,9 +83,108 @@ async fn removing_a_chosen_connection_is_409_until_its_wait_ends() {
         assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {body}");
     }
 
+    // `argo` in org `globex`, with its own `argocd/qa` and no open wait.
+    let (status, body) = call(
+        &w.public,
+        "POST",
+        "/v1/orgs/globex/plugins",
+        None,
+        Some(json!({
+            "name": "argo",
+            "image": image(),
+            "source": multi_at('1'),
+            "manifest_sha256": manifest_sha256(&multi_manifest()),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    w.pg.put_connection(&PluginConnection {
+        installation_id: body["id"].as_str().unwrap().into(),
+        slot: "argocd".into(),
+        name: "qa".into(),
+        base_url: "https://qa.globex.test".into(),
+        auth_scheme: PluginConnectionAuthScheme::Bearer,
+        credential_ref: "ref-globex-qa".into(),
+        ca_pem: None,
+        updated_by: "test".into(),
+        updated_at: 0,
+        suspended: None,
+    })
+    .await
+    .unwrap();
+    let (status, body) = call(
+        &w.public,
+        "DELETE",
+        "/v1/orgs/globex/plugins/argo/slots/argocd/connections/qa",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "another org's: {body}");
+
     end_wait(&w, &run).await;
     let (status, body) = remove(&w, "/slots/argocd/connections/qa").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    w.tdb.cleanup().await;
+}
+
+/// Audit 12: a name already gone is 404, even while an open wait still
+/// names it: the 409 is for a connection that is bound. Kills: a removal
+/// of nothing answered "remove it once they end".
+#[tokio::test]
+async fn removing_a_name_already_gone_is_404_while_a_wait_names_it() {
+    let Some(w) = multi_world(&[("argocd", "default"), ("argocd", "qa")]).await else {
+        return;
+    };
+    w.created(&gate_pipeline("argocd: qa")).await;
+    assert!(w
+        .pg
+        .delete_connection(&w.id, "argocd", "qa")
+        .await
+        .unwrap()
+        .is_some());
+    let (status, body) = remove(&w, "/slots/argocd/connections/qa").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    w.tdb.cleanup().await;
+}
+
+/// ADR 0097 §10: the upgrade review lists the open waits on the
+/// connections it deletes, and does not refuse: an upgrade that drops
+/// `grafana` deletes `grafana/default` and `grafana/qa`, and names the wait
+/// that chose `grafana: qa`. Kills: the review without the open waits.
+#[tokio::test]
+async fn the_upgrade_review_lists_the_open_waits_on_connections_it_deletes() {
+    let Some(w) = multi_world(&[
+        ("argocd", "default"),
+        ("grafana", "default"),
+        ("grafana", "qa"),
+    ])
+    .await
+    else {
+        return;
+    };
+    let run = w.created(&gate_pipeline("grafana: qa")).await;
+    let (status, body) = call(
+        &w.public,
+        "POST",
+        "/v1/orgs/acme/plugins/argo/upgrade-fetch",
+        None,
+        Some(json!({ "commit": "2".repeat(40) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["deleted_connections"],
+        json!(["grafana/default", "grafana/qa"])
+    );
+    let waits = body["open_waits_on_deleted_connections"].as_array().unwrap();
+    assert_eq!(waits.len(), 1, "{body}");
+    assert_eq!(waits[0]["run_id"], json!(run.0));
+    assert_eq!(waits[0]["step"], json!("live"));
+    assert_eq!(
+        waits[0]["connections"],
+        json!({ "argocd": "default", "grafana": "qa" })
+    );
     w.tdb.cleanup().await;
 }
 
