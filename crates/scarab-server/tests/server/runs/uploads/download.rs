@@ -380,36 +380,6 @@ async fn the_body_holds_the_slot_until_it_is_read() {
     assert_eq!(body(next).await, BYTES);
 }
 
-/// A body nobody reads lets go of its slot and bytes when the send
-/// timeout passes, and then ends with an error instead of the file.
-/// Kills: a stalled reader that keeps its slot (and 10 MiB) for as long as
-/// its connection stays open.
-#[tokio::test(start_paused = true)]
-async fn an_unread_body_lets_go_after_the_send_timeout() {
-    let timeout = std::time::Duration::from_secs(60);
-    let w = world_with(DownloadLimits {
-        per_person: 1,
-        send_timeout: timeout,
-        ..DownloadLimits::default()
-    })
-    .await;
-    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
-
-    let stalled = w.get("wes", &run, "notes").await;
-    assert_eq!(stalled.status(), StatusCode::OK);
-    tokio::time::advance(timeout + std::time::Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
-
-    let next = w.get("wes", &run, "notes").await;
-    assert_eq!(next.status(), StatusCode::OK, "the stalled body let go");
-    assert!(
-        axum::body::to_bytes(stalled.into_body(), usize::MAX)
-            .await
-            .is_err(),
-        "a timed-out body ends with an error, never the file"
-    );
-}
-
 /// Downloads have their own slots: with every download slot of the
 /// replica held, another person's download is refused with 503, and the
 /// same person's upload is still stored.

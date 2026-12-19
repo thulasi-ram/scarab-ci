@@ -244,23 +244,37 @@ const DOWNLOAD_CHUNK: usize = 64 * 1024;
 impl DownloadSlot {
     /// `bytes` as a response body that holds this slot until the
     /// connection has taken the last piece, the client goes away (the body
-    /// is dropped), or the send timeout passes: then a timer drops the
-    /// bytes and the slot, and the body ends with an error.
+    /// is dropped), or the send timeout passes: then the bytes and the slot
+    /// are dropped, and the body ends with an error.
     pub(crate) fn into_body(self, bytes: Vec<u8>) -> Body {
+        Body::from_stream(self.hold(bytes))
+    }
+
+    /// The body as a stream. The deadline is fixed here, when the response
+    /// is built, not when the timer task or the body is first polled: a
+    /// timer task that starts late, or a body the connection never polls
+    /// (a client that stopped reading), still lets go at the deadline. A
+    /// body that is polled checks the deadline itself as well.
+    fn hold(self, bytes: Vec<u8>) -> HeldBody {
         let len = bytes.len();
+        let deadline = tokio::time::Instant::now() + self.send_timeout;
         let held = Arc::new(Mutex::new(Some(Held {
             bytes: Bytes::from(bytes),
             _slot: self.slot,
         })));
         let timer = Arc::downgrade(&held);
-        let timeout = self.send_timeout;
         tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
+            tokio::time::sleep_until(deadline).await;
             if let Some(held) = timer.upgrade() {
                 held.lock().unwrap_or_else(|e| e.into_inner()).take();
             }
         });
-        Body::from_stream(HeldBody { held, sent: 0, len })
+        HeldBody {
+            held,
+            sent: 0,
+            len,
+            deadline,
+        }
     }
 }
 
@@ -276,6 +290,7 @@ struct HeldBody {
     held: Arc<Mutex<Option<Held>>>,
     sent: usize,
     len: usize,
+    deadline: tokio::time::Instant,
 }
 
 impl futures::Stream for HeldBody {
@@ -288,6 +303,9 @@ impl futures::Stream for HeldBody {
             return Poll::Ready(None);
         }
         let mut held = this.held.lock().unwrap_or_else(|e| e.into_inner());
+        if tokio::time::Instant::now() >= this.deadline {
+            held.take();
+        }
         let Some(h) = held.as_ref() else {
             this.sent = this.len;
             return Poll::Ready(Some(Err(std::io::Error::new(
@@ -302,5 +320,97 @@ impl futures::Stream for HeldBody {
             held.take();
         }
         Poll::Ready(Some(Ok(chunk)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::StreamExt as _;
+
+    use super::*;
+
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// One download per person, sent within [`TIMEOUT`].
+    fn one_each() -> DownloadSlots {
+        DownloadSlots::new(DownloadLimits {
+            per_person: 1,
+            send_timeout: TIMEOUT,
+            ..DownloadLimits::default()
+        })
+    }
+
+    /// Whether wes may start a download now.
+    fn free(slots: &DownloadSlots) -> bool {
+        match slots.try_take("wes") {
+            Ok(_) => true,
+            Err(NoSlot::Person(1)) => false,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    /// Two pieces: the slot stays held after the first and goes with the
+    /// second, before the stream ends.
+    /// Kills: a slot released when the response is built, or only when the
+    /// body is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_body_releases_its_slot_with_the_last_piece() {
+        let slots = one_each();
+        let mut body = slots
+            .try_take("wes")
+            .unwrap()
+            .hold(vec![7; DOWNLOAD_CHUNK + 1]);
+        assert_eq!(body.next().await.unwrap().unwrap().len(), DOWNLOAD_CHUNK);
+        assert!(!free(&slots), "held while a piece is unsent");
+        assert_eq!(body.next().await.unwrap().unwrap().len(), 1);
+        assert!(free(&slots), "released with the last piece");
+        assert!(body.next().await.is_none());
+    }
+
+    /// A body read slower than the send timeout: polled once, then again
+    /// past the deadline, it ends with an error and its slot is back, with
+    /// no help from the timer task.
+    /// Kills: a body that keeps sending after the deadline, or one whose
+    /// slot only the timer task releases.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_body_ends_with_an_error_at_the_deadline() {
+        let slots = one_each();
+        let mut body = slots
+            .try_take("wes")
+            .unwrap()
+            .hold(vec![7; 2 * DOWNLOAD_CHUNK]);
+        assert!(body.next().await.unwrap().is_ok());
+        assert!(!free(&slots));
+
+        tokio::time::advance(TIMEOUT).await;
+        let err = body.next().await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(free(&slots), "released at the deadline");
+        assert!(body.next().await.is_none());
+    }
+
+    /// A body the connection never polls (a client that stopped reading)
+    /// still lets go of its slot at the deadline, even though the timer task
+    /// first runs after the clock has passed it.
+    /// Kills: a deadline counted from the timer task's first poll (`sleep`
+    /// inside the task), which never fires here.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_never_polled_releases_its_slot_at_the_deadline() {
+        let slots = one_each();
+        let body = slots.try_take("wes").unwrap().hold(vec![7; 16]);
+        assert!(!free(&slots));
+
+        tokio::time::advance(TIMEOUT).await;
+        // The timer task runs when this task yields; a few turns at most.
+        let mut released = false;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+            if free(&slots) {
+                released = true;
+                break;
+            }
+        }
+        assert!(released, "the slot came back without the body being polled");
+        drop(body);
     }
 }
