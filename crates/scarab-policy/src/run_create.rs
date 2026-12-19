@@ -10,9 +10,12 @@
 //! [`MAX_COST`](crate::check::MAX_COST): its bound is
 //! `1 + MAX_STEPS × (3 + 18 × MAX_ORIGIN)` = 75,265. ADR-0075 §5's rule, a
 //! Step using the Environment's authority with no manual gate upstream, costs
-//! 85,505 with [`MAX_UPSTREAM_GATES`] at 32; at 64 it would be 167,425. A Run
-//! whose input does not fit the caps cannot be checked, so the engine must
-//! refuse it.
+//! 85,505 with [`MAX_UPSTREAM_GATES`] at 32; at 64 it would be 167,425. A
+//! choice rule over every plugin gate's chosen connections (ADR 0097 §4),
+//! `gates.exists(g, has(g.connections) && g.connections.exists(c, c.slot ==
+//! 'argocd' && !(c.connection in ['staging', 'dev'])))`, costs about 6,400
+//! with [`MAX_CONNECTION_SLOTS`] at 16. A Run whose input does not fit the
+//! caps cannot be checked, so the engine must refuse it.
 //!
 //! **String caps.** Every string is at most
 //! [`MAX_STRING_LEN`](crate::schema::MAX_STRING_LEN) bytes, the dispatch
@@ -51,6 +54,10 @@ pub const MAX_SIDECAR_SERVICES: usize = 8;
 pub const MAX_SHARED_SERVICES: usize = 32;
 /// The most grants one service may request: today only `run-as-root`.
 pub const MAX_SERVICE_GRANTS: usize = 4;
+/// The most connection slots a plugin gate has: a plugin manifest's cap
+/// (`scarab_plugin::MAX_CONNECTION_SLOTS`, which the server checks is the
+/// same).
+pub const MAX_CONNECTION_SLOTS: usize = 16;
 /// The most file inputs a Run may have: the Pipeline's cap.
 pub const MAX_FILE_INPUTS: usize = scarab_pipeline::MAX_FILE_INPUTS;
 
@@ -291,6 +298,24 @@ policy_struct! {
         /// from inputs recorded before it existed, so a rule reads it as
         /// `has(g.upstream_skip_when) && size(g.upstream_skip_when) > 0`.
         pub upstream_skip_when: Option<Capped<String, MAX_STEPS>>,
+        /// A plugin gate's chosen connection in each slot its plugin
+        /// declares, by slot (ADR 0097 §4): the name its Step named, or
+        /// `default`. What the Pipeline chose, not what the plugin calls.
+        /// Absent on other gates, and from inputs recorded before it
+        /// existed, so a rule reads it as
+        /// `has(g.connections) && g.connections.exists(c, …)`.
+        pub connections: Option<Capped<GateConnection, MAX_CONNECTION_SLOTS>>,
+    }
+}
+
+policy_struct! {
+    /// One connection slot of a plugin gate and the connection the Run chose
+    /// for it (ADR 0097 §4).
+    pub struct GateConnection {
+        /// The slot in the plugin's manifest, e.g. `argocd`.
+        pub slot: String,
+        /// The chosen connection: the name the Step named, or `default`.
+        pub connection: String,
     }
 }
 
@@ -382,6 +407,11 @@ pub struct RunCreateFacts {
     /// The Run's file inputs, checked before its first row (ADR 0096 §3).
     /// Empty for a Run with none, and for a Policy dry run.
     pub files: Vec<FileInput>,
+    /// Each plugin gate's chosen connection in each slot, by gate id, then
+    /// slot, as Run creation decided it (ADR 0097 §4). A gate that is not
+    /// here has no `connections` in the input.
+    pub gate_connections:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 /// A Run whose Steps or gates do not fit a list cap of the input schema. Its
@@ -636,6 +666,20 @@ pub fn input_from_pipeline(
                     &gate_what,
                     "Steps upstream of it with a `skip_when`",
                 )?),
+                connections: facts
+                    .gate_connections
+                    .get(&s.id)
+                    .map(|chosen| {
+                        let chosen = chosen
+                            .iter()
+                            .map(|(slot, connection)| GateConnection {
+                                slot: slot.clone(),
+                                connection: connection.clone(),
+                            })
+                            .collect();
+                        capped(chosen, &gate_what, "connection slots")
+                    })
+                    .transpose()?,
             });
             continue;
         }

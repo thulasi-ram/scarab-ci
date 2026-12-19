@@ -252,6 +252,7 @@ fn facts() -> RunCreateFacts {
         event: Default::default(),
         guarded_off: scarab_pipeline::GuardedOff::none(),
         files: Vec::new(),
+        gate_connections: Default::default(),
     }
 }
 
