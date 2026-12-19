@@ -44,7 +44,7 @@ pub mod stores {
     pub use crate::logstore::LogStore;
     pub use crate::ports::{
         AdmissionStore, CacheStore, Db, EvidenceStore, GateStore, JournalStore, RetentionStore,
-        RunFactStore, RunStore, StepStore, UploadStore,
+        RunFactStore, RunFileStore, RunStore, StepStore, UploadStore,
     };
 }
 
@@ -66,7 +66,7 @@ pub use gate_stop::{
 };
 pub use inputs::{
     cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
-    PassThrough,
+    FileInputRoot, PassThrough,
 };
 pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
@@ -1152,6 +1152,12 @@ pub struct StepSpec {
     /// executor materializes them into `/workspace` before the step starts.
     #[serde(default)]
     pub workspace_inputs: Vec<String>,
+    /// The Run's file inputs this Step receives (ADR 0096 §4), fetched after
+    /// [`workspace_inputs`](Self::workspace_inputs) and kept out of it, so
+    /// skip signatures and root indices are unchanged. Filled at launch for a
+    /// Step written in the Pipeline file; always empty for a Library Step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_file_roots: Vec<FileInputRoot>,
     /// The workspace-relative paths this step **publishes** downstream
     /// (ADR-0007), authored as `outputs:`. Empty = the whole workspace (the
     /// implicit default). Unlike [`workspace_inputs`](Self::workspace_inputs)
