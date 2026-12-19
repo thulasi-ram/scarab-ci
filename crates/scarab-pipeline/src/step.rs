@@ -4,7 +4,7 @@
 
 use crate::cel;
 use crate::params::{Interface, OutputSpec};
-use crate::scope::{Guard, Scope};
+use crate::scope::{Guard, Scope, ScopeInputs};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -524,6 +524,14 @@ impl StepSpec {
     /// Is this an image-less gate step (a durable suspend point)?
     pub fn is_gate(&self) -> bool {
         self.gate.is_some()
+    }
+
+    /// Was this Step written in the Pipeline file, rather than inlined from
+    /// a library? Its scope's `inputs` are then the Run's launch parameters.
+    pub fn written_in_pipeline_file(&self) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|s| s.inputs == ScopeInputs::Run)
     }
 
     /// The kind of a gate Step (`manual`, `timer`, `external`, `plugin`).

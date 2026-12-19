@@ -23,6 +23,13 @@ pub(crate) fn validate_interface(
     // Declared param specs must be well-formed (env-safe names, sensible
     // required/default/choice, a parsable `validate:`) — ADR-0043 §2.
     params::validate_param_specs(&iface.inputs, &format!("library `{key}`"), diagnostics);
+    for p in iface.inputs.iter().filter(|p| p.r#type == ParamType::File) {
+        diagnostics.push(format!(
+            "library `{key}`: input `{}` is `type: file`; a library file input is not \
+             supported yet",
+            p.name
+        ));
+    }
     // A default is a plain value. Only the caller's `with:` holds a template
     // the compiler renders; a `${{` in a default would reach the Step as
     // text, which is never what its author meant.
@@ -352,7 +359,7 @@ pub fn check_gate_outputs(
             ParamType::String => v.is_string(),
             ParamType::Boolean => v.is_boolean(),
             ParamType::Number => v.is_number(),
-            ParamType::Choice => false,
+            ParamType::Choice | ParamType::File => false,
         };
         if !ok {
             return Err(format!(
@@ -377,6 +384,7 @@ fn param_type_name(t: ParamType) -> &'static str {
         ParamType::Boolean => "boolean",
         ParamType::Number => "number",
         ParamType::Choice => "choice",
+        ParamType::File => "file",
     }
 }
 
@@ -399,6 +407,12 @@ fn json_kind(v: &serde_json::Value) -> &'static str {
 /// Each problem is pushed onto `diagnostics`, prefixed with `what`.
 pub fn validate_gate_interface(iface: &Interface, what: &str, diagnostics: &mut Vec<String>) {
     params::validate_param_specs(&iface.inputs, what, diagnostics);
+    for p in iface.inputs.iter().filter(|p| p.r#type == ParamType::File) {
+        diagnostics.push(format!(
+            "{what}: input `{}` is `type: file`; a plugin gate takes no file",
+            p.name
+        ));
+    }
     for p in &iface.inputs {
         if p.default
             .as_ref()
@@ -427,11 +441,12 @@ pub fn validate_gate_interface(iface: &Interface, what: &str, diagnostics: &mut 
         if !seen.insert(o.name.as_str()) {
             diagnostics.push(format!("{what}: output `{}` is declared twice", o.name));
         }
-        if o.r#type == ParamType::Choice {
+        if matches!(o.r#type, ParamType::Choice | ParamType::File) {
             diagnostics.push(format!(
-                "{what}: output `{}` is a `choice`; an output is a `string`, `boolean` or \
+                "{what}: output `{}` is a `{}`; an output is a `string`, `boolean` or \
                  `number`",
-                o.name
+                o.name,
+                param_type_name(o.r#type)
             ));
         }
     }

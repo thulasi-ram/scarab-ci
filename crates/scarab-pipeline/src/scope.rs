@@ -161,6 +161,8 @@ impl Binding {
                 options: param.options.clone(),
                 validate: param.validate.clone(),
                 description: None,
+                path: None,
+                max_size: None,
             })),
             value: BoundValue::Template(template),
         }
@@ -426,7 +428,9 @@ impl Input {
                 source: Source::Fixed,
                 options: Some(param.options.clone().unwrap_or_default()),
             },
-            ParamType::Boolean | ParamType::Number => Input {
+            // A file input's value is the path the author declared, not
+            // text from outside.
+            ParamType::Boolean | ParamType::Number | ParamType::File => Input {
                 source: Source::Fixed,
                 options: None,
             },

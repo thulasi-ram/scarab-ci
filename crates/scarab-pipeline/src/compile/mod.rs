@@ -22,8 +22,8 @@ use crate::compile::matrix::{
 use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
-    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_MATRIX_LISTS,
-    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_INSTANCES,
+    IR_VERSION_MATRIX_LISTS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -517,6 +517,15 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     if ir.steps.iter().any(reads_matrix_lists) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_MATRIX_LISTS);
     }
+    // Nor may a server that cannot decode a file input or place its file.
+    if ir
+        .interface
+        .inputs
+        .iter()
+        .any(|p| p.r#type == ParamType::File)
+    {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_FILE_PARAMS);
+    }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
 }
@@ -922,6 +931,8 @@ pub fn unresolved_plugin_gate_stubs<'a>(
                             options: None,
                             validate: None,
                             description: None,
+                            path: None,
+                            max_size: None,
                         })
                         .collect(),
                     outputs: outputs.into_iter().map(OutputSpec::named).collect(),

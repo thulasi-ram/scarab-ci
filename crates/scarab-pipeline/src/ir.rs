@@ -60,12 +60,19 @@ pub const IR_VERSION_APPROVE_WHEN_OUTPUTS: u32 = 6;
 /// [`Scope::run_lists`]: crate::Scope::run_lists
 pub const IR_VERSION_MATRIX_LISTS: u32 = 7;
 
+/// The IR version from which the interface may declare a `type: file` input
+/// (ADR-0096), with its `path:` and `max_size:`. A server that predates it
+/// cannot decode the input, and would not place the file before a Step runs,
+/// so it refuses the Run's Steps by their version. A Pipeline with no file
+/// input keeps the version it had.
+pub const IR_VERSION_FILE_PARAMS: u32 = 8;
+
 /// The highest IR version this build understands. A Run stored with a higher
 /// one was compiled by a newer server, whose Steps may render in a way this
 /// one does not know: the engine refuses to launch them
 /// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
 /// Pipeline that declares one.
-pub const IR_VERSION_MAX: u32 = IR_VERSION_MATRIX_LISTS;
+pub const IR_VERSION_MAX: u32 = IR_VERSION_FILE_PARAMS;
 
 fn default_ir_version() -> u32 {
     IR_VERSION
