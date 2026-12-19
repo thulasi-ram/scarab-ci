@@ -15,7 +15,9 @@
 //
 // The dialog is portalled to <body>, closes on Escape and on a click on the
 // scrim (both ignored while `busy`), and takes focus on open: the control
-// marked `autofocus`, or else the dialog.
+// marked `autofocus`, or else the dialog. Tab and Shift+Tab cycle through the
+// dialog's controls without leaving it, and focus goes back to the control
+// that opened it on close.
 import { createUniqueId, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import Icon from "./Icon";
@@ -50,6 +52,7 @@ export default function Modal(props: {
     const opener = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
+      else if (e.key === "Tab" && dialog) keepTabInside(dialog, e);
     };
     document.addEventListener("keydown", onKey);
     onCleanup(() => {
@@ -114,6 +117,33 @@ export default function Modal(props: {
       </div>
     </Portal>
   );
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Wrap Tab at the dialog's edges, so focus never reaches the page behind
+ * the scrim. Only the top dialog wraps: one opened over another (a step-up
+ * over a form) is portalled after it, so it is the last `.dlg` in the page. */
+function keepTabInside(dialog: HTMLElement, e: KeyboardEvent) {
+  const open = document.querySelectorAll(".dlg");
+  if (open[open.length - 1] !== dialog) return;
+  const controls = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+  if (controls.length === 0) {
+    e.preventDefault();
+    dialog.focus();
+    return;
+  }
+  const first = controls[0]!;
+  const last = controls[controls.length - 1]!;
+  const at = document.activeElement;
+  if (e.shiftKey && (at === first || at === dialog || !dialog.contains(at))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (at === last || !dialog.contains(at))) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 /** A numbered section of a dialog body: `01 Target`, `02 Approvers`, … */
