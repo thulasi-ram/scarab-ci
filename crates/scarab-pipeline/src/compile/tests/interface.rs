@@ -466,6 +466,14 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
             "no\u{200B}tes/x",
             "must not contain a control, bidi or zero-width character",
         ),
+        (
+            "notes/re\u{00AD}lease.md",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        (
+            "notes/x\u{E0041}.md",
+            "must not contain a control, bidi or zero-width character",
+        ),
         ("notes/*.md", "must not contain `*`"),
         (".git/x", "must not contain a `.git` segment"),
         ("a/.GIT/b", "must not contain a `.git` segment"),
