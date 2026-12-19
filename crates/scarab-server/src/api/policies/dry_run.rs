@@ -503,8 +503,9 @@ async fn pipeline_input(
             ))
         })?;
     // The library and credential refusals, as Run creation decides them,
-    // and each plugin gate's chosen connections, which the input lists (an
-    // empty list after a refusal: the answer carries the refusal).
+    // and each plugin gate's chosen connections, which the input lists (no
+    // `connections` on any gate after a refusal: the answer carries the
+    // refusal).
     let mut connections = crate::launch::connections::GateConnections::new();
     let admitted = match crate::launch::admission::library_admission(
         st.forge.as_deref(),
@@ -534,9 +535,10 @@ async fn pipeline_input(
                 ?messages,
                 "policy test: forge credentials not checked, this server has no forge"
             );
-            // The connections were checked before the forge credentials,
-            // so they pass here too.
-            connections = crate::launch::connections::gate_connections(
+            // The connections were checked before the forge credentials.
+            // Read again, they can be refused now (a binding removed in
+            // between): that is the refusal Run creation gives.
+            match crate::launch::connections::gate_connections(
                 st.admission_ports().plugins,
                 org,
                 &ir,
@@ -544,11 +546,21 @@ async fn pipeline_input(
             )
             .await
             .map_err(|e| ApiError::Db(DbError::Other(e)))?
-            .unwrap_or_default();
-            crate::exec::forge_token::repo_clone_url(&event, st.admission_ports().connections)
-                .await
-                .map(Ok)
-                .map_err(|e| ApiError::Db(DbError::Other(e)))?
+            {
+                Ok(chosen) => {
+                    connections = chosen;
+                    crate::exec::forge_token::repo_clone_url(
+                        &event,
+                        st.admission_ports().connections,
+                    )
+                    .await
+                    .map(Ok)
+                    .map_err(|e| ApiError::Db(DbError::Other(e)))?
+                }
+                Err(messages) => {
+                    Err(crate::launch::governance::AdmissionRefusal::PluginConnection { messages })
+                }
+            }
         }
         Ok(Err(refusal)) => Err(refusal),
         Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
