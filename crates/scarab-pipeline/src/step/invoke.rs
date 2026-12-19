@@ -104,6 +104,8 @@ impl Invoke {
                 ));
             }
         }
+        // In the order `KINDS` lists them, however the map was written.
+        kinds.sort_by_key(|(kind, _)| KINDS.iter().position(|k| k == kind));
         let target = match kinds.as_slice() {
             [] => {
                 problems.push(
