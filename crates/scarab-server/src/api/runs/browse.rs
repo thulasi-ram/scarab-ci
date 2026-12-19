@@ -239,9 +239,9 @@ async fn read_run_file(
 ) -> Result<Vec<u8>, ApiError> {
     use scarab_storage::{StorageError, TreeTarget};
     let read_err = |e: StorageError| match e {
-        StorageError::NotFound => ApiError::Gone(
-            "the file has expired; it is kept 14 days after the Run ends".into(),
-        ),
+        StorageError::NotFound => {
+            ApiError::Gone("the file has expired; it is kept 14 days after the Run ends".into())
+        }
         other => ApiError::Unavailable(format!("the file could not be read: {other}")),
     };
     let mut cursor = TreeTarget::Tree(root);
@@ -277,9 +277,18 @@ fn attachment(bytes: Vec<u8>, filename: &str) -> Result<Response, ApiError> {
         HeaderValue::from_static("application/octet-stream"),
     );
     h.insert(header::CONTENT_DISPOSITION, disposition);
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     Ok(resp)
 }
 

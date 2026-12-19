@@ -40,8 +40,13 @@ async fn happy_path_cli_dispatch_to_succeeded_with_logs() {
     let http = client();
 
     // --- seed: fake forge + connection + binding + credential ---------------
-    let (org, repo) =
-        fixture_repo(&http, &base, "happy", &[(".scarab/e2e.yaml", PIPELINE_YAML)]).await;
+    let (org, repo) = fixture_repo(
+        &http,
+        &base,
+        "happy",
+        &[(".scarab/e2e.yaml", PIPELINE_YAML)],
+    )
+    .await;
     let (org, repo) = (org.as_str(), repo.as_str());
 
     // --- dispatch through the CLI binary -------------------------------------

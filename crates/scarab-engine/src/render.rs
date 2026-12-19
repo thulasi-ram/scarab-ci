@@ -170,7 +170,13 @@ pub async fn render_launch_spec(
 fn text_params(
     ir: Option<&serde_json::Value>,
     stored: BTreeMap<String, serde_json::Value>,
-) -> Result<(Vec<scarab_pipeline::ParamSpec>, BTreeMap<String, serde_json::Value>), String> {
+) -> Result<
+    (
+        Vec<scarab_pipeline::ParamSpec>,
+        BTreeMap<String, serde_json::Value>,
+    ),
+    String,
+> {
     let declared: Vec<scarab_pipeline::ParamSpec> = ir
         .and_then(|ir| ir.get("interface")?.get("inputs").cloned())
         .and_then(|inputs| serde_json::from_value(inputs).ok())

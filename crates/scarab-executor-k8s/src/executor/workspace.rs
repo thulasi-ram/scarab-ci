@@ -162,9 +162,9 @@ impl K8sExecutor {
                     // DrainRecord LAST — so a record's existence implies the
                     // ingest completed.
                     let t_leg = std::time::Instant::now();
-                    let (exec_outcome, helper_line) =
-                        self.exec_drain(pods, &name, &declared, &cache_dirs, &inherited_paths)
-                            .await;
+                    let (exec_outcome, helper_line) = self
+                        .exec_drain(pods, &name, &declared, &cache_dirs, &inherited_paths)
+                        .await;
                     let exec_drain_ms = t_leg.elapsed().as_millis();
                     // RECORD-FIRST classification: the record on the Depot is
                     // the truth about what the drain did; the exec outcome is

@@ -4,9 +4,7 @@
 //! the file.
 
 use crate::ir::PipelineIr;
-use crate::params::{
-    is_hidden_char, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
-};
+use crate::params::{is_hidden_char, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS};
 use crate::validate::checks::paths_overlap;
 
 /// The trigger kinds that may start a Pipeline with a file input: a person

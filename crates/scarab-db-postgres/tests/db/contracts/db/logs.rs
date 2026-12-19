@@ -1475,7 +1475,7 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
     // (the saved Pipeline file, the supersede mark and the pull request
     // head), then to 0.7.1 (ADR-0083's migrations), then to 0.6.
     sqlx::raw_sql(include_str!("../../../../rollback/0145_revert.sql"))
-        .execute(&pool)
+        .execute(&tdb.pool)
         .await
         .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0144_revert.sql"))

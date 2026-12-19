@@ -1115,8 +1115,7 @@ mod tests {
             root: "tree-file".into(),
         }];
         for (workspace, why) in [(false, "the workspace flow is off"), (true, "no fetch")] {
-            let err = workspace_feed_is_satisfiable(&spec, workspace, None)
-                .expect_err(why);
+            let err = workspace_feed_is_satisfiable(&spec, workspace, None).expect_err(why);
             assert!(err.contains("file input"), "{why}: {err}");
         }
         assert!(workspace_feed_is_satisfiable(&busybox(), false, None).is_ok());

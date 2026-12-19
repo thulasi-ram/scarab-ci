@@ -204,7 +204,10 @@ pub(crate) async fn check<'a>(
         let bytes = staged_bytes(storage, &upload).await?;
         let path = scarab_pipeline::file_input_text(spec)
             .ok_or_else(|| {
-                FileRefusal::Invalid(format!("`{}`: the file input declares no `path:`", spec.name))
+                FileRefusal::Invalid(format!(
+                    "`{}`: the file input declares no `path:`",
+                    spec.name
+                ))
             })?
             .to_string();
         entries.push(CheckedFile {

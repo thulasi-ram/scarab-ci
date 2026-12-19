@@ -293,7 +293,9 @@ fn upload_in(
 /// A Run row being created, as the first write of a Run's creation makes it.
 async fn creating_run(db: &dyn Db, run: &str) -> RunId {
     let run = RunId(run.into());
-    db.begin_run_creation(&run, 1, 1, Timestamp(1)).await.unwrap();
+    db.begin_run_creation(&run, 1, 1, Timestamp(1))
+        .await
+        .unwrap();
     run
 }
 
@@ -314,7 +316,11 @@ async fn finished_creation(db: &dyn Db, run: &str) -> RunId {
 }
 
 async fn claimed_by(db: &dyn Db, id: &str) -> Option<RunId> {
-    db.upload(id).await.unwrap().expect("the row").claimed_by_run
+    db.upload(id)
+        .await
+        .unwrap()
+        .expect("the row")
+        .claimed_by_run
 }
 
 fn ids(names: &[&str]) -> Vec<String> {
@@ -455,7 +461,10 @@ async fn claim_contract(db: &dyn Db) {
     let dup = db
         .insert_run_file_roots(
             &r1,
-            &[file_root("x", "c.md", "t-c"), file_root("notes", "a.md", "t-a2")],
+            &[
+                file_root("x", "c.md", "t-c"),
+                file_root("notes", "a.md", "t-a2"),
+            ],
             now,
         )
         .await;
@@ -639,10 +648,7 @@ fn spawn_claim(
     run: &RunId,
 ) -> tokio::task::JoinHandle<Result<Claim, DbError>> {
     let (db, names, run) = (db.clone(), ids(names), run.clone());
-    tokio::spawn(async move {
-        db.claim_uploads(&names, &run, &amy(), Timestamp(100))
-            .await
-    })
+    tokio::spawn(async move { db.claim_uploads(&names, &run, &amy(), Timestamp(100)).await })
 }
 
 /// Exactly one of two claims answers `Claimed`, the other `Lost`, and

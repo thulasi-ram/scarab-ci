@@ -461,12 +461,33 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
     not_yours("no-such-upload", &b);
 
     let others = [
-        ("val-s", Upload { uploader: "val".into(), ..row("val-s", bytes, now) }),
-        ("other-project", Upload { project: "Api".into(), ..row("other-project", bytes, now) }),
-        ("other-org", Upload { org: "globex".into(), ..row("other-org", bytes, now) }),
+        (
+            "val-s",
+            Upload {
+                uploader: "val".into(),
+                ..row("val-s", bytes, now)
+            },
+        ),
+        (
+            "other-project",
+            Upload {
+                project: "Api".into(),
+                ..row("other-project", bytes, now)
+            },
+        ),
+        (
+            "other-org",
+            Upload {
+                org: "globex".into(),
+                ..row("other-org", bytes, now)
+            },
+        ),
         (
             "expired",
-            Upload { expires_at: Timestamp(now), ..row("expired", bytes, now - 10) },
+            Upload {
+                expires_at: Timestamp(now),
+                ..row("expired", bytes, now - 10)
+            },
         ),
     ];
     for (id, upload) in others {
@@ -499,9 +520,8 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
 
     // One Upload for two inputs.
     w.put_row(row("twice", bytes, now), Some(bytes)).await;
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "POST",
             "/v1/repos/acme/web/dispatch",
             Some(dispatch_body(
@@ -512,17 +532,22 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
-    assert!(b.as_str().unwrap().contains("more than one file input"), "{b}");
+    assert!(
+        b.as_str().unwrap().contains("more than one file input"),
+        "{b}"
+    );
 
     // Over the input's `max_size` (4), and over the server's cap (8) when
     // the input names none.
     w.put_row(row("five", bytes, now), Some(bytes)).await;
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "POST",
             "/v1/repos/acme/web/dispatch",
-            Some(dispatch_body("small", json!({ "notes": { "upload": "five" } }))),
+            Some(dispatch_body(
+                "small",
+                json!({ "notes": { "upload": "five" } }),
+            )),
             &s,
         )
         .await;
@@ -554,7 +579,12 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
 
     let (st, b) = dispatch(&w, &s, json!({ "from_run": "r1", "param": "notes" })).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
-    assert!(b.as_str().unwrap().contains("reusing a Run's file is not supported yet"), "{b}");
+    assert!(
+        b.as_str()
+            .unwrap()
+            .contains("reusing a Run's file is not supported yet"),
+        "{b}"
+    );
     let (st, b) = dispatch(&w, &s, json!("release.md")).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
     assert!(b.as_str().unwrap().contains("/uploads"), "{b}");
@@ -597,9 +627,8 @@ async fn an_app_cannot_name_an_upload() {
     let s = w.h.browser_session(scoped("wes")).await;
     let id = w.upload(&s, b"hello").await;
     let app = token(&w.h, "wes", "wes-app", PrincipalTokenKind::Oauth, None).await;
-    let (st, b) = w
-        .h
-        .bearer(
+    let (st, b) =
+        w.h.bearer(
             "POST",
             "/v1/repos/acme/web/dispatch",
             Some(dispatch_body("notes", json!({ "notes": { "upload": id } }))),
@@ -725,12 +754,11 @@ async fn held_in_the_copy(
     );
     let pending = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
     depot.blob_gate.reached.notified().await;
-    let runs = w
-        .h
-        .db
-        .unfinished_creations_before(Timestamp(i64::MAX))
-        .await
-        .unwrap();
+    let runs =
+        w.h.db
+            .unfinished_creations_before(Timestamp(i64::MAX))
+            .await
+            .unwrap();
     assert_eq!(runs.len(), 1, "the Run's first row is written: {runs:?}");
     let run = runs[0].clone();
     assert_eq!(w.upload_row(id).await.claimed_by_run, Some(run.clone()));

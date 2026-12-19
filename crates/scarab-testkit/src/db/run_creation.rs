@@ -448,11 +448,7 @@ impl InMemoryState {
     /// Whether `run` ended while being created: marked `creating`, no
     /// longer Pending (a creation the sweep failed).
     fn ended_while_created(&self, run: &RunId) -> bool {
-        self.creating.contains(run)
-            && self
-                .runs
-                .get(run)
-                .is_some_and(|s| *s != RunStatus::Pending)
+        self.creating.contains(run) && self.runs.get(run).is_some_and(|s| *s != RunStatus::Pending)
     }
 
     /// All or none, under the one state lock: the Postgres statement's
@@ -477,9 +473,7 @@ impl InMemoryState {
         };
         let all = distinct.len() == ids.len()
             && self.being_created(run)
-            && ids
-                .iter()
-                .all(|id| self.uploads.get(id).is_some_and(takes));
+            && ids.iter().all(|id| self.uploads.get(id).is_some_and(takes));
         if !all {
             return Claim::Lost;
         }
@@ -512,8 +506,7 @@ impl InMemoryState {
             .values()
             .filter(|u| {
                 u.expires_at.0 > after.0
-                    && u
-                        .claimed_by_run
+                    && u.claimed_by_run
                         .as_ref()
                         .is_some_and(|r| self.ended_while_created(r))
             })

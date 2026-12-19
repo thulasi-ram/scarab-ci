@@ -213,11 +213,12 @@ impl UploadStore for PostgresDb {
     }
 
     async fn release_upload_claims(&self, run: &RunId) -> Result<u32, DbError> {
-        let done = sqlx::query("UPDATE uploads SET claimed_by_run = NULL WHERE claimed_by_run = $1")
-            .bind(&run.0)
-            .execute(self.pool())
-            .await
-            .map_err(db_err)?;
+        let done =
+            sqlx::query("UPDATE uploads SET claimed_by_run = NULL WHERE claimed_by_run = $1")
+                .bind(&run.0)
+                .execute(self.pool())
+                .await
+                .map_err(db_err)?;
         Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
     }
 

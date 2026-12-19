@@ -428,10 +428,7 @@ async fn dispatch_of_a_pipeline_with_a_file_input_needs_a_persons_upload() {
             "`notes`: a file input takes an uploaded file, not text",
         ),
         (
-            std::collections::BTreeMap::from([(
-                "notes".to_string(),
-                json!({ "upload": "u1" }),
-            )]),
+            std::collections::BTreeMap::from([("notes".to_string(), json!({ "upload": "u1" }))]),
             "`notes`: only a person's dispatch can give a Run a file",
         ),
     ] {
@@ -540,7 +537,10 @@ async fn a_file_input_renders_as_its_declared_path() {
     let launches = exec.launches.lock().unwrap().clone();
     assert_eq!(launches.len(), 1, "launched once");
     let (cmd, env) = &launches[0];
-    assert_eq!(cmd, &vec!["cat".to_string(), "notes/release.md".to_string()]);
+    assert_eq!(
+        cmd,
+        &vec!["cat".to_string(), "notes/release.md".to_string()]
+    );
     assert!(
         env.contains(&("SCARAB_PARAM_NOTES".into(), "notes/release.md".into())),
         "{env:?}"

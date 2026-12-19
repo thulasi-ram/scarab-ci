@@ -254,7 +254,13 @@ async fn a_run_with_a_file_input_records_no_cache_save() {
     let clock = FakeClock::new(1_000);
 
     let with_file = RunId("run-file".into());
-    seed(&db, &with_file, &[("build", spec(None))], Some("root-notes")).await;
+    seed(
+        &db,
+        &with_file,
+        &[("build", spec(None))],
+        Some("root-notes"),
+    )
+    .await;
     let exec = saving("key-file");
     ticks(&db, &clock, &exec, &with_file, 6).await;
     assert_eq!(
@@ -271,10 +277,18 @@ async fn a_run_with_a_file_input_records_no_cache_save() {
 
     let without = RunId("run-plain".into());
     db.create_run(&without, 1, 1, Timestamp(0)).await.unwrap();
-    db.set_run_scheduling(&without, "acme/web", 0).await.unwrap();
-    db.create_step_run(&without, &StepId("build".into()), Some(&spec(None)), &[], Timestamp(0))
+    db.set_run_scheduling(&without, "acme/web", 0)
         .await
         .unwrap();
+    db.create_step_run(
+        &without,
+        &StepId("build".into()),
+        Some(&spec(None)),
+        &[],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
     let exec = saving("key-plain");
     ticks(&db, &clock, &exec, &without, 6).await;
     assert_eq!(
@@ -294,9 +308,15 @@ async fn a_failed_read_of_the_runs_file_inputs_records_no_cache_save() {
     let run = RunId("run-blip".into());
     db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
     db.set_run_scheduling(&run, "acme/web", 0).await.unwrap();
-    db.create_step_run(&run, &StepId("build".into()), Some(&spec(None)), &[], Timestamp(0))
-        .await
-        .unwrap();
+    db.create_step_run(
+        &run,
+        &StepId("build".into()),
+        Some(&spec(None)),
+        &[],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
     let exec = saving("key-blip");
     let armed = db.clone();
     exec.during_next_launch(Box::new(move || {

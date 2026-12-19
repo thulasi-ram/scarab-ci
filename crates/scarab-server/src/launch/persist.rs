@@ -197,9 +197,7 @@ pub(crate) async fn persist_run_from_ir(
     .await;
     let ended = end_run_creation(db, run, now, written).await;
     if let Some(files) = files {
-        files
-            .settle(db, run, matches!(ended, Ok(true)))
-            .await;
+        files.settle(db, run, matches!(ended, Ok(true))).await;
     }
     Ok(if ended? {
         Persisted::Created

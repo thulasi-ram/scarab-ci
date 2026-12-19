@@ -624,10 +624,7 @@ pub(crate) async fn dispatch(
     // A file input's Upload (ADR 0096 §3): only a person puts one into a
     // Run, and its bytes stay in memory while the Run is created, so the
     // dispatch holds an upload slot until it answers.
-    let names_upload = req
-        .params
-        .values()
-        .any(|v| v.get("upload").is_some());
+    let names_upload = req.params.values().any(|v| v.get("upload").is_some());
     let _slot = if names_upload {
         if caller.is_app() {
             return Err(ApiError::Denied(

@@ -53,12 +53,19 @@ async fn a_file_input_reaches_pipeline_steps_and_never_a_step_snapshot() {
 
     let base = base_url();
     let http = client();
-    let (org, repo) =
-        fixture_repo(&http, &base, "files", &[(".scarab/notes.yaml", PIPELINE_YAML)]).await;
+    let (org, repo) = fixture_repo(
+        &http,
+        &base,
+        "files",
+        &[(".scarab/notes.yaml", PIPELINE_YAML)],
+    )
+    .await;
 
     // --- upload ---------------------------------------------------------------
     let resp = http
-        .post(format!("{base}/v1/repos/{org}/{repo}/uploads?filename=notes.md"))
+        .post(format!(
+            "{base}/v1/repos/{org}/{repo}/uploads?filename=notes.md"
+        ))
         .header("content-type", "application/octet-stream")
         .body("hello")
         .send()
@@ -68,7 +75,10 @@ async fn a_file_input_reaches_pipeline_steps_and_never_a_step_snapshot() {
     let upload: serde_json::Value = resp.json().await.expect("upload response is JSON");
     assert!(status.is_success(), "upload failed ({status}): {upload}");
     let upload_id = upload["id"].as_str().expect("upload id").to_string();
-    let sha256 = upload["sha256"].as_str().expect("upload sha256").to_string();
+    let sha256 = upload["sha256"]
+        .as_str()
+        .expect("upload sha256")
+        .to_string();
 
     // --- dispatch ---------------------------------------------------------------
     let resp = http
@@ -88,7 +98,8 @@ async fn a_file_input_reaches_pipeline_steps_and_never_a_step_snapshot() {
 
     let rs = wait_for_terminal(&http, &base, &run, Duration::from_secs(240)).await;
     assert_eq!(
-        rs.status, "succeeded",
+        rs.status,
+        "succeeded",
         "run {run}: `read` saw the file at its path with the path in SCARAB_PARAM_NOTES, \
          and `next` saw the original bytes; logs:\n{}",
         logs(&http, &base, &run).await
@@ -96,7 +107,9 @@ async fn a_file_input_reaches_pipeline_steps_and_never_a_step_snapshot() {
 
     // --- `read`'s snapshot holds nothing at the path ---------------------------
     let resp = http
-        .get(format!("{base}/v1/runs/{run}/steps/read/workspace?path=notes"))
+        .get(format!(
+            "{base}/v1/runs/{run}/steps/read/workspace?path=notes"
+        ))
         .send()
         .await
         .expect("GET read's workspace");
@@ -120,7 +133,9 @@ async fn a_file_input_reaches_pipeline_steps_and_never_a_step_snapshot() {
         other => panic!("GET read's workspace at `notes`: unexpected {other}"),
     }
     let resp = http
-        .get(format!("{base}/v1/runs/{run}/steps/read/workspace/file?path={PATH}"))
+        .get(format!(
+            "{base}/v1/runs/{run}/steps/read/workspace/file?path={PATH}"
+        ))
         .send()
         .await
         .expect("GET read's workspace file");

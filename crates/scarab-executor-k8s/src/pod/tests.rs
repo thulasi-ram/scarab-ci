@@ -1803,6 +1803,9 @@ fn a_step_without_a_file_input_is_unchanged_and_a_bad_annotation_is_refused() {
     assert!(!annotations.contains_key(ANNOTATION_FILE_INPUTS));
     assert!(inherited_paths(&annotations).unwrap().is_empty());
 
-    annotations.insert(ANNOTATION_FILE_INPUTS.to_string(), "notes/release.md".into());
+    annotations.insert(
+        ANNOTATION_FILE_INPUTS.to_string(),
+        "notes/release.md".into(),
+    );
     assert!(inherited_paths(&annotations).is_err());
 }

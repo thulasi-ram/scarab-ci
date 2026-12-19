@@ -543,7 +543,12 @@ fn snapshot_roots(
     for a in attempts {
         if a.outcome.as_deref() == Some("succeeded") {
             if let Some(root) = &a.output_snapshot {
-                push((a.run.clone(), a.step.clone(), a.attempt.clone(), root.clone()));
+                push((
+                    a.run.clone(),
+                    a.step.clone(),
+                    a.attempt.clone(),
+                    root.clone(),
+                ));
             }
         }
     }
@@ -638,7 +643,12 @@ mod tests {
         assert_eq!(scenario_fences(&attempts, &[]).len(), 2);
 
         let key = |step: &str, attempt: &str, root: &str| {
-            ("r1".to_string(), step.to_string(), attempt.to_string(), root.to_string())
+            (
+                "r1".to_string(),
+                step.to_string(),
+                attempt.to_string(),
+                root.to_string(),
+            )
         };
         assert_eq!(
             snapshot_roots(&attempts, &[], &files),

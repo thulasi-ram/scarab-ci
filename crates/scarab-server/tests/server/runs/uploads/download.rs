@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use tower::ServiceExt;
 
@@ -300,9 +299,7 @@ async fn an_expired_file_is_gone() {
 #[tokio::test]
 async fn bytes_that_differ_from_the_record_are_refused() {
     let w = world().await;
-    let run = w
-        .run("r1", pinned(FILENAME, b"other bytes\n"), true)
-        .await;
+    let run = w.run("r1", pinned(FILENAME, b"other bytes\n"), true).await;
 
     let resp = w.get("wes", &run, "notes").await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);

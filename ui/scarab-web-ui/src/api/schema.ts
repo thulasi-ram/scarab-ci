@@ -2997,6 +2997,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{id}/params/{name}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download the file a Run took for its file input `name`. The bytes are
+         *     read from the Run's own copy in the Data Depot (the tree root stored
+         *     while the Run was created), never from the upload, and checked against
+         *     the SHA-256 and size the Run recorded. Read at the Run's tenant. Always
+         *     an attachment: the file is untrusted and is never shown inline.
+         */
+        get: operations["download_file_input"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{id}/plugin-frames": {
         parameters: {
             query?: never;
@@ -4632,7 +4655,10 @@ export interface components {
             /**
              * @description Supplied launch parameters, `name → value`. Resolved against
              *     the pipeline's `interface.inputs` at the resolved commit: coerced,
-             *     defaulted, validated fail-closed. Absent = none supplied.
+             *     defaulted, validated fail-closed. A `type: file` input takes exactly
+             *     `{"upload": "<id>"}`, an Upload of the caller's from
+             *     `POST /v1/repos/{org}/{repo}/uploads` in this Project; the Run stores
+             *     the file before it starts. Absent = none supplied.
              */
             params?: Record<string, never>;
             /**
@@ -16526,22 +16552,36 @@ export interface operations {
                     "application/json": components["schemas"]["CreateRunResponse"];
                 };
             };
-            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created */
+            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record. The body says why. No run is created */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
+            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`. No run is created */
+            /** @description the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: "upload_claimed", message}` when another Run took the Upload after this Run was created: the Run is Failed and the message names it */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the caller has as many uploads or file dispatches in progress on this server as allowed. No run is created */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a file input names an Upload and this server has no object storage or no Data Depot, or is handling as many files as it allows: no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17492,6 +17532,66 @@ export interface operations {
             };
             /** @description no such run */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    download_file_input: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description run id */
+                id: string;
+                /** @description the name of the Run's `type: file` input */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the file's bytes, as `application/octet-stream` with `Content-Disposition: attachment` and the file's name */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description the caller may not read the Run */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such Run, or the Run has no file input `name` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the file has expired; it is kept 14 days after the Run ends */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the stored file does not match the SHA-256 or size the Run recorded */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server has no Data Depot to read the file from, or could not read it now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
