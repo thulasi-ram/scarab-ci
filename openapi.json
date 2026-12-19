@@ -6133,7 +6133,7 @@
           {
             "name": "slot",
             "in": "query",
-            "description": "Only rows that named this connection slot.",
+            "description": "Only rows that named this connection slot. Given with `connection`:\na name may be bound in two slots.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6142,7 +6142,7 @@
           {
             "name": "connection",
             "in": "query",
-            "description": "Only rows that named this connection; `default` includes rows from\nbefore named connections. With `slot`, that slot's connection only\n(a name may be bound in two slots).",
+            "description": "Only rows that named this connection in `slot`; given with `slot`.\nRows from before named connections read as `default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6161,7 +6161,7 @@
             }
           },
           "400": {
-            "description": "an unreadable query parameter"
+            "description": "an unreadable query parameter, or only one of `slot` and `connection`"
           },
           "403": {
             "description": "not an org admin"
@@ -6311,6 +6311,9 @@
           },
           "404": {
             "description": "no such installation, or plugins or the secret store not configured"
+          },
+          "409": {
+            "description": "the slot already holds the most connections it may"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -15524,7 +15527,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The connections the upgrade deletes with their credentials, as\n`<slot>/<name>`: every connection bound in a slot the new manifest\ndoes not declare."
+            "description": "The connections the upgrade deletes with their credentials, as\n`<slot>/<name>`: every connection bound in a slot the new manifest\ndoes not declare, and each whose auth scheme its slot no longer\nlists."
           },
           "diff": {
             "$ref": "#/components/schemas/ManifestDiffDto"
@@ -19033,7 +19036,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When the plugin last called through it, from the broker journal's\nlast 14 days (Unix-ms); absent when it has not."
+            "description": "When the plugin's last request through it was forwarded, from the\nbroker journal's last 14 days (Unix-ms); absent when none was."
           },
           "name": {
             "type": "string",

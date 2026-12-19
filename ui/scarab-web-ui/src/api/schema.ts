@@ -5096,7 +5096,8 @@ export interface components {
             /**
              * @description The connections the upgrade deletes with their credentials, as
              *     `<slot>/<name>`: every connection bound in a slot the new manifest
-             *     does not declare.
+             *     does not declare, and each whose auth scheme its slot no longer
+             *     lists.
              */
             deleted_connections: string[];
             diff: components["schemas"]["ManifestDiffDto"];
@@ -6955,8 +6956,8 @@ export interface components {
             insecure_http: boolean;
             /**
              * Format: int64
-             * @description When the plugin last called through it, from the broker journal's
-             *     last 14 days (Unix-ms); absent when it has not.
+             * @description When the plugin's last request through it was forwarded, from the
+             *     broker journal's last 14 days (Unix-ms); absent when none was.
              */
             last_call_at?: number | null;
             /**
@@ -14146,12 +14147,14 @@ export interface operations {
                  *     ended short).
                  */
                 denied?: boolean;
-                /** @description Only rows that named this connection slot. */
+                /**
+                 * @description Only rows that named this connection slot. Given with `connection`:
+                 *     a name may be bound in two slots.
+                 */
                 slot?: string;
                 /**
-                 * @description Only rows that named this connection; `default` includes rows from
-                 *     before named connections. With `slot`, that slot's connection only
-                 *     (a name may be bound in two slots).
+                 * @description Only rows that named this connection in `slot`; given with `slot`.
+                 *     Rows from before named connections read as `default`.
                  */
                 connection?: string;
             };
@@ -14174,7 +14177,7 @@ export interface operations {
                     "application/json": components["schemas"]["BrokerJournalPage"];
                 };
             };
-            /** @description an unreadable query parameter */
+            /** @description an unreadable query parameter, or only one of `slot` and `connection` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14281,6 +14284,13 @@ export interface operations {
             };
             /** @description no such installation, or plugins or the secret store not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the slot already holds the most connections it may */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

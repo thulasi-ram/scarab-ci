@@ -397,9 +397,8 @@ fn invoke_refs_lists_a_file_target_written_as_a_map() {
 #[test]
 fn a_connection_that_is_not_text_is_refused_by_its_json() {
     for value in ["123", "true", "null"] {
-        let invoke = format!(
-            "{{ plugin: argocd-prod/wait-live, connections: {{ argocd: {value} }} }}"
-        );
+        let invoke =
+            format!("{{ plugin: argocd-prod/wait-live, connections: {{ argocd: {value} }} }}");
         let errs = errors_with(&pipeline(&invoke), &libraries(None));
         let want = format!(
             "step `live`: `connections.argocd` must be text: a connection name or exactly \
@@ -459,7 +458,9 @@ fn chained() -> Libraries {
 #[test]
 fn a_library_input_bound_to_built_text_cannot_choose_a_connection() {
     let direct = |with: &str| {
-        format!("steps: [{{ id: d, invoke: file:.scarab/lib/deploy.yaml, with: {{ argo: {with} }} }}]")
+        format!(
+            "steps: [{{ id: d, invoke: file:.scarab/lib/deploy.yaml, with: {{ argo: {with} }} }}]"
+        )
     };
     let matrixed = "steps:\n  - id: d\n    invoke: file:.scarab/lib/deploy.yaml\n    \
                     matrix: { dimensions: { env: [qa, prod] } }\n    \

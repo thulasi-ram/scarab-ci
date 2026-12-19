@@ -455,7 +455,11 @@ pub fn connections_an_upgrade_deletes(
                 .entry(c.slot.as_str())
                 .or_default()
                 .push(format!("`{}`", c.name));
-        } else if !slot.auth_schemes.iter().any(|a| a == c.auth_scheme.as_str()) {
+        } else if !slot
+            .auth_schemes
+            .iter()
+            .any(|a| a == c.auth_scheme.as_str())
+        {
             deleted.push((c.slot.clone(), c.name.clone()));
         }
     }
@@ -756,9 +760,11 @@ mod tests {
         ];
         assert_eq!(
             connections_an_upgrade_deletes(&manifest(), &bound),
-            Err("connection slot `argocd` holds `qa`, `staging`: remove them before an upgrade \
+            Err(
+                "connection slot `argocd` holds `qa`, `staging`: remove them before an upgrade \
                  that drops `multiple`"
-                .to_string())
+                    .to_string()
+            )
         );
         let mut several = manifest();
         several.connections[0].multiple = true;

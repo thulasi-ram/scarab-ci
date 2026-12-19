@@ -161,16 +161,14 @@ fn read_map(map: &serde_json::Map<String, serde_json::Value>) -> ReadInvoke {
     let target = match kinds.as_slice() {
         [] => {
             problems.push(
-                "`invoke:` names no target; name one of `plugin:`, `lib:` or `file:`"
-                    .to_string(),
+                "`invoke:` names no target; name one of `plugin:`, `lib:` or `file:`".to_string(),
             );
             None
         }
         [(kind, value)] => match value {
             serde_json::Value::String(rest) => {
                 if has_connections && *kind != "plugin" {
-                    problems
-                        .push("`connections:` is allowed only beside `plugin:`".to_string());
+                    problems.push("`connections:` is allowed only beside `plugin:`".to_string());
                 }
                 Some(format!("{kind}:{rest}"))
             }
