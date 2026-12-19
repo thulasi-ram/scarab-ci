@@ -30,7 +30,8 @@ use utoipa::ToSchema;
 
 use scarab_engine::{Db, DbError, EventKind, RunId, StepId, StepRun};
 use scarab_plugin::{
-    PluginFrameSession, PluginFrameSessionStore, PluginStore, PluginStoreError, UiExtensionPoint,
+    PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginStore, PluginStoreError,
+    UiExtensionPoint,
     FRAME_SESSION_IDLE_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
@@ -784,6 +785,9 @@ struct GateContext {
     /// [`MAX_FRAME_CONTEXT_BYTES`]. Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     inputs_omitted: bool,
+    /// The connection it chose in each slot of the plugin's manifest
+    /// (ADR 0097 §3): the name its Step named, or `default`.
+    connections: BTreeMap<String, String>,
 }
 
 impl GateContext {
@@ -851,6 +855,7 @@ async fn gate_context(
     gate: &StepRun,
     steps: &[StepRun],
     events: &[EventKind],
+    connections: BTreeMap<String, String>,
 ) -> Result<(Option<String>, GateContext), DbError> {
     let wait = scarab_engine::current_gate_wait(gate, steps, events);
     let inputs = match &wait.attempt {
@@ -864,6 +869,7 @@ async fn gate_context(
             resolved_at: wait.resolved_at.map(|t| t.0),
             inputs,
             inputs_omitted: false,
+            connections,
         },
     ))
 }
@@ -886,21 +892,25 @@ impl From<DbError> for FrameContextError {
 
 /// The `x-scarab-frame-context` value of a data call of `session`: the
 /// base64url of the context JSON, at most [`MAX_FRAME_CONTEXT_BYTES`]. A
-/// `step_panel` session's gate, or every gate of the Run its installation
-/// (named `installation_name`) releases for a `run_panel` one. When the
-/// context with inputs is too large, it is sent without them, each gate
-/// that had some marked `inputs_omitted: true`.
+/// `step_panel` session's gate, or every gate of the Run `installation`
+/// releases for a `run_panel` one, each with the connection it chose in
+/// every slot of the installation's manifest. When the context with inputs
+/// is too large, it is sent without them, each gate that had some marked
+/// `inputs_omitted: true`.
 pub(crate) async fn frame_context(
     db: &dyn Db,
     session: &PluginFrameSession,
-    installation_name: &str,
+    installation: &PluginInstallation,
 ) -> Result<String, FrameContextError> {
     let run = RunId(session.run_id.clone());
     let (_, project) = db.run_tenant(&run).await?.ok_or(FrameContextError::Gone)?;
     let steps = db.steps_of_run(&run).await?;
     let events = db.events(&run).await?;
     let gates = RunPluginGates::read(db, &run, &steps).await?;
-    let released = gates.released_by(installation_name);
+    let released = gates.released_by(&installation.name);
+    let chosen = |g: &StepRun| {
+        scarab_plugin::chosen_connections(&installation.manifest, gates.chosen(&g.step))
+    };
     let mut place = match session.point {
         UiExtensionPoint::StepPanel => {
             let step = session.step.as_deref().ok_or(FrameContextError::Gone)?;
@@ -908,7 +918,8 @@ pub(crate) async fn frame_context(
                 .iter()
                 .find(|g| g.step.0 == step)
                 .ok_or(FrameContextError::Gone)?;
-            let (attempt, gate) = gate_context(db, &run, gate, &steps, &events).await?;
+            let (attempt, gate) =
+                gate_context(db, &run, gate, &steps, &events, chosen(gate)).await?;
             PlaceContext::Step {
                 step: step.to_string(),
                 attempt,
@@ -918,7 +929,8 @@ pub(crate) async fn frame_context(
         UiExtensionPoint::RunPanel => {
             let mut out = Vec::with_capacity(released.len());
             for g in &released {
-                let (attempt, gate) = gate_context(db, &run, g, &steps, &events).await?;
+                let (attempt, gate) =
+                    gate_context(db, &run, g, &steps, &events, chosen(g)).await?;
                 out.push(RunGateContext {
                     step: g.step.0.clone(),
                     attempt,
