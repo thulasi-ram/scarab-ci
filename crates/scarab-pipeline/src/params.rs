@@ -143,6 +143,12 @@ impl<'de> Deserialize<'de> for OutputSpec {
     }
 }
 
+/// The largest file a `type: file` input may take, in bytes (10 MiB). It is a
+/// fixed ceiling: a `max_size:` above it is refused at compile, and the
+/// server's own upload limit may only lower it, so a Pipeline that compiles
+/// takes the same files on every server.
+pub const FILE_PARAM_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
 /// The declared type of a launch parameter (ADR-0043) — a **closed vocabulary**
 /// so a supplied value can be coerced to a known shape and validated
 /// fail-closed. Serialized lowercase (`string`, `boolean`, `number`, `choice`).

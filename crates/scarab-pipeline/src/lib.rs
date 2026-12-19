@@ -74,7 +74,7 @@ pub use ir::{
     MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
     SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
-pub use params::{Interface, OutputSpec, ParamSpec, ParamType};
+pub use params::{Interface, OutputSpec, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES};
 pub use scope::ValueSource;
 pub use step::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,
