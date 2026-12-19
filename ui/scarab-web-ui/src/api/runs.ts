@@ -233,11 +233,12 @@ export function runParams(run: RunStatus): Record<string, unknown> {
   return (run.params ?? {}) as Record<string, unknown>;
 }
 
-/** A run's file inputs (`file_params` of `GET /v1/runs/{id}`), read through
- * the hand-written parser: empty for a run with none, or from a server that
- * does not list them. */
+/** A run's file inputs (`file_params` of `GET /v1/runs/{id}`), checked
+ * entry by entry (`asRunFileParams`), so one bad entry never breaks the Run
+ * page: empty for a run with none, or from a server that does not list
+ * them. */
 export function runFileParams(run: RunStatus): RunFileParam[] {
-  return asRunFileParams((run as unknown as { file_params?: unknown }).file_params);
+  return asRunFileParams(run.file_params);
 }
 
 /** Where "New run with these inputs" on `run`'s page takes its files from:
