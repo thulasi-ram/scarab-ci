@@ -31,14 +31,14 @@ use serde_json::Value;
 use sqlx::Row;
 
 use scarab_plugin::{
-    validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, BrokerJournalRecord,
-    DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle,
-    InstallationState, LinkSlotState, PluginConnection, PluginConnectionAuthScheme,
-    PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion,
-    PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, PluginStore,
-    PluginStoreError, PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus,
-    UiExtensionPoint, UpgradeBase, DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS,
-    MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
+    BrokerJournalRecord, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
+    DelegatedCallerHandle, InstallationState, LinkSlotState, PluginConnection,
+    PluginConnectionAuthScheme, PluginFrameSession, PluginFrameSessionStore, PluginInstallation,
+    PluginInstallationVersion, PluginLinkBinding, PluginManifest, PluginStorage,
+    PluginStorageState, PluginStore, PluginStoreError, PluginUninstall, PluginUpgrade,
+    PluginUpgraded, RuntimeStatus, UiExtensionPoint, UpgradeBase, DEFAULT_CONNECTION,
+    FRAME_SESSION_IDLE_MS, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
 use crate::PostgresDb;
@@ -933,12 +933,13 @@ impl PluginStore for PostgresDb {
         // manifest under that lock, as a link bind checks: a bind that raced
         // an upgrade dropping the slot or its `multiple` stores nothing, and
         // two binds of new names count the slot's connections one at a time.
-        let manifest: Option<Value> =
-            sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = $1 FOR UPDATE")
-                .bind(&c.installation_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(plugin_store_err)?;
+        let manifest: Option<Value> = sqlx::query_scalar(
+            "SELECT manifest FROM plugin_installations WHERE id = $1 FOR UPDATE",
+        )
+        .bind(&c.installation_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
         let Some(manifest) = manifest else {
             return Err(PluginStoreError::NotFound);
         };

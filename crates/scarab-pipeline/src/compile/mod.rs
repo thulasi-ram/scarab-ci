@@ -325,9 +325,8 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         .filter(|s| s.build.is_some())
         .map(|s| (s.id.clone(), s.needs.0.clone()))
         .collect();
-    let authored_steps =
-        inline_invokes(&authored.steps, &authored.interface.inputs, libs)
-            .map_err(PipelineError::Validation)?;
+    let authored_steps = inline_invokes(&authored.steps, &authored.interface.inputs, libs)
+        .map_err(PipelineError::Validation)?;
 
     let mut diagnostics = Vec::new();
     let mut expanded: Vec<StepSpec> = Vec::new();

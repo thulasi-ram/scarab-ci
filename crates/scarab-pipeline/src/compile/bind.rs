@@ -258,7 +258,9 @@ fn plugin_connections(
         };
         if let Some(name) = choice.input_name() {
             if let Some(why) = connection_input_problem(&name, level) {
-                diagnostics.push(format!("{at} `connections.{slot}` reads `inputs.{name}`{why}"));
+                diagnostics.push(format!(
+                    "{at} `connections.{slot}` reads `inputs.{name}`{why}"
+                ));
                 continue;
             }
         }
@@ -279,7 +281,9 @@ fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
         None => (level.run_params, "the Pipeline"),
     };
     let Some(p) = declared.iter().find(|p| p.name == name) else {
-        return Some(format!(", which {by} does not declare in `interface.inputs`"));
+        return Some(format!(
+            ", which {by} does not declare in `interface.inputs`"
+        ));
     };
     match p.r#type {
         ParamType::String => {}

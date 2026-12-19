@@ -130,9 +130,18 @@ async fn bindings_from_before_0146_are_default_and_the_old_read_fails() {
     };
     let pool = tdb.pool.clone();
     apply(&pool, |v| v < VERSION).await;
-    seed_installation(&pool, "0000000001", "argocd", &manifest("argocd", "bearer", false)).await;
+    seed_installation(
+        &pool,
+        "0000000001",
+        "argocd",
+        &manifest("argocd", "bearer", false),
+    )
+    .await;
     seed_installation(&pool, "0000000002", "aws", &manifest("aws", "none", false)).await;
-    for (id, slot, scheme) in [("0000000001", "argocd", "bearer"), ("0000000002", "aws", "none")] {
+    for (id, slot, scheme) in [
+        ("0000000001", "argocd", "bearer"),
+        ("0000000002", "aws", "none"),
+    ] {
         let c = connection(id, slot, DEFAULT_CONNECTION, scheme);
         sqlx::query(OLD_BIND)
             .bind(id)
@@ -147,7 +156,10 @@ async fn bindings_from_before_0146_are_default_and_the_old_read_fails() {
     apply(&pool, |v| v >= VERSION).await;
 
     let db = PostgresDb::with_pool(pool.clone());
-    for (id, slot, scheme) in [("0000000001", "argocd", "bearer"), ("0000000002", "aws", "none")] {
+    for (id, slot, scheme) in [
+        ("0000000001", "argocd", "bearer"),
+        ("0000000002", "aws", "none"),
+    ] {
         assert_eq!(
             db.connections(id).await.unwrap(),
             vec![connection(id, slot, DEFAULT_CONNECTION, scheme)],
@@ -186,7 +198,13 @@ async fn a_bind_in_flight_while_0146_runs_is_copied_not_lost() {
     };
     let pool = tdb.pool.clone();
     apply(&pool, |v| v < VERSION).await;
-    seed_installation(&pool, "0000000001", "argocd", &manifest("argocd", "bearer", false)).await;
+    seed_installation(
+        &pool,
+        "0000000001",
+        "argocd",
+        &manifest("argocd", "bearer", false),
+    )
+    .await;
 
     // An older server's bind, not yet committed.
     let mut older = pool.begin().await.unwrap();
@@ -209,7 +227,12 @@ async fn a_bind_in_flight_while_0146_runs_is_copied_not_lost() {
     let db = PostgresDb::with_pool(pool.clone());
     assert_eq!(
         db.connections("0000000001").await.unwrap(),
-        vec![connection("0000000001", "argocd", DEFAULT_CONNECTION, "bearer")]
+        vec![connection(
+            "0000000001",
+            "argocd",
+            DEFAULT_CONNECTION,
+            "bearer"
+        )]
     );
     tdb.cleanup().await;
 }
@@ -231,7 +254,13 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    seed_installation(&pool, "0000000001", "argocd", &manifest("argocd", "bearer", true)).await;
+    seed_installation(
+        &pool,
+        "0000000001",
+        "argocd",
+        &manifest("argocd", "bearer", true),
+    )
+    .await;
     for name in [DEFAULT_CONNECTION, "qa"] {
         db.put_connection(&connection("0000000001", "argocd", name, "bearer"))
             .await
@@ -251,8 +280,14 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
         assert!(refused.is_err(), "name {bad:?} was stored");
     }
 
-    sqlx::raw_sql(REVERT_JOURNAL_INDEX).execute(&pool).await.unwrap();
-    sqlx::raw_sql(REVERT_JOURNAL_COLUMN).execute(&pool).await.unwrap();
+    sqlx::raw_sql(REVERT_JOURNAL_INDEX)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(REVERT_JOURNAL_COLUMN)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // The refusal raises inside the script's transaction: run it on one
     // connection and roll that back, so the pool gets no aborted one.
@@ -269,7 +304,10 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
         }
     };
     refuses("refused while the live manifest declares multiple").await;
-    assert!(has_table(&pool, "plugin_slot_connections").await, "nothing changed");
+    assert!(
+        has_table(&pool, "plugin_slot_connections").await,
+        "nothing changed"
+    );
 
     // Upgraded away from `multiple`, but a replaced version still declares it.
     sqlx::query("UPDATE plugin_installations SET manifest = $1::jsonb WHERE id = '0000000001'")
@@ -289,7 +327,10 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
     .await
     .unwrap();
     refuses("refused while a replaced version declares multiple").await;
-    assert!(has_table(&pool, "plugin_slot_connections").await, "nothing changed");
+    assert!(
+        has_table(&pool, "plugin_slot_connections").await,
+        "nothing changed"
+    );
 
     sqlx::query("DELETE FROM plugin_installation_versions")
         .execute(&pool)
@@ -320,7 +361,12 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
     db.migrate().await.unwrap();
     assert_eq!(
         db.connections("0000000001").await.unwrap(),
-        vec![connection("0000000001", "argocd", DEFAULT_CONNECTION, "bearer")]
+        vec![connection(
+            "0000000001",
+            "argocd",
+            DEFAULT_CONNECTION,
+            "bearer"
+        )]
     );
     tdb.cleanup().await;
 }

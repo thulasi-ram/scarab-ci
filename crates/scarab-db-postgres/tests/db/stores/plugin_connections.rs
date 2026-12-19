@@ -130,12 +130,19 @@ async fn a_re_bind_replaces_the_binding_whole_and_returns_the_old_key() {
     db.install(&installation("acme", "argocd", "0000000001"))
         .await
         .unwrap();
-    assert_eq!(db.connection("0000000001", "argocd", DEFAULT_CONNECTION).await.unwrap(), None);
+    assert_eq!(
+        db.connection("0000000001", "argocd", DEFAULT_CONNECTION)
+            .await
+            .unwrap(),
+        None
+    );
 
     let first = binding("0000000001", "https://argo.acme.test", "pc-one");
     assert_eq!(db.put_connection(&first).await.unwrap(), None);
     assert_eq!(
-        db.connection("0000000001", "argocd", DEFAULT_CONNECTION).await.unwrap(),
+        db.connection("0000000001", "argocd", DEFAULT_CONNECTION)
+            .await
+            .unwrap(),
         Some(first.clone())
     );
 
@@ -264,7 +271,9 @@ async fn unbind_and_uninstall_return_the_credential_keys() {
         .expect("it was bound");
     assert_eq!(removed.credential_ref, "pc-flux");
     assert_eq!(
-        db.delete_connection("0000000002", "argocd", DEFAULT_CONNECTION).await.unwrap(),
+        db.delete_connection("0000000002", "argocd", DEFAULT_CONNECTION)
+            .await
+            .unwrap(),
         None
     );
 

@@ -41,7 +41,11 @@ pub(crate) async fn gates_for_compile(
                     interface: def.interface.clone(),
                     manifest_sha256: i.manifest_sha256.clone(),
                     connection_slots: Some(
-                        i.manifest.connections.iter().map(|s| s.name.clone()).collect(),
+                        i.manifest
+                            .connections
+                            .iter()
+                            .map(|s| s.name.clone())
+                            .collect(),
                     ),
                 },
             );

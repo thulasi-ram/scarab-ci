@@ -341,7 +341,9 @@ impl ManifestDiff {
             out.push(format!("adds connection slot `{s}`"));
         }
         for s in &self.multiple.added {
-            out.push(format!("lets connection slot `{s}` hold several connections"));
+            out.push(format!(
+                "lets connection slot `{s}` hold several connections"
+            ));
         }
         for s in &self.auth_schemes.added {
             out.push(format!("adds auth scheme `{s}`"));

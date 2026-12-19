@@ -1028,11 +1028,11 @@ async fn a_run_whose_plugin_gate_names_a_connection_is_refused_until_names_are_d
     let forge = FakeForge::new()
         .with_file(
             ".scarab/named.yaml",
-            &pipeline("{ plugin: argocd-prod/wait-live, connections: { argocd: qa } }"),
+            pipeline("{ plugin: argocd-prod/wait-live, connections: { argocd: qa } }"),
         )
         .with_file(
             ".scarab/plain.yaml",
-            &pipeline("{ plugin: argocd-prod/wait-live }"),
+            pipeline("{ plugin: argocd-prod/wait-live }"),
         )
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {

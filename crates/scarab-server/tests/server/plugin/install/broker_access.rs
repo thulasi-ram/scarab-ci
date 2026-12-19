@@ -279,6 +279,7 @@ fn journal_row(
         phase,
         installation_id: id.into(),
         slot: "argocd".into(),
+        connection: Some("default".into()),
         method: "GET".into(),
         path: format!("/api/v1/applications/app-{started_at}"),
         upstream_path: Some(format!("/api/v1/applications/app-{started_at}")),

@@ -1679,7 +1679,10 @@ mod tests {
         wide.connections[0].multiple = true;
         let written = serde_json::to_string(&wide).unwrap();
         assert!(written.contains(r#""multiple":true"#), "{written}");
-        assert_eq!(serde_json::from_str::<PluginManifest>(&written).unwrap(), wide);
+        assert_eq!(
+            serde_json::from_str::<PluginManifest>(&written).unwrap(),
+            wide
+        );
     }
 
     /// A passthrough slot carries one exchange's requests to one destination

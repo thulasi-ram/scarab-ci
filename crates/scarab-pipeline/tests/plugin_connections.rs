@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_pipeline::{
-    compile_with_libraries, invoke_refs, unresolved_plugin_gate_stubs, ConnectionChoice,
-    Interface, Libraries, ParamSpec, PipelineError, PipelineIr, PluginGateDef, PluginGateSpec,
+    compile_with_libraries, invoke_refs, unresolved_plugin_gate_stubs, ConnectionChoice, Interface,
+    Libraries, ParamSpec, PipelineError, PipelineIr, PluginGateDef, PluginGateSpec,
     IR_VERSION_FILE_PARAMS, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
 };
 use serde_json::json;
