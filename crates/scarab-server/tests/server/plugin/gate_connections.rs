@@ -32,9 +32,7 @@ use scarab_server::{
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge};
 
 use super::connections::{multi_at, multi_manifest};
-use super::gates::{
-    attempt_of, call, image, pending, push, release, state, CLOCK_START_MS, SHA,
-};
+use super::gates::{attempt_of, call, image, pending, push, release, state, CLOCK_START_MS, SHA};
 
 /// The Run of a test, and everything it was made with.
 pub(super) struct MultiWorld {
@@ -196,7 +194,7 @@ impl MultiWorld {
     pub(super) async fn push_with(&self, pipeline: &str, libs: &[(&str, &str)]) -> TriggerOutcome {
         let mut forge = FakeForge::new().with_file(".scarab/ci.yaml", pipeline);
         for (path, src) in libs {
-            forge = forge.with_file(path, *src);
+            forge = forge.with_file(*path, *src);
         }
         let forge = forge.with_commit("refs/heads/main", SHA);
         trigger_runs_from_event(
@@ -264,8 +262,14 @@ impl MultiWorld {
 
     /// `GET /v1/runs/{id}`'s `plugin_gate` of `step`.
     pub(super) async fn run_view(&self, run: &RunId, step: &str) -> Value {
-        let (status, body) = call(&self.public, "GET", &format!("/v1/runs/{}", run.0), None, None)
-            .await;
+        let (status, body) = call(
+            &self.public,
+            "GET",
+            &format!("/v1/runs/{}", run.0),
+            None,
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body["steps"]
             .as_array()
@@ -281,16 +285,21 @@ impl MultiWorld {
         sqlx::query_scalar::<_, Option<Value>>(
             "SELECT gate_connections FROM step_runs WHERE run_id = $1 AND step_id = $2",
         )
-            .bind(&run.0)
-            .bind(step)
-            .fetch_one(&self.tdb.pool)
-            .await
-            .unwrap()
+        .bind(&run.0)
+        .bind(step)
+        .fetch_one(&self.tdb.pool)
+        .await
+        .unwrap()
     }
 
     /// The `plugin_gate` of `step` in the Run's stored Pipeline.
     pub(super) async fn stored_gate(&self, run: &RunId, step: &str) -> Value {
-        let ir = self.pg.run_ir(run).await.unwrap().expect("a stored Pipeline");
+        let ir = self
+            .pg
+            .run_ir(run)
+            .await
+            .unwrap()
+            .expect("a stored Pipeline");
         ir["steps"]
             .as_array()
             .unwrap()
@@ -364,7 +373,8 @@ async fn a_step_that_names_none_creates_the_run_as_before() {
         assert!(gate.get("connections").is_none(), "{gate}");
         let ir = w.pg.run_ir(run).await.unwrap().unwrap();
         assert!(
-            ir["ir_version"].as_u64().unwrap() < u64::from(scarab_pipeline::IR_VERSION_PLUGIN_CONNECTIONS),
+            ir["ir_version"].as_u64().unwrap()
+                < u64::from(scarab_pipeline::IR_VERSION_PLUGIN_CONNECTIONS),
             "{ir}"
         );
         assert_eq!(
@@ -402,7 +412,10 @@ async fn a_slot_without_default_refuses_listing_its_names() {
              `connections:`, or bind `default`"
         ]
     );
-    let kept = w.pg.refused_runs_for_tenant("acme", "web", 10).await.unwrap();
+    let kept =
+        w.pg.refused_runs_for_tenant("acme", "web", 10)
+            .await
+            .unwrap();
     assert_eq!(kept[0].reason_kind, "plugin_connection");
 
     w.bind("grafana", "a").await;
@@ -449,8 +462,12 @@ async fn an_unknown_name_is_refused_before_any_policy_and_the_policy_test_agrees
 /// decided into the Run.
 #[tokio::test]
 async fn inputs_decide_the_name_and_unknown_values_are_refused() {
-    let Some(w) =
-        multi_world(&[("argocd", "default"), ("argocd", "qa"), ("argocd", "staging")]).await
+    let Some(w) = multi_world(&[
+        ("argocd", "default"),
+        ("argocd", "qa"),
+        ("argocd", "staging"),
+    ])
+    .await
     else {
         return;
     };
@@ -463,7 +480,7 @@ async fn inputs_decide_the_name_and_unknown_values_are_refused() {
             .1
     );
     let forge = FakeForge::new()
-        .with_file(".scarab/ci.yaml", &param_pipeline)
+        .with_file(".scarab/ci.yaml", param_pipeline.clone())
         .with_commit("refs/heads/main", SHA);
     let dispatch = |value: &str| {
         scarab_server::dispatch_run(
@@ -602,14 +619,19 @@ async fn a_gate_from_before_the_migration_lists_default() {
     assert_eq!(w.listed("live").await, every_default);
     assert_eq!(w.run_view(&run, "live").await["connections"], every_default);
 
-    sqlx::query(
-        r#"UPDATE step_runs SET gate_connections = '{"argocd": "qa"}' WHERE run_id = $1"#,
+    sqlx::query(r#"UPDATE step_runs SET gate_connections = '{"argocd": "qa"}' WHERE run_id = $1"#)
+        .bind(&run.0)
+        .execute(&w.tdb.pool)
+        .await
+        .unwrap();
+    let (status, body) = call(
+        &w.public,
+        "DELETE",
+        "/v1/orgs/acme/plugins/argo",
+        None,
+        None,
     )
-    .bind(&run.0)
-    .execute(&w.tdb.pool)
-    .await
-    .unwrap();
-    let (status, body) = call(&w.public, "DELETE", "/v1/orgs/acme/plugins/argo", None, None).await;
+    .await;
     assert!(status.is_success(), "{status} {body}");
     assert_eq!(
         w.run_view(&run, "live").await["connections"],
@@ -642,17 +664,30 @@ fn docs_choice_rule() -> Value {
 /// test filling it another way.
 #[tokio::test]
 async fn a_choice_rule_refuses_qa_allows_staging_and_sees_default() {
-    let Some(w) =
-        multi_world(&[("argocd", "default"), ("argocd", "qa"), ("argocd", "staging")]).await
+    let Some(w) = multi_world(&[
+        ("argocd", "default"),
+        ("argocd", "qa"),
+        ("argocd", "staging"),
+    ])
+    .await
     else {
         return;
     };
     add_policy(w.pg.as_ref(), "choice", docs_choice_rule()).await;
-    let staging = |connections: &str| format!("environment: staging\n{}", gate_pipeline(connections));
-    for (connections, allowed) in [("argocd: qa", false), ("argocd: staging", true), ("", false)] {
+    let staging =
+        |connections: &str| format!("environment: staging\n{}", gate_pipeline(connections));
+    for (connections, allowed) in [
+        ("argocd: qa", false),
+        ("argocd: staging", true),
+        ("", false),
+    ] {
         let pipeline = staging(connections);
         let out = w.push_with(&pipeline, &[]).await;
-        assert_eq!(out.runs.len(), usize::from(allowed), "{connections}: {out:?}");
+        assert_eq!(
+            out.runs.len(),
+            usize::from(allowed),
+            "{connections}: {out:?}"
+        );
         if !allowed {
             assert!(
                 out.refused[0]
@@ -664,10 +699,16 @@ async fn a_choice_rule_refuses_qa_allows_staging_and_sees_default() {
         }
         let test = w.policy_test(&pipeline).await;
         let kind = if allowed { "allow" } else { "deny" };
-        assert_eq!(test["decision"]["outcome"]["kind"], kind, "{connections}: {test}");
+        assert_eq!(
+            test["decision"]["outcome"]["kind"], kind,
+            "{connections}: {test}"
+        );
         assert!(test.get("refusal").is_none(), "{connections}: {test}");
     }
-    let kept = w.pg.refused_runs_for_tenant("acme", "web", 10).await.unwrap();
+    let kept =
+        w.pg.refused_runs_for_tenant("acme", "web", 10)
+            .await
+            .unwrap();
     assert!(kept.iter().all(|r| r.reason_kind == "policy"), "{kept:?}");
     w.tdb.cleanup().await;
 }
@@ -682,7 +723,8 @@ async fn a_guarded_off_gate_does_not_refuse_the_run() {
     let Some(w) = multi_world(&[("argocd", "default")]).await else {
         return;
     };
-    let pipeline = "on: { push: {}, manual: {} }\ninterface: { inputs: [{ name: argo, type: string \
+    let pipeline =
+        "on: { push: {}, manual: {} }\ninterface: { inputs: [{ name: argo, type: string \
                     }] }\nsteps:\n  - { id: build, image: alpine }\n  - id: live\n    when: \
                     \"event.kind == 'manual'\"\n    invoke: { plugin: argo/wait-live, connections: \
                     { argocd: \"${{ inputs.argo }}\" } }\n    with: { app: web, image: x }\n    \
