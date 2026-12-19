@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":5,"timestamp":1797683744,"nonce":"kRbrHxgF2bFWJXLVb1dTTiPCSe4=","added":["area:server","area:plugins","enhancement","security"],"removed":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797722931,"nonce":"Q6g7swRXLr/E2IG3y/DzUKwkNXk=","message":"Built in PR #333 (merged 2026-12-20). Not released: v0.24.0 waits for file parameters and plugin connections.","files":null}]}
