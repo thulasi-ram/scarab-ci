@@ -848,6 +848,8 @@ function GrantDialog(props: {
     <Modal
       eyebrow={`${props.org} · ${props.env}`}
       title={fixed !== null ? `Privileges for ${fixed}` : "Grant privileges"}
+      // Wide: an image digest is 71 characters of Mono.
+      size="wide"
       purpose="Image digests and a raw k8s_overlay this project's steps may use here. Saving replaces the project's whole grant."
       busy={saving()}
       onClose={props.onClose}
@@ -889,7 +891,7 @@ function GrantDialog(props: {
         <div class="oenv-rows">
           <For each={rows()}>
             {(row, i) => (
-              <div class="oenv-row">
+              <div class="oenv-row env-grant-row">
                 <Input
                   mono
                   aria-label="image digest"

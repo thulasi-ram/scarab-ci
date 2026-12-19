@@ -1901,8 +1901,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .runlist { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: transparent; }
 .runrow {
   position: relative;
-  display: grid; grid-template-columns: 22px 52px minmax(0, 1fr) 180px; gap: 0 12px; align-items: start;
-  padding: 14px 24px; cursor: pointer;
+  /* The row's inset, mark column and column gap, which the replaced-Runs
+     rail below is drawn from. */
+  --rr-pad-x: 24px; --rr-mark-w: 22px; --rr-col-gap: 12px;
+  display: grid; grid-template-columns: var(--rr-mark-w) 52px minmax(0, 1fr) 180px; gap: 0 var(--rr-col-gap); align-items: start;
+  padding: 14px var(--rr-pad-x); cursor: pointer;
 }
 .runrow:hover { background: color-mix(in srgb, var(--emerald) 8%, transparent); }
 .runrow.refused { cursor: default; }
@@ -2054,9 +2057,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    last one's mark. */
 .runrow.rr-host { padding-bottom: 8px; }
 .rr-strip {
+  --rr-pad-x: 24px; --rr-mark-w: 22px; --rr-col-gap: 12px;
   position: relative;
-  display: grid; grid-template-columns: 22px 52px minmax(0, 1fr) 180px; gap: 0 12px; align-items: baseline;
-  padding: 0 24px 12px;
+  display: grid; grid-template-columns: var(--rr-mark-w) 52px minmax(0, 1fr) 180px; gap: 0 var(--rr-col-gap); align-items: baseline;
+  padding: 0 var(--rr-pad-x) 12px;
 }
 .runrow.rr-host:hover + .rr-strip,
 .runrow.rr-host:has(+ .rr-strip:hover),
@@ -2074,15 +2078,22 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .rr-disc:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: var(--radius-sm); }
 .rr-strip-nums { font: var(--t-mono); color: var(--muted-sage); margin-left: 8px; }
 .rr-strip-span { grid-column: 4; justify-self: end; font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
+/* The rail runs through the middle of the 18px mark: 8px in from the mark
+   column's left edge, 2px wide. */
 .runrow.rr-host::after, .rr-strip::before, .runrow.rr-kid::before {
-  content: ""; position: absolute; left: 32px; border-left: 2px solid var(--border);
+  content: ""; position: absolute; left: calc(var(--rr-pad-x) + 8px); border-left: 2px solid var(--border);
 }
 .runrow.rr-host::after { top: 38px; bottom: 0; }
-.rr-strip::before { top: 0; height: 11px; }
-.rr-strip.open::before { height: auto; bottom: 0; }
+.rr-strip::before { display: none; }
+.rr-strip.open::before { display: block; top: 0; bottom: 0; }
+/* Closed, the rail ends in a rounded elbow that runs into the chevron, which
+   starts the next column. */
 .rr-strip::after {
-  content: ""; position: absolute; left: 32px; top: 9px; width: 20px;
-  border-top: 2px solid var(--border); border-bottom-left-radius: 4px;
+  content: ""; position: absolute; top: 0; height: 11px;
+  left: calc(var(--rr-pad-x) + 8px);
+  width: calc(var(--rr-mark-w) + var(--rr-col-gap) - 8px);
+  border-left: 2px solid var(--border); border-bottom: 2px solid var(--border);
+  border-bottom-left-radius: 6px;
 }
 .rr-strip.open::after { display: none; }
 .runrow.rr-kid { background: color-mix(in srgb, var(--pine-deep) 45%, transparent); }
@@ -2135,14 +2146,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .rl-panel { position: fixed; left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; max-height: 80vh; overflow-y: auto; }
   .rl-prow { grid-template-columns: 1fr; gap: 4px; }
 
-  .runrow { grid-template-columns: 22px minmax(0, 1fr); padding: 14px 16px; }
+  .runrow { --rr-pad-x: 16px; grid-template-columns: var(--rr-mark-w) minmax(0, 1fr); }
   .rr-day { padding-left: 16px; padding-right: 16px; }
   /* The strip drops its time span; the numbers wrap under the words. The
      rail follows the mark, which sits 20px lower on a phone. */
-  .rr-strip { grid-template-columns: 22px minmax(0, 1fr); padding: 0 16px 12px; }
+  .rr-strip { --rr-pad-x: 16px; grid-template-columns: var(--rr-mark-w) minmax(0, 1fr); }
   .rr-disc { grid-column: 2; }
   .rr-strip-span { display: none; }
-  .runrow.rr-host::after, .rr-strip::before, .rr-strip::after, .runrow.rr-kid::before { left: 24px; }
   .runrow.rr-host::after { top: 55px; }
   .runrow.rr-kid.last::before { height: 43px; }
   .rr-num { display: none; }
@@ -4209,6 +4219,8 @@ a.lgtog { text-decoration: none; }
 .person-id { display: block; margin-top: 2px; }
 .access-panel .panel-h { flex-wrap: wrap; }
 .access-panel .panel-h .btn { white-space: nowrap; }
+/* A button in a panel heading: its icon and label on one centre line. */
+.panel-h .btn { display: inline-flex; align-items: center; gap: 6px; }
 .access-panel .panel-h .oenv-actions { flex-wrap: wrap; }
 .access-note { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Access that comes from an org role: listed under its own group row for the
@@ -4252,6 +4264,10 @@ a.lgtog { text-decoration: none; }
 .dup-items { margin-top: 2px; color: var(--sage); overflow-wrap: anywhere; }
 .oenv-rows { display: grid; gap: 6px; }
 .oenv-row { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 6px; align-items: center; }
+/* A privilege grant's image: the digest on a line of its own, at the
+   dialog's full width, then its capabilities, privileged and remove. */
+.oenv-row.env-grant-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.oenv-row.env-grant-row > :first-child { grid-column: 1 / -1; }
 @media (max-width: 560px) {
   .oenv-row { grid-template-columns: 1fr auto; }
   .oenv-row > :nth-child(2) { grid-column: 1; }
