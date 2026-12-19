@@ -7,9 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_pipeline::{
-    compile_with_libraries, invoke_refs, unresolved_plugin_gate_stubs, ConnectionChoice, Interface,
-    Libraries, ParamSpec, PipelineError, PipelineIr, PluginGateDef, PluginGateSpec,
-    IR_VERSION_FILE_PARAMS, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
+    compile_with_libraries, decide_plugin_connections, invoke_refs, unresolved_plugin_gate_stubs,
+    Binding, ConnectionChoice, Interface, Libraries, ParamSpec, PipelineError, PipelineIr,
+    PluginGateDef, PluginGateSpec, ScopeInputs, IR_VERSION_FILE_PARAMS,
+    IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
 };
 use serde_json::json;
 
@@ -539,3 +540,93 @@ fn a_launch_parameter_that_cannot_hold_a_name_is_refused_when_passed_down() {
         );
     }
 }
+
+// ---- s5: Run creation decides a connection read from an input ----
+
+/// Bind the library input `argo` of gate `step`'s caller scope to
+/// `template`, as a caller's `with:` the compiler refuses would.
+fn bind_caller_input(ir: &mut PipelineIr, step: &str, template: &str) {
+    let node = ir.steps.iter_mut().find(|s| s.id == step).unwrap();
+    let caller = node
+        .scope
+        .as_mut()
+        .and_then(|s| s.caller.as_deref_mut())
+        .expect("a plugin gate node has a caller scope");
+    let ScopeInputs::Bound(bindings) = &mut caller.inputs else {
+        panic!("a library's scope binds its inputs");
+    };
+    bindings.insert(
+        "argo".into(),
+        Binding::template(template.into(), &param("argo")),
+    );
+}
+
+/// ADR 0097 §9 (s5): Run creation decides `${{ inputs.argo }}` from the
+/// launch parameters, or from the library input a caller binds, in the
+/// gate's caller scope. A choice it cannot decide is left as written, for
+/// Run creation to refuse: no value, a value that is not a connection name
+/// (one of them would read back as another input once stored), and a
+/// caller binding that reads `secrets`, `env` or `event`.
+/// Kills: deciding in the gate's own scope (it binds the plugin's `with:`,
+/// so nothing is decided); dropping the name check (`${{ inputs.x }}` is
+/// stored and read back as an input); a secret or the server's environment
+/// decided into the Run's stored Pipeline.
+#[test]
+fn a_choice_that_cannot_be_decided_is_left_as_written() {
+    let undecided = ConnectionChoice::Input("${{ inputs.argo }}".into());
+    let launch = compile(&pipeline(
+        "{ plugin: argocd-prod/wait-live, connections: { argocd: \"${{ inputs.argo }}\" } }",
+    ))
+    .unwrap();
+    for value in [None, Some("QA"), Some("-qa"), Some("${{ inputs.x }}")] {
+        let mut ir = launch.clone();
+        let params: BTreeMap<String, serde_json::Value> = value
+            .map(|v| BTreeMap::from([("argo".to_string(), json!(v))]))
+            .unwrap_or_default();
+        assert!(!decide_plugin_connections(&mut ir, &params), "{value:?}");
+        assert_eq!(
+            plugin_gate(&ir, "live").connections["argocd"],
+            undecided,
+            "{value:?}"
+        );
+    }
+
+    // A launch parameter that is a name is decided, and reads back as it.
+    let mut ir = launch.clone();
+    let params = BTreeMap::from([("argo".to_string(), json!("qa"))]);
+    assert!(decide_plugin_connections(&mut ir, &params));
+    let stored: PipelineIr = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    assert_eq!(
+        plugin_gate(&stored, "live").connections["argocd"],
+        ConnectionChoice::Name("qa".into())
+    );
+    assert_eq!(stored.ir_version, launch.ir_version);
+
+    // A library input its caller binds to a name is decided in the
+    // library's scope, with no launch parameter.
+    let lib = compile_with_libraries(
+        "steps: [{ id: d, invoke: file:.scarab/lib/deploy.yaml, with: { argo: qa } }]",
+        &libraries(Some(LIBRARY)),
+    )
+    .unwrap();
+    let mut ir = lib.clone();
+    assert!(decide_plugin_connections(&mut ir, &BTreeMap::new()));
+    assert_eq!(
+        plugin_gate(&ir, "d/live").connections["argocd"],
+        ConnectionChoice::Name("qa".into())
+    );
+    for template in ["${{ secrets.tok }}", "${{ env.HOME }}", "${{ event.ref }}"] {
+        let mut ir = lib.clone();
+        bind_caller_input(&mut ir, "d/live", template);
+        assert!(
+            !decide_plugin_connections(&mut ir, &BTreeMap::new()),
+            "{template}"
+        );
+        assert_eq!(
+            plugin_gate(&ir, "d/live").connections["argocd"],
+            undecided,
+            "{template}"
+        );
+    }
+}
+
