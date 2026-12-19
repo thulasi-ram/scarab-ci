@@ -9,7 +9,7 @@ use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api as KubeApi, ListParams};
 use object_store::{path::Path as ObjPath, ObjectStoreExt as _};
 
-use super::facts::Facts;
+use super::facts::{Facts, RunFileRow};
 use crate::pods::PodRecord;
 use crate::rows::{AttemptRow, EventRow, LiveObject, PackRow, RunRow, SnapshotCheck, StepRow};
 use crate::scenario::Scenario;
@@ -142,12 +142,23 @@ pub async fn gather(
     .into_iter()
     .collect();
 
-    // Every fence the scenario's Attempts could have drained into.
-    let fences: Vec<String> = f
-        .attempts
-        .iter()
-        .map(|a| scarab_workspace_client::drain_fence_key(&a.run, &a.step, &a.attempt))
-        .collect();
+    for (run, param, path, root) in sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT run_id, param, path, root FROM run_file_inputs WHERE run_id = ANY($1)",
+    )
+    .bind(runs)
+    .fetch_all(src.pg)
+    .await
+    .map_err(db_err)?
+    {
+        f.run_files.push(RunFileRow {
+            run,
+            param,
+            path,
+            root,
+        });
+    }
+
+    let fences = scenario_fences(&f.attempts, &f.run_files);
     f.recorded_fences = sqlx::query_scalar::<_, String>(
         "SELECT fence_key FROM depot_drain_records WHERE fence_key = ANY($1)",
     )
@@ -180,30 +191,8 @@ pub async fn gather(
         });
     }
 
-    // I4: green Attempts' snapshots (the Step's evidence included).
-    let mut roots: Vec<(String, String, String, String)> = Vec::new();
-    for a in &f.attempts {
-        if a.outcome.as_deref() == Some("succeeded") {
-            if let Some(root) = &a.output_snapshot {
-                roots.push((
-                    a.run.clone(),
-                    a.step.clone(),
-                    a.attempt.clone(),
-                    root.clone(),
-                ));
-            }
-        }
-    }
-    for s in &f.steps {
-        if let (Some(root), Some(att)) = (&s.output_snapshot, &s.evidence_attempt) {
-            let key = (s.run.clone(), s.step.clone(), att.clone(), root.clone());
-            if !roots.contains(&key) {
-                roots.push(key);
-            }
-        }
-    }
     let mut verified: HashMap<RangeKey, Result<(), String>> = HashMap::new();
-    for (run, step, attempt, root) in roots {
+    for (run, step, attempt, root) in snapshot_roots(&f.attempts, &f.steps, &f.run_files) {
         let check = walk_snapshot(src, &run, &step, &attempt, &root, &mut verified).await?;
         f.snapshots.push(check);
     }
@@ -518,6 +507,60 @@ async fn walk_snapshot(
         }
     }
     Ok(out)
+}
+
+/// Every fence the scenario could have drained into: each Attempt's, and
+/// each Run-level file's (attempt `""`). I10 reads the drain records and
+/// packs of these.
+fn scenario_fences(attempts: &[AttemptRow], run_files: &[RunFileRow]) -> Vec<String> {
+    attempts
+        .iter()
+        .map(|a| scarab_workspace_client::drain_fence_key(&a.run, &a.step, &a.attempt))
+        .chain(run_files.iter().map(|r| {
+            scarab_workspace_client::drain_fence_key(
+                &r.run,
+                &r.fence_step(),
+                scarab_workspace_client::RUN_FILE_FENCE_ATTEMPT,
+            )
+        }))
+        .collect()
+}
+
+/// The roots I4 walks, as (run, fence step, fence attempt, root): every
+/// green Attempt's snapshot, each Step's evidence snapshot, and every
+/// Run-level file root, without repeats.
+fn snapshot_roots(
+    attempts: &[AttemptRow],
+    steps: &[StepRow],
+    run_files: &[RunFileRow],
+) -> Vec<(String, String, String, String)> {
+    let mut roots: Vec<(String, String, String, String)> = Vec::new();
+    let mut push = |key: (String, String, String, String)| {
+        if !roots.contains(&key) {
+            roots.push(key);
+        }
+    };
+    for a in attempts {
+        if a.outcome.as_deref() == Some("succeeded") {
+            if let Some(root) = &a.output_snapshot {
+                push((a.run.clone(), a.step.clone(), a.attempt.clone(), root.clone()));
+            }
+        }
+    }
+    for s in steps {
+        if let (Some(root), Some(att)) = (&s.output_snapshot, &s.evidence_attempt) {
+            push((s.run.clone(), s.step.clone(), att.clone(), root.clone()));
+        }
+    }
+    for r in run_files {
+        push((
+            r.run.clone(),
+            r.fence_step(),
+            scarab_workspace_client::RUN_FILE_FENCE_ATTEMPT.to_string(),
+            r.root.clone(),
+        ));
+    }
+    roots
 }
 
 #[cfg(test)]

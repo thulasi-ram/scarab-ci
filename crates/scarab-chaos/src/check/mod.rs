@@ -17,9 +17,9 @@
 //! | T1   | exactly one terminal `RunTransitioned` per Run, matching `runs.status` |
 //! | I5   | folding each Run's journal (its last `RunTransitioned`, and per Step its last `StepTransitioned` or `StepSkipped`) gives `runs.status` and `step_runs.status` |
 //! | I3   | every scenario Run terminal within the quiesce bound, and none left with `creating = TRUE` |
-//! | I4   | every green Attempt's output snapshot closure is in committed packs whose ranges read back and hash to their addresses; a member in another fence's pack needs a `depot_fence_borrows` edge |
+//! | I4   | every green Attempt's output snapshot closure, and every Run-level file root (`run_file_inputs`), is in committed packs whose ranges read back and hash to their addresses; a member in another fence's pack needs a `depot_fence_borrows` edge |
 //! | I8   | after quiesce no Pod of a scenario Run is still pending or running, and no per-Pod Secret outlives its Pod |
-//! | I10  | no `committed = FALSE` pack row older than the linger for a fence whose drain has a record; every committed pack's object exists at its recorded size |
+//! | I10  | no `committed = FALSE` pack row older than the linger for a fence whose drain has a record; every committed pack's object exists at its recorded size. The fences are every Attempt's and every Run-level file's |
 //! | L1   | rank 4: a takeover of the scheduler lease increments `leases.term`, and the term never goes back (only where the column exists) |
 //! | L2   | rank 4: a peer takes the stopped leader's lease over within the TTL + 30 s, wherever the stop landed (inside a fenced write too: the fence's stall bound releases the lease row) |
 //! | W1   | the workload's own outcome: every scenario Run that ended, ended `succeeded`, and every green Attempt has an output snapshot |
