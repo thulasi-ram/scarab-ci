@@ -181,6 +181,14 @@ pub enum ConfigError {
     InvalidProjectRunCap(String),
 
     #[error(
+        "SCARAB_FILE_PARAM_MAX_BYTES is set but invalid (got {0:?}) — want a whole number \
+         of bytes from 1 to 10485760: the most one file sent for a Run's file input may \
+         hold. 10 MiB is the ceiling, the most a Pipeline's `max_size` may name, so the \
+         setting can only lower it."
+    )]
+    InvalidFileParamMaxBytes(String),
+
+    #[error(
         "SCARAB_DEPOT_OUTAGE_WAIT_SECS is set but invalid (got {0:?}) — want a whole number \
          of seconds from 0 to 86400: how long a Step waits for an unavailable Data Depot \
          before it fails (default 1800); 0 turns the wait off."

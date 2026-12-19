@@ -13,3 +13,4 @@ pub(crate) mod refused_runs;
 pub mod rerun;
 pub mod results;
 pub mod run_origin;
+pub mod uploads;

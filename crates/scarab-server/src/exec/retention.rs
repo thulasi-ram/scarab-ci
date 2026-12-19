@@ -17,6 +17,8 @@ use scarab_storage::ObjectStore;
 
 mod gc_key;
 use gc_key::GcKey;
+mod uploads;
+pub use uploads::{sweep_uploads, UPLOAD_SWEEP_BATCH};
 
 /// The per-class TTLs (ADR-0030 defaults; env-overridable, ADR-0048).
 #[derive(Debug, Clone, Copy)]
@@ -1041,6 +1043,11 @@ pub fn spawn_sweeper(
                 Ok(0) => {}
                 Ok(n) => tracing::info!(deliveries = n, "retention: pruned webhook deliveries"),
                 Err(e) => tracing::warn!(error = %e, "webhook delivery prune failed"),
+            }
+            match sweep_uploads(db.as_ref(), &store, &clock, &owner).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(uploads = n, "retention: deleted expired uploads"),
+                Err(e) => tracing::warn!(error = %e, "upload sweep failed"),
             }
             if let Some(delegated) = &delegated_calls {
                 match sweep_delegated_calls(db.as_ref(), delegated.as_ref(), &clock, &owner).await {

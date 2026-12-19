@@ -243,6 +243,7 @@ fn route_list(routes: Routes) -> Routes {
         unpin_run_snapshots,
     };
     use crate::api::runs::results::ingest_step_results;
+    use crate::api::runs::uploads::{upload, UploadQuery};
     use crate::api::runs::{refused_runs, run_origin};
     use crate::api::secrets::{
         delete_environment, delete_secret, get_environment, list_environments, list_secrets,
@@ -1231,6 +1232,11 @@ fn route_list(routes: Routes) -> Routes {
             pipeline_interface,
         )
         .post("/v1/repos/{org}/{repo}/dispatch", &ops::DISPATCH, dispatch)
+        // The handler reads the body itself, capped at the upload limit, after
+        // it authorized the caller: a plain `post`, since `DefaultBodyLimit`
+        // does not apply to a raw `Body`.
+        .post("/v1/repos/{org}/{repo}/uploads", &ops::REPO_UPLOAD, upload)
+        .strict_query::<UploadQuery>()
         .post("/webhooks/github", &ops::WEBHOOK_GITHUB, github_webhook)
         .post("/webhooks/forgejo", &ops::WEBHOOK_FORGEJO, forgejo_webhook)
         .post(

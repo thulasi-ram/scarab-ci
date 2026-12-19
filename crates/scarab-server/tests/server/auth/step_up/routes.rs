@@ -896,6 +896,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/v1/repos/{org}/{repo}/uploads",
+        "repo.upload",
+        "NG",
+    ),
+    (
+        "POST",
         "/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
         "plugin.endpoint",
         "NG",
