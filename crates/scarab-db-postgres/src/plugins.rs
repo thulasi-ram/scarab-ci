@@ -31,7 +31,7 @@ use serde_json::Value;
 use sqlx::Row;
 
 use scarab_plugin::{
-    validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
+    connections_an_upgrade_deletes, validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
     BrokerJournalRecord, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
     DelegatedCallerHandle, InstallationState, LinkSlotState, PluginConnection,
     PluginConnectionAuthScheme, PluginFrameSession, PluginFrameSessionStore, PluginInstallation,
@@ -267,55 +267,6 @@ fn connection_from_row(r: &sqlx::postgres::PgRow) -> Result<PluginConnection, Pl
         updated_by: r.get("updated_by"),
         updated_at: r.get("updated_at"),
     })
-}
-
-/// Refuse an upgrade to `manifest` while a slot it keeps without `multiple`
-/// holds a connection other than [`DEFAULT_CONNECTION`] (ADR 0097 §8): the
-/// older plugin reads only `default`, and dropping the others silently would
-/// cut whatever Runs and gates name them. A slot the manifest drops entirely
-/// is not refused: its connections go with it, as any dropped slot's do.
-/// Called under the installation row's lock, which every bind takes first,
-/// so no bind lands between this check and the upgrade's write.
-async fn refuse_dropping_multiple(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    installation_id: &str,
-    manifest: &PluginManifest,
-) -> Result<(), PluginStoreError> {
-    let single: Vec<String> = manifest
-        .connections
-        .iter()
-        .filter(|s| !s.multiple)
-        .map(|s| s.name.clone())
-        .collect();
-    let held: Vec<(String, String)> = sqlx::query_as(
-        "SELECT slot, name FROM plugin_slot_connections
-          WHERE installation_id = $1 AND name <> $2 AND slot = ANY($3)
-          ORDER BY slot, name",
-    )
-    .bind(installation_id)
-    .bind(DEFAULT_CONNECTION)
-    .bind(&single)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(plugin_store_err)?;
-    if held.is_empty() {
-        return Ok(());
-    }
-    let mut by_slot: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for (slot, name) in &held {
-        by_slot
-            .entry(slot.as_str())
-            .or_default()
-            .push(format!("`{name}`"));
-    }
-    let slots: Vec<String> = by_slot
-        .iter()
-        .map(|(slot, names)| format!("connection slot `{slot}` holds {}", names.join(", ")))
-        .collect();
-    Err(PluginStoreError::Conflict(format!(
-        "{}: remove them before an upgrade that drops `multiple`",
-        slots.join("; ")
-    )))
 }
 
 #[async_trait]
@@ -626,7 +577,29 @@ impl PluginStore for PostgresDb {
         next.validate()
             .map_err(|e| PluginStoreError::Invalid(e.to_string()))?;
 
-        refuse_dropping_multiple(&mut tx, &current.id, &upgrade.manifest).await?;
+        // What the upgrade deletes, decided from the rows read under the
+        // installation's lock (which every bind takes first, so none lands
+        // between this read and the delete) by the function the upgrade
+        // review uses: a slot dropped, or a scheme its slot no longer lists.
+        // Refused, writing nothing, while a slot kept without `multiple`
+        // holds another name than `default`.
+        let sql = format!(
+            "SELECT {CONNECTION_COLUMNS} FROM plugin_slot_connections
+              WHERE installation_id = $1 ORDER BY slot, name FOR UPDATE"
+        );
+        let bound = sqlx::query(&sql)
+            .bind(&current.id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(plugin_store_err)?
+            .iter()
+            .map(connection_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let (gone_slots, gone_names): (Vec<String>, Vec<String>) =
+            connections_an_upgrade_deletes(&upgrade.manifest, &bound)
+                .map_err(PluginStoreError::Conflict)?
+                .into_iter()
+                .unzip();
 
         let manifest = |m: &PluginManifest| {
             serde_json::to_value(m).map_err(|e| PluginStoreError::Store(e.to_string()))
@@ -653,33 +626,17 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
 
-        // Bindings of slots the new manifest no longer declares (every
-        // connection of the slot), and of a kept slot whose schemes no longer
-        // allow the bound one (a bearer slot turned passthrough, flow audit
-        // 0.18.0 L12): their rows go now, their secrets are the caller's to
-        // delete. A binding kept
-        // would be shown as bound while the broker refuses every request on
-        // it, its credential still stored.
-        let (slots, schemes): (Vec<String>, Vec<String>) = upgrade
-            .manifest
-            .connections
-            .iter()
-            .flat_map(|s| {
-                s.auth_schemes
-                    .iter()
-                    .map(|scheme| (s.name.clone(), scheme.clone()))
-            })
-            .unzip();
+        // The connections decided above go; their secrets are the caller's to
+        // delete.
         let mut connection_credential_refs: Vec<String> = sqlx::query_scalar(
             "DELETE FROM plugin_slot_connections c
-              WHERE c.installation_id = $1
-                AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS k(slot, scheme)
-                                 WHERE k.slot = c.slot AND k.scheme = c.auth_scheme)
+              USING unnest($2::text[], $3::text[]) AS k(slot, name)
+              WHERE c.installation_id = $1 AND c.slot = k.slot AND c.name = k.name
              RETURNING c.credential_ref",
         )
         .bind(&current.id)
-        .bind(&slots)
-        .bind(&schemes)
+        .bind(&gone_slots)
+        .bind(&gone_names)
         .fetch_all(&mut *tx)
         .await
         .map_err(plugin_store_err)?;
@@ -1084,28 +1041,20 @@ impl PluginStore for PostgresDb {
     async fn connection_last_calls(
         &self,
         installation_id: &str,
-    ) -> Result<Vec<(String, String, i64)>, PluginStoreError> {
-        // Per bound connection, the newest journal row that names it, and for
-        // `default` also the newest written before the journal recorded the
-        // connection (NULL): two probes down 0148's
-        // (installation_id, slot, connection, id DESC) index, the later
-        // taken. GREATEST skips a NULL.
+    ) -> Result<BTreeMap<(String, String), i64>, PluginStoreError> {
+        // Per bound connection, its newest `head` row (a forwarded call; a
+        // refusal never reached it): one probe down 0148's
+        // (installation_id, slot, connection, id DESC) index.
         let rows = sqlx::query(
-            "SELECT c.slot, c.name, GREATEST(
-                 (SELECT j.started_at FROM plugin_broker_journal j
-                   WHERE j.installation_id = c.installation_id AND j.slot = c.slot
-                     AND j.connection = c.name
-                   ORDER BY j.id DESC LIMIT 1),
-                 (SELECT j.started_at FROM plugin_broker_journal j
-                   WHERE c.name = $2 AND j.installation_id = c.installation_id
-                     AND j.slot = c.slot AND j.connection IS NULL
-                   ORDER BY j.id DESC LIMIT 1)) AS last_call_at
+            "SELECT c.slot, c.name,
+                    (SELECT j.started_at FROM plugin_broker_journal j
+                      WHERE j.installation_id = c.installation_id AND j.slot = c.slot
+                        AND j.connection = c.name AND j.phase = 'head'
+                      ORDER BY j.id DESC LIMIT 1) AS last_call_at
                FROM plugin_slot_connections c
-              WHERE c.installation_id = $1
-              ORDER BY c.slot, c.name",
+              WHERE c.installation_id = $1",
         )
         .bind(installation_id)
-        .bind(DEFAULT_CONNECTION)
         .fetch_all(self.pool())
         .await
         .map_err(plugin_store_err)?;
@@ -1113,7 +1062,7 @@ impl PluginStore for PostgresDb {
             .iter()
             .filter_map(|r| {
                 let at: Option<i64> = r.get("last_call_at");
-                Some((r.get("slot"), r.get("name"), at?))
+                Some(((r.get("slot"), r.get("name")), at?))
             })
             .collect())
     }
@@ -1321,7 +1270,7 @@ impl PluginStore for PostgresDb {
         .bind(col(|e| e.phase.as_str().to_string()))
         .bind(opt(|e| e.upstream_path.clone()))
         .bind(opt(|e| e.query.clone()))
-        .bind(opt(|e| e.connection.clone()))
+        .bind(col(|e| e.connection.clone()))
         .execute(self.pool())
         .await
         .map_err(plugin_store_err)?;
@@ -1334,11 +1283,17 @@ impl PluginStore for PostgresDb {
         filter: &BrokerJournalFilter,
     ) -> Result<Vec<BrokerJournalRecord>, PluginStoreError> {
         // One read down (installation_id, id DESC), or down 0148's
-        // (installation_id, slot, connection, id DESC) when a slot is named;
-        // the other filters are applied to the rows that index walk yields.
-        // A row from before the journal recorded the connection (NULL) is
-        // `default`'s; a row whose path did not parse (empty slot) is no
-        // connection's.
+        // (installation_id, slot, connection, id DESC) when a connection is
+        // named; the other filters are applied to the rows that index walk
+        // yields. A connection is its slot and its name: one alone could
+        // read two connections as one.
+        if filter.slot.is_some() != filter.connection.is_some() {
+            return Err(PluginStoreError::Invalid(
+                "a broker journal read names a connection by its slot and its name, both or \
+                 neither"
+                    .into(),
+            ));
+        }
         sqlx::query(
             "SELECT id, installation_id, slot, connection, method, path, rule, status, bytes,
                     started_at, duration_ms, denied_reason, request_id, phase, upstream_path,
@@ -1348,9 +1303,7 @@ impl PluginStore for PostgresDb {
                 AND ($2::bigint IS NULL OR id < $2)
                 AND ($3::text IS NULL OR phase = $3)
                 AND (NOT $4 OR denied_reason IS NOT NULL)
-                AND ($6::text IS NULL OR slot = $6)
-                AND ($7::text IS NULL OR connection = $7
-                     OR ($7 = $8 AND connection IS NULL AND slot <> ''))
+                AND ($6::text IS NULL OR (slot = $6 AND connection = $7))
               ORDER BY id DESC
               LIMIT $5",
         )
@@ -1361,7 +1314,6 @@ impl PluginStore for PostgresDb {
         .bind(page_limit(filter.limit))
         .bind(&filter.slot)
         .bind(&filter.connection)
-        .bind(DEFAULT_CONNECTION)
         .fetch_all(self.pool())
         .await
         .map_err(plugin_store_err)?

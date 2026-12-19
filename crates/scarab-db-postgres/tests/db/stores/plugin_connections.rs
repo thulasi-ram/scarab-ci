@@ -98,7 +98,7 @@ fn entry(installation_id: &str, path: &str, started_at: i64) -> BrokerJournalEnt
         phase: BrokerJournalPhase::End,
         installation_id: installation_id.into(),
         slot: "argocd".into(),
-        connection: Some(DEFAULT_CONNECTION.into()),
+        connection: DEFAULT_CONNECTION.into(),
         method: "GET".into(),
         path: path.into(),
         upstream_path: Some(path.into()),
@@ -866,5 +866,88 @@ async fn dropping_a_slot_or_uninstalling_returns_every_connections_key() {
         ]
     );
     assert!(db.connections("0000000002").await.unwrap().is_empty());
+    tdb.cleanup().await;
+}
+
+/// A connection's last call is its newest forwarded call (`head`), keyed by
+/// slot and name: a refused call never reached it. A journal read names a
+/// connection by its slot and its name together, never one alone.
+/// Kills: a last call that counts a refusal (the admin page would say
+/// `prod` was called when every call to it was refused), a read by name
+/// alone that mixes two slots' `qa`.
+#[tokio::test]
+async fn last_calls_count_forwarded_calls_and_the_journal_reads_one_connection() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&several("acme", "argocd", "0000000001"))
+        .await
+        .unwrap();
+    for name in [DEFAULT_CONNECTION, "qa", "prod"] {
+        db.put_connection(&named("0000000001", name)).await.unwrap();
+    }
+    let call = |phase, connection: &str, started_at| BrokerJournalEntry {
+        phase,
+        connection: connection.into(),
+        ..entry("0000000001", "/api/v1/applications", started_at)
+    };
+    db.append_broker_journal(&[
+        call(BrokerJournalPhase::Head, DEFAULT_CONNECTION, 10),
+        call(BrokerJournalPhase::Head, "qa", 20),
+        call(BrokerJournalPhase::End, "qa", 30),
+        BrokerJournalEntry {
+            status: Some(403),
+            denied_reason: Some("no read rule".into()),
+            ..call(BrokerJournalPhase::Refused, "prod", 40)
+        },
+        BrokerJournalEntry {
+            slot: "grafana".into(),
+            ..call(BrokerJournalPhase::Head, "qa", 50)
+        },
+    ])
+    .await
+    .unwrap();
+
+    assert_eq!(
+        db.connection_last_calls("0000000001").await.unwrap(),
+        BTreeMap::from([
+            (("argocd".to_string(), DEFAULT_CONNECTION.to_string()), 10),
+            (("argocd".to_string(), "qa".to_string()), 20),
+        ])
+    );
+
+    let qa = db
+        .broker_journal(
+            "0000000001",
+            &BrokerJournalFilter {
+                slot: Some("argocd".into()),
+                connection: Some("qa".into()),
+                ..BrokerJournalFilter::newest(10)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        qa.iter().map(|r| r.entry.started_at).collect::<Vec<_>>(),
+        vec![30, 20]
+    );
+    for half in [
+        BrokerJournalFilter {
+            slot: Some("argocd".into()),
+            ..BrokerJournalFilter::newest(10)
+        },
+        BrokerJournalFilter {
+            connection: Some("qa".into()),
+            ..BrokerJournalFilter::newest(10)
+        },
+    ] {
+        assert!(
+            matches!(
+                db.broker_journal("0000000001", &half).await,
+                Err(PluginStoreError::Invalid(_))
+            ),
+            "{half:?}"
+        );
+    }
     tdb.cleanup().await;
 }
