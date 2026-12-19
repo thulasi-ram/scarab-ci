@@ -565,7 +565,7 @@ async fn session_still_stands(
     if let Err(why) = installation.ui_page(session.point) {
         return Err(frame_unavailable(why));
     }
-    match frame_context(st.db.as_ref(), &session, &installation.name).await {
+    match frame_context(st.db.as_ref(), &session, &installation).await {
         Ok(c) => Ok(c),
         Err(FrameContextError::Gone) => Err(no_session()),
         Err(FrameContextError::Db(e)) => Err(ApiError::from(e).into_response()),
