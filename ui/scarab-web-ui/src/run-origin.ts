@@ -142,3 +142,32 @@ export function yankNote(
 
 /** Is an attempt's failure a yank refusal? */
 export const isYankRefusal = (detail: string | null | undefined) => /yanked/i.test(detail ?? "");
+
+/** A Step's bound input as the origin lists it (`GET …/origin`): `kind` is
+ * `literal`, `template` or `file` (a file input bound to the Run's file
+ * input, `bound: {input, path}`). */
+type BoundInput = { kind: string; bound: unknown };
+
+/** The file path a `file` binding places the Run's file at, else null. */
+function filePath(i: BoundInput): string | null {
+  if (i.kind !== "file" || !i.bound || typeof i.bound !== "object") return null;
+  const path = (i.bound as { path?: unknown }).path;
+  return typeof path === "string" ? path : null;
+}
+
+/** A bound input's value as text: a file binding as `file <path>`, a
+ * string as it is, anything else as JSON. */
+export function boundValueText(i: BoundInput): string {
+  const path = filePath(i);
+  if (path !== null) return `file ${path}`;
+  return typeof i.bound === "string" ? i.bound : JSON.stringify(i.bound);
+}
+
+/** Where a rendered gate input came from: a template as its text, a file
+ * binding as `file <path>`, a literal as `literal`; empty when unknown. */
+export function boundSourceText(i: BoundInput | undefined): string {
+  if (!i) return "";
+  if (i.kind === "template") return String(i.bound);
+  const path = filePath(i);
+  return path !== null ? `file ${path}` : "literal";
+}

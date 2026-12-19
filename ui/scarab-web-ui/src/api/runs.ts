@@ -2,8 +2,8 @@
 // Run-Pipeline flow, and the actions a person takes on a run (rerun, retry,
 // cancel, gates).
 import type { components } from "./schema";
-import { priorParamsAsWritten, type ParamSpec } from "../params";
-import { api, errorText, rememberStepKeys, stepPath, stepSegment } from "./http";
+import { asRunFileParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam } from "../params";
+import { api, csrfToken, errorText, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
 
 export type RunStatus = components["schemas"]["RunStatusResponse"];
 export type CreateRunRequest = components["schemas"]["CreateRunRequest"];
@@ -233,6 +233,27 @@ export function runParams(run: RunStatus): Record<string, unknown> {
   return (run.params ?? {}) as Record<string, unknown>;
 }
 
+/** A run's file inputs (`file_params` of `GET /v1/runs/{id}`), read through
+ * the hand-written parser: empty for a run with none, or from a server that
+ * does not list them. */
+export function runFileParams(run: RunStatus): RunFileParam[] {
+  return asRunFileParams((run as unknown as { file_params?: unknown }).file_params);
+}
+
+/** Where "New run with these inputs" on `run`'s page takes its files from:
+ * `run` itself, and whether its retention has passed. */
+export function filePrefill(run: RunStatus): PrefillFrom {
+  const r = run.snapshot_retention;
+  return {
+    run: run.id,
+    number: run.run_number ?? undefined,
+    files: runFileParams(run),
+    expired: !!r?.expired,
+    expiresAt: r?.expires_at ?? undefined,
+    retentionDays: r?.retention_days ?? undefined,
+  };
+}
+
 /** A run's launch parameters for "New run with these inputs": as
  * [`runParams`], each number as the text the server wrote, so a large
  * integer keeps its digits and `1.0` stays a float. */
@@ -453,10 +474,27 @@ export async function runManifest(run: string): Promise<RunManifest> {
   return data;
 }
 
+/** A refused run action: the server's text, and the `code` of its JSON
+ * answer when it sent one (`file_expired`: a Rerun or Retry of a run whose
+ * file has expired). */
+export class RunActionError extends Error {
+  readonly code: string | undefined;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The `code` of a JSON error answer, if it has one. */
+function codeOf(error: unknown): string | undefined {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : undefined;
+}
+
 /** The server's text for a refused run action, or what failed and the
  * status when it sent none. */
-function refusal(error: unknown, response: Response, what: string): Error {
-  return new Error(errorText(error) || `Could not ${what} (${response.status}).`);
+function refusal(error: unknown, response: Response, what: string): RunActionError {
+  return new RunActionError(errorText(error) || `Could not ${what} (${response.status}).`, codeOf(error));
 }
 
 /** Rerun a step and its transitive descendants (`POST …/steps/{step}/rerun`).
@@ -503,7 +541,7 @@ export async function fetchRerunPlan(id: string, step: string): Promise<RerunPla
   const { data, error } = await api.GET("/v1/runs/{id}/steps/{step}/rerun-plan", {
     params: { path: { id, step: stepSegment(id, step) } },
   });
-  if (error || !data) throw new Error(`failed to plan rerun of ${step}`);
+  if (error || !data) throw new RunActionError(`failed to plan rerun of ${step}`, codeOf(error));
   return data;
 }
 
@@ -576,6 +614,81 @@ export async function rejectGate(id: string, step: string, attempt: string, reas
   if (error !== undefined || !response.ok) {
     throw refusal(error, response, `reject ${step}`);
   }
+}
+
+/** An Upload the server holds (`POST …/uploads`, 201): what the dispatch
+ * names, and the file as the server stored it. */
+export type Uploaded = { id: string; filename: string; size: number; sha256: string; expires_at?: number };
+
+/** How an upload ended: the Upload, or why not. `network` when no answer
+ * came (the connection was lost), `aborted` when the caller stopped it;
+ * otherwise the status, the server's text and its JSON `code` when it sent
+ * one (`upload_too_large`, `upload_timed_out`). */
+export type UploadOutcome =
+  | { ok: true; upload: Uploaded }
+  | { ok: false; status: number; message: string; code?: string; network?: boolean; aborted?: boolean };
+
+/** Upload a file for a run's file input (`POST /v1/repos/{org}/{repo}/uploads`)
+ * with `XMLHttpRequest`, which reports the bytes sent as they go. The body is
+ * the file's bytes; the session cookie goes with it, and the CSRF token in
+ * `x-csrf-token`, as every other request sends it. `maxSize` is the input's
+ * limit, so the server refuses a larger file before storing it. Aborting
+ * `signal` stops the upload. Never throws. */
+export function uploadFile(
+  org: string,
+  repo: string,
+  file: Blob,
+  opts: { filename: string; maxSize?: number; onProgress?: (sent: number) => void; signal?: AbortSignal },
+): Promise<UploadOutcome> {
+  const query = `filename=${encodeURIComponent(opts.filename)}${
+    opts.maxSize !== undefined ? `&max_size=${opts.maxSize}` : ""
+  }`;
+  const url = `/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/uploads?${query}`;
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    const stop = () => xhr.abort();
+    opts.signal?.addEventListener("abort", stop);
+    const done = (o: UploadOutcome) => {
+      opts.signal?.removeEventListener("abort", stop);
+      resolve(o);
+    };
+    xhr.open("POST", url);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    const csrf = csrfToken();
+    if (csrf) xhr.setRequestHeader("x-csrf-token", csrf);
+    xhr.upload.onprogress = (e: ProgressEvent) => opts.onProgress?.(e.loaded);
+    xhr.onload = () => {
+      const text = typeof xhr.responseText === "string" ? xhr.responseText : "";
+      let body: unknown = null;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        /* a plain-text answer */
+      }
+      if (xhr.status === 201 || xhr.status === 200) {
+        const u = body as Partial<Uploaded> | null;
+        if (u && typeof u.id === "string" && typeof u.size === "number" && typeof u.sha256 === "string") {
+          done({ ok: true, upload: { ...u, filename: u.filename ?? opts.filename } as Uploaded });
+          return;
+        }
+      }
+      if (xhr.status === 401) setUnauthenticated(true);
+      done({
+        ok: false,
+        status: xhr.status,
+        message: (body !== null ? errorText(body) : text).trim() || `The upload failed (${xhr.status}).`,
+        code: codeOf(body),
+      });
+    };
+    xhr.onerror = () => done({ ok: false, status: 0, message: "", network: true });
+    xhr.onabort = () => done({ ok: false, status: 0, message: "", aborted: true });
+    if (opts.signal?.aborted) {
+      done({ ok: false, status: 0, message: "", aborted: true });
+      return;
+    }
+    xhr.send(file);
+  });
 }
 
 /** Whether a run status is terminal (no further updates will stream). A

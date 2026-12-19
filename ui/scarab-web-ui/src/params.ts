@@ -7,8 +7,8 @@
 import { formatSize } from "./format";
 
 /** The closed parameter vocabulary — each maps to one bounded widget. A
- * `file` input has no widget yet: the browser cannot start a run that has
- * one. */
+ * `file` input is a file picker that uploads the file before the run starts
+ * (components/FileParamField). */
 export type ParamType = "string" | "boolean" | "number" | "choice" | "file";
 
 /** A compiled launch-parameter spec, as served by the interface endpoint. The
@@ -51,25 +51,98 @@ export function asPinnedFile(v: unknown): PinnedFile | null {
 }
 
 /** A run param's value as text: a file as its name and size (and the run it
- * came from, when reused), a string as it is, anything else as JSON. */
-export function paramValueText(v: unknown): string {
+ * came from, when reused: by its number when `fromNumber` is known, else by
+ * the first eight characters of its id), a string as it is, anything else as
+ * JSON. */
+export function paramValueText(v: unknown, fromNumber?: number): string {
   const file = asPinnedFile(v);
   if (file) {
     const what = `${file.filename} (${formatSize(file.size)})`;
-    return file.from_run ? `${what}, from Run ${file.from_run.slice(0, 8)}` : what;
+    if (!file.from_run) return what;
+    return `${what}, from Run ${fromNumber !== undefined ? `#${fromNumber}` : file.from_run.slice(0, 8)}`;
   }
   return typeof v === "string" ? v : JSON.stringify(v);
 }
 
-/** Whether the form can start a run: the pipeline declares `on: manual`, and
- * it has no file input, which the browser cannot supply yet. */
-export function canRunForm(iface: { manual: boolean; inputs: ParamSpec[] } | null | undefined): boolean {
-  return !!iface?.manual && !iface.inputs.some((s) => s.type === "file");
+/** A file input of a run, as `GET /v1/runs/{id}` lists it in `file_params`:
+ * the file, where it was placed, who uploaded it and when, and the run it was
+ * reused from. `uploader`, `uploaded_at` and `from_run` are absent when not
+ * known. The file name is what the uploader sent: show it as text only. */
+export type RunFileParam = {
+  name: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  path: string;
+  uploader?: string;
+  uploaded_at?: number;
+  from_run?: { id: string; number?: number };
+};
+
+/** A run's `file_params`, read by hand (the field is newer than some
+ * servers). An entry that does not have the shape is left out, so one bad
+ * entry never breaks the Run page. */
+export function asRunFileParams(v: unknown): RunFileParam[] {
+  if (!Array.isArray(v)) return [];
+  const out: RunFileParam[] = [];
+  for (const e of v) {
+    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+    const o = e as Record<string, unknown>;
+    if (typeof o.name !== "string" || !o.name || typeof o.filename !== "string" || typeof o.path !== "string") continue;
+    if (typeof o.sha256 !== "string" || !SHA256.test(o.sha256)) continue;
+    if (typeof o.size !== "number" || !Number.isSafeInteger(o.size) || o.size < 0) continue;
+    const f: RunFileParam = { name: o.name, filename: o.filename, size: o.size, sha256: o.sha256, path: o.path };
+    if (typeof o.uploader === "string" && o.uploader) f.uploader = o.uploader;
+    if (typeof o.uploaded_at === "number" && Number.isFinite(o.uploaded_at)) f.uploaded_at = o.uploaded_at;
+    const from = o.from_run as Record<string, unknown> | null | undefined;
+    if (from !== undefined && from !== null) {
+      if (typeof from !== "object" || typeof from.id !== "string" || !from.id) continue;
+      f.from_run = typeof from.number === "number" ? { id: from.id, number: from.number } : { id: from.id };
+    }
+    out.push(f);
+  }
+  return out;
 }
 
-/** A single field's live value. Booleans are real bools (checkbox); everything
- * else is authored as a string in its widget and coerced at request time. */
-export type FieldValue = string | boolean;
+/** Whether the form can start a run: the pipeline declares `on: manual`. */
+export function canRunForm(iface: { manual: boolean; inputs: ParamSpec[] } | null | undefined): boolean {
+  return !!iface?.manual;
+}
+
+/** A file input's value in the form: nothing chosen yet, a file being
+ * uploaded, an Upload the server holds, or the file of an earlier run to
+ * reuse (`run` is that run's id; `expired` when its files have passed their
+ * retention, so a new file must be chosen). */
+export type FileValue =
+  | { kind: "none" }
+  | { kind: "uploading"; filename: string }
+  | { kind: "uploaded"; id: string; filename: string; size: number; sha256: string }
+  | { kind: "reuse"; run: string; runNumber?: number; file: RunFileParam; expired: boolean };
+
+/** A single field's live value. Booleans are real bools (checkbox); a file
+ * input holds a `FileValue`; everything else is authored as a string in its
+ * widget and coerced at request time. */
+export type FieldValue = string | boolean | FileValue;
+
+/** Whether a field value is a file input's value. */
+export function isFileValue(v: unknown): v is FileValue {
+  if (!v || typeof v !== "object") return false;
+  const k = (v as { kind?: unknown }).kind;
+  return k === "none" || k === "uploading" || k === "uploaded" || k === "reuse";
+}
+
+/** Where "New run with these inputs" takes its files from: the run whose
+ * page it was opened on (never the run a file was first uploaded to, which
+ * may expire first), that run's files, and whether its retention has passed.
+ * `expiresAt` and `retentionDays` say when and after how long. */
+export type PrefillFrom = {
+  run: string;
+  number?: number;
+  files: RunFileParam[];
+  expired: boolean;
+  expiresAt?: number;
+  retentionDays?: number;
+};
 
 /** A boolean as the server coerces one: a boolean, or the strings
  * `true`/`yes` and `false`/`no` in any case, around whitespace. Null for
@@ -91,6 +164,7 @@ const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 /** The initial value for one field: an optional param pre-fills its `default`
  * (an optional param must have a default); a required param starts empty. */
 export function paramInitialValue(spec: ParamSpec): FieldValue {
+  if (spec.type === "file") return { kind: "none" };
   if (spec.type === "boolean") {
     return spec.required ? false : (booleanOf(spec.default) ?? false);
   }
@@ -110,8 +184,14 @@ export function initialValues(specs: ParamSpec[]): Record<string, FieldValue> {
  * Never evaluates `validate:` (server-only). */
 export function validateField(spec: ParamSpec, value: FieldValue): string | null {
   if (spec.type === "boolean") return null; // a checkbox always has a value
-  if (spec.type === "file") return null; // no value in the form; the form cannot run (canRunForm)
-  const s = typeof value === "string" ? value : String(value ?? "");
+  if (spec.type === "file") {
+    const f = isFileValue(value) ? value : { kind: "none" as const };
+    if (f.kind === "none") return "choose a file";
+    if (f.kind === "uploading") return "wait for the upload to finish";
+    if (f.kind === "reuse" && f.expired) return "this file has expired; choose the file again";
+    return null;
+  }
+  const s = typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
   const empty = s.trim() === "";
   if (empty) return spec.required ? "required" : null;
   if (spec.type === "number" && !DECIMAL.test(s.trim())) {
@@ -138,7 +218,9 @@ export function validateForm(
 }
 
 /** Map the validated form to a dispatch `params` body: a boolean as a JSON
- * boolean, everything else as the string typed. The server parses a number
+ * boolean, an uploaded file as `{upload: id}`, a reused file as
+ * `{from_run, param}` (the input's own name), everything else as the string
+ * typed. The server parses a number
  * from its string, so a large integer keeps its digits and `1.0` stays a
  * float. A string is sent even when empty: the server keeps `""` apart from
  * an absent input. An empty number or choice is omitted, so the server
@@ -150,13 +232,18 @@ export function toRequestParams(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const spec of specs) {
-    if (spec.type === "file") continue; // no value the form can send
     const v = values[spec.name];
+    if (spec.type === "file") {
+      if (!isFileValue(v)) continue;
+      if (v.kind === "uploaded") out[spec.name] = { upload: v.id };
+      if (v.kind === "reuse") out[spec.name] = { from_run: v.run, param: spec.name };
+      continue;
+    }
     if (spec.type === "boolean") {
       out[spec.name] = booleanOf(v) ?? false;
       continue;
     }
-    const s = typeof v === "string" ? v : String(v ?? "");
+    const s = typeof v === "string" ? v : typeof v === "boolean" ? String(v) : "";
     if (spec.type === "string") {
       out[spec.name] = s;
       continue;
@@ -208,12 +295,16 @@ export function priorParamsAsWritten(runJson: string): Record<string, unknown> {
  * new run with the same inputs: pre-fill values that still pass the static
  * checks, drop prior params the interface no longer declares, and start a
  * param whose prior value no longer passes (an option since removed, a type
- * since changed) from its default instead. `dropped` and `reset` name those,
- * and `notCarried` names file inputs the prior run had, which a new run does
- * not take over, so the UI can say what it did not carry over. */
+ * since changed) from its default instead. `dropped` and `reset` name those.
+ *
+ * A file input takes the file `from` holds for it (the run the form was
+ * opened from), as a file to reuse; a file value the form already held (a
+ * form read again) is kept. `notCarried` names file inputs the prior run had
+ * that neither gives, so the UI can say what it did not carry over. */
 export function reconcilePrefill(
   specs: ParamSpec[],
   prior: Record<string, unknown>,
+  from?: PrefillFrom,
 ): { values: Record<string, FieldValue>; dropped: string[]; reset: string[]; notCarried: string[] } {
   const values: Record<string, FieldValue> = {};
   const reset: string[] = [];
@@ -223,12 +314,19 @@ export function reconcilePrefill(
       values[spec.name] = paramInitialValue(spec);
       continue;
     }
+    const raw = prior[spec.name];
     if (spec.type === "file") {
-      values[spec.name] = paramInitialValue(spec);
-      notCarried.push(spec.name);
+      const file = from?.files.find((f) => f.name === spec.name);
+      if (isFileValue(raw) && (raw.kind === "uploaded" || raw.kind === "reuse")) {
+        values[spec.name] = raw;
+      } else if (from && file && asPinnedFile(raw)) {
+        values[spec.name] = { kind: "reuse", run: from.run, runNumber: from.number, file, expired: from.expired };
+      } else {
+        values[spec.name] = paramInitialValue(spec);
+        notCarried.push(spec.name);
+      }
       continue;
     }
-    const raw = prior[spec.name];
     const carried: FieldValue | null =
       spec.type === "boolean"
         ? typeof raw === "boolean"
@@ -247,4 +345,40 @@ export function reconcilePrefill(
   const declared = new Set(specs.map((s) => s.name));
   const dropped = Object.keys(prior).filter((k) => !declared.has(k));
   return { values, dropped, reset, notCarried };
+}
+
+/** The inputs to read a form again with: the request params, with each file
+ * input's chosen file kept as it is, so an uploaded or reused file is not
+ * lost when the form is read at another commit. */
+export function formValuesToKeep(
+  specs: ParamSpec[],
+  values: Record<string, FieldValue>,
+): Record<string, unknown> {
+  const out = toRequestParams(specs, values);
+  for (const spec of specs) {
+    const v = values[spec.name];
+    if (spec.type === "file" && isFileValue(v) && (v.kind === "uploaded" || v.kind === "reuse")) out[spec.name] = v;
+  }
+  return out;
+}
+
+/** What the Run dialog's footer says while a file input holds the run back:
+ * the file still uploading, else the file inputs with no file. Null when
+ * every file input has one. */
+export function fileFooterNote(
+  specs: ParamSpec[],
+  values: Record<string, FieldValue>,
+): { kind: "waiting"; filename: string } | { kind: "upload"; names: string[] } | null {
+  const files = specs.filter((s) => s.type === "file");
+  for (const s of files) {
+    const v = values[s.name];
+    if (isFileValue(v) && v.kind === "uploading") return { kind: "waiting", filename: v.filename };
+  }
+  const missing = files
+    .filter((s) => {
+      const v = values[s.name];
+      return !isFileValue(v) || v.kind === "none" || (v.kind === "reuse" && v.expired);
+    })
+    .map((s) => s.name);
+  return missing.length > 0 ? { kind: "upload", names: missing } : null;
 }

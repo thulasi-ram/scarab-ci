@@ -5154,6 +5154,61 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .rpd-fail .error { margin: 0; overflow-wrap: anywhere; }
 .dlg-b:not(:has(> .dlg-sec)) > .rpd-notice { padding: 0; }
 
+/* ── File inputs (FileParamField) ─────────────────────────────────────────
+   Choose file; then a confirm card across the form's row with the download
+   warning, before any byte is sent; then one folded line with Replace. */
+.rpd-wide { grid-column: 1 / -1; }
+.rpd-file-note { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-sage); }
+.fp-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fp-meta { font: var(--t-mono); color: var(--muted-sage); }
+.fp-keep { padding: 0; background: none; border: 0; font: var(--t-body); color: var(--emerald); cursor: pointer; }
+.fp-keep:hover { text-decoration: underline; }
+.fp-cf { overflow: hidden; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--radius); background: var(--emerald-elevated); }
+.fp-cf.is-err { border-left-color: var(--danger); }
+.fp-cf.is-run { border-left-color: var(--running); }
+.fp-cf-h { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px 0; }
+.fp-cf-step { font: var(--t-mono); color: var(--muted-sage); }
+.fp-cf-t { font: var(--t-label); color: var(--soft-white); }
+.fp-cf-b { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 10px; }
+.fp-cf-file { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: center; }
+.fp-cf-file .fp-ic { grid-row: 1 / 3; width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--pine-deep); color: var(--sage); }
+.fp-nm { font: var(--t-mono); color: var(--soft-white); overflow-wrap: anywhere; }
+.fp-sub { font: var(--t-mono); color: var(--muted-sage); overflow-wrap: anywhere; }
+.fp-sub a { color: var(--emerald); text-decoration: none; }
+.fp-cf-warn { display: flex; gap: 8px; align-items: flex-start; padding: 9px 11px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warn) 8%, transparent); color: var(--soft-white); }
+.fp-cf-warn svg { margin-top: 3px; color: var(--warn); flex: none; }
+.fp-cf-err { display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--danger); }
+.fp-cf-err svg { margin-top: 3px; flex: none; }
+.fp-cf-bar { height: 3px; border-radius: 2px; background: var(--pine-deep); overflow: hidden; }
+.fp-cf-bar i { display: block; height: 100%; background: var(--running); }
+.fp-cf-bar.stopped i { background: var(--danger); }
+.fp-cf-f { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--border-soft); background: var(--pine-deep); }
+.fp-cf-f .sp { flex: 1; }
+.fp-done { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--emerald-elevated); }
+.fp-done .fp-ic { display: inline-flex; color: var(--ok-ink); }
+.fp-done .fp-ic.hist { color: var(--sage); }
+.fp-done .fp-ic.warn { color: var(--warn); }
+.fp-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.fp-done.is-gone { border-color: var(--border-warn); }
+.fp-done.is-gone .fp-nm { text-decoration: line-through; color: var(--muted-sage); }
+.fp-gone-note { color: var(--warn); }
+
+/* The Run page's Files table, under the other inputs: one row per file,
+   Download at the row's end. */
+.ri-sub { display: flex; gap: 8px; align-items: center; padding: 8px 14px; font: var(--t-label); color: var(--soft-white); background: var(--pine-deep); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border-soft); }
+.ri-sub .sp { flex: 1; }
+.ri-sub-note { font: var(--t-body); color: var(--muted-sage); display: inline-flex; gap: 6px; align-items: center; }
+.ri-sub-note svg { color: var(--warn); }
+.ri-files { width: 100%; border-collapse: collapse; }
+.ri-files th { text-align: left; font: var(--t-label); color: var(--muted-sage); padding: 8px 14px; border-bottom: 1px solid var(--border-soft); }
+.ri-files td { padding: 9px 14px; border-bottom: 1px solid var(--border-soft); vertical-align: top; overflow-wrap: anywhere; }
+.ri-files tr:last-child td { border-bottom: 0; }
+.ri-files .mono { color: var(--soft-white); }
+.ri-files .dim { color: var(--muted-sage); }
+.ri-files a { text-decoration: none; }
+.ri-files .ri-dl { text-align: right; white-space: nowrap; }
+.ri-files .ri-gone { color: var(--warn); }
+
 /* The Run page's notices of what its steps got less of than the pipeline
    declares: for fork code, and the rest. */
 .rd-withheld { margin: 20px 0; }

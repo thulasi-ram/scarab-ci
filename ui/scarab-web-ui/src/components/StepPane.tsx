@@ -69,7 +69,7 @@ import {
   type StoreState,
 } from "../log-stream";
 import { approvalReleaseIn, pluginGateWaitText, type GateConditionLines, type GateStatus } from "../gates";
-import { clock, clockLow, expiryPercent, isYankRefusal, pluginGateState } from "../run-origin";
+import { boundSourceText, boundValueText, clock, clockLow, expiryPercent, isYankRefusal, pluginGateState } from "../run-origin";
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
 import { waitApprovers, type WaitResolution } from "../run-tabs";
@@ -1488,7 +1488,7 @@ export default function StepPane(props: {
                                 {(i) => (
                                   <tr>
                                     <td class="mono">{i.name}</td>
-                                    <td class="mono">{typeof i.bound === "string" ? i.bound : JSON.stringify(i.bound)}</td>
+                                    <td class="mono">{boundValueText(i)}</td>
                                     <td class="subtle">{i.kind}</td>
                                   </tr>
                                 )}
@@ -1597,7 +1597,7 @@ export default function StepPane(props: {
                                     <td class="mono">{k}</td>
                                     <td class="mono">{typeof v === "string" ? v : JSON.stringify(v)}</td>
                                     <td class="subtle mono">
-                                      {bound(k)?.kind === "template" ? String(bound(k)!.bound) : bound(k) ? "literal" : ""}
+                                      {boundSourceText(bound(k))}
                                     </td>
                                   </tr>
                                 )}
