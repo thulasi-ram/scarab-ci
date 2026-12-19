@@ -596,9 +596,16 @@ async fn write_run_from_ir(
             let timer = step.gate.as_ref().and_then(|g| g.after).map(i64::from);
             db.set_step_gate(run, &step_id, kind, timer).await?;
             // A plugin gate names the installation that releases it
-            // (ADR-0076 §7); nobody else can pass it.
+            // (ADR-0076 §7); nobody else can pass it. It keeps the
+            // connection it chose in each slot (ADR 0097 §3).
             if let Some(g) = &step.plugin_gate {
-                db.set_gate_releaser(run, &step_id, &g.releaser()).await?;
+                db.set_gate_releaser(
+                    run,
+                    &step_id,
+                    &g.releaser(),
+                    admitted.connections.get(&step.id),
+                )
+                .await?;
             }
         } else {
             // ADR-0039: admit the step's privilege request against the

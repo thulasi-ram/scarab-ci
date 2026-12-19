@@ -13,6 +13,7 @@ use crate::base::policy_checkpoints;
 use crate::base::run_facts::trigger_is_fork_code;
 use crate::exec::forge_token;
 use crate::govern::libraries;
+use crate::launch::connections::GateConnections;
 use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
     admission_refusal_message, resolve_governance, run_cache_scope, Admission, AdmissionPorts,
@@ -558,7 +559,9 @@ async fn admit_unrecorded(
         .ok_or_else(|| TriggerError::Pipeline("event carries no repository".into()))?;
     // A library Step's `registry_auth` taken from an input is decided first,
     // so every check below and the stored Run read the decided value.
+    // So is each plugin gate connection taken from an input (ADR 0097 §9).
     let (decided, registry_auth_off) = registry_auth_ir(ir, params, ports.placement);
+    let decided = crate::launch::connections::connections_ir(decided, params);
     let ir: &scarab_pipeline::PipelineIr = &decided;
 
     let gov = match admission_before_policies(ports.governance, event, ir, repo).await? {
@@ -608,6 +611,9 @@ async fn admit_unrecorded(
                     params,
                     files,
                     &serde_json::Map::new(),
+                    // Not checked yet: the refused Run's input names no
+                    // chosen connection.
+                    &GateConnections::new(),
                     guarded_off,
                     vec![result],
                 )
@@ -629,6 +635,7 @@ async fn admit_unrecorded(
         tokens,
         sandbox,
         registry,
+        connections,
     } = match library_admission(Some(forge), ports, event, repo, ir, &gov, guarded_off).await? {
         Ok(admitted) => admitted,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
@@ -658,6 +665,7 @@ async fn admit_unrecorded(
         placement: ports.placement,
         registry_auth_off: &registry_auth_off,
         started_by: started_by.as_ref(),
+        connections: &connections,
     };
     // Rendered before the Policies are consulted: a key that cannot be
     // rendered refuses the Run before an allow decision naming it is
@@ -687,6 +695,7 @@ async fn admit_unrecorded(
             params,
             files,
             &facts,
+            &connections,
             guarded_off,
             gate_requirement.into_iter().collect(),
         )
@@ -770,6 +779,8 @@ pub(crate) struct LibraryAdmission {
     tokens: forge_token::ForgeTokenAdmission,
     sandbox: forge_token::SandboxAdmission,
     registry: forge_token::RegistryAdmission,
+    /// Each plugin gate's chosen connections (ADR 0097 §3).
+    connections: GateConnections,
 }
 
 impl LibraryAdmission {
@@ -778,10 +789,18 @@ impl LibraryAdmission {
     pub(crate) fn clone_url(&self) -> Option<&str> {
         self.clone_url.as_deref()
     }
+
+    /// Each plugin gate's chosen connections, which the `run.create`
+    /// input lists.
+    pub(crate) fn connections(&self) -> &GateConnections {
+        &self.connections
+    }
 }
 
 /// The fixed checks Run creation makes on a Run's Steps before any Policy
 /// is consulted, in this order: a yanked library version (ADR-0076 §6),
+/// each plugin gate's chosen connections (ADR 0097 §3, §5, §9,
+/// [`gate_connections`](crate::launch::connections::gate_connections)),
 /// which Steps may receive a forge credential (ADR-0076 §9), which may run
 /// in the sandbox, which may receive a registry credential (ADR-0018,
 /// amendment of 2026-11-12), and whether each cloud identity a Step asks
@@ -815,22 +834,18 @@ pub(crate) async fn library_admission(
             return Ok(Err(AdmissionRefusal::LibraryYanked { messages }));
         }
     }
-    // A plugin gate that names a connection (ADR 0097 §2): Run creation
-    // does not decide connection names yet, so the Run is refused rather
-    // than its gate using a connection nobody chose.
-    let messages: Vec<String> = ir
-        .steps
-        .iter()
-        .filter(|s| {
-            s.plugin_gate
-                .as_ref()
-                .is_some_and(|g| !g.connections.is_empty())
-        })
-        .map(|s| format!("step `{}`: plugin connections are not supported yet", s.id))
-        .collect();
-    if !messages.is_empty() {
-        return Ok(Err(AdmissionRefusal::PluginConnection { messages }));
-    }
+    let connections = match crate::launch::connections::gate_connections(
+        ports.plugins,
+        &repo.owner,
+        ir,
+        guarded_off,
+    )
+    .await
+    .map_err(store)?
+    {
+        Ok(connections) => connections,
+        Err(messages) => return Ok(Err(AdmissionRefusal::PluginConnection { messages })),
+    };
     let clone_url = forge_token::repo_clone_url(event, ports.connections)
         .await
         .map_err(store)?;
@@ -895,6 +910,7 @@ pub(crate) async fn library_admission(
         tokens,
         sandbox,
         registry,
+        connections,
     }))
 }
 
@@ -1151,7 +1167,8 @@ fn run_create_trigger(
 /// Steps the Run leaves out by their `when:`, which the input marks.
 /// `files` are its file inputs (none for the policy test, which takes no
 /// Upload). Shared by admission and the policy test API; admission sets the
-/// checked `event` values on the facts.
+/// checked `event` values and each plugin gate's chosen connections on the
+/// facts.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_create_facts(
     event: &scarab_forge::Event,
@@ -1192,6 +1209,7 @@ pub(crate) fn run_create_facts(
             event: serde_json::Map::new(),
             guarded_off,
             files,
+            gate_connections: Default::default(),
         });
     (facts, ctx)
 }
@@ -1243,6 +1261,7 @@ async fn consult_run_create(
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     files: Option<&CheckedFiles<'_>>,
     event_facts: &serde_json::Map<String, serde_json::Value>,
+    connections: &GateConnections,
     guarded_off: &scarab_pipeline::GuardedOff,
     builtins: Vec<scarab_policy::decision::PolicyResult>,
 ) -> Result<Result<RunRow, AdmissionRefusal>, TriggerError> {
@@ -1274,6 +1293,7 @@ async fn consult_run_create(
     );
     let facts = facts.map(|mut f| {
         f.event = event_facts.clone();
+        f.gate_connections = connections.clone();
         f
     });
     // Building the input and evaluating it are CPU work; both run off the
