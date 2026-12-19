@@ -596,20 +596,19 @@ impl InputSources {
                     let inputs: BTreeMap<String, Input> = bindings
                         .iter()
                         .map(|(name, b)| {
-                            // A file binding's value is the library's
-                            // declared path, held to the path rule: fixed,
-                            // the same as a Pipeline file input's.
-                            if let BoundValue::File(p) = &b.value {
-                                let input = Input {
-                                    source: Source::Fixed,
-                                    options: None,
-                                    path: Some(p.path.clone()),
-                                };
-                                return (name.clone(), input);
-                            }
                             let read = match &b.value {
                                 BoundValue::Literal(_) => Source::Pipeline,
-                                BoundValue::File(_) => Source::Fixed,
+                                // The library's declared path, held to the
+                                // path rule: fixed, as a Pipeline file
+                                // input's value is.
+                                BoundValue::File(p) => {
+                                    let input = Input {
+                                        source: Source::Fixed,
+                                        options: None,
+                                        path: Some(p.path.clone()),
+                                    };
+                                    return (name.clone(), input);
+                                }
                                 // A template with no caller scope fails at
                                 // launch; until then it is from outside.
                                 BoundValue::Template(t) => match &caller {
