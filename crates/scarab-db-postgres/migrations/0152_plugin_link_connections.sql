@@ -16,12 +16,12 @@ SET LOCAL lock_timeout = '5s';
 
 -- The bindings before the last base URLs: the order a bind, a clear and an
 -- upgrade take them in.
+-- The column keeps its default: a row written without a connection is the
+-- slot's `default`, as every row was before.
 ALTER TABLE plugin_link_bindings
     ADD COLUMN connection TEXT NOT NULL DEFAULT 'default'
         CONSTRAINT plugin_link_bindings_connection_check
         CHECK (connection ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
--- No default from here on: every writer names the connection.
-ALTER TABLE plugin_link_bindings ALTER COLUMN connection DROP DEFAULT;
 ALTER TABLE plugin_link_bindings DROP CONSTRAINT plugin_link_bindings_pkey;
 ALTER TABLE plugin_link_bindings
     ADD CONSTRAINT plugin_link_bindings_pkey PRIMARY KEY (installation_id, slot, connection);
@@ -30,7 +30,6 @@ ALTER TABLE plugin_link_last_base_urls
     ADD COLUMN connection TEXT NOT NULL DEFAULT 'default'
         CONSTRAINT plugin_link_last_base_urls_connection_check
         CHECK (connection ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
-ALTER TABLE plugin_link_last_base_urls ALTER COLUMN connection DROP DEFAULT;
 ALTER TABLE plugin_link_last_base_urls DROP CONSTRAINT plugin_link_last_base_urls_pkey;
 ALTER TABLE plugin_link_last_base_urls
     ADD CONSTRAINT plugin_link_last_base_urls_pkey PRIMARY KEY (installation_id, slot, connection);
