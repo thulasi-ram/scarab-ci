@@ -703,13 +703,25 @@ impl AppState {
 
     /// Where a dispatch's file inputs are read and stored: the object
     /// store Uploads are staged in and the Data Depot. `None` unless both
-    /// are wired.
+    /// are wired. A Run's file is read back through
+    /// [`run_file_reader`](Self::run_file_reader), which only `{"from_run"}`
+    /// needs.
     fn file_storage(&self) -> Option<FileStorage<'_>> {
         Some(FileStorage::new(
             self.artifact_store.as_deref()?,
             self.run_file_depot.as_deref()?,
+            self.run_file_reader(),
             self.uploads.limits.max_bytes,
         ))
+    }
+
+    /// The store a Run's stored file is read from: the widening store when
+    /// one is wired, which reports a Data Depot outage as an error, else
+    /// the workspace store. `None` when neither is.
+    pub(crate) fn run_file_reader(&self) -> Option<&dyn scarab_storage::Cas> {
+        self.widening_cas
+            .as_deref()
+            .or(self.workspace_cas.as_deref())
     }
 
     /// What a launch driver that runs on its own reads ([`LaunchPorts`]):

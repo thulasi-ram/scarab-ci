@@ -192,8 +192,12 @@ pub struct DispatchRequest {
     /// the pipeline's `interface.inputs` at the resolved commit: coerced,
     /// defaulted, validated fail-closed. A `type: file` input takes exactly
     /// `{"upload": "<id>"}`, an Upload of the caller's from
-    /// `POST /v1/repos/{org}/{repo}/uploads` in this Project; the Run stores
-    /// the file before it starts. Absent = none supplied.
+    /// `POST /v1/repos/{org}/{repo}/uploads` in this Project, or
+    /// `{"from_run": "<run id>", "param": "<input>"}`, the file input
+    /// `param` of an earlier Run of this Project, whose file the Run stores
+    /// again. An app (an OAuth token or a Plugin) may only reuse, and only
+    /// from a Run of the same Pipeline file for the same input. The Run
+    /// stores the file before it starts. Absent = none supplied.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
@@ -591,11 +595,11 @@ async fn refuse_recreated_repo(
     request_body = DispatchRequest,
     responses(
         (status = 201, description = "Run created", body = CreateRunResponse),
-        (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record. The body says why. No run is created"),
+        (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"),
         (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it"),
-        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"),
+        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"),
         (status = 429, description = "the caller has as many uploads or file dispatches in progress on this server as allowed. No run is created"),
-        (status = 503, description = "a file input names an Upload and this server has no object storage or no Data Depot, or is handling as many files as it allows: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it")
+        (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it")
     )
 )]
 pub(crate) async fn dispatch(
@@ -621,17 +625,18 @@ pub(crate) async fn dispatch(
         .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
     refuse_recreated_repo(&st, forge.as_ref(), &org, &repo).await?;
 
-    // A file input's Upload (ADR 0096 §3): only a person puts one into a
-    // Run, and its bytes stay in memory while the Run is created, so the
-    // dispatch holds an upload slot until it answers.
+    // A file input's Upload or reused Run file (ADR 0096 §3, §7): only a
+    // person puts an Upload into a Run. A file's bytes stay in memory while
+    // the Run is created, so the dispatch holds an upload slot until it
+    // answers.
     let names_upload = req.params.values().any(|v| v.get("upload").is_some());
-    let _slot = if names_upload {
-        if caller.is_app() {
-            return Err(ApiError::Denied(
-                "an app cannot put an Upload into a Run; an agent can only reuse a Run's file"
-                    .into(),
-            ));
-        }
+    if names_upload && caller.is_app() {
+        return Err(ApiError::Denied(
+            "an app cannot put an Upload into a Run; an agent can only reuse a Run's file".into(),
+        ));
+    }
+    let names_file = names_upload || req.params.values().any(|v| v.get("from_run").is_some());
+    let _slot = if names_file {
         Some(st.take_upload_slot(&principal.subject)?)
     } else {
         None
@@ -639,6 +644,12 @@ pub(crate) async fn dispatch(
     let claimant = Claimant {
         subject: principal.subject.clone(),
         may_claim: !caller.is_app(),
+        // Reusing a Run's file reads that Run: a token must name `run.read`
+        // among its operations, beside the dispatch's own.
+        may_read_runs: caller
+            .grant
+            .as_ref()
+            .is_none_or(|t| t.admits_operation(Some("run.read"))),
     };
 
     let run = dispatch_run_via(
