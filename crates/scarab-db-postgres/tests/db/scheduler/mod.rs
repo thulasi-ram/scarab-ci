@@ -3,6 +3,7 @@ mod claims;
 mod dag;
 mod dispatch;
 mod durable_scheduler;
+mod file_inputs_inmemory;
 mod interpolation_inmemory;
 mod leader_term;
 mod rerun_one_commit_pg;
