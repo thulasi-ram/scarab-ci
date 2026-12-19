@@ -57,7 +57,9 @@ pub(crate) async fn durable_label_plan(
         Err(PruneError::Storage(e) | PruneError::CacheExclusion(e) | PruneError::Identity(e)) => {
             return Err(e)
         }
-        Err(PruneError::MissingPath(_) | PruneError::UnsafePath(_)) => {
+        Err(
+            PruneError::MissingPath(_) | PruneError::UnsafePath(_) | PruneError::InheritedPath(_),
+        ) => {
             return Ok(LabelPlan::Pruned(std::collections::HashSet::new()))
         }
     };

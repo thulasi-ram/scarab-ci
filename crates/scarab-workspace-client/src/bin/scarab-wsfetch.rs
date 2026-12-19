@@ -112,6 +112,11 @@ use scarab_workspace_client::{
 // The window and the timeout parse are the executor's too: it names the
 // window in the cause it reports for exit 1 (GH 298).
 use scarab_workspace_client::{parse_step_timeout_secs, retry_window};
+// The inherited-path rule and the Run-level root marks (ADR 0096 §4).
+use scarab_workspace_client::{
+    inherited_entries, inherited_upstream, normalise_input_path, parse_run_level_roots,
+    publish_inherited, RunLevelRoot, INHERITED_PATH_FLAG, RUN_LEVEL_ROOTS_ENV, SNAPSHOT_ROOTS_ENV,
+};
 
 /// The env var naming the tmpfs file holding the workspace token. Must agree
 /// with `scarab_executor_k8s::workspace_token::WORKSPACE_TOKEN_FILE_ENV`;
@@ -130,7 +135,7 @@ const URL_ENV: &str = "SCARAB_WORKSPACE_URL";
 const CACHE_URL_ENV: &str = "SCARAB_WORKSPACE_CACHE_URL";
 /// Comma-separated **Workspace Snapshot** roots, in merge order — the immutable
 /// trees this fetcher materialises the mutable Workspace from (CONTEXT.md §4.2).
-const ROOTS_ENV: &str = "SCARAB_SNAPSHOT_ROOTS";
+const ROOTS_ENV: &str = SNAPSHOT_ROOTS_ENV;
 
 /// Cache restore hints (ADR-0065 s1): `dir=root,dir=root`, minted by the
 /// executor from the launch-resolved restore pairs. Parseable because
@@ -521,6 +526,10 @@ fn run() -> Result<(), FetchError> {
     let target = env_or(TARGET_ENV, DEFAULT_TARGET);
     let roots: Vec<String> = parse_roots(&env_or(ROOTS_ENV, ""));
     let cache_roots: Vec<(String, String)> = parse_cache_roots(&env_or(CACHE_ROOTS_ENV, ""));
+    // Which roots hold a Run's file inputs: their collision with a tracked
+    // file at the input's path is expected. Malformed is a skew, not "none".
+    let marks =
+        parse_run_level_roots(&env_or(RUN_LEVEL_ROOTS_ENV, "")).map_err(FetchError::Config)?;
 
     // Guard #1 of ADR-0061 D2.3's three anti-calcification guards: this line is
     // printed into every Step Pod's own log, on every Pod, forever — until the
@@ -565,6 +574,7 @@ fn run() -> Result<(), FetchError> {
         cache_base.as_deref(),
         &token_file,
         &roots,
+        &marks,
         &cache_roots,
         &target,
     ))?;
@@ -599,6 +609,7 @@ async fn fetch(
     cache_base: Option<&str>,
     token_file: &str,
     roots: &[String],
+    marks: &[RunLevelRoot],
     cache_roots: &[(String, String)],
     target: &str,
 ) -> Result<(), FetchError> {
@@ -631,7 +642,8 @@ async fn fetch(
             manifests.push(flat_with_retry(&client, root, &mut win).await?);
         }
         let report = fold_manifests(&manifests)
-            .map_err(|conflict| FetchError::InputConflict(conflict.to_string()))?;
+            .map_err(|conflict| FetchError::InputConflict(conflict.to_string()))?
+            .without_expected(marks);
         report_collisions(&report, roots);
         // Written NOW — before any write, and therefore before exit 0 — so the
         // summary stands even when a LATER leg failure ends this fetch: a
@@ -961,7 +973,7 @@ fn env_or(key: &str, default: &str) -> String {
 // drain — the in-Pod half of the stage-1 drain
 // ---------------------------------------------------------------------------
 
-/// `scarab-wsfetch drain --workspace /workspace [--outputs <path>]…`
+/// `scarab-wsfetch drain --workspace /workspace [--outputs <path>]… [--inherited-path <path>]…`
 ///
 /// Ingest → prune+identity in-process → POST the [`DrainRecord`] LAST. The
 /// record is the rendezvous: the control plane classifies record-first, so
@@ -976,6 +988,7 @@ fn drain_main(args: &[String]) -> i32 {
     let mut workspace = env_or(TARGET_ENV, DEFAULT_TARGET);
     let mut outputs: Vec<String> = Vec::new();
     let mut cache_dirs: Vec<String> = Vec::new();
+    let mut inherited_paths: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1000,6 +1013,17 @@ fn drain_main(args: &[String]) -> i32 {
                     return EXIT_DRAIN_TRANSIENT;
                 }
             },
+            INHERITED_PATH_FLAG => match it.next().map(|v| normalise_input_path(v)) {
+                Some(Ok(p)) => inherited_paths.push(p),
+                Some(Err(e)) => {
+                    eprintln!("scarab-wsfetch: drain: {INHERITED_PATH_FLAG}: {e}");
+                    return EXIT_DRAIN_TRANSIENT;
+                }
+                None => {
+                    eprintln!("scarab-wsfetch: drain: {INHERITED_PATH_FLAG} needs a value");
+                    return EXIT_DRAIN_TRANSIENT;
+                }
+            },
             other => {
                 // A flag this binary does not know means the control plane is
                 // newer than this image. Transient (the CP's 5-min clock
@@ -1012,6 +1036,21 @@ fn drain_main(args: &[String]) -> i32 {
             }
         }
     }
+    // Fail closed (ADR 0096 §4): with the flag, both root envs must be set.
+    let upstream = if inherited_paths.is_empty() {
+        Vec::new()
+    } else {
+        match inherited_upstream(
+            std::env::var(ROOTS_ENV).ok().as_deref(),
+            std::env::var(RUN_LEVEL_ROOTS_ENV).ok().as_deref(),
+        ) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("scarab-wsfetch: drain: {e}");
+                return EXIT_DRAIN_TRANSIENT;
+            }
+        }
+    };
     let base = match std::env::var(URL_ENV) {
         Ok(v) if !v.is_empty() => v,
         _ => {
@@ -1077,6 +1116,8 @@ fn drain_main(args: &[String]) -> i32 {
         &workspace,
         &outputs,
         &cache_dirs,
+        &upstream,
+        &inherited_paths,
     ))
 }
 
@@ -1086,6 +1127,8 @@ async fn run_drain(
     workspace: &str,
     outputs: &[String],
     cache_dirs: &[String],
+    upstream: &[TreeHash],
+    inherited_paths: &[String],
 ) -> i32 {
     let t_ingest = std::time::Instant::now();
     // EACCES/EPERM anywhere in the walk surfaces HERE as a hard error — the
@@ -1111,19 +1154,32 @@ async fn run_drain(
     // armed at leg start would leave such a drain ZERO retries.
     let mut win = LegWindow::new(retry_window(step_timeout_secs()));
     let mut ingest_pause = std::time::Duration::from_secs(1);
-    let report = loop {
-        let attempt = match cache_home {
-            Some(home) => {
-                client
-                    .drain_ingest_report_with_cache_home(workspace, outputs, cache_dirs, home)
-                    .await
-            }
-            None => {
-                client
-                    .drain_ingest_report(workspace, outputs, cache_dirs)
-                    .await
-            }
-        };
+    // With `outputs:` nothing is grafted: s1 refuses an output overlapping a
+    // file input path, so the pruned root never holds one (ADR 0096 §4).
+    let graft_paths: &[String] = if outputs.is_empty() {
+        inherited_paths
+    } else {
+        &[]
+    };
+    let (report, inherited) = loop {
+        // The upstream `/flat` lookups ride this leg's retry window too.
+        let attempt = async {
+            let inherited = inherited_entries(client, upstream, graft_paths).await?;
+            let report = match cache_home {
+                Some(home) => {
+                    client
+                        .drain_ingest_report_with_cache_home(workspace, outputs, cache_dirs, home)
+                        .await?
+                }
+                None => {
+                    client
+                        .drain_ingest_report(workspace, outputs, cache_dirs)
+                        .await?
+                }
+            };
+            Ok::<_, StorageError>((report, inherited))
+        }
+        .await;
         let err = match attempt {
             Ok(r) => break r,
             Err(e) => e,
@@ -1190,8 +1246,15 @@ async fn run_drain(
     // fence's write ledger hold everything the record names (that is what
     // lets `pruned_root` validate). A narrower root's identity is walked over
     // the memo too, where every tree it can name already sits.
-    let (pruned_root, identity) = match published_root(&memo, &snapshot, outputs, cache_dirs).await
-    {
+    // Then the inherited-path graft over that root, through the same memo.
+    let published = match published_root(&memo, &snapshot, outputs, cache_dirs).await {
+        Ok(p) => {
+            let base = p.clone().unwrap_or_else(|| snapshot.clone());
+            publish_inherited(&memo, &base, &inherited).await.map(|g| g.or(p))
+        }
+        Err(e) => Err(e),
+    };
+    let (pruned_root, identity) = match published {
         // `ingest` folded the identity for free; nothing to walk.
         Ok(None) => (None, snapshot.identity.as_ref().map(|t| t.0.clone())),
         Ok(Some(published)) => (
@@ -1366,6 +1429,7 @@ fn classify_prune(err: PruneError, declared: &[String]) -> PruneVerdict {
             detail: format!("outputs identity: {e}"),
             exit: drain_exit_for(&e),
         },
+        PruneError::InheritedPath(detail) => PruneVerdict::OutputContract(detail),
         permanent @ (PruneError::MissingPath(_) | PruneError::UnsafePath(_)) => {
             PruneVerdict::OutputContract(format!(
                 "outputs: {permanent} (declared: {})",

@@ -628,6 +628,12 @@ pub enum PruneError {
     /// The published root's content identity could not be walked.
     #[error("content identity: {0}")]
     Identity(StorageError),
+    /// A file input path's inherited content cannot be published (ADR 0096
+    /// §4): the Step replaced a parent directory of the path with a file, or
+    /// an upstream snapshot holds a directory there. The message is the
+    /// author-facing cause.
+    #[error("{0}")]
+    InheritedPath(String),
 }
 
 /// Restrict `root` to exactly `paths`, returning the root of a new tree that
@@ -840,6 +846,101 @@ async fn exclude_one(cas: &dyn Cas, root: &TreeHash, path: &str) -> Result<TreeH
         }
     }
     Ok(root.clone())
+}
+
+/// Rebuild `root` with the entry at `path` set to `entry`, or removed when
+/// `entry` is `None` (ADR 0096 §4, the inherited-path rule: a drain publishes
+/// at a file input's path what the Step inherited, whatever the Step left
+/// there). The leaf is replaced whatever its kind; `entry`'s name is set to
+/// the path's last segment. Missing parent directories are created when
+/// inserting, each with the metadata of `parents[i]` (the directory for path
+/// segment `i`, outermost first; a missing element creates it without
+/// metadata). New trees are minted through `cas.put_tree`, bottom-up.
+///
+/// Unlike [`exclude_one`], removal happens only on an explicit `None`: a
+/// tracked file inherited at the path is put back, never dropped.
+///
+/// Removing from a path that is absent, or under a parent that is a file, is a
+/// no-op. Inserting under a parent that is a file or symlink is
+/// [`PruneError::InheritedPath`]: the Step replaced a directory the input
+/// lives in. A path with no segment or a `..` segment is
+/// [`PruneError::UnsafePath`].
+pub async fn replace_at(
+    cas: &dyn Cas,
+    root: &TreeHash,
+    path: &str,
+    entry: Option<TreeEntry>,
+    parents: &[content::FlatDir],
+) -> Result<TreeHash, PruneError> {
+    let comps: Vec<&str> = path
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    if comps.is_empty() || comps.contains(&"..") || path.starts_with('/') {
+        return Err(PruneError::UnsafePath(path.to_string()));
+    }
+    let leaf = comps.len() - 1;
+    let entry = entry.map(|e| TreeEntry {
+        name: comps[leaf].to_string(),
+        ..e
+    });
+    // Descend while the parents exist, remembering each level's entries and
+    // the index of the directory followed.
+    let mut chain: Vec<(Vec<TreeEntry>, usize)> = Vec::new();
+    let mut depth = 0;
+    let mut entries = cas.tree_entries(root).await?;
+    while depth < leaf {
+        let Some(idx) = entries.iter().position(|e| e.name == comps[depth]) else {
+            break;
+        };
+        match &entries[idx].target {
+            TreeTarget::Tree(sub) => {
+                let next = cas.tree_entries(sub).await?;
+                chain.push((std::mem::replace(&mut entries, next), idx));
+                depth += 1;
+            }
+            TreeTarget::Blob(_) if entry.is_none() => return Ok(root.clone()),
+            TreeTarget::Blob(_) => {
+                return Err(PruneError::InheritedPath(format!(
+                    "the step replaced `{}`, a parent directory of file input path `{path}`, \
+                     with a file or symlink, so the input's inherited content cannot be \
+                     published there",
+                    comps[..=depth].join("/")
+                )))
+            }
+        }
+    }
+    // `entries` is the deepest existing directory, at `depth`; below the leaf
+    // depth it is the level where `comps[depth]` is missing.
+    let existing = entries.iter().position(|e| e.name == comps[depth]);
+    match (entry, existing) {
+        (None, None) => return Ok(root.clone()),
+        (None, Some(i)) => {
+            entries.remove(i);
+        }
+        (Some(e), Some(i)) if depth == leaf => entries[i] = e,
+        (Some(e), _) => {
+            // Create the missing parents comps[depth..leaf], innermost first.
+            let mut child = e;
+            for k in (depth..leaf).rev() {
+                let sub = cas.put_tree(vec![child]).await?;
+                let meta = parents.get(k);
+                child = TreeEntry {
+                    name: comps[k].to_string(),
+                    target: TreeTarget::Tree(sub),
+                    mode: meta.and_then(|d| d.mode),
+                    mtime_ms: meta.and_then(|d| d.mtime_ms),
+                };
+            }
+            entries.push(child);
+        }
+    }
+    let mut child = cas.put_tree(entries).await?;
+    for (mut parent, idx) in chain.into_iter().rev() {
+        parent[idx].target = TreeTarget::Tree(child);
+        child = cas.put_tree(parent).await?;
+    }
+    Ok(child)
 }
 
 #[cfg(test)]

@@ -92,6 +92,23 @@ pub struct FanInReport {
     pub collisions: Vec<InputCollision>,
 }
 
+impl FanInReport {
+    /// Drop the collisions a Run-level root is expected to win (ADR 0096): a
+    /// file input placed over a tracked file at its path. Only a collision
+    /// whose winner is exactly `mark.index` at exactly `mark.path` goes; the
+    /// same root winning another path, another root winning that path, and a
+    /// later root overwriting the file input are all still reported. Type
+    /// conflicts never reach here: the fold refuses them.
+    pub fn without_expected(mut self, marks: &[crate::RunLevelRoot]) -> Self {
+        self.collisions.retain(|c| {
+            !marks
+                .iter()
+                .any(|m| m.index == c.winner && m.path == c.path)
+        });
+        self
+    }
+}
+
 /// The kind of one manifest entry, from its recorded mode.
 fn entry_kind(entry: &FlatEntry) -> FanInKind {
     match entry.mode {
