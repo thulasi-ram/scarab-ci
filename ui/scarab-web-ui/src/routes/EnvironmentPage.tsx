@@ -4,8 +4,8 @@
 // One page holds the Environment and every change to it: its display name,
 // description, baseline, approval gate and eligibility in one form (one Save,
 // sending only the parts that changed), the projects with an overlay or a
-// privilege grant here, each project's grant (saved per project), Duplicate
-// and Delete. Withdrawing a grant and deleting the Environment each ask for
+// privilege grant here, each project's grant (edited and saved per project in
+// a dialog, so the page has one Save), Duplicate and Delete. Withdrawing a grant and deleting the Environment each ask for
 // the exact name to be typed. The addresses the read-only page and the edit
 // screen had (`…/<name>` and `…/<name>/edit`) redirect here.
 //
@@ -251,6 +251,10 @@ function ProjectsPanel(props: {
   org: string;
   env: string;
   epoch: number;
+  /** A control at the right of the panel's heading. */
+  head?: JSX.Element;
+  /** A line above the list: a load failure. */
+  note?: JSX.Element;
   actions: (p: { project: string; hasGrant: boolean }) => JSX.Element;
 }) {
   const [projects] = createResource(
@@ -261,8 +265,10 @@ function ProjectsPanel(props: {
     <div class="panel">
       <div class="panel-h">
         <span>Project overlays and grants</span>
+        {props.head}
       </div>
       <div class="secrets-body">
+        {props.note}
         <Show when={!projects.loading || projects()} fallback={<p class="empty">loading…</p>}>
           <Show when={!projects.error} fallback={<p class="error">Could not load the projects.</p>}>
             <Show
@@ -686,82 +692,43 @@ function TypedConfirm(props: {
 }
 
 /** Per-project privilege grants: image digests and raw k8s_overlay, given to
- *  one project at a time, never to the Environment as a whole. Each grant
- *  saves on its own; withdrawing asks for the project's name. */
+ *  one project at a time, never to the Environment as a whole. The page lists
+ *  them read-only; Grant privileges, or a project's edit grant, opens a dialog
+ *  that saves that one project's grant. Withdrawing asks for the project's
+ *  name. */
 function GrantsSection(props: { org: string; env: string; epoch: number; onChanged: () => void }) {
-  const blank = (): ImageGrantRow => ({ digest: "", privileged: false, capabilities: "" });
-  const [project, setProject] = createSignal("");
-  const [rows, setRows] = createSignal<ImageGrantRow[]>([blank()]);
-  const [permitOverlay, setPermitOverlay] = createSignal(false);
-  // The project whose grant the form was loaded with, and that grant's tag.
-  // Typing another project's name starts a blank grant, so a loaded grant is
-  // never saved to another project; the same name in another case is the
-  // same project.
-  const [loadedFor, setLoadedFor] = createSignal<string | null>(null);
-  const [loadedTag, setLoadedTag] = createSignal<string | null | undefined>(null);
-  const retype = (name: string) => {
-    setProject(name);
-    const loaded = loadedFor();
-    if (loaded !== null && !sameProjectName(name.trim(), loaded)) {
-      setLoadedFor(null);
-      setRows([blank()]);
-      setPermitOverlay(false);
-    }
-  };
-  const [error, setError] = createSignal<string | null>(null);
-  const built = () => toGrantBody(rows(), permitOverlay());
-  const problem = () => (project().trim() ? (built().error ?? null) : "Name a project.");
-  const setRow = (i: number, patch: Partial<ImageGrantRow>) =>
-    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  // The dialog's starting point: a new grant (no project yet), or the grant
+  // a project holds now, read when its edit grant was clicked.
+  const [editing, setEditing] = createSignal<GrantDraft | null>(null);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
 
-  /** Load a project's current grant into the form, to change it. */
+  /** Read a project's current grant, then open the dialog on it. */
   const loading = useBusy();
-  const load = (name: string) => void loading.run(name, async () => {
-    setError(null);
-    try {
-      const listed = (await listEnvironmentProjects(props.org, props.env)).find((p) =>
-        sameProjectName(p.project, name),
-      );
-      const grant = listed?.privilege_grant;
-      setProject(name);
-      setLoadedFor(name);
-      setLoadedTag(listedGrantTag(listed));
-      setPermitOverlay(grant?.permit_k8s_overlay ?? false);
-      setRows(
-        grant && grant.privileged_images.length > 0
-          ? grant.privileged_images.map((g) => ({
-              digest: g.image_digest,
-              privileged: g.privileged ?? false,
-              capabilities: (g.capabilities ?? []).join(", "),
-            }))
-          : [blank()],
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : `Could not load ${name}'s grant.`);
-    }
-  });
-
-  const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
-    setError(null);
-    try {
-      // The grant the form was loaded with, or none: a Save for a project the
-      // form was not loaded for creates only, so it never replaces a grant
-      // its author did not see.
-      const name = project().trim();
-      const stored = await putPrivilegeGrant(props.org, props.env, name, body, loadedFor() !== null ? loadedTag() : null);
-      // The form now holds the grant as stored: the next Save replaces it.
-      setLoadedFor(name);
-      setLoadedTag(stored.etag ?? undefined);
-      props.onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not save the grant.");
-    }
-  });
-  const saving = saveAction.busy;
-  const save = () => {
-    const body = built().body;
-    if (body && !problem()) void saveAction.run(body);
-  };
+  const edit = (name: string) =>
+    void loading.run(name, async () => {
+      setLoadError(null);
+      try {
+        const listed = (await listEnvironmentProjects(props.org, props.env)).find((p) =>
+          sameProjectName(p.project, name),
+        );
+        const grant = listed?.privilege_grant;
+        setEditing({
+          project: name,
+          tag: listedGrantTag(listed),
+          permitOverlay: grant?.permit_k8s_overlay ?? false,
+          rows:
+            grant && grant.privileged_images.length > 0
+              ? grant.privileged_images.map((g) => ({
+                  digest: g.image_digest,
+                  privileged: g.privileged ?? false,
+                  capabilities: (g.capabilities ?? []).join(", "),
+                }))
+              : [blankGrantRow()],
+        });
+      } catch (e) {
+        setLoadError(e instanceof Error ? e.message : `Could not load ${name}'s grant.`);
+      }
+    });
 
   return (
     <>
@@ -769,13 +736,28 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
         org={props.org}
         env={props.env}
         epoch={props.epoch}
+        head={
+          <button
+            class="btn btn-ghost btn-sm"
+            onClick={() =>
+              setEditing({ project: null, tag: null, permitOverlay: false, rows: [blankGrantRow()] })
+            }
+          >
+            <Icon icon="plus" size={14} /> Grant privileges
+          </button>
+        }
+        note={
+          <Show when={loadError()}>
+            <p class="error">{loadError()}</p>
+          </Show>
+        }
         actions={(p) => (
           <>
             <BusyButton
               class="btn btn-ghost btn-sm"
               busy={loading.busy(p.project)}
-              busyLabel="loading…"
-              onClick={() => load(p.project)}
+              busyLabel="Loading…"
+              onClick={() => edit(p.project)}
             >
               {p.hasGrant ? "edit grant" : "grant"}
             </BusyButton>
@@ -796,94 +778,171 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
           </>
         )}
       />
+      <Show when={editing()} keyed>
+        {(draft) => (
+          <GrantDialog
+            org={props.org}
+            env={props.env}
+            draft={draft}
+            onClose={() => setEditing(null)}
+            onSaved={() => {
+              setEditing(null);
+              props.onChanged();
+            }}
+          />
+        )}
+      </Show>
+    </>
+  );
+}
 
-      <div class="panel">
-        <div class="panel-h">
-          <span>Grant privileges</span>
+/** What the grant dialog opens with. `project` is null for a new grant, whose
+ *  project is typed in the dialog; `tag` is the stored grant's tag, or null
+ *  when the project holds none. */
+type GrantDraft = {
+  project: string | null;
+  tag: string | null | undefined;
+  permitOverlay: boolean;
+  rows: ImageGrantRow[];
+};
+
+const blankGrantRow = (): ImageGrantRow => ({ digest: "", privileged: false, capabilities: "" });
+
+/** One project's privilege grant, in a dialog. Saving replaces the project's
+ *  whole grant. A grant opened from a project's row replaces only the grant it
+ *  was read with (its tag); a new grant creates only, so it never replaces a
+ *  grant its author did not see. */
+function GrantDialog(props: {
+  org: string;
+  env: string;
+  draft: GrantDraft;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const fixed = props.draft.project;
+  const [project, setProject] = createSignal(fixed ?? "");
+  const [rows, setRows] = createSignal<ImageGrantRow[]>(props.draft.rows);
+  const [permitOverlay, setPermitOverlay] = createSignal(props.draft.permitOverlay);
+  const [error, setError] = createSignal<string | null>(null);
+  const built = () => toGrantBody(rows(), permitOverlay());
+  const problem = () => (project().trim() ? (built().error ?? null) : "Name a project.");
+  const setRow = (i: number, patch: Partial<ImageGrantRow>) =>
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+
+  const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
+    setError(null);
+    try {
+      await putPrivilegeGrant(props.org, props.env, project().trim(), body, fixed !== null ? props.draft.tag : null);
+      props.onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save the grant.");
+    }
+  });
+  const saving = saveAction.busy;
+  const save = () => {
+    const body = built().body;
+    if (body && !problem()) void saveAction.run(body);
+  };
+
+  return (
+    <Modal
+      eyebrow={`${props.org} · ${props.env}`}
+      title={fixed !== null ? `Privileges for ${fixed}` : "Grant privileges"}
+      purpose="Image digests and a raw k8s_overlay this project's steps may use here. Saving replaces the project's whole grant."
+      busy={saving()}
+      onClose={props.onClose}
+      footer={
+        <>
+          <Show when={error()}>
+            <ModalMessage>{error()}</ModalMessage>
+          </Show>
+          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
+            Cancel
+          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={saving()}
+            busyLabel="Saving grant…"
+            disabled={!!problem()}
+            onClick={save}
+          >
+            Save grant
+          </BusyButton>
+        </>
+      }
+    >
+      <Field id="env-grant-project" label="Project">
+        <Input
+          mono
+          autofocus={fixed === null}
+          readOnly={fixed !== null}
+          placeholder="project (repository) name"
+          value={project()}
+          onValue={setProject}
+        />
+      </Field>
+      <div class="f">
+        <div class="f-l">
+          <span class="f-lbl">Image digests</span>
         </div>
-        <div class="secrets-body token-form">
-          <p class="f-help">
-            Saved per project, apart from the form above. Saving replaces the project's whole
-            grant.
-          </p>
-          <Field id="env-grant-project" label="Project">
-            <Input mono placeholder="project (repository) name" value={project()} onValue={retype} />
-          </Field>
-          <div class="f">
-            <div class="f-l">
-              <span class="f-lbl">Image digests</span>
-            </div>
-            <div class="oenv-rows">
-              <For each={rows()}>
-                {(row, i) => (
-                  <div class="oenv-row">
-                    <Input
-                      mono
-                      aria-label="image digest"
-                      placeholder="sha256:…"
-                      value={row.digest}
-                      onValue={(v) => setRow(i(), { digest: v })}
-                    />
-                    <Input
-                      mono
-                      aria-label="capabilities"
-                      placeholder="capabilities (NET_ADMIN, …)"
-                      value={row.capabilities}
-                      onValue={(v) => setRow(i(), { capabilities: v })}
-                    />
-                    <span title="May run as a privileged container">
-                      <Checkbox
-                        checked={row.privileged}
-                        onChecked={(v) => setRow(i(), { privileged: v })}
-                        label="privileged"
-                      />
-                    </span>
-                    <button
-                      class="btn btn-ghost btn-sm"
-                      title="Remove this image"
-                      onClick={() => setRows((rs) => rs.filter((_, j) => j !== i()))}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
-              </For>
-              <div>
-                <button class="btn btn-ghost btn-sm" onClick={() => setRows((rs) => [...rs, blank()])}>
-                  <Icon icon="plus" size={12} /> add image
+        <div class="oenv-rows">
+          <For each={rows()}>
+            {(row, i) => (
+              <div class="oenv-row">
+                <Input
+                  mono
+                  aria-label="image digest"
+                  placeholder="sha256:…"
+                  value={row.digest}
+                  onValue={(v) => setRow(i(), { digest: v })}
+                />
+                <Input
+                  mono
+                  aria-label="capabilities"
+                  placeholder="capabilities (NET_ADMIN, …)"
+                  value={row.capabilities}
+                  onValue={(v) => setRow(i(), { capabilities: v })}
+                />
+                <span title="May run as a privileged container">
+                  <Checkbox
+                    checked={row.privileged}
+                    onChecked={(v) => setRow(i(), { privileged: v })}
+                    label="privileged"
+                  />
+                </span>
+                <button
+                  class="btn btn-ghost btn-sm"
+                  type="button"
+                  title="Remove this image"
+                  aria-label="Remove this image"
+                  onClick={() => setRows((rs) => rs.filter((_, j) => j !== i()))}
+                >
+                  <Icon icon="x" size={12} />
                 </button>
               </div>
-            </div>
-            <p class="f-help">
-              A step may use a granted privilege only with an image pinned to one of these digests
-              (<span class="mono">repo@sha256:…</span>).
-            </p>
-          </div>
-          <Checkbox
-            checked={permitOverlay()}
-            onChecked={setPermitOverlay}
-            label="This project's steps here may set a raw k8s_overlay"
-          />
-          <Show when={problem() && project().trim()}>
-            <p class="error">{problem()}</p>
-          </Show>
-          <Show when={error()}>
-            <p class="error">{error()}</p>
-          </Show>
-          <div class="modal-actions">
-            <BusyButton
-              class="btn btn-primary btn-sm"
-              busy={saving()}
-              busyLabel="Saving grant…"
-              disabled={!!problem()}
-              onClick={save}
-            >
-              Save grant
-            </BusyButton>
+            )}
+          </For>
+          <div>
+            <button class="btn btn-ghost btn-sm" type="button" onClick={() => setRows((rs) => [...rs, blankGrantRow()])}>
+              <Icon icon="plus" size={12} /> add image
+            </button>
           </div>
         </div>
+        <p class="f-help">
+          A step may use a granted privilege only with an image pinned to one of these digests (
+          <span class="mono">repo@sha256:…</span>).
+        </p>
       </div>
-    </>
+      <Checkbox
+        checked={permitOverlay()}
+        onChecked={setPermitOverlay}
+        label="This project's steps here may set a raw k8s_overlay"
+      />
+      <Show when={problem() && project().trim()}>
+        <p class="error">{problem()}</p>
+      </Show>
+    </Modal>
   );
 }
 
