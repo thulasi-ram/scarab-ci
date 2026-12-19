@@ -672,6 +672,36 @@ export const gatesRunStatus: RunStatusDto = {
       },
     },
     { id: "publish", status: "pending", attempts: 0, needs: ["approve-coverage", "approve-vulns"], attempt_list: [] },
+    // A matrix need read whole: one leg plans a change, so the condition is
+    // false, and the gate bar shows the list it read in its own box.
+    ...["base", "app"].map((phase) => ({
+      id: `migrate[phase=${phase}]`,
+      status: "succeeded",
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        { id: "a1", started_at: ago(5 * min), finished_at: ago(4 * min + 20_000), failed: false, outcome: "succeeded" },
+      ],
+    })),
+    {
+      id: "approve-migrate",
+      status: "pending",
+      attempts: 1,
+      needs: ["migrate[phase=base]", "migrate[phase=app]"],
+      gate: "manual",
+      approve_when: "outputs.migrate.all(i, i.status == 'succeeded' && i.results.changes == 0)",
+      attempt_list: [{ id: "a1", started_at: ago(4 * min + 9000), finished_at: null, failed: false, outcome: "running" }],
+      gate_condition: {
+        approved: false,
+        expression: "outputs.migrate.all(i, i.status == 'succeeded' && i.results.changes == 0)",
+        values: {
+          "outputs.migrate": [
+            { matrix: { phase: "base" }, results: { changes: 0 }, status: "succeeded" },
+            { matrix: { phase: "app" }, results: { changes: 4 }, status: "succeeded" },
+          ],
+        },
+      },
+    },
     // The plan found no change, so the gate's skip_when skipped it, and the
     // apply behind it with it.
     {

@@ -156,6 +156,23 @@ export function conditionReads(values: Record<string, unknown> | null | undefine
   return Object.entries(values ?? {}).map(([read, v]) => `${read} = ${JSON.stringify(v)}`);
 }
 
+/** The longest value, as compact JSON, the gate bar keeps on one line. */
+export const CONDITION_READ_INLINE_MAX = 60;
+
+/** One value a condition read, for the gate bar. A value that fits on one
+ *  line is compact JSON; a longer one (a matrix need's whole list of
+ *  instances, say) is indented JSON with `long` set, which the bar shows in
+ *  its own box that scrolls. */
+export type ConditionRead = { path: string; text: string; long: boolean };
+
+export function conditionReadItems(values: Record<string, unknown> | null | undefined): ConditionRead[] {
+  return Object.entries(values ?? {}).map(([path, v]) => {
+    const compact = JSON.stringify(v) ?? String(v);
+    const long = compact.length > CONDITION_READ_INLINE_MAX;
+    return { path, text: long ? (JSON.stringify(v, null, 2) ?? compact) : compact, long };
+  });
+}
+
 /** Why a condition did not approve its gate, or that it did. */
 export function conditionVerdictText(c: Pick<GateConditionLike, "approved" | "reason">): string {
   if (c.approved) return "approved by condition";

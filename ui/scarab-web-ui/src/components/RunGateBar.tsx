@@ -13,7 +13,7 @@ import {
   approvalNote,
   approvalReleaseIn,
   conditionNotApproved,
-  conditionReads,
+  conditionReadItems,
   conditionVerdictText,
   gateBlockers,
   gateNoteFor,
@@ -178,17 +178,38 @@ export default function RunGateBar(props: {
                   {gateWaitHint(g(), needOf)}
                 </span>
                 {/* Its approve_when did not approve it when it was reached:
-                    the condition, what it read, and why. */}
+                    the condition, what it read, and why. A value too long
+                    for the line (a whole list) goes below, indented, in a
+                    box that scrolls. */}
                 <Show when={conditionNotApproved(g())}>
-                  {(c) => (
-                    <span class="gate-cond">
-                      <span class="mono">{c().expression}</span>
-                      <Show when={conditionReads(c().values).length > 0}>
-                        <span class="mono"> · {conditionReads(c().values).join(", ")}</span>
-                      </Show>
-                      {` · ${conditionVerdictText(c())}`}
-                    </span>
-                  )}
+                  {(c) => {
+                    const reads = () => conditionReadItems(c().values);
+                    const short = () => reads().filter((r) => !r.long);
+                    const long = () => reads().filter((r) => r.long);
+                    return (
+                      <>
+                        <span class="gate-cond">
+                          <span class="mono">{c().expression}</span>
+                          <Show when={short().length > 0}>
+                            <span class="mono"> · {short().map((r) => `${r.path} = ${r.text}`).join(", ")}</span>
+                          </Show>
+                          {` · ${conditionVerdictText(c())}`}
+                        </span>
+                        <Show when={long().length > 0}>
+                          <div class="gate-cond-long">
+                            <For each={long()}>
+                              {(r) => (
+                                <div>
+                                  <span class="mono">{r.path} =</span>
+                                  <pre class="mono" tabindex="0">{r.text}</pre>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </>
+                    );
+                  }}
                 </Show>
                 <Show when={approvalReleaseIn(g(), props.now)}>
                   {(left) => (
