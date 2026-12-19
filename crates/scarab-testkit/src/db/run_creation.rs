@@ -380,19 +380,58 @@ impl InMemoryState {
     }
 }
 
-#[async_trait]
-impl UploadStore for InMemoryDb {
-    async fn insert_upload(&self, upload: &Upload) -> Result<(), DbError> {
-        let mut state = self.state();
-        if state.uploads.contains_key(&upload.id) {
+impl InMemoryState {
+    fn insert_upload(&mut self, upload: &Upload) -> Result<(), DbError> {
+        if self.uploads.contains_key(&upload.id) {
             return Err(DbError::Conflict);
         }
-        state.uploads.insert(upload.id.clone(), upload.clone());
+        self.uploads.insert(upload.id.clone(), upload.clone());
         Ok(())
     }
 
+    fn upload(&self, id: &str) -> Option<Upload> {
+        self.uploads.get(id).cloned()
+    }
+
+    /// `uploader`'s unclaimed Uploads that expire after `now`.
+    fn unclaimed_uploads_of(&self, uploader: &str, now: Timestamp) -> UploadTotals {
+        let mut totals = UploadTotals::default();
+        for u in self.uploads.values() {
+            if u.uploader == uploader && u.claimed_by_run.is_none() && u.expires_at.0 > now.0 {
+                totals.count += 1;
+                totals.bytes += u.size;
+            }
+        }
+        totals
+    }
+
+    /// Remove and answer at most `limit` unclaimed Uploads that expired
+    /// before `before`, earliest first: under one lock, as the Postgres
+    /// statement is atomic per row.
+    fn take_expired_unclaimed_uploads(&mut self, before: Timestamp, limit: u32) -> Vec<Upload> {
+        let mut doomed: Vec<(i64, String)> = self
+            .uploads
+            .values()
+            .filter(|u| u.claimed_by_run.is_none() && u.expires_at.0 < before.0)
+            .map(|u| (u.expires_at.0, u.id.clone()))
+            .collect();
+        doomed.sort();
+        doomed
+            .into_iter()
+            .take(limit as usize)
+            .filter_map(|(_, id)| self.uploads.remove(&id))
+            .collect()
+    }
+}
+
+#[async_trait]
+impl UploadStore for InMemoryDb {
+    async fn insert_upload(&self, upload: &Upload) -> Result<(), DbError> {
+        self.state().insert_upload(upload)
+    }
+
     async fn upload(&self, id: &str) -> Result<Option<Upload>, DbError> {
-        Ok(self.state().uploads.get(id).cloned())
+        Ok(self.state().upload(id))
     }
 
     async fn unclaimed_uploads_of(
@@ -400,15 +439,7 @@ impl UploadStore for InMemoryDb {
         uploader: &str,
         now: Timestamp,
     ) -> Result<UploadTotals, DbError> {
-        let state = self.state();
-        let mut totals = UploadTotals::default();
-        for u in state.uploads.values() {
-            if u.uploader == uploader && u.claimed_by_run.is_none() && u.expires_at.0 > now.0 {
-                totals.count += 1;
-                totals.bytes += u.size;
-            }
-        }
-        Ok(totals)
+        Ok(self.state().unclaimed_uploads_of(uploader, now))
     }
 
     async fn take_expired_unclaimed_uploads(
@@ -416,23 +447,6 @@ impl UploadStore for InMemoryDb {
         before: Timestamp,
         limit: u32,
     ) -> Result<Vec<Upload>, DbError> {
-        // One lock: the pick and the delete, as the Postgres statement is
-        // atomic per row.
-        let mut state = self.state();
-        let mut doomed: Vec<&Upload> = state
-            .uploads
-            .values()
-            .filter(|u| u.claimed_by_run.is_none() && u.expires_at.0 < before.0)
-            .collect();
-        doomed.sort_by_key(|u| u.expires_at.0);
-        let ids: Vec<String> = doomed
-            .into_iter()
-            .take(limit as usize)
-            .map(|u| u.id.clone())
-            .collect();
-        Ok(ids
-            .iter()
-            .filter_map(|id| state.uploads.remove(id))
-            .collect())
+        Ok(self.state().take_expired_unclaimed_uploads(before, limit))
     }
 }
