@@ -1121,6 +1121,7 @@ fn a_rule_refuses_a_skip_when_upstream_of_an_environment_approval_gate() {
         skip_when: None,
         environment_approval_gate: Some(true),
         upstream_skip_when: upstream.map(|u| strings(u)),
+        connections: None,
     };
     let mut input = base();
     input.gates = cap(vec![gate(Some(&["noop"]))]);
