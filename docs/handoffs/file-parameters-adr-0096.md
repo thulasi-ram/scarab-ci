@@ -12,6 +12,19 @@ Date: 2026-12-19. Product, crates and CLI are all `scarab`.
   - `9c59274`: agent uploads that need a step-up confirmation by the person the agent acts for.
 - **Audit reports:** the two correctness and two security audits, each re-checked by an independent judge, are not in the repo. Their findings are folded into ADR 0096 (Context, Decision and Considered options).
 
+## Principles the owner set by pushing back
+
+Each one changed the design. Keep to them during implementation, and ask before reopening any.
+
+- **Don't add machinery a Parameter already covers.** The owner asked "why do we need a Step?" for the file, which removed the Pod-less `dataset` Step. A file input reaches Steps the way any Parameter does (ADR 0096 §4, Considered options).
+- **Shared CI is not a place for sensitive files.** The owner's reasoning: "someone should not upload sensitive files to CI which is shared". So the file is downloadable by anyone with Read, and secrets belong in Secrets (§6). Don't add confidentiality features for file inputs.
+- **Small files only; large ones stay in the user's own storage.** The cap is 10 MiB. The owner confirmed 512 MB is a boundary case, not the target. Large data goes in the user's bucket and is read with a Cloud identity.
+- **Staging gets its own prefix, guarded.** Uploads go to `uploads/` in the object store. Bucket permissions only protect the copy that sits there briefly; the Run's copy is protected by Scarab's own checks (§2, §3).
+- **Enforcement should rest on verifiable credentials, not only on Scarab's code.** The owner wants blob-read `enforce` built on an OIDC-like signed credential, with the object store ideally refusing too (ticket 0543d7c). This also applies to any new storage access path.
+- **A retry repeats; it never takes new input.** The owner asked whether a rerun should "expect the file again". Answer: Rerun/Retry reuse the Run's file, and a new file means a new Run (§7).
+- **Agents get autonomy through review, not through trust.** Approved files come from the repository, where pull request review is the approval. Agent uploads wait for the person's step-up confirmation (ticket 9c59274). For now agents only reuse files (§9).
+- **One explicit flag per meaning.** The CLI uses `--file`, and `--param` stays plain text (§8).
+
 ## Next steps, in order
 
 1. **Merge PR #325 when its required checks are green.** The owner has authorized merge-when-green for PRs Claude opens (`just pr 325` checks them). Afterwards, remove the worktree with `git worktree remove .workspaces/file-params`.
