@@ -31,7 +31,7 @@ use scarab_plugin::{
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::plugin::broker_proxy::{
-    CREDENTIAL_MAX_AGE, KILL_RECHECK_INTERVAL, PROXY_CONCURRENCY_PER_INSTALLATION,
+    CREDENTIAL_MAX_AGE, KILL_RECHECK_INTERVAL, PROXY_CONCURRENCY_PER_CONNECTION,
 };
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG;
@@ -847,7 +847,7 @@ async fn a_rebind_or_an_unbind_cuts_an_open_stream() {
 }
 
 #[tokio::test]
-async fn requests_past_the_installation_s_limit_are_429_before_any_read() {
+async fn requests_past_the_connection_s_limit_are_429_before_any_read() {
     let Some(h) = harness().await else {
         return;
     };
@@ -856,13 +856,13 @@ async fn requests_past_the_installation_s_limit_are_429_before_any_read() {
     bind(&h, &base).await;
 
     let mut open = Vec::new();
-    for _ in 0..PROXY_CONCURRENCY_PER_INSTALLATION {
+    for _ in 0..PROXY_CONCURRENCY_PER_CONNECTION {
         open.push(open_stream(&h, &token).await);
     }
     let (status, headers, _) = send(&h.broker, plugin_get(&token, "/api/version")).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(headers.get("retry-after").unwrap(), "1");
-    assert_eq!(up.seen().len(), PROXY_CONCURRENCY_PER_INSTALLATION);
+    assert_eq!(up.seen().len(), PROXY_CONCURRENCY_PER_CONNECTION);
     let entries = journal_until(&h.pg, &id, |e| {
         !rows(e, BrokerJournalPhase::Refused).is_empty()
     })
@@ -1330,6 +1330,17 @@ impl scarab_plugin::PluginStore for HeldJournal {
             .delete_connection(installation_id, slot, name)
             .await
     }
+    async fn set_connection_suspended(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        name: &str,
+        suspended: Option<&scarab_plugin::ConnectionSuspension>,
+    ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
+        self.inner
+            .set_connection_suspended(installation_id, slot, name, suspended)
+            .await
+    }
     async fn connection_last_calls(
         &self,
         installation_id: &str,
@@ -1354,7 +1365,7 @@ impl scarab_plugin::PluginStore for HeldJournal {
         &self,
         installation_id: &str,
     ) -> Result<
-        std::collections::BTreeMap<String, scarab_plugin::LinkSlotState>,
+        std::collections::BTreeMap<scarab_plugin::LinkKey, scarab_plugin::LinkSlotState>,
         scarab_plugin::PluginStoreError,
     > {
         self.inner.link_slot_states(installation_id).await
@@ -1363,8 +1374,11 @@ impl scarab_plugin::PluginStore for HeldJournal {
         &self,
         installation_id: &str,
         slot: &str,
+        connection: &str,
     ) -> Result<Option<scarab_plugin::PluginLinkBinding>, scarab_plugin::PluginStoreError> {
-        self.inner.delete_link_binding(installation_id, slot).await
+        self.inner
+            .delete_link_binding(installation_id, slot, connection)
+            .await
     }
     async fn append_broker_journal(
         &self,

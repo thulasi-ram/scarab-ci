@@ -52,7 +52,7 @@ use crate::plugin::broker_proxy::upstream::{
     upstream_address_allowed, upstream_url,
 };
 use crate::plugin::broker_proxy::{
-    BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, RETRY_AFTER_BUSY_SECS,
+    suspended, BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, RETRY_AFTER_BUSY_SECS,
     UPSTREAM_HEADERS_TIMEOUT,
 };
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
@@ -75,7 +75,7 @@ pub(crate) fn split_exchange_path(path: &str) -> Option<(&str, String)> {
 }
 
 /// The passthrough route: authenticated with the broker token header,
-/// kill-switch-checked and holding one of the installation's permits
+/// kill-switch-checked and past its connection's door
 /// (`broker::authenticate`) before it runs.
 pub(crate) async fn forward_exchange(
     Extension(proxy): Extension<Arc<BrokerProxy>>,
@@ -83,7 +83,6 @@ pub(crate) async fn forward_exchange(
     Extension(permit): Extension<ProxyPermit>,
     req: Request,
 ) -> Response {
-    let _permit = permit;
     let started = Instant::now();
     let started_at = proxy.now_ms().await;
     let Some((slot_raw, raw_path)) = split_exchange_path(req.uri().path()) else {
@@ -249,7 +248,7 @@ pub(crate) async fn forward_exchange(
     }
     let (status, response_headers, response_body) = match proxy
         .send_exchange(
-            &installation.id,
+            (&installation.id, &permit),
             &slot_raw,
             &matched.rule.path,
             parts.method,
@@ -356,10 +355,12 @@ impl BrokerProxy {
     }
 
     /// Send the request to the passthrough connection bound to `slot` and read
-    /// the response whole — or why not.
+    /// the response whole — or why not. The connection's in-flight permit,
+    /// when the door gave none, is taken once its row is read and found not
+    /// suspended, and held while the response is read.
     async fn send_exchange(
         &self,
-        installation_id: &str,
+        (installation_id, permit): (&str, &ProxyPermit),
         slot: &str,
         path: &str,
         method: axum::http::Method,
@@ -371,6 +372,8 @@ impl BrokerProxy {
             .connection(installation_id, slot, DEFAULT_CONNECTION)
             .await
         {
+            // A passthrough slot holds `default` only (ADR 0097 §8).
+            Ok(Some(c)) if c.suspended.is_some() => return Err(suspended(slot, &c.name)),
             Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => c,
             Ok(Some(_)) => {
                 return Err(Refusal::new(
@@ -400,6 +403,7 @@ impl BrokerProxy {
                 .retry_after(RETRY_AFTER_BUSY_SECS));
             }
         };
+        let _admitted = self.admit(permit, installation_id, &connection)?;
         let url = upstream_url(&connection, path, None).map_err(|e| {
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
