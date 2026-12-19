@@ -743,6 +743,18 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "EX",
     ),
     (
+        "PUT",
+        "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}",
+        "plugin_connection.put",
+        "CJ-A",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}",
+        "plugin_connection.delete",
+        "EX",
+    ),
+    (
         "GET",
         "/v1/orgs/{org}/plugins/{name}/links",
         "settings.read",
@@ -1527,7 +1539,8 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
             "source": format!("github.com/acme/plugins//manifest.json@{}", "0".repeat(40)),
             "manifest_sha256": "a".repeat(64),
         })),
-        ("PUT", "/v1/orgs/{org}/plugins/{name}/connections/{slot}") => {
+        ("PUT", "/v1/orgs/{org}/plugins/{name}/connections/{slot}")
+        | ("PUT", "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}") => {
             Some(json!({"base_url": "https://argo.example", "credential": "c"}))
         }
         ("POST", "/v1/connections") => Some(

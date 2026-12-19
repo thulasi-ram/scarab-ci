@@ -44,6 +44,7 @@ fn manifest() -> PluginManifest {
                 path: "/api/version".into(),
                 query: vec![],
             }],
+            multiple: false,
         }],
         config_keys: vec![],
         gates: Default::default(),
@@ -523,6 +524,7 @@ fn slot(name: &str) -> ConnectionSlot {
             path: "/api/version".into(),
             query: vec![],
         }],
+        multiple: false,
     }
 }
 
@@ -563,6 +565,7 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
         db.put_connection(&PluginConnection {
             installation_id: argo.id.clone(),
             slot: slot.into(),
+            name: scarab_plugin::DEFAULT_CONNECTION.into(),
             base_url: "https://example.test".into(),
             auth_scheme: PluginConnectionAuthScheme::Bearer,
             credential_ref: credential_ref.into(),

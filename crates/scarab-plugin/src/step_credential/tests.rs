@@ -50,6 +50,7 @@ fn passthrough(name: &str) -> ConnectionSlot {
         name: name.into(),
         auth_schemes: vec!["none".into()],
         read_rules: Vec::new(),
+        multiple: false,
     }
 }
 
@@ -102,6 +103,7 @@ fn the_exchange_needs_a_passthrough_slot_and_every_passthrough_slot_an_exchange(
         name: "sessions".into(),
         auth_schemes: vec!["bearer".into()],
         read_rules: Vec::new(),
+        multiple: false,
     };
     assert!(reg.validate(&[bearer]).is_err());
     assert!(reg.validate(&[]).is_err());

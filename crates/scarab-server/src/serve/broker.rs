@@ -77,7 +77,7 @@ pub fn router(state: AppState) -> Router {
 /// at shutdown (`None` when the proxy is off).
 pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::BrokerJournalDrain>) {
     let mut drain = None;
-    let reads = Router::new()
+    let mut reads = Router::new()
         .route(&format!("{BROKER_PREFIX}/whoami"), get(whoami))
         // A plugin that serves `certificate` cloud identities has its CSR
         // signed for an exchange core started (ADR-0090).
@@ -106,6 +106,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
                 state.step_credential_exchanges.clone(),
                 state.broker_journal_queue,
                 state.broker_upstream_loopback_allowed,
+                state.broker_recheck_interval,
             );
             drain = journal;
             proxy
@@ -125,8 +126,15 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
                     state.clone(),
                     authenticate_plugin_for_exchange,
                 ));
+            // The short route reaches a slot's `default`; the named route
+            // any connection the slot holds (ADR 0097 §6). One handler reads
+            // both paths raw.
             Router::new()
                 .route(&broker_proxy::route_path(), any(broker_proxy::proxy))
+                .route(
+                    &broker_proxy::slot_connection_route_path(),
+                    any(broker_proxy::proxy),
+                )
                 .route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
                     authenticate_plugin_for_proxy,
@@ -183,6 +191,9 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
             },
         ));
     if let Some(proxy) = shared_proxy {
+        // `whoami` reads the store, so it spends the same per-minute budget
+        // (but holds no in-flight permit).
+        reads = reads.layer(Extension(proxy.clone()));
         plugin_api = plugin_api.layer(Extension(proxy));
     }
     let router = Router::new()
@@ -462,18 +473,64 @@ struct WhoAmI {
     /// `plugin:<name>`.
     principal: String,
     capabilities: Vec<PluginCapability>,
+    /// Each declared connection slot's connection names, sorted (ADR 0097
+    /// §4); a slot with nothing bound lists none. Never a URL or a
+    /// credential.
+    connections: std::collections::BTreeMap<String, Vec<String>>,
 }
 
-/// Who the broker thinks the caller is — what a plugin checks at start.
-async fn whoami(Extension(PluginCaller(i)): Extension<PluginCaller>) -> Json<WhoAmI> {
-    Json(WhoAmI {
+/// Who the broker thinks the caller is — what a plugin checks at start —
+/// and the connections each of its slots holds. It reads the store, so it
+/// spends one request of the installation's per-minute broker budget (429
+/// once that is spent) — but holds no in-flight permit, so a plugin whose
+/// streams hold all of them (a restart racing their teardown) still passes
+/// its start check. A store that cannot answer is a 503, as for the
+/// broker's other reads.
+async fn whoami(
+    State(st): State<AppState>,
+    Extension(PluginCaller(i)): Extension<PluginCaller>,
+    proxy: Option<Extension<Arc<broker_proxy::BrokerProxy>>>,
+) -> Result<Json<WhoAmI>, BrokerError> {
+    if let Some(Extension(proxy)) = proxy {
+        if !proxy.try_spend_rate(&i.id) {
+            return Err(ApiError::TooManyRequests(
+                "this plugin installation has made as many broker requests in the last minute \
+                 as it may"
+                    .into(),
+            )
+            .into());
+        }
+    }
+    let store = broker_store(&st).ok_or(BrokerError::Busy)?;
+    let bound = store.connections(&i.id).await.map_err(|e| {
+        tracing::warn!(error = %e, "broker: whoami could not read the connections");
+        BrokerError::Busy
+    })?;
+    let mut connections: std::collections::BTreeMap<String, Vec<String>> = i
+        .manifest
+        .connections
+        .iter()
+        .map(|s| (s.name.clone(), Vec::new()))
+        .collect();
+    for c in bound {
+        // A binding on a slot the manifest no longer declares is not the
+        // plugin's to use: not listed.
+        if let Some(names) = connections.get_mut(&c.slot) {
+            names.push(c.name);
+        }
+    }
+    for names in connections.values_mut() {
+        names.sort();
+    }
+    Ok(Json(WhoAmI {
         principal: i.principal().subject().to_string(),
         installation_id: i.id,
         org: i.org,
         name: i.name,
         plugin: i.plugin,
         capabilities: i.manifest.capabilities,
-    })
+        connections,
+    }))
 }
 
 /// Static `(installation id, token)` pairs standing in for TokenReview —

@@ -1081,7 +1081,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/orgs/{org}/plugins/{name}/connections",
             &ops::SETTINGS_READ,
-            crate::api::plugin::admin::list_plugin_connections,
+            crate::api::plugin::admin::connections::list_plugin_connections,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}/broker-journal",
@@ -1091,13 +1091,26 @@ fn route_list(routes: Routes) -> Routes {
         .put(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_PUT,
-            crate::api::plugin::admin::put_plugin_connection,
+            crate::api::plugin::admin::connections::put_plugin_connection,
         )
         .strict_body::<crate::api::plugin::admin::PutPluginConnectionRequest>()
         .delete(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_DELETE,
-            crate::api::plugin::admin::delete_plugin_connection,
+            crate::api::plugin::admin::connections::delete_plugin_connection,
+        )
+        // A named connection in a slot (ADR 0097 §5): the same operations,
+        // so the same step-up, over a path that names the connection.
+        .put(
+            "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}",
+            &ops::PLUGIN_CONNECTION_PUT,
+            crate::api::plugin::admin::connections::put_plugin_slot_connection,
+        )
+        .strict_body::<crate::api::plugin::admin::PutPluginConnectionRequest>()
+        .delete(
+            "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}",
+            &ops::PLUGIN_CONNECTION_DELETE,
+            crate::api::plugin::admin::connections::delete_plugin_slot_connection,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}/links",

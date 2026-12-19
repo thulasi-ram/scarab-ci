@@ -154,7 +154,11 @@ pub(crate) async fn withheld(
         return Ok(Some(Withheld::NotApproved));
     };
     let slot = &registration.exchange.connection;
-    Ok(match plugins.connection(&installation.id, slot).await? {
+    // A passthrough slot holds `default` only (ADR 0097 §8).
+    let bound = plugins
+        .connection(&installation.id, slot, scarab_plugin::DEFAULT_CONNECTION)
+        .await?;
+    Ok(match bound {
         Some(c) if c.auth_scheme == PluginConnectionAuthScheme::None => None,
         Some(_) => Some(Withheld::ConnectionHasCredential { slot: slot.clone() }),
         None => Some(Withheld::ConnectionUnbound { slot: slot.clone() }),

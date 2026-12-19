@@ -67,12 +67,18 @@ pub const IR_VERSION_MATRIX_LISTS: u32 = 7;
 /// input keeps the version it had.
 pub const IR_VERSION_FILE_PARAMS: u32 = 8;
 
+/// The IR version of a Pipeline with a plugin gate that names a connection
+/// (ADR 0097 §2, §9): a server that predates it cannot read the gate's
+/// `connections`, so it refuses the Run's Steps by their version and its
+/// gates wait. A Pipeline whose plugin invokes name none keeps its version.
+pub const IR_VERSION_PLUGIN_CONNECTIONS: u32 = 9;
+
 /// The highest IR version this build understands. A Run stored with a higher
 /// one was compiled by a newer server, whose Steps may render in a way this
 /// one does not know: the engine refuses to launch them
 /// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
 /// Pipeline that declares one.
-pub const IR_VERSION_MAX: u32 = IR_VERSION_FILE_PARAMS;
+pub const IR_VERSION_MAX: u32 = IR_VERSION_PLUGIN_CONNECTIONS;
 
 fn default_ir_version() -> u32 {
     IR_VERSION

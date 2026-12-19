@@ -242,6 +242,10 @@ pub(crate) enum AdmissionRefusal {
     /// file for it (ADR 0096 §3): a cron tick, a webhook or an upstream Run
     /// has none to give. Only a dispatch that names an Upload may start it.
     FileInput { messages: Vec<String> },
+    /// A plugin gate names a connection (ADR 0097 §2) that Run creation
+    /// cannot use. Until Run creation decides connection names, every such
+    /// Run is refused. Each message names the Step.
+    PluginConnection { messages: Vec<String> },
 }
 
 /// What admission fixed for a Run besides its governance (ADR-0076 §9),
@@ -561,9 +565,9 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::CloudIdentity { messages } => {
             Refusal::CloudIdentity(messages).to_string()
         }
-        AdmissionRefusal::ApprovalGate { messages } | AdmissionRefusal::FileInput { messages } => {
-            messages.join("; ")
-        }
+        AdmissionRefusal::ApprovalGate { messages }
+        | AdmissionRefusal::FileInput { messages }
+        | AdmissionRefusal::PluginConnection { messages } => messages.join("; "),
     }
 }
 

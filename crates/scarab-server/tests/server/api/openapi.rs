@@ -156,6 +156,14 @@ fn openapi_document_has_the_plugin_admin_api_but_not_the_broker() {
         ("/v1/orgs/{org}/plugins/{name}/broker-journal", "get"),
         ("/v1/orgs/{org}/plugins/{name}/connections/{slot}", "put"),
         ("/v1/orgs/{org}/plugins/{name}/connections/{slot}", "delete"),
+        (
+            "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}",
+            "put",
+        ),
+        (
+            "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}",
+            "delete",
+        ),
     ] {
         let op = &paths[p][method];
         assert!(op.is_object(), "missing {method} {p}");

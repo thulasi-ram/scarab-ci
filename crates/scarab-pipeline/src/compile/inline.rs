@@ -7,7 +7,7 @@ use crate::compile::bind::{
     library_step_scope, namespace_ref, namespace_view, placement_map, plugin_gate_nodes,
     rewrite_through_seam, BoundWith, Level, Written,
 };
-use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarget};
+use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarget, ReadInvoke};
 use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_INVOKE_DEPTH, MAX_INVOKE_EXPANSIONS,
@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// [`MAX_INLINE_DIAGNOSTICS`] problems.
 pub(super) fn inline_invokes(
     steps: &[StepSpec],
+    run_params: &[ParamSpec],
     libs: LibsRef<'_>,
 ) -> Result<Vec<StepSpec>, Vec<String>> {
     let mut diagnostics = Vec::new();
@@ -44,10 +45,13 @@ pub(super) fn inline_invokes(
     // The Pipeline file's own scope: `inputs` are the Run's launch parameters.
     let root = Scope::run();
     let late = BTreeSet::new();
+    let composed = BTreeSet::new();
     let level = Level {
         scope: &root,
         library: None,
         late: &late,
+        composed: &composed,
+        run_params,
     };
     let out = inline_level(
         steps,
@@ -333,7 +337,7 @@ fn inline_level(
                 ));
             }
         }
-        let Some(raw_target) = &step.invoke else {
+        let Some(invoke) = &step.invoke else {
             // `with:` supplies inputs to a library — meaningless off an invoke step.
             if !step.with.is_empty() {
                 diagnostics.push(format!(
@@ -358,6 +362,13 @@ fn inline_level(
             ) {
                 return out;
             }
+            continue;
+        };
+        // The map form's own problems (ADR 0097 §2): no kind or two, an
+        // unknown key, `connections:` beside a library.
+        let read = ReadInvoke::of(invoke);
+        diagnostics.extend(read.problems().iter().map(|p| format!("{who}: {p}")));
+        let Some(raw_target) = read.target() else {
             continue;
         };
         // Every expansion counts, so invokes that fail cannot fan out
@@ -609,6 +620,7 @@ fn inline_level(
         let BoundWith {
             bindings,
             late,
+            composed,
             caller_view,
             caller_run_steps,
             with_needs,
@@ -667,6 +679,8 @@ fn inline_level(
                 scope: &lib_scope,
                 library: Some((&label, &lib.interface.inputs)),
                 late: &late,
+                composed: &composed,
+                run_params: &[],
             },
             stack,
             budget,

@@ -393,6 +393,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::CloudIdentity { messages } => ("cloud_identity", messages),
         AdmissionRefusal::ApprovalGate { messages } => ("approval_gate", messages),
         AdmissionRefusal::FileInput { messages } => ("file_input", messages),
+        AdmissionRefusal::PluginConnection { messages } => ("plugin_connection", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
     let errors: Vec<CompileErrorDto> = if messages.is_empty() {
@@ -514,7 +515,8 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::RegistryCredential { .. }
         | AdmissionRefusal::CloudIdentity { .. }
         | AdmissionRefusal::ApprovalGate { .. }
-        | AdmissionRefusal::FileInput { .. } => Some((
+        | AdmissionRefusal::FileInput { .. }
+        | AdmissionRefusal::PluginConnection { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
         )),
@@ -812,6 +814,22 @@ pub(crate) async fn library_admission(
         if !messages.is_empty() {
             return Ok(Err(AdmissionRefusal::LibraryYanked { messages }));
         }
+    }
+    // A plugin gate that names a connection (ADR 0097 §2): Run creation
+    // does not decide connection names yet, so the Run is refused rather
+    // than its gate using a connection nobody chose.
+    let messages: Vec<String> = ir
+        .steps
+        .iter()
+        .filter(|s| {
+            s.plugin_gate
+                .as_ref()
+                .is_some_and(|g| !g.connections.is_empty())
+        })
+        .map(|s| format!("step `{}`: plugin connections are not supported yet", s.id))
+        .collect();
+    if !messages.is_empty() {
+        return Ok(Err(AdmissionRefusal::PluginConnection { messages }));
     }
     let clone_url = forge_token::repo_clone_url(event, ports.connections)
         .await

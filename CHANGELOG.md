@@ -70,6 +70,23 @@ release.yml uses that version's section as the GitHub Release text. See
   `scarab.fileParams.maxBytes` (10 MiB by default) through the ingress or proxy in front of
   Scarab. ingress-nginx refuses a body over 1 MiB unless told otherwise. See
   [Uploads](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#uploads).
+- Migration 0146 moves plugin connection bindings to a new table, and each binding becomes the
+  connection named `default`. An older server still running against the migrated database fails:
+  broker proxied reads and step-credential exchanges (503); Run creation, launch and refresh of
+  steps with a certificate cloud identity, the admin connection list, bind and unbind, and plugin
+  uninstall and upgrade (500); and the orphan sweep. An older server also cannot read a manifest
+  that declares `multiple`. The chart's default `Recreate` strategy stops every old server before
+  the new one migrates; with `RollingUpdate`, finish the rollout before you rely on plugins. To
+  roll back, scale the servers to zero and run `rollback/0148_revert.sql`, `0147_revert.sql`,
+  then `0146_revert.sql`. `0146_revert.sql` refuses while any installation, or a version an
+  upgrade replaced, declares `multiple`, and deletes every connection not named `default`.
+- Upgrade every server replica before a Pipeline compiles at IR version 9. A Pipeline compiles at
+  IR version 9 when an `invoke: { plugin: …, connections: … }` names a connection. Until a later
+  release, Runs of such a Pipeline are refused (`plugin_connection`; a manual or API dispatch
+  answers 403).
+- The plugin broker's `whoami` reads the database now. Each call spends one request of the
+  installation's per-minute broker budget (429 once it is spent), and it answers 503 when the
+  database does not answer.
 - A file input's `path:` refuses shell characters. Each part of the path may hold only letters,
   digits, `.`, `_`, `+` and `-`, and no part may start with `-`, so `notes/release notes.md`,
   `a;b` and `-x/y` no longer compile. A Pipeline may declare at most 8 file inputs.
@@ -86,6 +103,32 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Features
 
+- **A plugin connection slot can hold several named connections.** A manifest slot that declares
+  `multiple` holds up to 32 connections, each named by a DNS-1123 label; a slot without it holds
+  `default` only, and `multiple` is refused on a passthrough slot. An upgrade that adds `multiple`
+  asks for a passkey. `PUT` and `DELETE /v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}`
+  bind and remove a named connection, with the same passkey step as binding `default`. The
+  connection list adds `multiple`, `connections[]` and each connection's `last_call_at` (forwarded
+  calls only). The upgrade review adds `diff.multiple` and `deleted_connections`, every connection
+  the upgrade deletes (those of dropped slots, and those whose auth scheme the slot no longer
+  allows), and answers 409 when the upgrade drops `multiple` while other names are bound. A secret
+  match on a plugin connection returns its `connection_name`. Connections of one installation are
+  not isolated from each other, so keep prod and staging in separate installations. See
+  [Several connections in one slot](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)
+  and [Several Argo CD instances](https://thulasi-ram.github.io/scarab-ci/usage/deploying-with-argo-cd/#several-argo-cd-instances).
+- **A plugin reaches a named connection through the broker.** The route
+  `/_scarab/plugin/v1/slots/{slot}/connections/{name}/…` reaches that connection and no other (an
+  unknown name is a 404 that names the slot); `/_scarab/plugin/v1/connections/{slot}/…` still
+  reaches `default`. Each forwarded response carries `x-scarab-connection`. `whoami` returns
+  `connections`, the names bound in each slot. Each broker journal row has `connection`, and the
+  journal filters by `slot` and `connection` given together. See
+  [What a plugin sees of its connections](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-a-plugin-sees-of-its-connections).
+- **`invoke:` can be a map, and a plugin invoke can name its connections.** `invoke: { plugin: …,
+  connections: { argocd: qa } }` names one connection per slot: a name, or exactly
+  `${{ inputs.<name> }}` of a `string` input or a `choice` of names, passed down through
+  libraries unchanged. Built text and reads of `event`, `matrix` or `outputs` do not compile. A
+  Run of such a Pipeline is refused until a later release. See
+  [Choosing a connection](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#choosing-a-connection).
 - **A Run takes a file.** An input of `type: file` names the `path` the file lands at in the
   Workspace and a `max_size` (1 byte to 10 MiB, `5MiB` or a number of bytes). Upload the file,
   then dispatch with `{"upload": "<id>"}` for the input: Scarab copies the file into the Data

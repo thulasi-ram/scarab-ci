@@ -1028,7 +1028,8 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::RegistryCredential { messages }
         | AdmissionRefusal::CloudIdentity { messages }
         | AdmissionRefusal::ApprovalGate { messages }
-        | AdmissionRefusal::FileInput { messages } => {
+        | AdmissionRefusal::FileInput { messages }
+        | AdmissionRefusal::PluginConnection { messages } => {
             tracing::warn!(
                 org = %repo.owner,
                 project = %repo.name,

@@ -25,7 +25,8 @@ pub(crate) fn plugin_store_api_error(e: PluginStoreError) -> ApiError {
         PluginStoreError::Invalid(m) => ApiError::BadRequest(m),
         e @ (PluginStoreError::NameTaken(_)
         | PluginStoreError::NameRetired(_)
-        | PluginStoreError::Changed(_)) => ApiError::Conflict(e.to_string()),
+        | PluginStoreError::Changed(_)
+        | PluginStoreError::Conflict(_)) => ApiError::Conflict(e.to_string()),
         PluginStoreError::NotFound => ApiError::NotFound,
         e @ PluginStoreError::Killed => ApiError::Denied(e.to_string()),
         // Busy reaches here only from the public API's own pool; the broker

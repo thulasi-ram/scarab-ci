@@ -42,8 +42,8 @@ use tokio::time::Instant;
 
 use scarab_cloud_identity::{exchange_token_sha256, CarriedStrings, MAX_EXCHANGE_CALLS};
 use scarab_plugin::{
-    match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, MAX_EXCHANGE_BODY_BYTES,
-    PLUGIN_EXCHANGE_TOKEN_HEADER,
+    match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, DEFAULT_CONNECTION,
+    MAX_EXCHANGE_BODY_BYTES, PLUGIN_EXCHANGE_TOKEN_HEADER,
 };
 
 use crate::plugin::broker_proxy::journal::Draft;
@@ -90,9 +90,11 @@ pub(crate) async fn forward_exchange(
         return (StatusCode::NOT_FOUND, "no such broker route").into_response();
     };
     let slot_raw = slot_raw.to_string();
+    // A passthrough slot holds `default` only (ADR 0097 §8).
     let mut draft = Draft::new(
         &installation.id,
         &slot_raw,
+        DEFAULT_CONNECTION,
         req.method().as_str(),
         &raw_path,
         started_at,
@@ -364,7 +366,11 @@ impl BrokerProxy {
         headers: HeaderMap,
         body: Vec<u8>,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
-        let connection = match self.store.connection(installation_id, slot).await {
+        let connection = match self
+            .store
+            .connection(installation_id, slot, DEFAULT_CONNECTION)
+            .await
+        {
             Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => c,
             Ok(Some(_)) => {
                 return Err(Refusal::new(

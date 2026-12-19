@@ -175,6 +175,9 @@ pub enum DispatchError {
         why: String,
         claim_lost: bool,
     },
+    /// A plugin gate names a connection the Run cannot use (ADR 0097 §2).
+    #[error("{}", .0.join("; "))]
+    PluginConnection(Vec<String>),
     #[error(transparent)]
     Db(DbError),
 }
@@ -229,7 +232,8 @@ impl From<DispatchError> for ApiError {
             | DispatchError::Sandbox(_)
             | DispatchError::RegistryCredential(_)
             | DispatchError::CloudIdentity(_)
-            | DispatchError::ApprovalGate(_)) => ApiError::Denied(refused.to_string()),
+            | DispatchError::ApprovalGate(_)
+            | DispatchError::PluginConnection(_)) => ApiError::Denied(refused.to_string()),
             other => ApiError::BadRequest(other.to_string()),
         }
     }
@@ -866,6 +870,9 @@ pub async fn dispatch_run_via(
         AdmissionRefusal::ApprovalGate { messages } => DispatchError::ApprovalGate(messages),
         AdmissionRefusal::FileInput { messages } => {
             DispatchError::File(FileRefusal::Invalid(messages.join("; ")))
+        }
+        AdmissionRefusal::PluginConnection { messages } => {
+            DispatchError::PluginConnection(messages)
         }
     })
 }

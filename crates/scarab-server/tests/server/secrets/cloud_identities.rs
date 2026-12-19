@@ -477,6 +477,7 @@ async fn the_plugins_read_says_when_the_exchange_connection_is_not_passthrough()
     let bind = |auth_scheme| PluginConnection {
         installation_id: step_credential_plugin().id,
         slot: "sessions".into(),
+        name: "default".into(),
         base_url: "https://sessions.example".into(),
         auth_scheme,
         credential_ref: "sessions".into(),

@@ -40,10 +40,13 @@ use scarab_server::{broker, router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeSecrets, InMemoryDb, InMemoryObjectStore};
 
 const CLOCK_START_MS: i64 = 1_000_000;
-const REPO: &str = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
+pub(super) const REPO: &str = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
 const NAMESPACE: &str = "scarab-plugins";
 /// What the admin binds. It must reach the upstream, and nothing else.
-const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
+pub(super) const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
+/// How often the harness's open streams re-check their binding and the kill
+/// switch: short, so a cut arrives within a test's deadline at once.
+pub(super) const RECHECK: Duration = Duration::from_millis(100);
 
 // ---------------------------------------------------------------------------
 // The fake upstream: a real HTTP server that records what reaches it.
@@ -51,21 +54,21 @@ const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
 
 /// One request as the upstream received it.
 #[derive(Debug, Clone)]
-struct Seen {
-    path_and_query: String,
-    headers: HeaderMap,
+pub(super) struct Seen {
+    pub(super) path_and_query: String,
+    pub(super) headers: HeaderMap,
 }
 
 #[derive(Clone, Default)]
-struct Upstream {
+pub(super) struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// Set when the watch stream's body is dropped — the upstream side of a
     /// cut stream.
-    stream_dropped: Arc<AtomicBool>,
+    pub(super) stream_dropped: Arc<AtomicBool>,
 }
 
 impl Upstream {
-    fn seen(&self) -> Vec<Seen> {
+    pub(super) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -146,7 +149,7 @@ async fn upstream_handler(State(up): State<Upstream>, req: AxumRequest) -> Respo
 }
 
 /// Serve the fake upstream on an ephemeral 127.0.0.1 port.
-async fn spawn_upstream() -> (Upstream, String) {
+pub(super) async fn spawn_upstream() -> (Upstream, String) {
     let up = Upstream::default();
     let app = axum::Router::new()
         .fallback(upstream_handler)
@@ -180,21 +183,21 @@ impl PluginTokenVerifier for FakeTokenReview {
     }
 }
 
-struct Harness {
-    tdb: crate::common::TestDb,
-    pg: Arc<PostgresDb>,
-    secrets: Arc<FakeSecrets>,
-    public: axum::Router,
-    broker: axum::Router,
-    journal: Option<scarab_server::plugin::broker_proxy::BrokerJournalDrain>,
+pub(super) struct Harness {
+    pub(super) tdb: crate::common::TestDb,
+    pub(super) pg: Arc<PostgresDb>,
+    pub(super) secrets: Arc<FakeSecrets>,
+    pub(super) public: axum::Router,
+    pub(super) broker: axum::Router,
+    pub(super) journal: Option<scarab_server::plugin::broker_proxy::BrokerJournalDrain>,
 }
 
-async fn harness() -> Option<Harness> {
+pub(super) async fn harness() -> Option<Harness> {
     harness_with(|st| st).await
 }
 
 /// [`harness`], with the state adjusted before the routers are built.
-async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harness> {
+pub(super) async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harness> {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
@@ -222,7 +225,8 @@ async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harne
         .with_library_fetcher(Arc::new(argocd_fetcher()))
         .with_secrets(secrets.clone())
         // The fake upstream listens on 127.0.0.1.
-        .with_broker_upstream_loopback_allowed(true);
+        .with_broker_upstream_loopback_allowed(true)
+        .with_broker_recheck_interval(RECHECK);
     let st = adjust(st);
     let (broker, journal) = broker::router_with_journal(st.clone());
     Some(Harness {
@@ -236,13 +240,16 @@ async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harne
 }
 
 impl Harness {
-    async fn finish(self) {
+    pub(super) async fn finish(self) {
         self.tdb.cleanup().await;
     }
 }
 
 /// A request through `app`, read to the end.
-async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+pub(super) async fn send(
+    app: &axum::Router,
+    req: Request<Body>,
+) -> (StatusCode, HeaderMap, String) {
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
@@ -256,7 +263,7 @@ async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap,
     )
 }
 
-async fn admin(
+pub(super) async fn admin(
     app: &axum::Router,
     method: &str,
     uri: &str,
@@ -276,7 +283,7 @@ async fn admin(
 
 /// Install the Argo CD plugin as `argo` in `acme`, from its manifest's
 /// source like any plugin; returns (id, token).
-async fn install(h: &Harness) -> (String, String) {
+pub(super) async fn install(h: &Harness) -> (String, String) {
     let (status, body) = admin(
         &h.public,
         "POST",
@@ -322,7 +329,7 @@ async fn journal(pg: &PostgresDb, installation_id: &str, n: usize) -> Vec<Broker
 }
 
 /// Wait until the installation's journal (newest first) satisfies `done`.
-async fn journal_until(
+pub(super) async fn journal_until(
     pg: &PostgresDb,
     installation_id: &str,
     done: impl Fn(&[BrokerJournalEntry]) -> bool,
@@ -342,7 +349,11 @@ async fn journal_until(
 }
 
 /// The installation's newest `limit` journal entries, newest first.
-async fn newest(pg: &PostgresDb, installation_id: &str, limit: usize) -> Vec<BrokerJournalEntry> {
+pub(super) async fn newest(
+    pg: &PostgresDb,
+    installation_id: &str,
+    limit: usize,
+) -> Vec<BrokerJournalEntry> {
     pg.broker_journal(installation_id, &BrokerJournalFilter::newest(limit))
         .await
         .unwrap()
@@ -358,7 +369,7 @@ fn rows(entries: &[BrokerJournalEntry], phase: BrokerJournalPhase) -> Vec<&Broke
 
 /// Read a response body until it ends; `true` if it ended in an error.
 /// Panics if it is still open at `deadline`.
-async fn ends_in_error(
+pub(super) async fn ends_in_error(
     body: &mut (impl futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin),
     deadline: tokio::time::Instant,
 ) -> bool {
@@ -394,7 +405,7 @@ async fn open_stream(
     body
 }
 
-fn plugin_scope() -> SecretScope {
+pub(super) fn plugin_scope() -> SecretScope {
     SecretScope::Org {
         org: PLUGIN_CONNECTION_CREDENTIALS_ORG.into(),
     }
@@ -1305,15 +1316,26 @@ impl scarab_plugin::PluginStore for HeldJournal {
         &self,
         installation_id: &str,
         slot: &str,
+        name: &str,
     ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
-        self.inner.connection(installation_id, slot).await
+        self.inner.connection(installation_id, slot, name).await
     }
     async fn delete_connection(
         &self,
         installation_id: &str,
         slot: &str,
+        name: &str,
     ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
-        self.inner.delete_connection(installation_id, slot).await
+        self.inner
+            .delete_connection(installation_id, slot, name)
+            .await
+    }
+    async fn connection_last_calls(
+        &self,
+        installation_id: &str,
+    ) -> Result<std::collections::BTreeMap<(String, String), i64>, scarab_plugin::PluginStoreError>
+    {
+        self.inner.connection_last_calls(installation_id).await
     }
     async fn put_link_binding(
         &self,
@@ -1827,47 +1849,55 @@ async fn every_broker_route_the_argocd_plugin_calls_is_served_and_wants_a_plugin
 }
 
 /// Flow audit 0.14.0 L44: a binding an older server kept for a slot the
-/// manifest no longer declares can be deleted through the API. With
-/// nothing bound, an undeclared slot is still 400.
+/// manifest no longer declares can be deleted through the API, on the
+/// short route and on the route that names the connection (ADR 0097 §5).
+/// With nothing bound, an undeclared slot is still 400 on both.
 /// Kills: looking the slot up in the manifest before deleting its binding.
 #[tokio::test]
 async fn a_binding_for_a_slot_the_manifest_no_longer_declares_can_be_deleted() {
     let Some(h) = harness().await else { return };
     let (id, _) = install(&h).await;
     let (_up, base) = spawn_upstream().await;
-    let (status, body) = bind(&h, &base).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // As an upgrade before this release left it: the row under a slot the
-    // installed manifest does not declare.
-    sqlx::query("UPDATE plugin_connections SET slot = 'legacy' WHERE installation_id = $1")
-        .bind(&id)
-        .execute(&h.tdb.pool)
-        .await
-        .unwrap();
-
-    let (status, body) = admin(
-        &h.public,
-        "DELETE",
-        "/v1/orgs/acme/plugins/argo/connections/legacy",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let left: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM plugin_connections WHERE installation_id = $1")
+    let to_legacy = |id: String| {
+        let pool = h.tdb.pool.clone();
+        async move {
+            // As an upgrade before this release left it: the row under a
+            // slot the installed manifest does not declare.
+            sqlx::query(
+                "UPDATE plugin_slot_connections SET slot = 'legacy' WHERE installation_id = $1",
+            )
             .bind(&id)
-            .fetch_one(&h.tdb.pool)
+            .execute(&pool)
             .await
             .unwrap();
-    assert_eq!(left, 0, "the binding is gone");
-
-    let (status, body) = admin(
-        &h.public,
-        "DELETE",
+        }
+    };
+    let left = |id: String| {
+        let pool = h.tdb.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM plugin_slot_connections WHERE installation_id = $1",
+            )
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for path in [
         "/v1/orgs/acme/plugins/argo/connections/legacy",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        "/v1/orgs/acme/plugins/argo/slots/legacy/connections/default",
+    ] {
+        let (status, body) = bind(&h, &base).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        to_legacy(id.clone()).await;
+
+        let (status, body) = admin(&h.public, "DELETE", path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {body}");
+        assert_eq!(left(id.clone()).await, 0, "{path}: the binding is gone");
+
+        let (status, body) = admin(&h.public, "DELETE", path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
     h.finish().await;
 }

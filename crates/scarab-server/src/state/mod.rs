@@ -145,6 +145,9 @@ pub struct AppState {
     /// bound destination that is or resolves to loopback is refused. Only a
     /// test whose fake upstream listens on 127.0.0.1 turns it on.
     pub broker_upstream_loopback_allowed: bool,
+    /// How often an open read-proxy stream re-reads the kill switch and its
+    /// binding (default [`plugin::broker_proxy::KILL_RECHECK_INTERVAL`]).
+    pub broker_recheck_interval: std::time::Duration,
     /// The request limits of Plugin endpoints on this replica (ADR-0086 §4).
     pub plugin_endpoint_limits: Arc<plugin::endpoint::PluginEndpointLimits>,
     /// Plugin frame sessions. `None`: no frame can be minted, and every
@@ -394,6 +397,7 @@ impl AppState {
             delegated_calls: None,
             broker_journal_queue: plugin::broker_proxy::JOURNAL_QUEUE,
             broker_upstream_loopback_allowed: false,
+            broker_recheck_interval: plugin::broker_proxy::KILL_RECHECK_INTERVAL,
             plugin_endpoint_limits: Arc::default(),
             frame_sessions: None,
             client_addresses: Default::default(),
@@ -889,6 +893,15 @@ impl AppState {
     /// configuration.
     pub fn with_broker_upstream_loopback_allowed(mut self, allowed: bool) -> Self {
         self.broker_upstream_loopback_allowed = allowed;
+        self
+    }
+
+    /// How often an open read-proxy stream re-checks the kill switch and
+    /// its binding (default [`plugin::broker_proxy::KILL_RECHECK_INTERVAL`]).
+    /// A test shortens it so a cut arrives in milliseconds; never set by
+    /// configuration.
+    pub fn with_broker_recheck_interval(mut self, interval: std::time::Duration) -> Self {
+        self.broker_recheck_interval = interval;
         self
     }
 

@@ -1821,6 +1821,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Bind a named plugin connection's destination and credential
+         * @description The credential is written through to the secret store under a fresh
+         *     server-minted key and is never readable back. A response stream the
+         *     plugin has open on this connection's old binding is cut within seconds;
+         *     the slot's other connections are not touched.
+         */
+        put: operations["put_plugin_slot_connection"];
+        post?: never;
+        /** Remove a named plugin connection and delete its credential */
+        delete: operations["delete_plugin_slot_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/plugins/{name}/storage": {
         parameters: {
             query?: never;
@@ -3947,6 +3971,12 @@ export interface components {
              * @description Response body bytes delivered to the plugin (`end` rows).
              */
             bytes?: number | null;
+            /**
+             * @description The connection in the slot the request named, as sent (it may name
+             *     no real connection): `default` on the short route, and on rows from
+             *     before named connections; empty when the path named no slot.
+             */
+            connection: string;
             /** @description Why the broker refused it, or why its stream ended short (`cut: …`). */
             denied_reason?: string | null;
             /**
@@ -4337,6 +4367,8 @@ export interface components {
         /** @description A named external system the plugin reaches through the broker. */
         ConnectionSlotDto: {
             auth_schemes: string[];
+            /** @description The slot may hold several named connections, not only `default`. */
+            multiple: boolean;
             name: string;
             read_rules: components["schemas"]["RequestRuleDto"][];
         };
@@ -5087,6 +5119,13 @@ export interface components {
              *     `expected_current_sha256`.
              */
             current_manifest_sha256: string;
+            /**
+             * @description The connections the upgrade deletes with their credentials, as
+             *     `<slot>/<name>`: every connection bound in a slot the new manifest
+             *     does not declare, and each whose auth scheme its slot no longer
+             *     lists.
+             */
+            deleted_connections: string[];
             diff: components["schemas"]["ManifestDiffDto"];
             manifest: components["schemas"]["PluginManifestDto"];
             /** @description Pass it to `…/upgrade` as `manifest_sha256`. */
@@ -5810,6 +5849,11 @@ export interface components {
              *     bindings are kept.
              */
             links_changed: components["schemas"]["LinkSlotChangeDto"][];
+            /**
+             * @description Names of the connection slots that declare `multiple`: may hold
+             *     several named connections. An added one asks for a step-up.
+             */
+            multiple: components["schemas"]["ManifestDiffGroupDto"];
             /**
              * @description Endpoint operations only the new manifest has, each with its approval
              *     line: match, what it may use, writes.
@@ -6654,8 +6698,10 @@ export interface components {
          */
         PluginCapabilityDto: "report_deployments" | "subscribe_events" | "offer_actions" | "use_connection" | "contribute_ui" | "approve_gates" | "resolve_gates" | "provide_step_credentials";
         /**
-         * @description One connection slot of an installation and what an admin bound to it.
-         *     Never carries the credential, nor its secret key.
+         * @description One connection slot of an installation and what an admin bound in it.
+         *     Its top-level binding fields describe the slot's connection `default`;
+         *     `connections` lists every connection bound in it. Never carries a
+         *     credential, nor its secret key.
          */
         PluginConnectionDto: {
             auth_scheme?: string | null;
@@ -6677,6 +6723,8 @@ export interface components {
              *     plugin's requests on it with 409.
              */
             configured: boolean;
+            /** @description Every connection bound in the slot, `default` first, then by name. */
+            connections: components["schemas"]["PluginSlotConnectionDto"][];
             /**
              * @description Whether the credential is present in the secret store. Write-only:
              *     no endpoint returns it.
@@ -6687,6 +6735,8 @@ export interface components {
              *     the clear. Allowed (an in-cluster Service, say); the UI warns.
              */
             insecure_http: boolean;
+            /** @description The slot may hold several named connections, not only `default`. */
+            multiple: boolean;
             /** @description What the plugin may send through it: reads only. */
             read_rules: components["schemas"]["RequestRuleDto"][];
             /** @description The manifest's slot name. */
@@ -6906,6 +6956,47 @@ export interface components {
              *     without `contribute_ui`.
              */
             ui: components["schemas"]["PluginUiContributionDto"][];
+        };
+        /**
+         * @description One named connection bound in a slot (ADR 0097 §5). Never carries the
+         *     credential, nor its secret key.
+         */
+        PluginSlotConnectionDto: {
+            auth_scheme: string;
+            /** @description Where every request on it goes — and nowhere else. */
+            base_url: string;
+            /**
+             * @description The CA certificates (PEM) that are the ONLY trust anchors for
+             *     `base_url`; absent = the platform's roots.
+             */
+            ca_pem?: string | null;
+            /**
+             * @description Whether the credential is present in the secret store. Write-only:
+             *     no endpoint returns it.
+             */
+            credential_set: boolean;
+            /**
+             * @description `base_url` is plain `http://`: the credential crosses the network in
+             *     the clear.
+             */
+            insecure_http: boolean;
+            /**
+             * Format: int64
+             * @description When the plugin's last request through it was forwarded, from the
+             *     broker journal's last 14 days (Unix-ms); absent when none was.
+             */
+            last_call_at?: number | null;
+            /**
+             * @description Its name in the slot: a DNS-1123 label; `default` is the one a step
+             *     that names none uses.
+             */
+            name: string;
+            /**
+             * Format: int64
+             * @description Unix-ms.
+             */
+            updated_at: number;
+            updated_by: string;
         };
         /**
          * @description An installation's storage: a PersistentVolumeClaim an
@@ -7567,8 +7658,10 @@ export interface components {
             display_name?: string | null;
         };
         /**
-         * @description `PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}`: bind the slot's
-         *     destination and credential, replacing any previous binding whole.
+         * @description `PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}` (the slot's
+         *     `default`) and `PUT …/slots/{slot}/connections/{connection}`: bind the
+         *     connection's destination and credential, replacing any previous binding
+         *     of that name whole.
          */
         PutPluginConnectionRequest: {
             /**
@@ -7666,8 +7759,9 @@ export interface components {
             /**
              * @description `compile`, `when` (a `when:` that could not be decided), `yanked`,
              *     `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
-             *     `registry_credential`, `cloud_identity`, `approval_gate`, `schedule`
-             *     or `upstream` (a loop or too long a chain of follow-ups).
+             *     `registry_credential`, `cloud_identity`, `approval_gate`,
+             *     `plugin_connection`, `schedule` or `upstream` (a loop or too long a
+             *     chain of follow-ups).
              */
             reason_kind: string;
             sha?: string | null;
@@ -8234,6 +8328,11 @@ export interface components {
             /** @description Where the credential is sent. */
             base_url?: string | null;
             connection: components["schemas"]["SecretMatchConnectionKind"];
+            /**
+             * @description The connection's name in the plugin connection slot (`default`,
+             *     `qa`); absent for a forge connection.
+             */
+            connection_name?: string | null;
             /** @description The forge connection's id, or the plugin installation's id. */
             id: string;
             /** @enum {string} */
@@ -14074,6 +14173,16 @@ export interface operations {
                  *     ended short).
                  */
                 denied?: boolean;
+                /**
+                 * @description Only rows that named this connection slot. Given with `connection`:
+                 *     a name may be bound in two slots.
+                 */
+                slot?: string;
+                /**
+                 * @description Only rows that named this connection in `slot`; given with `slot`.
+                 *     Rows from before named connections read as `default`.
+                 */
+                connection?: string;
             };
             header?: never;
             path: {
@@ -14094,7 +14203,7 @@ export interface operations {
                     "application/json": components["schemas"]["BrokerJournalPage"];
                 };
             };
-            /** @description an unreadable query parameter */
+            /** @description an unreadable query parameter, or only one of `slot` and `connection` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14201,6 +14310,13 @@ export interface operations {
             };
             /** @description no such installation, or plugins or the secret store not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the slot already holds the most connections it may */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14490,6 +14606,123 @@ export interface operations {
             };
         };
     };
+    put_plugin_slot_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's connection slot */
+                slot: string;
+                /** @description the connection's name in the slot: a DNS-1123 label, `default` for the one a step that names none uses */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutPluginConnectionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSlotConnectionDto"];
+                };
+            };
+            /** @description unknown slot, a name that is not a DNS-1123 label, a name other than `default` in a slot that does not declare `multiple`, or a malformed base URL, credential or CA */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such installation, or plugins or the secret store not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the slot already holds the most connections it may */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_plugin_slot_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's connection slot */
+                slot: string;
+                /** @description the connection's name in the slot */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a slot the manifest does not declare, with nothing of that name bound to it */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation or connection, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     put_plugin_storage: {
         parameters: {
             query?: never;
@@ -14649,7 +14882,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest */
+            /** @description plugins are off, the installation changed since the review, the source no longer reads as the reviewed manifest, or the manifest drops `multiple` from a connection slot that holds connections other than `default` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14707,6 +14940,13 @@ export interface operations {
             };
             /** @description no such installation, or plugins not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the manifest drops `multiple` from a connection slot that holds connections other than `default` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

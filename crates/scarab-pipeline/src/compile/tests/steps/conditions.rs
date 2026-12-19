@@ -912,6 +912,7 @@ fn an_approve_when_reads_only_declared_results() {
                     ..Interface::default()
                 },
                 manifest_sha256: "a".repeat(64),
+                connection_slots: None,
             },
         )]),
         ..Default::default()
@@ -999,6 +1000,7 @@ fn a_plugin_gate_reads_its_invoke_steps_scope() {
             PluginGateDef {
                 interface: Interface::default(),
                 manifest_sha256: "a".repeat(64),
+                connection_slots: None,
             },
         )]),
         ..Default::default()
@@ -1135,6 +1137,7 @@ fn each_misplaced_or_misread_skip_when_is_refused() {
             PluginGateDef {
                 interface: Interface::default(),
                 manifest_sha256: "a".repeat(64),
+                connection_slots: None,
             },
         )]),
         ..Default::default()

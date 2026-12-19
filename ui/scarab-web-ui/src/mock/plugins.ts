@@ -8,6 +8,7 @@ import {
   type PluginInstallationDto,
   type PluginLinkDto,
   type PluginManifestDto,
+  type PluginSlotConnectionDto,
   ago,
   min,
 } from "./base";
@@ -32,6 +33,7 @@ const argocdManifest: PluginManifestDto = {
     {
       name: "argocd",
       auth_schemes: ["bearer"],
+      multiple: true,
       read_rules: [
         { method: "GET", path: "/api/version", query: [] },
         { method: "GET", path: "/api/v1/applications", query: ["projects", "selector", "appNamespace"] },
@@ -102,9 +104,11 @@ export const fetchedPluginUpgrade = (
     manifest_sha256: (wider ? "c4d1" : "a9f0").padEnd(64, "7"),
     current_manifest_sha256: installed.manifest_sha256,
     current_image: installed.image,
+    deleted_connections: [],
     diff: {
       capabilities: group([], [], [...argocdManifest.capabilities]),
       connections: group([], [], ["argocd"]),
+      multiple: group([], [], ["argocd"]),
       auth_schemes: group([], [], ["argocd: bearer"]),
       read_rules: group(
         added.map(ruleText),
@@ -210,7 +214,7 @@ const awsManifest: PluginManifestDto = {
   plugin: "aws",
   image: AWS_REPO,
   capabilities: ["use_connection", "provide_step_credentials"],
-  connections: [{ name: "rolesanywhere", auth_schemes: ["none"], read_rules: [] }],
+  connections: [{ name: "rolesanywhere", auth_schemes: ["none"], multiple: false, read_rules: [] }],
   config_keys: [],
   gates: [],
   endpoint_operations: [],
@@ -273,25 +277,62 @@ export const plugins: PluginInstallationDto[] = [
 // bound to an in-cluster Service over plain http (the flagged case); `aws`'s
 // exchange slot is bound as passthrough, so it serves cloud identities. The
 // credential itself is never part of any response.
+// The slot's own fields describe its `default` connection; `connections`
+// lists every connection bound in it, `default` first.
 export const pluginConnection = (
   slot: string,
   o: Partial<PluginConnectionDto>,
-): PluginConnectionDto => ({
-  slot,
-  auth_schemes: ["bearer"],
-  read_rules: argocdManifest.connections[0]!.read_rules,
-  configured: true,
-  base_url: "https://argocd.acme.example",
-  auth_scheme: "bearer",
-  credential_set: true,
-  ca_pem: null,
-  insecure_http: false,
-  updated_by: "a.kim",
-  updated_at: ago(12 * 24 * 60 * min),
-  ...o,
-});
+  others: PluginSlotConnectionDto[] = [],
+): PluginConnectionDto => {
+  const c: PluginConnectionDto = {
+    slot,
+    auth_schemes: ["bearer"],
+    read_rules: argocdManifest.connections[0]!.read_rules,
+    configured: true,
+    base_url: "https://argocd.acme.example",
+    auth_scheme: "bearer",
+    credential_set: true,
+    ca_pem: null,
+    insecure_http: false,
+    updated_by: "a.kim",
+    updated_at: ago(12 * 24 * 60 * min),
+    multiple: false,
+    connections: [],
+    ...o,
+  };
+  const own: PluginSlotConnectionDto[] = c.configured
+    ? [
+        {
+          name: "default",
+          base_url: c.base_url ?? "",
+          auth_scheme: c.auth_scheme ?? "bearer",
+          credential_set: c.credential_set,
+          ca_pem: c.ca_pem ?? null,
+          insecure_http: c.insecure_http,
+          updated_by: c.updated_by ?? "a.kim",
+          updated_at: c.updated_at ?? ago(12 * 24 * 60 * min),
+          last_call_at: ago(5 * min),
+        },
+      ]
+    : [];
+  return { ...c, connections: [...own, ...others] };
+};
 export const pluginConnections: Record<string, PluginConnectionDto[]> = {
-  argocd: [pluginConnection("argocd", {})],
+  argocd: [
+    pluginConnection("argocd", { multiple: true }, [
+      {
+        name: "qa",
+        base_url: "https://argocd.qa.acme.example",
+        auth_scheme: "bearer",
+        credential_set: true,
+        ca_pem: null,
+        insecure_http: false,
+        updated_by: "j.lee",
+        updated_at: ago(3 * 24 * 60 * min),
+        last_call_at: ago(2 * 60 * min),
+      },
+    ]),
+  ],
   "argocd-us": [
     pluginConnection("argocd", {
       base_url: "http://argocd-server.argocd.svc:80",
@@ -335,7 +376,7 @@ export const brokerJournal: Record<string, BrokerJournalEntryDto[]> = (() => {
   for (let i = 0; i < 70; i++) {
     const started = ago((6 * 60 - i * 5) * min);
     const req = `5c1e${(1000 + i).toString(16)}-7a2b-4c1d-9e3f-0b4a2d6c8e1f`;
-    const base = { request_id: req, slot: "argocd", method: "GET", started_at: started };
+    const base = { request_id: req, slot: "argocd", connection: "default", method: "GET", started_at: started };
     if (i % 17 === 5) {
       rows.push({
         ...base,

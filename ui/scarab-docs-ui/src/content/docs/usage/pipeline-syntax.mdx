@@ -1148,6 +1148,11 @@ The target always has a prefix that says where it comes from:
 | `lib:<name>` | a library installed in your org, such as `lib:acme::scarab-libs::deploy-helm` |
 | `plugin:<installation>/<gate>` | a gate a plugin installed in your org resolves ([Plugin gates](#plugin-gates)) |
 
+`invoke:` can also be a map that names exactly one of `plugin:`, `lib:` or `file:`:
+`invoke: { lib: acme::scarab-libs::deploy-helm }` is the same as
+`invoke: lib:acme::scarab-libs::deploy-helm`. Beside `plugin:`, the map can also hold
+`connections:` ([Choosing a connection](#choosing-a-connection)).
+
 A `file:` path is repo-relative: no leading `/`, no `..`, and no remote or cross-repo forms
 (a library from elsewhere is installed in the org and invoked as `lib:`). A bare path is a compile error that tells you to add
 `file:`, and `url:` is refused: Scarab does not invoke from a URL. A `lib:` target resolves to the
@@ -1853,6 +1858,51 @@ a step's results: the same `command` and script rules apply to them. A plugin ne
 releases.
 
 No plugin's gates run until an org admin lists the installation in the `plugins_allowed` setting.
+
+#### Choosing a connection
+
+A plugin connection slot that declares `multiple` can hold several named connections, such as one
+per Argo CD ([Several connections in one slot](/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)).
+The map form of `invoke:` chooses one per slot with `connections:`:
+
+```yaml
+- id: live-qa
+  needs: [bump]
+  invoke:
+    plugin: argocd-nonprod/wait-live
+    connections: { argocd: qa }
+  with:
+    app: payments-api
+    image: ${{ outputs.bump.image }}
+  gate: { expires_after: 1800 }
+```
+
+:::note[Not usable yet]
+In this release a Run cannot choose a connection. A Pipeline whose `invoke:` names one compiles,
+and each of its Runs is refused with "plugin connections are not supported yet" (refusal kind
+`plugin_connection`; a manual or API dispatch answers 403). A step that names no connection uses
+the slot's `default`, as before.
+:::
+
+The rules for `connections:`:
+
+- It is allowed only beside `plugin:`, and each key must be a slot the plugin declares. `with:`
+  stays a step key.
+- A value is a connection name (a DNS-1123 label such as `qa` or `prod-eu`), or exactly
+  `${{ inputs.<name> }}`. In a Pipeline file that reads a launch parameter, so the person who
+  starts a manual dispatch picks the connection. In a library it reads one of the library's
+  inputs.
+- The input must be a `string`, or a `choice` whose options are all connection names.
+- A library's input that chooses a connection must be bound by its caller to a connection name,
+  or to exactly `${{ inputs.<name> }}` of the caller's own input, passed down unchanged. A
+  launch parameter can be passed down through several libraries this way.
+- Anything else is a compile error: text built around a read (`"${{ inputs.argo }}-eu"`), and
+  reads of `event`, `matrix`, `outputs`, `secrets` or `env`, directly or through a caller's
+  `with:`. A connection is decided when the Run is created, so no value that is known only later
+  can choose one.
+
+A Pipeline whose plugin invoke names a connection compiles at IR version 9. Upgrade every server
+replica before you commit one.
 
 ## Deploys: `deploy: true`
 

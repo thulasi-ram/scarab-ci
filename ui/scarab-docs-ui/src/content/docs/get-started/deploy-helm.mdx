@@ -1185,6 +1185,8 @@ curl -X POST "$SCARAB/v1/orgs/acme/plugins" \
 The install body also takes `connection` (the connection the fetch read through), `config`
 (values for the manifest's config keys) and `storage` (below). After the install, bind each
 connection slot under the installation, or with `PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}`.
+Either binds the slot's connection named `default`. A slot that declares `multiple` can hold more
+connections; see [Several connections in one slot](#several-connections-in-one-slot).
 
 The installation records the source it was read from and the connection it was read through.
 An installation made before Scarab recorded sources shows "source not recorded".
@@ -1211,8 +1213,9 @@ Open the installation's page and choose **Upgrade**, or use the API, in two step
 
 A new image digest is new code, so an upgrade to one asks you to confirm with your passkey, as an
 install does, even when the manifest is the same or narrower. So does a manifest that adds a
-capability, a connection slot, an auth scheme, a read rule, a gate, an endpoint operation, a UI
-contribution or a link slot, or that stops naming its image or names another. A gate, endpoint
+capability, a connection slot, `multiple` on a connection slot, an auth scheme, a read rule, a
+gate, an endpoint operation, a UI contribution or a link slot, or that stops naming its image or
+names another. A gate, endpoint
 operation or UI contribution whose definition changed counts as added; the review lists a changed
 gate by name and what changed in it. A link slot the upgrade adds asks for a passkey again when
 its first base URL is set. So does a manifest read from another repository or file, or through
@@ -1236,10 +1239,101 @@ curl -X POST "$SCARAB/v1/orgs/acme/plugins/notify/upgrade" \
 ```
 
 The installation keeps its name, id, config, storage, state and connection bindings. A config key
-or connection slot the new manifest no longer declares is dropped, and a dropped binding's
-credential is deleted. Scarab keeps the version the upgrade replaced (image, manifest, source and
-who approved it) and restarts the plugin with the new image after the isolation probe passes
-again.
+or connection slot the new manifest no longer declares is dropped. The fetch's answer lists, in
+`deleted_connections` as `<slot>/<name>`, every connection the upgrade deletes with its
+credential: each connection of a dropped slot, and each whose auth scheme its slot no longer
+allows. `diff.multiple` lists the slots that gain or lose `multiple`. An upgrade that removes
+`multiple` from a slot is refused (409, at the fetch and at the upgrade) while the slot holds a
+connection other than `default`, and the message names them; remove them first. Scarab keeps
+the version the upgrade replaced (image, manifest, source and who approved it) and restarts the
+plugin with the new image after the isolation probe passes again.
+
+#### Several connections in one slot
+
+A plugin that talks to several instances of one service, such as several Argo CDs, can reach them
+from one installation instead of one installation per instance. Its manifest marks the connection
+slot `multiple`:
+
+```json
+"connections": [
+  { "name": "argocd", "auth_schemes": ["bearer"], "multiple": true, "read_rules": [ … ] }
+]
+```
+
+- A slot without `multiple` holds one connection, named `default`. Each binding made before
+  Scarab had named connections is now that slot's `default`.
+- A slot with `multiple` holds up to 32 connections. A name is a DNS-1123 label: 1 to 63
+  lowercase letters, digits and `-`, starting and ending with a letter or digit. A name is fixed
+  once bound. To rename one, bind the new name and remove the old one.
+- `multiple` is refused on a passthrough slot (`auth_schemes: ["none"]`, used for
+  [cloud identities](/scarab-ci/usage/cloud-identities/)).
+- An upgrade that adds `multiple` to a slot asks for your passkey.
+
+The installation's page binds and shows `default` only. Bind and remove a named connection with
+the API, which asks for your passkey as binding `default` does:
+
+```sh
+curl -X PUT "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connections/qa" \
+  -d '{"base_url": "https://argocd-qa.example.com", "credential": "…"}'
+
+curl -X DELETE "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connections/qa"
+```
+
+The body is the one `PUT /v1/orgs/{org}/plugins/{name}/connections/{slot}` takes, which binds
+`default`. A name other than `default` in a slot without `multiple`, or a name that is not a
+DNS-1123 label, is refused with 400; a 33rd connection with 409. Binding a name again replaces its
+destination and credential and cuts the plugin's open response streams on that connection within
+seconds. Removing it does the same, and from then on the broker answers requests that name it with
+404. The slot's other connections are not touched.
+
+`GET /v1/orgs/{org}/plugins/{name}/connections` lists each slot with `multiple` and
+`connections`: every connection bound in it, `default` first, then by name, with its base URL,
+auth scheme, whether its credential is set, and `last_call_at`, when the broker last forwarded a
+request on it in the broker journal's 14 days (refused requests don't count). The slot's other
+fields still describe its `default`.
+
+:::caution[Connections of one installation are not isolated from each other]
+The plugin's Pod can call every connection of its installation, for any work. Scarab does not
+check which Run or gate a call serves. What keeps one group of connections from another is the
+installation: its own Pod, ServiceAccount and connections, the
+[plugin lists](/scarab-ci/usage/policies/#library-and-plugin-policies) that decide which Runs may
+use its gates, and what the token each connection holds may do. Keep connections you would not let
+one Pod share, such as prod and staging, in separate installations.
+:::
+
+A Run cannot choose a connection yet. A Pipeline whose `invoke:` names one compiles, and its Runs
+are refused (see [Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)).
+
+#### What a plugin sees of its connections
+
+This part is for plugin authors.
+
+- **Broker routes.** `GET` or `HEAD /_scarab/plugin/v1/slots/<slot>/connections/<name>/<path>`
+  reaches the named connection. `/_scarab/plugin/v1/connections/<slot>/<path>` keeps working and
+  reaches `default`. Build one client per connection, with
+  `…/slots/argocd/connections/qa` as its base URL. A name the slot does not hold is a 404 whose
+  body names the slot, and the broker journals it as refused. It never sends the request to
+  another connection.
+- **`x-scarab-connection`.** Every response the broker forwards carries this header with the name
+  of the connection that answered. The broker sets it after it drops the upstream's own copy, so
+  an upstream cannot set it. Key every cache of a connection's data on the connection, so a reply
+  read for one connection never answers a request about another.
+- **`whoami`.** `GET /_scarab/plugin/v1/whoami` lists, in `connections`, the names bound in each
+  declared slot, sorted; an unbound slot lists none. It never returns a URL or a credential:
+
+  ```json
+  { "name": "argocd-nonprod", "plugin": "argocd", "principal": "plugin:argocd-nonprod", …,
+    "connections": { "argocd": ["default", "dev", "qa", "staging"] } }
+  ```
+
+  It reads Scarab's database, so each call spends one request of the installation's broker
+  budget (600 a minute per server replica) and is refused with 429 once that is spent. It holds
+  none of the 16 in-flight slots, so it answers while open streams hold all of them. It answers
+  503 when the database does not answer.
+- **Broker journal.** Each row has `connection`: the name the request sent, `default` for the
+  short route and for rows written before named connections. `GET
+  /v1/orgs/{org}/plugins/{name}/broker-journal` filters by `slot` and `connection`, given together
+  (400 with only one), since one name can be bound in two slots.
 
 #### Plugin storage
 

@@ -13,8 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::plugin::broker_proxy::upstream::contains;
 use crate::plugin::broker_proxy::{
-    BrokerProxy, Recheck, CREDENTIAL_IN_BODY, KILL_RECHECK_INTERVAL, KILL_RECHECK_TIMEOUT,
-    KILL_RECHECK_UNREADABLE_TO_CUT,
+    BrokerProxy, Recheck, CREDENTIAL_IN_BODY, KILL_RECHECK_TIMEOUT, KILL_RECHECK_UNREADABLE_TO_CUT,
 };
 
 /// What the Plugin reads: the pumped chunks, then — if the stream was cut
@@ -43,6 +42,9 @@ pub(super) struct Pump {
     pub(super) proxy: Arc<BrokerProxy>,
     pub(super) installation_id: String,
     pub(super) slot: String,
+    /// The connection in the slot (ADR 0097 §6): the re-check reads this
+    /// one binding, so re-binding `qa` cuts `qa`'s streams and no other's.
+    pub(super) connection: String,
     pub(super) credential_ref: String,
     /// The bound credential: a body that holds it is cut before the chunk
     /// that completes it ([`scan_for_credential`]).
@@ -63,10 +65,8 @@ impl Pump {
         tx: mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> (u64, Option<&'static str>) {
         let mut body = upstream.bytes_stream();
-        let mut recheck = tokio::time::interval_at(
-            tokio::time::Instant::now() + KILL_RECHECK_INTERVAL,
-            KILL_RECHECK_INTERVAL,
-        );
+        let every = self.proxy.recheck_interval;
+        let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut bytes = 0u64;
         // The tail of what arrived that could be the start of the
@@ -158,8 +158,12 @@ impl Pump {
     async fn check(&self) -> Result<(), &'static str> {
         let unreadable = match tokio::time::timeout(
             KILL_RECHECK_TIMEOUT,
-            self.proxy
-                .still_authorised(&self.installation_id, &self.slot, &self.credential_ref),
+            self.proxy.still_authorised(
+                &self.installation_id,
+                &self.slot,
+                &self.connection,
+                &self.credential_ref,
+            ),
         )
         .await
         {
@@ -187,8 +191,8 @@ impl Pump {
         tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
         why: &'static str,
     ) -> &'static str {
-        tracing::warn!(installation = %self.installation_id, slot = %self.slot, why,
-            "broker: response stream cut (ADR-0072 §10)");
+        tracing::warn!(installation = %self.installation_id, slot = %self.slot,
+            connection = %self.connection, why, "broker: response stream cut (ADR-0072 §10)");
         self.cut.store(true, Ordering::SeqCst);
         send_error(tx, why).await;
         why

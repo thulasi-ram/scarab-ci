@@ -265,6 +265,19 @@ pub enum ParamType {
     File,
 }
 
+impl ParamType {
+    /// The type as an author writes it in `type:`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ParamType::String => "string",
+            ParamType::Boolean => "boolean",
+            ParamType::Number => "number",
+            ParamType::Choice => "choice",
+            ParamType::File => "file",
+        }
+    }
+}
+
 /// A single typed launch parameter (ADR-0043). Backward compatible with the
 /// bare-name inputs of ADR-0038: a YAML/JSON **string** deserializes to
 /// `ParamSpec { name, type: string, required: true, .. }`, while a **map**

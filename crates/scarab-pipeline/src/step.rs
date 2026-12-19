@@ -77,13 +77,15 @@ pub struct StepSpec {
     /// it inlines *at compile time*, named with a prefix: `file:<path>` (a
     /// repo-relative library file, read at the caller's ref; no absolute
     /// paths, no `..`, no remote forms), `lib:<name>` (a library
-    /// installed in the org) or `plugin:<installation>/<gate>` (not available
-    /// yet). The step launches nothing itself; [`compile_with_libraries`]
+    /// installed in the org) or `plugin:<installation>/<gate>` (a plugin
+    /// gate). Written as that string or as a map naming one kind, where a
+    /// plugin gate may also choose its `connections:` (ADR 0097 §2; see
+    /// [`Invoke`]). The step launches nothing itself; [`compile_with_libraries`]
     /// flattens the library's steps into the caller's DAG, id-namespaced by
     /// this step's id (`deploy/build`), with `needs` rewritten across the
     /// seam. After compile this field is always `None` (like `matrix`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invoke: Option<String>,
+    pub invoke: Option<Invoke>,
     /// Inputs supplied to an invoked library (ADR-0038), `name → value`. Only
     /// meaningful on an [`invoke`](StepSpec::invoke) step. Validated at compile
     /// against the library's [`Interface::inputs`] (every required input present,
@@ -358,6 +360,14 @@ pub struct PluginGateSpec {
     /// ([`check_gate_outputs`](crate::check_gate_outputs)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputSpec>,
+    /// The connection the gate uses in each slot it names (ADR 0097 §2):
+    /// slot to a connection name or exactly `${{ inputs.<name> }}`, which
+    /// Run creation decides. A slot left out uses its connection `default`.
+    /// Left out of the IR when empty, so a gate that names none is stored
+    /// as before; one that names any raises the IR version to
+    /// [`IR_VERSION_PLUGIN_CONNECTIONS`](crate::IR_VERSION_PLUGIN_CONNECTIONS).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<String, ConnectionChoice>,
 }
 
 impl PluginGateSpec {
@@ -378,6 +388,11 @@ pub struct PluginGateDef {
     /// SHA-256 of the installation's approved manifest, recorded as the
     /// gate's `origin` content hash.
     pub manifest_sha256: String,
+    /// The connection slots the manifest declares, which an invoke's
+    /// `connections:` may name (ADR 0097 §2). `None` for an offline
+    /// stand-in ([`unresolved_plugin_gate_stubs`](crate::unresolved_plugin_gate_stubs)),
+    /// which accepts any slot.
+    pub connection_slots: Option<BTreeSet<String>>,
 }
 
 /// A gate Step's `gate:` (ADR-0091 §1): the gate's kind, and the settings
@@ -565,7 +580,7 @@ impl StepSpec {
     /// Is this an image-less invoke step (a compile-time library inline point)?
     /// True only in authored YAML — [`compile_yaml_with_libs`] resolves every
     /// invoke step away, so a compiled IR never contains one.
-    pub fn is_invoke(&self) -> bool {
+    pub(crate) fn is_invoke(&self) -> bool {
         self.invoke.is_some()
     }
 
@@ -578,7 +593,7 @@ impl StepSpec {
     /// `origin`) is an installed library: `false` for a Step written in the
     /// Pipeline file or in a `file:` library, which are the repository's own
     /// code.
-    pub fn from_installed_library(&self) -> bool {
+    pub(crate) fn from_installed_library(&self) -> bool {
         self.origin
             .last()
             .is_some_and(|link| link.kind == OriginKind::Library)
@@ -1866,4 +1881,92 @@ fn first_id_segment(id: &str) -> &str {
         }
     }
     id
+}
+
+/// A Step's `invoke:` as written (ADR-0038, ADR 0097 §2): the short string
+/// (`plugin:argocd-nonprod/wait-live`) or the map
+/// (`{ plugin: argocd-nonprod/wait-live, connections: { argocd: qa } }`),
+/// kept whole and serialized back unchanged. The compiler reads it; a
+/// compiled IR never holds one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Invoke(serde_json::Value);
+
+impl Invoke {
+    /// The value as written.
+    pub(crate) fn written(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
+/// The connection a plugin gate uses in one of its slots (ADR 0097 §2),
+/// stored in the IR ([`PluginGateSpec::connections`](crate::PluginGateSpec::connections)).
+/// Written, and serialized, as the plain string either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionChoice {
+    /// A connection name: a DNS-1123 label.
+    Name(String),
+    /// Exactly `${{ inputs.<name> }}`, as written: a `string` or `choice`
+    /// input of the library, or a launch parameter of the Pipeline file.
+    /// Decided when the Run is created.
+    Input(String),
+}
+
+impl ConnectionChoice {
+    /// A connection name, or exactly one `inputs` read; `None` for any
+    /// other text.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        if is_connection_name(text) {
+            Some(ConnectionChoice::Name(text.to_string()))
+        } else {
+            exact_input_name(text).map(|_| ConnectionChoice::Input(text.to_string()))
+        }
+    }
+
+    /// The input the choice reads, when it is one.
+    pub fn input_name(&self) -> Option<String> {
+        match self {
+            ConnectionChoice::Name(_) => None,
+            ConnectionChoice::Input(text) => exact_input_name(text),
+        }
+    }
+
+    /// The text as written.
+    pub fn as_str(&self) -> &str {
+        match self {
+            ConnectionChoice::Name(t) | ConnectionChoice::Input(t) => t,
+        }
+    }
+}
+
+impl Serialize for ConnectionChoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_str().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ConnectionChoice {
+    /// What the compiler stored: a connection name or exactly one input
+    /// read. Any other text is an error, so a stored IR cannot carry a name
+    /// the compiler would refuse.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        ConnectionChoice::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "`{text}` is neither a connection name nor exactly `${{{{ inputs.<name> }}}}`"
+            ))
+        })
+    }
+}
+
+/// Whether `name` is a connection name: a DNS-1123 label (lowercase letters,
+/// digits and `-`, 1 to 63 characters, starting and ending with a letter or
+/// digit), the rule the plugin store and the broker path apply.
+pub(crate) fn is_connection_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    let edge = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    (1..=63).contains(&b.len())
+        && b.first().is_some_and(edge)
+        && b.last().is_some_and(edge)
+        && b.iter().all(|c| edge(c) || *c == b'-')
 }

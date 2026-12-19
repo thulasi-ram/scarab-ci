@@ -338,6 +338,7 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
     pg.put_connection(&PluginConnection {
         installation_id: PLUGIN_ID.into(),
         slot: "sessions".into(),
+        name: "default".into(),
         base_url: cloud_url,
         auth_scheme: PluginConnectionAuthScheme::None,
         credential_ref: "passthrough-sessions".into(),
@@ -629,6 +630,7 @@ async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthro
     let bind = |auth_scheme| PluginConnection {
         installation_id: PLUGIN_ID.into(),
         slot: "sessions".into(),
+        name: "default".into(),
         base_url: "https://sessions.example".into(),
         auth_scheme,
         credential_ref: "sessions".into(),

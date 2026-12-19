@@ -431,7 +431,7 @@ pub static PLUGIN_CONNECTION_DELETE: Op = op(
     ADMIN,
     OrgOf::Path("org"),
     &[],
-    &["path:org", "path:name", "path:slot"],
+    &["path:org", "path:name", "path:slot", "path:connection"],
 );
 
 pub static PLUGIN_LINK_DELETE: Op = op(
@@ -1120,7 +1120,7 @@ pub static PLUGIN_CONNECTION_PUT: Op = op(
     ADMIN,
     OrgOf::Path("org"),
     &["/credential"],
-    &["path:org", "path:name", "path:slot"],
+    &["path:org", "path:name", "path:slot", "path:connection"],
 );
 
 // The second half of a link that folds in a Principal holding passkeys
