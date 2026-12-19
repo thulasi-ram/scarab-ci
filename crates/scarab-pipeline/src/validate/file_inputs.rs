@@ -143,4 +143,3 @@ fn check_file_input(p: &ParamSpec, diagnostics: &mut Vec<String>) {
         }
     }
 }
-
