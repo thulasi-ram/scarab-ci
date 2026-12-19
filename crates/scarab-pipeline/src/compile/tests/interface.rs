@@ -479,6 +479,35 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
         ("a/.GIT/b", "must not contain a `.git` segment"),
         (".scarab/x", "must not be under `.scarab`"),
         (".SCARAB/x", "must not be under `.scarab`"),
+        // The shell rule: a path a Step's command may hold.
+        (
+            "notes/a b.md",
+            "has ` ` in `a b.md`: each part of the path may hold only letters, digits, `.`, \
+             `_`, `+` and `-`",
+        ),
+        (
+            "a;b",
+            "has `;` in `a;b`: each part of the path may hold only letters, digits, `.`, `_`, \
+             `+` and `-`",
+        ),
+        (
+            "$(x)",
+            "has `$` in `$(x)`: each part of the path may hold only letters, digits, `.`, `_`, \
+             `+` and `-`",
+        ),
+        (
+            "a'b",
+            "has `'` in `a'b`: each part of the path may hold only letters, digits, `.`, `_`, \
+             `+` and `-`",
+        ),
+        (
+            "-x/y",
+            "has a part that starts with `-` (`-x`), which a program reads as an option",
+        ),
+        (
+            "x/-y",
+            "has a part that starts with `-` (`-y`), which a program reads as an option",
+        ),
     ];
     for (path, why) in refused {
         // JSON quoting is a valid YAML double-quoted scalar, escapes included.
@@ -495,8 +524,14 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
             "{path:?}: {errs:?}"
         );
     }
-    // A name that only starts with `.git` is not source control state.
-    for path in [".github/x", ".gitignore", "a/.gitattributes"] {
+    // A name that only starts with `.git` is not source control state; the
+    // shell rule's characters all pass.
+    for path in [
+        ".github/x",
+        ".gitignore",
+        "a/.gitattributes",
+        "notes/release-1.2_final+v.md",
+    ] {
         let input = format!("{{ name: notes, type: file, path: {path} }}");
         compile(&with_inputs(MANUAL, &input, STEP));
     }

@@ -410,6 +410,9 @@ pub(crate) enum Shape<'a> {
     Bool,
     /// `event.kind`: one of [`crate::event::TRIGGER_KINDS`].
     Kind,
+    /// A file input (ADR 0096 §1): its declared `path:`, which the compiler
+    /// held to letters, digits, `.`, `_`, `+` and `-` in each segment.
+    FilePath(&'a str),
 }
 
 impl Source {
@@ -423,11 +426,13 @@ impl Source {
 }
 
 /// One input of a scope: where its value comes from and, for a `choice`
-/// from outside, the values the Pipeline listed.
+/// from outside, the values the Pipeline listed; for a file input, its
+/// declared path.
 #[derive(Debug, Clone)]
 struct Input {
     source: Source,
     options: Option<Vec<String>>,
+    path: Option<String>,
 }
 
 impl Input {
@@ -437,16 +442,24 @@ impl Input {
             ParamType::Choice => Input {
                 source: Source::Fixed,
                 options: Some(param.options.clone().unwrap_or_default()),
+                path: None,
             },
             // A file input's value is the path the author declared, not
-            // text from outside.
-            ParamType::Boolean | ParamType::Number | ParamType::File => Input {
+            // text from outside (never the uploaded file's name).
+            ParamType::File => Input {
                 source: Source::Fixed,
                 options: None,
+                path: param.path.clone(),
+            },
+            ParamType::Boolean | ParamType::Number => Input {
+                source: Source::Fixed,
+                options: None,
+                path: None,
             },
             ParamType::String => Input {
                 source: Source::Free,
                 options: None,
+                path: None,
             },
         }
     }
@@ -503,6 +516,7 @@ impl InputSources {
                                 (Source::Pipeline, _) => Input {
                                     source: Source::Pipeline,
                                     options: None,
+                                    path: None,
                                 },
                                 // Converted to its declared type and checked
                                 // when it renders.
@@ -510,6 +524,7 @@ impl InputSources {
                                 (_, None) => Input {
                                     source: Source::Free,
                                     options: None,
+                                    path: None,
                                 },
                             };
                             (name.clone(), input)
@@ -586,7 +601,11 @@ impl InputSources {
     pub(crate) fn shape(&self, expr: &str) -> Option<Shape<'_>> {
         match cel::path(expr)?.as_slice() {
             [var, name] if var == "inputs" => {
-                self.inputs.get(name)?.options.as_deref().map(Shape::Choice)
+                let input = self.inputs.get(name)?;
+                if let Some(path) = &input.path {
+                    return Some(Shape::FilePath(path));
+                }
+                input.options.as_deref().map(Shape::Choice)
             }
             [var, field] if var == "event" => match field.as_str() {
                 "sha" => Some(Shape::Sha),

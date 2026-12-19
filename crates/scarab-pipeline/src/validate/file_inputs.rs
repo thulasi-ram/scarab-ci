@@ -145,42 +145,59 @@ fn check_file_input(p: &ParamSpec, diagnostics: &mut Vec<String>) {
 /// Why `path` cannot be where a file input's file lands, if it cannot. The
 /// path is relative to the Workspace root, names one literal file, and stays
 /// out of source control state and the Pipeline's own files.
-pub(crate) fn file_path_problem(path: &str) -> Option<&'static str> {
+pub(crate) fn file_path_problem(path: &str) -> Option<String> {
     if path.is_empty() {
-        return Some("is empty");
+        return Some("is empty".into());
     }
     if path.starts_with('/') {
-        return Some("must be relative to the Workspace root (no leading `/`)");
+        return Some("must be relative to the Workspace root (no leading `/`)".into());
     }
     if path.chars().any(is_hidden_char) {
-        return Some("must not contain a control, bidi or zero-width character");
+        return Some("must not contain a control, bidi or zero-width character".into());
     }
     if path.contains('*') {
-        return Some("must not contain `*`");
+        return Some("must not contain `*`".into());
     }
     let segments: Vec<&str> = path.split('/').collect();
     if segments
         .iter()
         .any(|s| s.is_empty() || *s == "." || *s == "..")
     {
-        return Some("must not contain an empty, `.` or `..` segment");
+        return Some("must not contain an empty, `.` or `..` segment".into());
     }
     if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
-        return Some("must not contain a `.git` segment");
+        return Some("must not contain a `.git` segment".into());
     }
     if segments[0].eq_ignore_ascii_case(".scarab") {
-        return Some("must not be under `.scarab`");
+        return Some("must not be under `.scarab`".into());
     }
     path_shell_rule(path)
 }
 
-/// OWNER DECISION PENDING (ADR 0096 s5, review note 7): a file input's path
-/// is a fixed value, so it may appear in a Step's `command`, where a shell
-/// reads `;`, `$()`, backticks, quotes and spaces. Either this refuses such
-/// characters at compile time (each segment only `[A-Za-z0-9._+-]`, none
-/// starting with `-`), or render quotes the path instead. Until the owner
-/// picks, it allows every path the other checks allow; this is the one
-/// place the refusal goes.
-fn path_shell_rule(_path: &str) -> Option<&'static str> {
+/// The shell rule (ADR 0096 §1, owner decision 2026-12-20): a file
+/// input's path is a fixed value a Step's `command` may hold, where a shell
+/// reads spaces, `;`, `$`, quotes and backticks, and a program reads a
+/// word starting with `-` as an option. So each segment holds only letters,
+/// digits, `.`, `_`, `+` and `-`, and does not start with `-`.
+fn path_shell_rule(path: &str) -> Option<String> {
+    for segment in path.split('/') {
+        if let Some(c) = segment
+            .chars()
+            .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')))
+        {
+            // Hidden characters were refused before this rule, so the text
+            // shown is the text written.
+            return Some(format!(
+                "has `{c}` in `{segment}`: each part of the path may hold only letters, \
+                 digits, `.`, `_`, `+` and `-`"
+            ));
+        }
+        if segment.starts_with('-') {
+            return Some(format!(
+                "has a part that starts with `-` (`{segment}`), which a program reads as an \
+                 option"
+            ));
+        }
+    }
     None
 }

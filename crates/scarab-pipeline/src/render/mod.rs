@@ -258,8 +258,8 @@ fn arguments(
 
 /// The text of a fixed-type value from outside, or what it is instead. An
 /// expression that is one read of a value with a [`Shape`] must have that
-/// shape: a commit SHA, a whole number, `true`/`false`, a trigger kind, or
-/// one of a `choice` input's listed values (for a `choice`, a boolean or a
+/// shape: a commit SHA, a whole number, `true`/`false`, a trigger kind, a
+/// file input's declared path, or one of a `choice` input's listed values (for a `choice`, a boolean or a
 /// decimal number passes too). Any other expression over fixed values must
 /// render to `true`/`false` or a non-negative decimal number.
 fn fixed_text(v: &Value, shape: Option<Shape<'_>>) -> Result<String, String> {
@@ -287,6 +287,18 @@ fn fixed_text(v: &Value, shape: Option<Shape<'_>>) -> Result<String, String> {
             Ok(s.clone())
         }
         (Some(Shape::Kind), _) => Err(format!("{}, which is not a trigger kind", shown(v))),
+        // A file input renders to its declared path, which the compiler
+        // checked; checked again here, so a stored Pipeline from before
+        // that check cannot put another text in a command.
+        (Some(Shape::FilePath(path)), Value::String(s))
+            if s == path && crate::validate::file_path_problem(s).is_none() =>
+        {
+            Ok(s.clone())
+        }
+        (Some(Shape::FilePath(_)), _) => Err(format!(
+            "{}, which is not the file input's declared path",
+            shown(v)
+        )),
         (_, Value::Bool(b)) => Ok(b.to_string()),
         (_, Value::Number(n)) => {
             let text = n.to_string();
@@ -335,8 +347,9 @@ fn free_text(index: usize, shown: &str) -> String {
 fn not_fixed(index: usize, shown: &str, what: &str) -> String {
     format!(
         "`command[{index}]`: `{shown}` reads a value from outside the Pipeline and renders to \
-         {what}; a command takes only a listed `choice` value, `true`/`false`, a \
-         non-negative decimal number, a commit SHA or a trigger kind from outside; pass it in \
+         {what}; a command takes only a listed `choice` value, a file input's declared path, \
+         `true`/`false`, a non-negative decimal number, a commit SHA or a trigger kind from \
+         outside; pass it in \
          `env:` (`env: [[VALUE, \"{shown}\"]]`) and read it from the environment"
     )
 }
