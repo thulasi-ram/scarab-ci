@@ -101,7 +101,12 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// other files (an upload slot), not when the person holds too many
 /// Uploads. The wait is clamped to 1..=10 s; `None` once `MAX_ATTEMPTS`
 /// tries were made or the wait would pass `MAX_WAIT`.
-pub fn retry_wait(status: u16, retry_after: Option<&str>, attempt: u32, waited: Duration) -> Option<Duration> {
+pub fn retry_wait(
+    status: u16,
+    retry_after: Option<&str>,
+    attempt: u32,
+    waited: Duration,
+) -> Option<Duration> {
     if status != 429 && status != 503 {
         return None;
     }
@@ -529,21 +534,39 @@ mod tests {
     fn a_busy_server_is_tried_again_after_the_wait_it_asks_for() {
         let none = Duration::ZERO;
         // The header's seconds, on a 429 or a 503.
-        assert_eq!(retry_wait(429, Some("2"), 1, none), Some(Duration::from_secs(2)));
-        assert_eq!(retry_wait(503, Some(" 3 "), 1, none), Some(Duration::from_secs(3)));
+        assert_eq!(
+            retry_wait(429, Some("2"), 1, none),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            retry_wait(503, Some(" 3 "), 1, none),
+            Some(Duration::from_secs(3))
+        );
         // No header, or one that is not a number of seconds (an HTTP date):
         // not tried again, the answer is reported as it came.
         assert_eq!(retry_wait(429, None, 1, none), None);
         assert_eq!(retry_wait(429, Some("soon"), 1, none), None);
-        assert_eq!(retry_wait(429, Some("Wed, 21 Oct 2026 07:28:00 GMT"), 1, none), None);
+        assert_eq!(
+            retry_wait(429, Some("Wed, 21 Oct 2026 07:28:00 GMT"), 1, none),
+            None
+        );
         // Another status is never tried again.
         assert_eq!(retry_wait(413, Some("2"), 1, none), None);
         assert_eq!(retry_wait(500, Some("2"), 1, none), None);
         // Clamped to 1..=10 s.
-        assert_eq!(retry_wait(429, Some("0"), 1, none), Some(Duration::from_secs(1)));
-        assert_eq!(retry_wait(429, Some("120"), 1, none), Some(Duration::from_secs(10)));
+        assert_eq!(
+            retry_wait(429, Some("0"), 1, none),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            retry_wait(429, Some("120"), 1, none),
+            Some(Duration::from_secs(10))
+        );
         // At most five tries, and about 30 s of waiting in all.
-        assert_eq!(retry_wait(429, Some("1"), 4, none), Some(Duration::from_secs(1)));
+        assert_eq!(
+            retry_wait(429, Some("1"), 4, none),
+            Some(Duration::from_secs(1))
+        );
         assert_eq!(retry_wait(429, Some("1"), 5, none), None);
         assert_eq!(
             retry_wait(429, Some("10"), 2, Duration::from_secs(25)),

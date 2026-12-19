@@ -16868,14 +16868,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller has as many uploads or file dispatches in progress on this server as allowed. No run is created */
+            /** @description the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows: no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it */
+            /** @description a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17343,14 +17343,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later */
+            /** @description the caller has as many uploads in progress on this server as allowed: then with `Retry-After`; or as many unclaimed Uploads, or bytes in them, as allowed: no `Retry-After`, since waiting does not clear it */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description this server reads as many uploads as it allows at once, has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later */
+            /** @description this server reads as many uploads as it allows at once (with `Retry-After`), has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17878,7 +17878,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller has as many file downloads in progress on this server as allowed; try again later */
+            /** @description the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After` */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -17892,7 +17892,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take */
+            /** @description this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows (with `Retry-After`). A download's own slots: downloads never use up the slots uploads and dispatches take */
             503: {
                 headers: {
                     [name: string]: unknown;

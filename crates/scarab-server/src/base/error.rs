@@ -73,7 +73,10 @@ pub enum ApiError {
     /// dispatch's files. It clears as the others finish, so the answer
     /// carries `Retry-After` ([`SLOT_RETRY_AFTER_SECS`]); a refusal that
     /// waiting does not clear never does.
-    SlotBusy { status: StatusCode, message: String },
+    SlotBusy {
+        status: StatusCode,
+        message: String,
+    },
     /// A dependency that must work for the request to be safe is down (503):
     /// a crown jewel whose authorisation cannot be recorded does not run.
     Unavailable(String),

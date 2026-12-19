@@ -399,11 +399,19 @@ async fn a_busy_upload_is_tried_again_after_the_wait_the_server_asks_for() {
 
     let dir = workdir("busy");
     let mut c = Command::new(env!("CARGO_BIN_EXE_scarab"));
-    c.args(["run", "acme/web", "release", "--file", "notes=./abcd.md", "--server", &base])
-        .env_remove("SCARAB_SERVER")
-        .env_remove("SCARAB_TOKEN")
-        .current_dir(&dir)
-        .stdin(Stdio::null());
+    c.args([
+        "run",
+        "acme/web",
+        "release",
+        "--file",
+        "notes=./abcd.md",
+        "--server",
+        &base,
+    ])
+    .env_remove("SCARAB_SERVER")
+    .env_remove("SCARAB_TOKEN")
+    .current_dir(&dir)
+    .stdin(Stdio::null());
     let out = tokio::task::spawn_blocking(move || c.output().expect("run scarab"))
         .await
         .unwrap();
@@ -416,6 +424,9 @@ async fn a_busy_upload_is_tried_again_after_the_wait_the_server_asks_for() {
     );
     assert_eq!(tries.load(Ordering::SeqCst), 2);
     // The same bytes both times.
-    assert_eq!(*bodies.lock().unwrap(), vec![b"abcd".to_vec(), b"abcd".to_vec()]);
+    assert_eq!(
+        *bodies.lock().unwrap(),
+        vec![b"abcd".to_vec(), b"abcd".to_vec()]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
