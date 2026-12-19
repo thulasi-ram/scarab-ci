@@ -1388,9 +1388,10 @@ This part is for plugin authors.
 - **Budget.** Each connection has its own budget on each server replica: 16 requests in flight
   and 600 a minute. One busy connection does not hold back the others; a replica forwards at most
   256 requests at once across all installations. A request counts against its connection once
-  the broker has found the connection bound; `whoami`, and a request that names a connection the
-  slot does not hold, count against the installation's 600 a minute and hold one of its 16
-  in-flight slots until the broker finds the connection bound.
+  the broker has found the connection bound. Until then it counts against the installation: it
+  spends one of the installation's 600 a minute and holds one of its 16 in-flight slots. That is
+  the case for `whoami` (which holds no in-flight slot), for a request that names a connection
+  the slot does not hold, and for a connection's first request after a minute unused.
 - **Pending waits.** Each wait the gates list returns (`GET /v1/orgs/{org}/gates?pending=true&releaser=me`)
   has `connections`, the chosen connection of each slot your manifest declares:
   `{"argocd": "qa"}`, or `default` for a slot the step named none for, and for every slot of a
