@@ -661,3 +661,48 @@ async fn a_step_with_no_needs_skipped_by_condition_is_not_guarded_off() {
         .count();
     assert_eq!(skips, 2, "the Rerun decided again");
 }
+
+/// A Run stored at IR version 6 (0.23) kept the scope its `skip_when`
+/// reads in `skip_scope`, where a matrix need is the list of its legs. A
+/// newer server reads it there (ADR-0095 §1): with no change in any leg it
+/// skips the Step, with one it runs it.
+#[tokio::test]
+async fn a_run_stored_with_a_skip_scope_reads_its_matrix_need_as_a_list() {
+    const NO_CHANGES_IN_ANY_LEG: &str = "outputs.plan.all(i, i.results.changes == 0)";
+    let legs = ["plan[phase=base]", "plan[phase=app]"];
+    for (app_changes, want) in [(0, StepStatus::Skipped), (2, StepStatus::Succeeded)] {
+        let w = World::new(&[
+            S(legs[0], &[], false, None),
+            S(legs[1], &[], false, None),
+            S("apply", &legs, false, Some(NO_CHANGES_IN_ANY_LEG)),
+        ])
+        .await;
+        // The IR as a 0.23 server stored it.
+        let mut ir = w.db.run_ir(&run_id()).await.unwrap().unwrap();
+        ir["ir_version"] = json!(6);
+        let leg = |phase: &str| json!({ "step": format!("plan[phase={phase}]"), "matrix": { "phase": phase } });
+        ir["steps"][2]["skip_scope"] = json!({
+            "inputs": "run",
+            "outputs": {
+                "plan": { "instances": [leg("base"), leg("app")] },
+                (legs[0]): { "step": legs[0] },
+                (legs[1]): { "step": legs[1] },
+            },
+        });
+        w.db.store_run_ir(&run_id(), &ir).await.unwrap();
+        for (leg, changes) in legs.iter().zip([0, app_changes]) {
+            w.exec.set_results(
+                leg,
+                serde_json::from_value(json!({ "changes": changes })).unwrap(),
+            );
+        }
+        w.settle().await;
+
+        assert_eq!(w.step("apply").await.status, want, "{app_changes}");
+        assert_eq!(
+            w.run_status().await,
+            Some(RunStatus::Succeeded),
+            "{app_changes}"
+        );
+    }
+}
