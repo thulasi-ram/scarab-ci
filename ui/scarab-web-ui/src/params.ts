@@ -1,12 +1,15 @@
 // Pure launch-parameter helpers. No I/O, no framework — just
 // the form model, static client validation, request mapping, server-error
-// mapping, and re-run reconciliation. Kept pure so it reads as obviously
-// correct (there is no JS test runner; correctness is carried by inspection +
-// typecheck). The `validate:` CEL predicate is DELIBERATELY not evaluated here:
-// static constraints only (required / type / options), CEL is server-only.
+// mapping, and re-run reconciliation. Kept pure so the no-DOM vitest suite
+// (params.test.ts) covers them. The `validate:` CEL predicate is DELIBERATELY
+// not evaluated here: static constraints only (required / type / options), CEL
+// is server-only.
+import { formatSize } from "./log-stream";
 
-/** The closed parameter vocabulary — each maps to one bounded widget. */
-export type ParamType = "string" | "boolean" | "number" | "choice";
+/** The closed parameter vocabulary — each maps to one bounded widget. A
+ * `file` input has no widget yet: the browser cannot start a run that has
+ * one. */
+export type ParamType = "string" | "boolean" | "number" | "choice" | "file";
 
 /** A compiled launch-parameter spec, as served by the interface endpoint. The
  * generated schema types `inputs` as an opaque object (the pure crate can't
@@ -20,7 +23,49 @@ export type ParamSpec = {
   options?: string[];
   validate?: string;
   description?: string;
+  /** For a `file` input: where the file lands in the Workspace. */
+  path?: string;
+  /** For a `file` input: the largest file it takes, in bytes. */
+  max_size?: number;
 };
+
+/** A file a run was started with, as the run's `params` holds it: the
+ * uploaded file's name, size and digest, and the run it was taken from when
+ * reused. The name is what the uploader sent: show it as text only. */
+export type PinnedFile = { filename: string; size: number; sha256: string; from_run?: string };
+
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/** A run param read as a file, or null when it is not one. `size` may be a
+ * number or its text, as `priorParamsAsWritten` gives every number. */
+export function asPinnedFile(v: unknown): PinnedFile | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.filename !== "string" || typeof o.sha256 !== "string" || !SHA256.test(o.sha256)) return null;
+  const size =
+    typeof o.size === "number" ? o.size : typeof o.size === "string" && /^\d+$/.test(o.size) ? Number(o.size) : NaN;
+  if (!Number.isSafeInteger(size) || size < 0) return null;
+  const out: PinnedFile = { filename: o.filename, size, sha256: o.sha256 };
+  if (typeof o.from_run === "string") out.from_run = o.from_run;
+  return out;
+}
+
+/** A run param's value as text: a file as its name and size (and the run it
+ * came from, when reused), a string as it is, anything else as JSON. */
+export function paramValueText(v: unknown): string {
+  const file = asPinnedFile(v);
+  if (file) {
+    const what = `${file.filename} (${formatSize(file.size)})`;
+    return file.from_run ? `${what}, from Run ${file.from_run}` : what;
+  }
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+/** Whether the form can start a run: the pipeline declares `on: manual`, and
+ * it has no file input, which the browser cannot supply yet. */
+export function canRunForm(iface: { manual: boolean; inputs: ParamSpec[] } | null | undefined): boolean {
+  return !!iface?.manual && !iface.inputs.some((s) => s.type === "file");
+}
 
 /** A single field's live value. Booleans are real bools (checkbox); everything
  * else is authored as a string in its widget and coerced at request time. */
@@ -65,6 +110,7 @@ export function initialValues(specs: ParamSpec[]): Record<string, FieldValue> {
  * Never evaluates `validate:` (server-only). */
 export function validateField(spec: ParamSpec, value: FieldValue): string | null {
   if (spec.type === "boolean") return null; // a checkbox always has a value
+  if (spec.type === "file") return null; // no value in the form; the form cannot run (canRunForm)
   const s = typeof value === "string" ? value : String(value ?? "");
   const empty = s.trim() === "";
   if (empty) return spec.required ? "required" : null;
@@ -104,6 +150,7 @@ export function toRequestParams(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const spec of specs) {
+    if (spec.type === "file") continue; // no value the form can send
     const v = values[spec.name];
     if (spec.type === "boolean") {
       out[spec.name] = booleanOf(v) ?? false;
@@ -162,16 +209,23 @@ export function priorParamsAsWritten(runJson: string): Record<string, unknown> {
  * checks, drop prior params the interface no longer declares, and start a
  * param whose prior value no longer passes (an option since removed, a type
  * since changed) from its default instead. `dropped` and `reset` name those,
- * so the UI can say what it did not carry over. */
+ * and `notCarried` names file inputs the prior run had, which a new run does
+ * not take over, so the UI can say what it did not carry over. */
 export function reconcilePrefill(
   specs: ParamSpec[],
   prior: Record<string, unknown>,
-): { values: Record<string, FieldValue>; dropped: string[]; reset: string[] } {
+): { values: Record<string, FieldValue>; dropped: string[]; reset: string[]; notCarried: string[] } {
   const values: Record<string, FieldValue> = {};
   const reset: string[] = [];
+  const notCarried: string[] = [];
   for (const spec of specs) {
     if (!Object.prototype.hasOwnProperty.call(prior, spec.name)) {
       values[spec.name] = paramInitialValue(spec);
+      continue;
+    }
+    if (spec.type === "file") {
+      values[spec.name] = paramInitialValue(spec);
+      notCarried.push(spec.name);
       continue;
     }
     const raw = prior[spec.name];
@@ -192,5 +246,5 @@ export function reconcilePrefill(
   }
   const declared = new Set(specs.map((s) => s.name));
   const dropped = Object.keys(prior).filter((k) => !declared.has(k));
-  return { values, dropped, reset };
+  return { values, dropped, reset, notCarried };
 }

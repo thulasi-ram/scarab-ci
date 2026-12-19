@@ -38,10 +38,15 @@ export const RETRIES_RUN_ID = "0190f8a2000071fb8c00a11c3e5d7f34";
 // The REJECTED run: a.kim rejected its `approve` gate, its only failed step,
 // so it reads Rejected. The first failed row of /acme/orders-api.
 export const REJECTED_RUN_ID = "0190f8a2000071fb8c00d3e9107a2727";
+// The FILE run: a `release-notes` run started with a file input, whose
+// Inputs tab shows the file's name and size. Served by its own route only,
+// in no run list. /acme/scarab/runs/<id>.
+export const FILE_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d41";
 
 // ── Run pipeline launcher ─────────────────────────────────────────────────
 // The manual catalog at any ref: `release` takes a spread of typed inputs,
-// `deploy` a few, `docs` none, and one file that does not parse.
+// `deploy` a few, `docs` none, `release-notes` a file, and one file that does
+// not parse.
 export const MOCK_PIPELINE_SHA = "7c2e91d4b0a1f6e3c58d92a7b4e0f1c3d2a9b8e7";
 export const MOCK_REFS = [
   { name: "main", kind: "branch", short_sha: MOCK_PIPELINE_SHA.slice(0, 7) },
@@ -53,6 +58,7 @@ export const mockCatalog = [
   { name: "release", manual: true, api: true },
   { name: "deploy", manual: true, api: false },
   { name: "docs", manual: true, api: false },
+  { name: "release-notes", manual: true, api: true },
   { name: "nightly-bench", manual: false, api: false, error: "line 14: unknown key `timout` (did you mean `timeout`?)" },
 ];
 export const mockInputs: Record<string, unknown[]> = {
@@ -69,6 +75,17 @@ export const mockInputs: Record<string, unknown[]> = {
     { name: "environment", type: "choice", required: true, options: ["staging", "production"] },
     { name: "image_tag", type: "string", required: true },
     { name: "canary", type: "boolean", required: false, default: false },
+  ],
+  "release-notes": [
+    {
+      name: "notes",
+      type: "file",
+      required: true,
+      path: "notes/release.md",
+      max_size: 5 * 1024 * 1024,
+      description: "The release notes, in Markdown.",
+    },
+    { name: "version", type: "string", required: true },
   ],
 };
 
@@ -873,6 +890,36 @@ export const rejectedRunStatus: RunStatusDto = {
     { id: "ship", status: "skipped", attempts: 0, needs: ["approve"], attempt_list: [] },
   ],
 };
+// The FILE run's status: one step that read the file.
+export const fileRunStatus: RunStatusDto = {
+  id: FILE_RUN_ID,
+  status: "succeeded",
+  run_number: 121,
+  pipeline: "release-notes",
+  trigger_title: "Notes for 0.8.1",
+  origin_pr_base: null,
+  params: {
+    notes: {
+      filename: "release.md",
+      size: 1234,
+      sha256: "3f0c6d2b9a8e7f1c4d5b6a7e8f9c0d1b2a3e4f5c6d7b8a9e0f1c2d3b4a5e6f7c",
+    },
+    version: "0.8.1",
+  } as unknown as RunStatusDto["params"],
+  snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  steps: [
+    {
+      id: "publish",
+      status: "succeeded",
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        { id: "a1", started_at: ago(12 * min), finished_at: ago(11 * min), failed: false, outcome: "succeeded" },
+      ],
+    },
+  ],
+};
+
 const rjv = sse(REJECTED_RUN_ID);
 export const rejectedEventsBody = [
   rjv(ago(32 * min + 5000), {

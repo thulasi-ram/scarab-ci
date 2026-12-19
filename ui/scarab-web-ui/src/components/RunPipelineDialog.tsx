@@ -19,6 +19,7 @@ import { createEffect, createResource, createSignal, For, Show } from "solid-js"
 import { useNavigate } from "@solidjs/router";
 import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError, DISPATCH_REF_MOVED } from "../api/client";
 import {
+  canRunForm,
   initialValues,
   reconcilePrefill,
   validateForm,
@@ -33,6 +34,7 @@ import { Checkbox, Field, Input } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
+import { formatSize } from "../log-stream";
 import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
@@ -113,6 +115,7 @@ export default function RunPipelineDialog(props: {
   const [moved, setMoved] = createSignal<string | null>(null);
   const [dropped, setDropped] = createSignal<string[]>([]);
   const [reset, setReset] = createSignal<string[]>([]);
+  const [notCarried, setNotCarried] = createSignal<string[]>([]);
   const [submitting, setSubmitting] = createSignal(false);
   const [reason, setReason] = createSignal("");
 
@@ -128,10 +131,12 @@ export default function RunPipelineDialog(props: {
       setValues(r.values);
       setDropped(r.dropped);
       setReset(r.reset);
+      setNotCarried(r.notCarried);
     } else {
       setValues(initialValues(i.inputs));
       setDropped([]);
       setReset([]);
+      setNotCarried([]);
     }
     setFieldErrors({});
     setFormError(null);
@@ -149,7 +154,7 @@ export default function RunPipelineDialog(props: {
 
   const required = () => (ifaceValue()?.inputs ?? []).filter((s) => s.required);
   const optional = () => (ifaceValue()?.inputs ?? []).filter((s) => !s.required);
-  const canRun = () => !!ifaceValue()?.manual;
+  const canRun = () => canRunForm(ifaceValue());
 
   async function submit() {
     const i = ifaceValue();
@@ -357,6 +362,14 @@ export default function RunPipelineDialog(props: {
                     <span class="mono">{reset().join(", ")}</span></span>
                   </p>
                 </Show>
+                <Show when={notCarried().length > 0}>
+                  <p class="rpd-notice">
+                    <Icon icon="info" size={13} />
+                    <span>{notCarried().length === 1 ? "A file input is" : "File inputs are"} not
+                    carried over from the earlier run:{" "}
+                    <span class="mono">{notCarried().join(", ")}</span></span>
+                  </p>
+                </Show>
                 <Show when={required().length > 0}>
                   <ModalSection n={1} title="Required">
                     <Grid specs={required()} />
@@ -407,6 +420,25 @@ function ParamField(props: {
       <div class="rpd-cell rpd-bool">
         <Checkbox checked={props.value === true} onChecked={(v) => props.onChange(v)} label={label} help={spec.description} />
       </div>
+    );
+  }
+
+  if (spec.type === "file") {
+    return (
+      <Field class="rpd-cell" label={label} required={spec.required} help={spec.description}>
+        <p class="dlg-ctx">
+          A file
+          <Show when={spec.path}>
+            {(p) => (
+              <>
+                {" "}placed at <span class="mono">{p()}</span>
+              </>
+            )}
+          </Show>
+          <Show when={spec.max_size}>{(m) => <>, up to {formatSize(m())}</>}</Show>. A run with a file input
+          cannot be started from the browser yet.
+        </p>
+      </Field>
     );
   }
 

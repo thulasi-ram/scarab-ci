@@ -3,11 +3,7 @@
 // and starts a new run filled in with these inputs.
 import { For, Show } from "solid-js";
 import Icon from "./Icon";
-
-/** An input's value as text: strings as they are, everything else as JSON. */
-export function inputText(v: unknown): string {
-  return typeof v === "string" ? v : JSON.stringify(v);
-}
+import { paramValueText } from "../params";
 
 export default function RunInputs(props: {
   params: Record<string, unknown>;
@@ -38,7 +34,7 @@ export default function RunInputs(props: {
               <div class="ri-row">
                 <dt class="mono">{k}</dt>
                 <dd class="mono" classList={{ str: typeof v === "string" }}>
-                  {inputText(v)}
+                  {paramValueText(v)}
                 </dd>
               </div>
             )}
