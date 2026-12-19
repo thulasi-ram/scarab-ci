@@ -640,7 +640,7 @@ fn nothing_written_in_the_pipeline_may_cache_or_publish_the_file() {
         "{ name: a, type: file, path: notes/a.md }, { name: b, type: file, path: notes2/b.md }",
         "{ id: a, image: busybox, outputs: [notes3], cache: { dirs: [notesx], key: [k] } }",
     ));
-    // A library's Steps never get the file: their Cache is their own.
+    // A library Step that binds no file gets none: its Cache is its own.
     compile_with(
         &with_inputs(
             MANUAL,
