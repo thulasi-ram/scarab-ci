@@ -17,7 +17,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, ConnectionSlot, InstallationState,
     PluginCapability, PluginConnection, PluginConnectionAuthScheme, PluginInstallation,
-    PluginManifest, PluginStore, PluginStoreError, RequestRule, RuntimeStatus,
+    PluginManifest, PluginStore, PluginStoreError, RequestRule, RuntimeStatus, DEFAULT_CONNECTION,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -49,6 +49,7 @@ fn installation(org: &str, name: &str, id: &str) -> PluginInstallation {
                     path: "/api/v1/applications".into(),
                     query: vec!["projects".into()],
                 }],
+                multiple: false,
             }],
             config_keys: vec![],
             gates: Default::default(),
@@ -77,6 +78,7 @@ fn binding(installation_id: &str, base_url: &str, credential_ref: &str) -> Plugi
     PluginConnection {
         installation_id: installation_id.into(),
         slot: "argocd".into(),
+        name: DEFAULT_CONNECTION.into(),
         base_url: base_url.into(),
         auth_scheme: PluginConnectionAuthScheme::Bearer,
         credential_ref: credential_ref.into(),
@@ -92,6 +94,7 @@ fn entry(installation_id: &str, path: &str, started_at: i64) -> BrokerJournalEnt
         phase: BrokerJournalPhase::End,
         installation_id: installation_id.into(),
         slot: "argocd".into(),
+        connection: Some(DEFAULT_CONNECTION.into()),
         method: "GET".into(),
         path: path.into(),
         upstream_path: Some(path.into()),
@@ -123,12 +126,12 @@ async fn a_re_bind_replaces_the_binding_whole_and_returns_the_old_key() {
     db.install(&installation("acme", "argocd", "0000000001"))
         .await
         .unwrap();
-    assert_eq!(db.connection("0000000001", "argocd").await.unwrap(), None);
+    assert_eq!(db.connection("0000000001", "argocd", DEFAULT_CONNECTION).await.unwrap(), None);
 
     let first = binding("0000000001", "https://argo.acme.test", "pc-one");
     assert_eq!(db.put_connection(&first).await.unwrap(), None);
     assert_eq!(
-        db.connection("0000000001", "argocd").await.unwrap(),
+        db.connection("0000000001", "argocd", DEFAULT_CONNECTION).await.unwrap(),
         Some(first.clone())
     );
 
@@ -220,9 +223,11 @@ async fn the_schema_admits_bearer_only() {
     // The domain cannot spell another scheme; the CHECK is the backstop for
     // anything that writes the table some other way.
     let refused = sqlx::query(
-        "INSERT INTO plugin_connections
-             (installation_id, slot, base_url, auth_scheme, credential_ref, updated_by, updated_at)
-         VALUES ('0000000001', 'argocd', 'https://argo.test', 'basic', 'pc-x', 'amy', 1)",
+        "INSERT INTO plugin_slot_connections
+             (installation_id, slot, name, base_url, auth_scheme, credential_ref, updated_by,
+              updated_at)
+         VALUES ('0000000001', 'argocd', 'default', 'https://argo.test', 'basic', 'pc-x', 'amy',
+                 1)",
     )
     .execute(&tdb.pool)
     .await;
@@ -249,13 +254,13 @@ async fn unbind_and_uninstall_return_the_credential_keys() {
         .unwrap();
 
     let removed = db
-        .delete_connection("0000000002", "argocd")
+        .delete_connection("0000000002", "argocd", DEFAULT_CONNECTION)
         .await
         .unwrap()
         .expect("it was bound");
     assert_eq!(removed.credential_ref, "pc-flux");
     assert_eq!(
-        db.delete_connection("0000000002", "argocd").await.unwrap(),
+        db.delete_connection("0000000002", "argocd", DEFAULT_CONNECTION).await.unwrap(),
         None
     );
 
