@@ -695,7 +695,13 @@ impl PluginStore for PostgresDb {
             .collect();
         link_bindings_an_upgrade_blocks(&current.manifest, &upgrade.manifest, &links)
             .map_err(PluginStoreError::Conflict)?;
-        let gone_links = link_bindings_of_connections(&upgrade.manifest, &gone);
+        // The links made for them, under either manifest: a link slot the
+        // upgrade drops with its connection slot is in the installed one
+        // only.
+        let mut gone_links = link_bindings_of_connections(&current.manifest, &gone);
+        gone_links.extend(link_bindings_of_connections(&upgrade.manifest, &gone));
+        gone_links.sort();
+        gone_links.dedup();
         let (gone_slots, gone_names): (Vec<String>, Vec<String>) = gone.into_iter().unzip();
 
         let manifest = |m: &PluginManifest| {
@@ -738,8 +744,6 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
         connection_credential_refs.sort();
-        // Their links go with them, last base URLs and all.
-        forget_links_of_gone_connections(&mut tx, &current.id, gone_links).await?;
         // A dropped link slot keeps its last base URL, as a clear does: a
         // later manifest that declares it again finds it cleared, not never
         // set, so setting it to another URL still needs a step-up.
@@ -757,6 +761,11 @@ impl PluginStore for PostgresDb {
         .execute(&mut *tx)
         .await
         .map_err(plugin_store_err)?;
+        // The links of the connections that went go with them, last base
+        // URLs and all: after the statement above, which would otherwise
+        // keep those of a dropped link slot, so a connection bound later
+        // under the same name never inherits one.
+        forget_links_of_gone_connections(&mut tx, &current.id, gone_links).await?;
 
         // A new image is new code: the runtime proves isolation again before
         // it starts (ADR-0072 §9), and the state version moves so a status

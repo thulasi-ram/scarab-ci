@@ -1667,3 +1667,76 @@ async fn removing_a_connection_clears_its_links_and_an_upgrade_cannot_strand_the
         .is_some());
     tdb.cleanup().await;
 }
+
+/// Review re-check: an upgrade that drops a per-connection link slot with
+/// its connection slot forgets the links of the connections that went,
+/// last base URLs included, so a later manifest that declares both again
+/// finds `(dashboard, qa)` never set and a link for a new `qa` asks for a
+/// step-up. Kills: a dropped link slot's per-connection last base URLs kept.
+#[tokio::test]
+async fn an_upgrade_dropping_a_link_slot_with_its_connections_forgets_their_links() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let mut argo = per_connection_installation("acme", "argocd", "0000000001");
+    argo.manifest.connections.push(ConnectionSlot {
+        name: "github".into(),
+        auth_schemes: vec!["bearer".into()],
+        read_rules: vec![],
+        multiple: false,
+    });
+    db.install(&argo).await.unwrap();
+    let id = "0000000001";
+    db.put_connection(&PluginConnection {
+        installation_id: id.into(),
+        slot: "argocd".into(),
+        name: "qa".into(),
+        base_url: "https://qa.argo.internal".into(),
+        auth_scheme: PluginConnectionAuthScheme::Bearer,
+        credential_ref: "pc-qa".into(),
+        ca_pem: None,
+        updated_by: "amy".into(),
+        updated_at: 1,
+        suspended: None,
+    })
+    .await
+    .unwrap();
+    db.put_link_binding(
+        &PluginLinkBinding {
+            connection: "qa".into(),
+            ..link_binding(id, "dashboard", "https://qa.example")
+        },
+        &LinkSlotState::NeverSet,
+    )
+    .await
+    .unwrap();
+
+    let mut next = argo.manifest.clone();
+    next.connections.retain(|s| s.name == "github");
+    next.links.clear();
+    let upgrade = PluginUpgrade {
+        image: argo.image.clone(),
+        manifest: next,
+        manifest_sha256: "1".repeat(64),
+        source: format!("github.com/acme/argocd//manifest.json@{}", "2".repeat(40)),
+        source_connection: None,
+        approved_by: "bob".into(),
+        approved_at: 9_000,
+        step_up_ref: None,
+    };
+    let upgraded = db
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &upgrade)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(upgraded.connection_credential_refs, vec!["pc-qa".to_string()]);
+    assert_eq!(
+        db.link_slot_states(id)
+            .await
+            .unwrap()
+            .remove(&("dashboard".to_string(), "qa".to_string())),
+        None,
+        "never set: a link for a new `qa` asks for a step-up"
+    );
+    tdb.cleanup().await;
+}
