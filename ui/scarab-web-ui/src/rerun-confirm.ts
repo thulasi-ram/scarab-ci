@@ -1,4 +1,4 @@
-// Copy derivations for the rerun/retry CONFIRM popover (git-bug 4afaa3e): the
+// Copy derivations for the rerun/retry CONFIRM dialog (git-bug 4afaa3e): the
 // affordance names the WHOLE cascade before the click lands, from the engine's
 // own plan — never a client-side DAG estimate that could drift.
 //
@@ -21,7 +21,7 @@ import {
   type RerunPlan,
 } from "./snapshot-retention";
 
-/** Which button opened the popover. Retry stays in the current version
+/** Which button opened the dialog. Retry stays in the current version
  * (another attempt, no fork); rerun forks a new one. Ask anyway is a rerun
  * of a manual gate its `skip_when` skipped, without the condition, so a
  * person decides. */
@@ -58,7 +58,7 @@ export function planForKind(plan: RerunPlan, kind: ConfirmKind): RerunPlan {
  * (design §3); any widening forces the list too — regeneration deserves rows. */
 export const LIST_THRESHOLD = 4;
 
-/** The popover's headline: what is being asked. */
+/** The dialog's headline: what is being asked. */
 export function confirmHeadline(kind: ConfirmKind, target: string): string {
   if (kind === "ask_anyway") return `Ask a person to decide ${target}?`;
   return kind === "retry" ? `Retry ${target}?` : `Rerun from ${target}?`;

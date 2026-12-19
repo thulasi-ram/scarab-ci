@@ -15,7 +15,9 @@
 //
 // The dialog is portalled to <body>, closes on Escape and on a click on the
 // scrim (both ignored while `busy`), and takes focus on open: the control
-// marked `autofocus`, or else the dialog.
+// marked `autofocus`, or else the dialog. Tab and Shift+Tab cycle through the
+// dialog's controls without leaving it, and focus goes back to the control
+// that opened it on close.
 import { createUniqueId, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import Icon from "./Icon";
@@ -40,6 +42,7 @@ export default function Modal(props: {
   children: JSX.Element;
 }) {
   const titleId = createUniqueId();
+  const purposeId = createUniqueId();
   let dialog: HTMLDivElement | undefined;
   let downOnScrim = false;
   const close = () => {
@@ -49,7 +52,9 @@ export default function Modal(props: {
   onMount(() => {
     const opener = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
+      if (!dialog || !takesKeys(dialog, e)) return;
       if (e.key === "Escape") close();
+      else if (e.key === "Tab") keepTabInside(dialog, e);
     };
     document.addEventListener("keydown", onKey);
     onCleanup(() => {
@@ -79,6 +84,7 @@ export default function Modal(props: {
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-describedby={props.purpose ? purposeId : undefined}
           tabindex="-1"
         >
           <div class="dlg-h">
@@ -89,10 +95,12 @@ export default function Modal(props: {
               <Show when={props.icon}>
                 <Icon icon={props.icon!} size={18} />
               </Show>
-              {props.title}
+              <span class="dlg-tt">{props.title}</span>
             </h2>
             <Show when={props.purpose}>
-              <p class="dlg-p">{props.purpose}</p>
+              <p class="dlg-p" id={purposeId}>
+                {props.purpose}
+              </p>
             </Show>
             <button class="dlg-x" type="button" aria-label="Close" onClick={close} disabled={props.busy}>
               <Icon icon="x" size={16} />
@@ -114,6 +122,41 @@ export default function Modal(props: {
       </div>
     </Portal>
   );
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Whether this dialog answers Escape and Tab: only the top one does. One
+ * opened over another (a step-up over a form) is portalled after it, so it is
+ * the last `.dlg` in the page; the command palette sits above every dialog,
+ * so while it is open, or the key comes from inside it, no dialog answers. */
+function takesKeys(dialog: HTMLElement, e: KeyboardEvent): boolean {
+  const open = document.querySelectorAll(".dlg");
+  if (open[open.length - 1] !== dialog) return false;
+  const from = e.target instanceof Element ? e.target : null;
+  return !from?.closest(".cmdk") && !document.querySelector(".cmdk");
+}
+
+/** Wrap Tab at the dialog's edges, so focus never reaches the page behind
+ * the scrim. */
+function keepTabInside(dialog: HTMLElement, e: KeyboardEvent) {
+  const controls = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+  if (controls.length === 0) {
+    e.preventDefault();
+    dialog.focus();
+    return;
+  }
+  const first = controls[0]!;
+  const last = controls[controls.length - 1]!;
+  const at = document.activeElement;
+  if (e.shiftKey && (at === first || at === dialog || !dialog.contains(at))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (at === last || !dialog.contains(at))) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 /** A numbered section of a dialog body: `01 Target`, `02 Approvers`, … */

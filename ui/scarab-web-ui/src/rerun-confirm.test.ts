@@ -1,5 +1,5 @@
-// The confirm popover's copy derivations (git-bug 4afaa3e) — pure functions,
-// the no-DOM vitest tier. The popover component only lays these out.
+// The confirm dialog's copy derivations (git-bug 4afaa3e) — pure functions,
+// the no-DOM vitest tier. The dialog component only lays these out.
 import { describe, it, expect } from "vitest";
 import {
   confirmFootnote,

@@ -909,7 +909,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* A gate verdict (slice b, crit. 5):
  * the step pane's status line and the DAG node's meta tint. */
 .gate-status {
-  padding: 2px 12px 8px;
+  padding: 2px 16px 8px;
   font: var(--t-mono);
   color: var(--muted-sage);
   overflow-wrap: anywhere;
@@ -943,42 +943,38 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   gap: 6px;
   margin: 0;
 }
-.rd-widened { color: var(--warn); padding: 6px 14px; border-bottom: 1px solid var(--border-soft); }
+.rd-widened { color: var(--warn); padding: 6px 16px; border-bottom: 1px solid var(--border-soft); }
 
-/* The rerun/retry CONFIRM popover (git-bug 4afaa3e): portalled + fixed, the
-   SearchSelect machinery, sized for a sentence or a grouped step list. */
-.rc-pop {
-  position: fixed; z-index: 1000;
-  width: 360px; max-width: calc(100vw - 16px);
-  padding: 12px 14px;
-  background: var(--emerald-elevated); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-  font: var(--t-body);
+/* The rerun/retry CONFIRM dialog body (a Modal; the body scrolls a long
+   list and keeps the footer in view). */
+.rc-warning, .rc-gate {
+  display: flex; align-items: flex-start; gap: 6px;
+  margin: 0; font: var(--t-body); line-height: 1.45;
 }
-.rc-headline { margin: 0 0 8px; font: var(--t-label); }
-.rc-warning {
-  display: flex; align-items: center; gap: 6px;
-  margin: 0 0 8px; color: var(--warn);
-}
-.rc-sentence { margin: 0 0 10px; line-height: 1.45; }
-.rc-unavailable { margin: 0 0 10px; color: var(--muted-sage); }
-.rc-group { margin: 0 0 8px; }
+.rc-warning svg, .rc-gate svg { flex: none; margin-top: 3px; }
+.rc-warning { color: var(--warn); }
+.rc-gate { color: var(--emerald); }
+.rc-sentence { margin: 0; font: var(--t-body); line-height: 1.45; }
+.rc-unavailable { margin: 0; font: var(--t-body); color: var(--muted-sage); }
+.rc-group { margin: 0; }
 .rc-group-title {
-  margin: 0 0 4px; font: var(--t-label);
+  margin: 0 0 8px; font: var(--t-label);
   color: var(--soft-white);
 }
-.rc-row {
-  display: flex; align-items: baseline; gap: 10px;
-  padding: 2px 0 2px 8px;
+/* Two columns over the whole group: every reason starts at the same x, and a
+   long reason wraps within its own column, not under the step name. */
+.rc-list {
+  display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr);
+  gap: 6px 16px; margin: 0; padding: 0 0 0 8px; list-style: none;
 }
-.rc-step { flex: none; }
-.rc-note { color: var(--muted-sage); }
-.rc-gate {
-  display: flex; align-items: center; gap: 6px;
-  margin: 0 0 8px; color: var(--emerald);
+.rc-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.rc-step { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
+.rc-note { min-width: 0; font: var(--t-body); line-height: 1.45; color: var(--muted-sage); }
+@media (max-width: 560px) {
+  .rc-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .rc-note { margin-bottom: 6px; }
 }
-.rc-foot { margin: 0 0 10px; color: var(--muted-sage); }
-.rc-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.rc-foot { margin: 0; font: var(--t-body); line-height: 1.45; color: var(--muted-sage); }
 
 /* The TOCTOU disclosure toast (git-bug 4afaa3e): the executed plan was wider
    than the previewed one. Fixed, dismissible, auto-fades via timer in JS. */
@@ -1915,8 +1911,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .runlist { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: transparent; }
 .runrow {
   position: relative;
-  display: grid; grid-template-columns: 22px 52px minmax(0, 1fr) 180px; gap: 0 12px; align-items: start;
-  padding: 14px 24px; cursor: pointer;
+  /* The row's inset, mark column and column gap, which the replaced-Runs
+     rail below is drawn from. */
+  --rr-pad-x: 24px; --rr-mark-w: 22px; --rr-col-gap: 12px;
+  display: grid; grid-template-columns: var(--rr-mark-w) 52px minmax(0, 1fr) 180px; gap: 0 var(--rr-col-gap); align-items: start;
+  padding: 14px var(--rr-pad-x); cursor: pointer;
 }
 .runrow:hover { background: color-mix(in srgb, var(--emerald) 8%, transparent); }
 .runrow.refused { cursor: default; }
@@ -2059,17 +2058,25 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .runrow.ok .rr-l2 { color: var(--muted-sage); }
 
 /* Runs a newer one replaced: a strip under the replacer, `▸ 3 replaced
-   Runs #148 #146 #144` and when they started, on the row's grid. Open, the
-   replaced Runs follow as rows on a faint tint. A rail joins them: from the
-   replacer's mark down the mark column to the strip (an elbow when closed)
-   and on through the open rows to the last one's mark. */
+   Runs #148 #146 #144` and when they started, on the row's grid, starting
+   under the replacer's #N. The replacer and its strip are one unit: the
+   replacer drops its bottom padding to the strip, and a hover on either
+   bands both. Open, the replaced Runs follow as rows on a faint tint. A rail
+   joins them: from the replacer's mark down the mark column to the strip (an
+   elbow into its chevron when closed) and on through the open rows to the
+   last one's mark. */
+.runrow.rr-host { padding-bottom: 8px; }
 .rr-strip {
+  --rr-pad-x: 24px; --rr-mark-w: 22px; --rr-col-gap: 12px;
   position: relative;
-  display: grid; grid-template-columns: 22px 52px minmax(0, 1fr) 180px; gap: 0 12px; align-items: baseline;
-  padding: 0 24px 12px; margin-top: -6px;
+  display: grid; grid-template-columns: var(--rr-mark-w) 52px minmax(0, 1fr) 180px; gap: 0 var(--rr-col-gap); align-items: baseline;
+  padding: 0 var(--rr-pad-x) 12px;
 }
+.runrow.rr-host:hover + .rr-strip,
+.runrow.rr-host:has(+ .rr-strip:hover),
+.rr-strip:hover { background: color-mix(in srgb, var(--emerald) 8%, transparent); }
 .rr-disc {
-  grid-column: 3; justify-self: start;
+  grid-column: 2 / 4; justify-self: start;
   display: inline-flex; align-items: baseline; gap: 5px;
   border: 0; background: none; padding: 0; cursor: pointer; text-align: left;
   font: var(--t-body); color: var(--muted-sage);
@@ -2081,15 +2088,22 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .rr-disc:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: var(--radius-sm); }
 .rr-strip-nums { font: var(--t-mono); color: var(--muted-sage); margin-left: 8px; }
 .rr-strip-span { grid-column: 4; justify-self: end; font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
+/* The rail runs through the middle of the 18px mark: 8px in from the mark
+   column's left edge, 2px wide. */
 .runrow.rr-host::after, .rr-strip::before, .runrow.rr-kid::before {
-  content: ""; position: absolute; left: 32px; border-left: 2px solid var(--border);
+  content: ""; position: absolute; left: calc(var(--rr-pad-x) + 8px); border-left: 2px solid var(--border);
 }
 .runrow.rr-host::after { top: 38px; bottom: 0; }
-.rr-strip::before { top: 0; height: 11px; }
-.rr-strip.open::before { height: auto; bottom: 0; }
+.rr-strip::before { display: none; }
+.rr-strip.open::before { display: block; top: 0; bottom: 0; }
+/* Closed, the rail ends in a rounded elbow that runs into the chevron, which
+   starts the next column. */
 .rr-strip::after {
-  content: ""; position: absolute; left: 32px; top: 9px; width: 12px;
-  border-top: 2px solid var(--border); border-bottom-left-radius: 4px;
+  content: ""; position: absolute; top: 0; height: 11px;
+  left: calc(var(--rr-pad-x) + 8px);
+  width: calc(var(--rr-mark-w) + var(--rr-col-gap) - 8px);
+  border-left: 2px solid var(--border); border-bottom: 2px solid var(--border);
+  border-bottom-left-radius: 6px;
 }
 .rr-strip.open::after { display: none; }
 .runrow.rr-kid { background: color-mix(in srgb, var(--pine-deep) 45%, transparent); }
@@ -2142,14 +2156,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .rl-panel { position: fixed; left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; max-height: 80vh; overflow-y: auto; }
   .rl-prow { grid-template-columns: 1fr; gap: 4px; }
 
-  .runrow { grid-template-columns: 22px minmax(0, 1fr); padding: 14px 16px; }
+  .runrow { --rr-pad-x: 16px; grid-template-columns: var(--rr-mark-w) minmax(0, 1fr); }
   .rr-day { padding-left: 16px; padding-right: 16px; }
   /* The strip drops its time span; the numbers wrap under the words. The
      rail follows the mark, which sits 20px lower on a phone. */
-  .rr-strip { grid-template-columns: 22px minmax(0, 1fr); padding: 0 16px 12px; }
+  .rr-strip { --rr-pad-x: 16px; grid-template-columns: var(--rr-mark-w) minmax(0, 1fr); }
   .rr-disc { grid-column: 2; }
-  .rr-strip-span, .rr-strip-gap { display: none; }
-  .runrow.rr-host::after, .rr-strip::before, .rr-strip::after, .runrow.rr-kid::before { left: 24px; }
+  .rr-strip-span { display: none; }
   .runrow.rr-host::after { top: 55px; }
   .runrow.rr-kid.last::before { height: 43px; }
   .rr-num { display: none; }
@@ -3834,8 +3847,12 @@ a.lgtog { text-decoration: none; }
 .rd-attn-part.allowed:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
 
 /* A matrix in the graph: its cells under one heading naming the step and its
-   keys. Canvas tokens only. */
+   keys. Canvas tokens only. Columns centre their items, and edges leave and
+   enter a node at its middle, so a heading above the cells would push them
+   below the middle of the column and bend an edge to a lone step beside them.
+   An empty line of the heading's height under the cells keeps them centred. */
 .dag-mx { display: flex; flex-direction: column; gap: 18px; }
+.dag-mx::after { content: "\00a0"; font: var(--t-mono); margin-top: -10px; visibility: hidden; }
 .dag-mxh {
   font: var(--t-mono); color: var(--terminal-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: var(--node-w, 320px);
@@ -3919,7 +3936,8 @@ a.lgtog { text-decoration: none; }
 .sp-status.warning { color: var(--warn); }
 .sp-reason { color: var(--muted-sage); flex: 0 1 auto; }
 .sp-aside { color: var(--muted-sage); flex: 0 2 auto; }
-.sp-times { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0; font: var(--t-body); }
+/* The try's times, inset as the tries band above it is. */
+.sp-times { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 6px 16px 4px; font: var(--t-body); }
 .sp-files { flex: none; margin-right: 16px; white-space: nowrap; }
 @media (max-width: 640px) {
   .sp-tries { flex-wrap: wrap; white-space: normal; }
@@ -4211,6 +4229,8 @@ a.lgtog { text-decoration: none; }
 .person-id { display: block; margin-top: 2px; }
 .access-panel .panel-h { flex-wrap: wrap; }
 .access-panel .panel-h .btn { white-space: nowrap; }
+/* A button in a panel heading: its icon and label on one centre line. */
+.panel-h .btn { display: inline-flex; align-items: center; gap: 6px; }
 .access-panel .panel-h .oenv-actions { flex-wrap: wrap; }
 .access-note { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Access that comes from an org role: listed under its own group row for the
@@ -4254,6 +4274,10 @@ a.lgtog { text-decoration: none; }
 .dup-items { margin-top: 2px; color: var(--sage); overflow-wrap: anywhere; }
 .oenv-rows { display: grid; gap: 6px; }
 .oenv-row { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 6px; align-items: center; }
+/* A privilege grant's image: the digest on a line of its own, at the
+   dialog's full width, then its capabilities, privileged and remove. */
+.oenv-row.env-grant-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.oenv-row.env-grant-row > :first-child { grid-column: 1 / -1; }
 @media (max-width: 560px) {
   .oenv-row { grid-template-columns: 1fr auto; }
   .oenv-row > :nth-child(2) { grid-column: 1; }
@@ -4558,10 +4582,15 @@ a.lgtog { text-decoration: none; }
 .refusal .ra { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* --- DAG: library group (variant A) and origin chip (variant B) --- */
+/* The box's steps sit at its vertical middle, level with a step beside the
+   box, so an edge between them is straight: the header is in the first of
+   two equal `1fr` rows, and the empty last row is as tall as the header. */
 .dgroup {
   position: relative; border: 1px dashed var(--border-copper); border-radius: 5px;
-  padding: 8px 10px 10px; background: color-mix(in srgb, var(--copper) 4%, transparent);
+  display: grid; grid-template-rows: 1fr auto 1fr;
+  padding: 8px 10px; background: color-mix(in srgb, var(--copper) 4%, transparent);
 }
+.dgroup::after { content: ""; grid-row: 3; }
 .dgroup-h {
   margin: 0 0 8px;
   font: var(--t-mono); color: var(--copper);
@@ -4895,6 +4924,10 @@ code.c { font: var(--t-mono); color: var(--copper); }
   font: var(--t-title);
   line-height: 1.25; color: var(--soft-white);
 }
+.dlg-t > svg { flex: none; }
+/* A long name with no spaces (a step id) wraps rather than running under
+   the close button. */
+.dlg-tt { min-width: 0; overflow-wrap: anywhere; }
 .dlg-p { margin: 6px 0 0; font: var(--t-body); line-height: 1.5; color: var(--sage); }
 .dlg-x {
   position: absolute; top: 16px; right: 16px; display: inline-flex; padding: 4px;

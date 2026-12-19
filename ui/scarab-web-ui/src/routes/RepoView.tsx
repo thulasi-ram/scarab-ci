@@ -1477,7 +1477,6 @@ function ReplacedStrip(props: {
   return (
     <div class="rr-strip" classList={{ open: props.open }}>
       <span />
-      <span class="rr-strip-gap" />
       <button
         type="button"
         class="rr-disc"
