@@ -39,6 +39,10 @@ pub const MAX_FILENAME_CHARS: usize = 255;
 /// How long storing the file in object storage may take: 503 after it.
 const STORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long each clean-up step after a failed store may take: deleting the
+/// key, then the row. Past it the step is left to the sweep.
+const CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// `?filename=<name>[&max_size=<bytes>]`. Another key is 400.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -204,12 +208,25 @@ pub(crate) async fn upload(
         )),
     };
     if let Err(why) = stored {
-        // Best effort: what is left is the sweep's and the lifecycle rule's.
-        if let Err(e) = store.delete(&object_key).await {
-            tracing::warn!(key = %object_key, error = %e, "upload: could not delete a file that was not stored");
+        // Best effort, each within CLEANUP_TIMEOUT so a slow store does not
+        // hold the slot: what is left is the sweep's and the lifecycle rule's.
+        match tokio::time::timeout(CLEANUP_TIMEOUT, store.delete(&object_key)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(key = %object_key, error = %e, "upload: could not delete a file that was not stored")
+            }
+            Err(_) => {
+                tracing::warn!(key = %object_key, "upload: deleting a file that was not stored timed out")
+            }
         }
-        if let Err(e) = st.db.forget_upload(&id).await {
-            tracing::warn!(upload = %id, error = %e, "upload: could not delete the row of a file that was not stored");
+        match tokio::time::timeout(CLEANUP_TIMEOUT, st.db.forget_upload(&id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(upload = %id, error = %e, "upload: could not delete the row of a file that was not stored")
+            }
+            Err(_) => {
+                tracing::warn!(upload = %id, "upload: deleting the row of a file that was not stored timed out")
+            }
         }
         return Err(ApiError::Unavailable(format!("{why}; nothing is kept")));
     }

@@ -1070,9 +1070,13 @@ it reads it. These limits keep that bounded:
 | uploads one replica reads at once | 4 | 503 |
 | uploads one person sends at once, on one replica | 1 | 429 |
 | time to receive the body | 2 minutes in all, 30 seconds with no bytes | 408 |
+| time to store the file in the bucket | 60 seconds | 503, and nothing is kept |
 | size of one upload | `maxBytes` | 413 |
 | uploads one person holds that no Run has taken | 16 files, 64 MiB in all | 429 |
 | life of an upload no Run has taken | 24 hours | the server deletes it |
+
+An upload to a repository Scarab can no longer reach (its forge connection stopped covering it)
+is refused with 409, as a dispatch of it is: no Run of it could take the file.
 
 The first two count per replica: at 3 replicas, one person can send 3 files at once and the
 install reads up to 12. With 4 bodies in memory, and a copy of
