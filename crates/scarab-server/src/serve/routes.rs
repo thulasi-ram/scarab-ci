@@ -1112,6 +1112,23 @@ fn route_list(routes: Routes) -> Routes {
             &ops::PLUGIN_CONNECTION_DELETE,
             crate::api::plugin::admin::connections::delete_plugin_slot_connection,
         )
+        // ADR 0097 §7: suspending tightens (no step-up); resuming is the
+        // inverse, as re-enabling a killed plugin is.
+        .post(
+            "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/suspend",
+            &ops::PLUGIN_CONNECTION_SUSPEND,
+            crate::api::plugin::admin::connections::suspend_plugin_connection,
+        )
+        .post(
+            "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume",
+            &ops::PLUGIN_CONNECTION_RESUME,
+            crate::api::plugin::admin::connections::resume_plugin_connection,
+        )
+        .get(
+            "/v1/orgs/{org}/plugins/{name}/open-waits",
+            &ops::SETTINGS_READ,
+            crate::api::plugin::admin::waits::list_plugin_open_waits,
+        )
         .get(
             "/v1/orgs/{org}/plugins/{name}/links",
             &ops::SETTINGS_READ,
@@ -1126,6 +1143,17 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/orgs/{org}/plugins/{name}/links/{slot}",
             &ops::PLUGIN_LINK_DELETE,
             crate::api::plugin::admin::links::delete_plugin_link,
+        )
+        // A link per connection (ADR 0097 §11): the same operations.
+        .put(
+            "/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}",
+            &ops::PLUGIN_LINK_PUT,
+            crate::api::plugin::admin::links::put_plugin_link_connection,
+        )
+        .delete(
+            "/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}",
+            &ops::PLUGIN_LINK_DELETE,
+            crate::api::plugin::admin::links::delete_plugin_link_connection,
         )
         .get("/v1/connections", &ops::SETTINGS_READ, list_connections)
         .post(

@@ -23,7 +23,10 @@
 //                                                commit installed
 //   /acme/edge-gateway/runs/<PLUGIN>?gate=pass | exp | kill
 //                                                (`&frames=` picks its plugin
-//                                                frames: plugin-frames.ts)
+//                                                frames: plugin-frames.ts;
+//                                                `&conn=prod-eu` names the
+//                                                gate's chosen connection,
+//                                                `default` without it)
 //   /acme/orders-api/run                         the compile errors (pick release)
 //   /acme/orders-api?status=refused              refused rows
 import type { components } from "../api/schema";
@@ -367,6 +370,7 @@ function pluginRun(): RunStatusDto {
       releaser: "plugin:argocd-prod",
       installation: "argocd-prod",
       gate: "wait-live",
+      connections: { argocd: page().get("conn") ?? "default" },
       plugin_state: v === "kill" ? "killed" : "enabled",
       ...(v === "kill" ? { killed_by: "a.kim", killed_at: ago(3 * min) } : {}),
       expires_after: 1800,

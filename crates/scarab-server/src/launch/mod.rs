@@ -3,6 +3,7 @@
 //! upstream Run).
 
 pub mod admission;
+pub mod connections;
 pub mod dispatch;
 pub mod file_inputs;
 pub mod followups;

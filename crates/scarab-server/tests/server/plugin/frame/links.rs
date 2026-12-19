@@ -57,14 +57,18 @@ async fn link_slots_are_bound_by_an_org_admin_and_a_mint_hands_out_the_bound_one
                 "description": "The Application in Argo CD",
                 "prefill_from_connection": "argocd",
                 "binding": null,
-                "last_base_url": null
+                "last_base_url": null,
+                "per_connection_of": null,
+                "connections": []
             },
             {
                 "slot": "docs",
                 "description": "The runbook",
                 "prefill_from_connection": null,
                 "binding": null,
-                "last_base_url": null
+                "last_base_url": null,
+                "per_connection_of": null,
+                "connections": []
             }
         ])
     );
@@ -271,7 +275,9 @@ async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
             "old_description": "The Application in Argo CD",
             "new_description": "The Application's tree in Argo CD",
             "old_prefill_from_connection": "argocd",
-            "new_prefill_from_connection": null
+            "new_prefill_from_connection": null,
+            "old_per_connection_of": null,
+            "new_per_connection_of": null
         }])
     );
     // Dropping a slot asks for nothing, nor does another commit of the
@@ -403,7 +409,7 @@ impl Enforced {
             .await
             .unwrap()
             .into_iter()
-            .find(|b| b.slot == slot)
+            .find(|b| b.slot == slot && b.connection == "default")
             .map(|b| b.base_url)
     }
 }
@@ -856,12 +862,13 @@ async fn a_requested_link_change_runs_only_over_the_base_url_its_human_saw() {
         e.pg.link_slot_states(&linked_installation().id)
             .await
             .unwrap()
-            .remove("dashboard")
+            .remove(&("dashboard".to_string(), "default".to_string()))
             .unwrap();
     e.pg.put_link_binding(
         &scarab_plugin::PluginLinkBinding {
             installation_id: linked_installation().id,
             slot: "dashboard".into(),
+            connection: "default".into(),
             base_url: "https://c.example".into(),
             updated_by: "bob".into(),
             updated_at: 2,
@@ -947,4 +954,69 @@ async fn a_set_that_loses_a_race_is_409_and_saves_nothing() {
         json!({ "dashboard": "https://theirs.example" })
     );
     w.cleanup().await;
+}
+
+/// With step-up enforced, a link bound per connection (ADR 0097 §11) is
+/// judged by its own history, not by the slot's `default`: `qa`'s first
+/// base URL asks for a passkey even when it is the one `default` has, and
+/// saving `qa`'s again does not. A name other than `default` on a slot that
+/// binds once is 400; a connection that is not bound is 404, before any
+/// passkey. Kills: a link's state keyed by the slot or by `default` (a
+/// step-up skipped, or asked for nothing).
+#[tokio::test]
+async fn a_link_per_connection_asks_for_a_passkey_by_its_own_history() {
+    let Some(mut e) = enforced().await else {
+        return;
+    };
+    let id = linked_installation().id;
+    let mut m: Value = serde_json::from_str(&ui_manifest()).unwrap();
+    m["connections"][0]["multiple"] = json!(true);
+    m["links"]["dashboard"]["per_connection_of"] = json!("argocd");
+    sqlx::query("UPDATE plugin_installations SET manifest = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(&m)
+        .execute(&e.tdb.pool)
+        .await
+        .unwrap();
+    for name in ["default", "qa"] {
+        e.pg.put_connection(&scarab_plugin::PluginConnection {
+            installation_id: id.clone(),
+            slot: "argocd".into(),
+            name: name.into(),
+            base_url: format!("https://{name}.argo.internal"),
+            auth_scheme: scarab_plugin::PluginConnectionAuthScheme::Bearer,
+            credential_ref: format!("pc-{name}"),
+            ca_pem: None,
+            updated_by: "amy".into(),
+            updated_at: 1,
+            suspended: None,
+        })
+        .await
+        .unwrap();
+    }
+    let qa = format!("{DASHBOARD}/connections/qa");
+    let first = ["base_url = https://a.example/", "base_url host = a.example"];
+
+    e.put_confirmed(DASHBOARD, "https://a.example", &first)
+        .await;
+    // `default` has this base URL; `qa` never had one: a passkey.
+    let (st, b) = e.put(&qa, "https://a.example").await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    e.put_confirmed(&qa, "https://a.example", &first).await;
+    let (st, b) = e.put(&qa, "https://a.example/").await;
+    assert_eq!(st, StatusCode::OK, "the same base URL again: {b}");
+    assert_eq!(b["connection"], json!("qa"), "{b}");
+
+    let (st, b) = e
+        .put(
+            "/v1/orgs/acme/plugins/argocd-prod/links/docs/connections/qa",
+            "https://a.example",
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    let (st, b) = e
+        .put(&format!("{DASHBOARD}/connections/zz"), "https://a.example")
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{b}");
+    e.tdb.cleanup().await;
 }

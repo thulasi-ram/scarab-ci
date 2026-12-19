@@ -8,9 +8,12 @@
 //!
 //! For each request a Plugin sends, the broker
 //!
-//! 1. takes one of the installation's [`PROXY_CONCURRENCY_PER_INSTALLATION`]
+//! 1. takes one of the connection's [`PROXY_CONCURRENCY_PER_CONNECTION`]
 //!    permits — in authentication, before any store or secret read, so a
-//!    flood is turned away (429) without touching either;
+//!    flood is turned away (429) without touching either. A connection gets
+//!    its permits once the store has returned its row; until then a
+//!    request to it pays from its installation's budget, so names nobody
+//!    bound share that one budget (ADR 0097 §7);
 //! 2. checks it against the manifest's **read rules**
 //!    ([`scarab_plugin::match_read_request`]: decoded before matching, `*` =
 //!    one segment, traversal and encoded separators refused, and only the
@@ -52,9 +55,12 @@
 //!   credential elsewhere;
 //! - a custom CA is the **only** trust anchor for its connection, and there
 //!   is no skip-verify;
+//! - a **suspended** connection's calls are refused (403, journaled
+//!   `suspended`), read from its row on every request (ADR 0097 §7);
 //! - responses **stream**, and every stream re-checks the kill switch (and
 //!   its binding) every [`KILL_RECHECK_INTERVAL`]: a kill, an uninstall, a
-//!   re-bind or an unbind cuts a stream already open within that interval,
+//!   re-bind, an unbind or a suspend cuts a stream already open within that
+//!   interval,
 //!   not when it happens to end — and a cut stream always ends in an error,
 //!   never a clean end the Plugin could take for the whole response.
 
@@ -96,7 +102,7 @@ use scarab_engine::Clock;
 use scarab_secrets::SecretProvider;
 
 use crate::plugin::broker_proxy::journal::{write_journal, Draft};
-use crate::plugin::broker_proxy::limits::{IdleCache, InstallationPermits, Limit};
+use crate::plugin::broker_proxy::limits::{BrokerPermits, ConnectionKey, Door, IdleCache, Limit};
 use crate::plugin::broker_proxy::stream::{body_stream, response_is_encoded, Pump};
 use crate::plugin::broker_proxy::upstream::{
     denied_destination, denied_destination_refusal, forwardable_request_headers,
@@ -115,13 +121,23 @@ pub const KILL_RECHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const KILL_RECHECK_UNREADABLE_TO_CUT: u32 = 2;
 
-/// Proxied requests one installation may have in flight in this process. A
-/// reporter needs one long watch stream plus a few short reads.
-pub const PROXY_CONCURRENCY_PER_INSTALLATION: usize = 16;
+/// Proxied requests one connection may have in flight in this process
+/// (ADR 0097 §7). A reporter needs one long watch stream plus a few short
+/// reads per connection.
+pub const PROXY_CONCURRENCY_PER_CONNECTION: usize = 16;
 
-/// Proxied requests one installation may start per minute in this process,
+/// Proxied requests one connection may start per minute in this process,
 /// refilled evenly (a token bucket of this size). A reporter's steady
 /// traffic is a few reads a second.
+pub const PROXY_REQUESTS_PER_MINUTE_PER_CONNECTION: u32 = 600;
+
+/// PluginApi calls one installation may have in flight in this process.
+pub const PROXY_CONCURRENCY_PER_INSTALLATION: usize = 16;
+
+/// Requests one installation may start per minute in this process that are
+/// not paid from a connection's own budget: whoami, PluginApi calls, and a
+/// proxied request to a connection with no permits here yet (one the store
+/// has not returned in the last minute, or a name nobody bound).
 pub const PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION: u32 = 600;
 
 /// Proxied requests every installation together may have in flight in this
@@ -224,23 +240,61 @@ pub fn slot_connection_route_path() -> String {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct UpstreamResponse;
 
-/// One of an installation's [`PROXY_CONCURRENCY_PER_INSTALLATION`] permits
-/// and one of the broker's [`PROXY_CONCURRENCY_TOTAL`], taken in
-/// authentication and held until the response stream ends.
+/// One of the broker's [`PROXY_CONCURRENCY_TOTAL`] permits, and one of the
+/// connection's (or, for PluginApi, the installation's) when the door gave
+/// one; taken in authentication and held until the response stream ends.
+/// A proxied request whose connection has no permits yet holds one of its
+/// installation's instead, until it takes its connection's once the store
+/// has returned the row ([`BrokerProxy::admit`]).
 #[derive(Clone)]
-pub(crate) struct ProxyPermit(
-    #[allow(dead_code)] Arc<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
-);
+pub(crate) struct ProxyPermit(Arc<PermitParts>);
+
+struct PermitParts {
+    /// Held, never read: dropping it frees the broker-wide permit.
+    _total: OwnedSemaphorePermit,
+    own: Option<OwnedSemaphorePermit>,
+    /// The installation's permit of an unconfirmed door, let go at admit.
+    unconfirmed: Mutex<Option<OwnedSemaphorePermit>>,
+}
+
+impl ProxyPermit {
+    fn new(
+        total: OwnedSemaphorePermit,
+        own: Option<OwnedSemaphorePermit>,
+        unconfirmed: Option<OwnedSemaphorePermit>,
+    ) -> Self {
+        Self(Arc::new(PermitParts {
+            _total: total,
+            own,
+            unconfirmed: Mutex::new(unconfirmed),
+        }))
+    }
+
+    /// Whether it holds the connection's permit already.
+    fn holds_own(&self) -> bool {
+        self.0.own.is_some()
+    }
+
+    /// Let the installation's permit of an unconfirmed door go: the request
+    /// now holds its connection's.
+    fn release_unconfirmed(&self) {
+        self.0
+            .unconfirmed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
+}
 
 /// What the proxy route shares across requests: the registry on the
-/// broker's pool, the journal queue, the per-installation permits and the
-/// upstream clients (one per distinct CA).
+/// broker's pool, the journal queue, the per-connection and
+/// per-installation permits and the upstream clients (one per distinct CA).
 pub struct BrokerProxy {
     store: Arc<dyn PluginStore>,
     journal: Option<mpsc::Sender<BrokerJournalEntry>>,
     /// Refusals not journaled because the queue was over half full.
     refusals_unjournaled: AtomicU64,
-    permits: Mutex<InstallationPermits>,
+    permits: Mutex<BrokerPermits>,
     /// The broker-wide in-flight limit.
     total: Arc<Semaphore>,
     clients: Mutex<IdleCache<reqwest::Client>>,
@@ -297,7 +351,7 @@ impl BrokerProxy {
             store,
             journal,
             refusals_unjournaled: AtomicU64::new(0),
-            permits: Mutex::new(InstallationPermits::default()),
+            permits: Mutex::new(BrokerPermits::default()),
             total: Arc::new(Semaphore::new(PROXY_CONCURRENCY_TOTAL)),
             clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
             credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
@@ -315,40 +369,71 @@ impl BrokerProxy {
         self.clock.now().await.0
     }
 
+    fn permits(&self) -> std::sync::MutexGuard<'_, BrokerPermits> {
+        self.permits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// The broker-wide permit first, so a request the broker is too busy
-    /// for spends none of its installation's budget.
-    fn try_permit(&self, installation_id: &str) -> Result<ProxyPermit, Limit> {
+    /// for spends none of its connection's or installation's budget; then
+    /// the door of the connection `key` names ([`BrokerPermits::at_the_door`]).
+    fn door_permit(&self, key: &ConnectionKey) -> Result<ProxyPermit, Limit> {
         let total = self
             .total
             .clone()
             .try_acquire_owned()
             .map_err(|_| Limit::Total)?;
+        Ok(match self.permits().at_the_door(key, Instant::now())? {
+            Door::Connection(permit) => ProxyPermit::new(total, Some(permit), None),
+            Door::Unconfirmed(installation) => ProxyPermit::new(total, None, Some(installation)),
+        })
+    }
+
+    /// The connection's in-flight permit for a request whose door gave
+    /// none ([`Door::Unconfirmed`]), now that the store has returned the
+    /// connection's row; `None` when the door gave one already. Once taken,
+    /// the installation's permit the door held is let go, so a long stream
+    /// holds only its connection's; refused, it goes with the request.
+    fn admit(
+        &self,
+        permit: &ProxyPermit,
+        installation_id: &str,
+        connection: &PluginConnection,
+    ) -> Result<Option<OwnedSemaphorePermit>, Refusal> {
+        if permit.holds_own() {
+            return Ok(None);
+        }
+        let key = ConnectionKey::new(installation_id, &connection.slot, &connection.name);
         let own = self
-            .permits
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .try_take(installation_id, Instant::now())?;
-        Ok(ProxyPermit(Arc::new((own, total))))
+            .permits()
+            .admit(&key, Instant::now())
+            .map_err(limit_refusal)?;
+        permit.release_unconfirmed();
+        Ok(Some(own))
     }
 
     /// One of `installation_id`'s permits and one of the broker's, for a
-    /// PluginApi call (ADR-0086 §4): the same budget the read proxy spends,
-    /// so a plugin's delegated calls and its proxied reads share one limit.
-    /// `None` when the installation or the broker is at its limit; nothing is
-    /// journaled here (the delegated-call journal records the refusal).
+    /// PluginApi call (ADR-0086 §4), from the installation's budget, not a
+    /// connection's. `None` when the installation or the broker is at its
+    /// limit; nothing is journaled here (the delegated-call journal records
+    /// the refusal).
     pub(crate) fn try_plugin_api_permit(&self, installation_id: &str) -> Option<ProxyPermit> {
-        self.try_permit(installation_id).ok()
+        let total = self.total.clone().try_acquire_owned().ok()?;
+        let own = self
+            .permits()
+            .try_take_installation(installation_id, Instant::now())
+            .ok()?;
+        Some(ProxyPermit::new(total, Some(own), None))
     }
 
     /// Spend one request of `installation_id`'s per-minute budget, holding
     /// no in-flight permit: for the broker's `whoami`, a short store read
-    /// that must answer while the installation's streams hold every permit.
+    /// that must answer while the plugin's streams hold every permit.
     /// `false` once the minute's budget is spent.
     pub(crate) fn try_spend_rate(&self, installation_id: &str) -> bool {
-        self.permits
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .try_spend(installation_id, Instant::now())
+        self.permits()
+            .try_spend_installation(installation_id, Instant::now())
             .is_ok()
     }
 
@@ -445,7 +530,7 @@ impl BrokerProxy {
 
     /// Is the stream still allowed to run: the installation enabled, and
     /// the connection `(slot, connection)` still bound to the credential it
-    /// started with?
+    /// started with, and not suspended?
     async fn still_authorised(
         &self,
         installation_id: &str,
@@ -476,6 +561,10 @@ impl BrokerProxy {
             .connection(installation_id, slot, connection)
             .await
         {
+            // Suspended: its binding stays, and so does the cached credential.
+            Ok(Some(c)) if c.credential_ref == credential_ref && c.suspended.is_some() => {
+                Err(Recheck::Decided("cut: the connection was suspended"))
+            }
             Ok(Some(c)) if c.credential_ref == credential_ref => Ok(()),
             Ok(_) => {
                 self.forget_credential(credential_ref);
@@ -490,31 +579,29 @@ impl BrokerProxy {
 
 /// Why a stream's re-check did not pass.
 enum Recheck {
-    /// The store says stop: killed, uninstalled, re-bound or unbound.
+    /// The store says stop: killed, uninstalled, re-bound, unbound or
+    /// suspended.
     Decided(&'static str),
     /// The store could not say. Not proof the stream may go on, nor that it
     /// must stop: [`KILL_RECHECK_UNREADABLE_TO_CUT`] in a row cut it.
     Unreadable(&'static str),
 }
 
-/// Take one of the installation's proxy permits, before anything reads the
-/// store or a secret (`broker::authenticate`). Over the installation's
-/// in-flight or per-minute limit the request (`method uri_path`) is refused
-/// with a 429, over the broker-wide limit with a 503 — journaled like any
-/// refusal.
+/// Take the door permit of the connection the path names, before anything
+/// reads the store or a secret (`broker::authenticate`): the connection's
+/// own when it has permits here, else one request of the installation's
+/// budget ([`BrokerPermits::at_the_door`]). Over a limit the request
+/// (`method uri_path`) is refused with a 429, over the broker-wide limit
+/// with a 503 — journaled like any refusal.
 pub(crate) async fn take_permit(
     proxy: &BrokerProxy,
     installation_id: &str,
     method: &str,
     uri_path: &str,
 ) -> Result<ProxyPermit, Response> {
-    let limit = match proxy.try_permit(installation_id) {
-        Ok(permit) => return Ok(permit),
-        Err(limit) => limit,
-    };
-    let started = Instant::now();
-    // The slot and connection the path names, as sent; both empty when it
-    // names none, so the row never reads as `default`.
+    // The slot and connection the path names, as sent (raw segments); both
+    // empty when it names none, which no connection's permits are keyed
+    // by, and so the row never reads as `default`.
     let (slot, connection, path) = match split_broker_path(uri_path) {
         Some(t) => (t.slot, t.connection, t.path),
         None => match split_exchange_path(uri_path) {
@@ -522,6 +609,11 @@ pub(crate) async fn take_permit(
             None => ("", "", String::new()),
         },
     };
+    let limit = match proxy.door_permit(&ConnectionKey::new(installation_id, slot, connection)) {
+        Ok(permit) => return Ok(permit),
+        Err(limit) => limit,
+    };
+    let started = Instant::now();
     let draft = Draft::new(
         installation_id,
         slot,
@@ -531,34 +623,54 @@ pub(crate) async fn take_permit(
         proxy.now_ms().await,
         started,
     );
-    let refusal = match limit {
-        Limit::Concurrency => Refusal::new(
-            StatusCode::TOO_MANY_REQUESTS,
+    let refusal = limit_refusal(limit);
+    proxy.journal_refusal(draft.refused(refusal.status, refusal.reason));
+    Err(refusal.respond())
+}
+
+/// The refusal for a limit: 429 for a connection's or an installation's,
+/// 503 for the broker's.
+fn limit_refusal(limit: Limit) -> Refusal {
+    let too_many = |reason: &'static str, message: String| {
+        Refusal::new(StatusCode::TOO_MANY_REQUESTS, reason, message)
+            .retry_after(RETRY_AFTER_TOO_MANY_SECS)
+    };
+    match limit {
+        Limit::Concurrency => too_many(
+            "concurrency",
+            format!(
+                "at most {PROXY_CONCURRENCY_PER_CONNECTION} broker requests per connection at \
+                 once"
+            ),
+        ),
+        Limit::Rate => too_many(
+            "rate",
+            format!(
+                "at most {PROXY_REQUESTS_PER_MINUTE_PER_CONNECTION} broker requests per \
+                 connection per minute"
+            ),
+        ),
+        Limit::InstallationConcurrency => too_many(
             "concurrency",
             format!(
                 "at most {PROXY_CONCURRENCY_PER_INSTALLATION} broker requests per installation \
                  at once"
             ),
-        )
-        .retry_after(RETRY_AFTER_TOO_MANY_SECS),
-        Limit::Rate => Refusal::new(
-            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        Limit::InstallationRate => too_many(
             "rate",
             format!(
                 "at most {PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION} broker requests per \
                  installation per minute"
             ),
-        )
-        .retry_after(RETRY_AFTER_TOO_MANY_SECS),
+        ),
         Limit::Total => Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "broker busy",
             "the broker is busy; retry",
         )
         .retry_after(RETRY_AFTER_BUSY_SECS),
-    };
-    proxy.journal_refusal(draft.refused(refusal.status, refusal.reason));
-    Err(refusal.respond())
+    }
 }
 
 /// Why the broker refused a request: journaled (as `reason`), then answered.
@@ -596,8 +708,8 @@ impl Refusal {
 
 /// `GET|HEAD /_scarab/plugin/v1/slots/{slot}/connections/{connection}/{*path}`
 /// and its short form `…/connections/{slot}/{*path}` (`default`) —
-/// authenticated, kill-switch-checked and holding one of the installation's
-/// permits (`broker::authenticate`) before it runs. Both routes come here;
+/// authenticated, kill-switch-checked and past its connection's door
+/// (`broker::authenticate`) before it runs. Both routes come here;
 /// the path is read raw ([`split_broker_path`]), never through `Path`.
 pub(crate) async fn proxy(
     Extension(proxy): Extension<Arc<BrokerProxy>>,
@@ -737,14 +849,27 @@ pub(crate) async fn proxy(
         connection: &connection_raw,
         named,
     };
-    let (connection, credential, upstream) =
-        match send_upstream(&proxy, &installation.id, &wanted, &matched, method, headers).await {
-            Ok(sent) => sent,
-            Err(refusal) => {
-                journal_slot.send(draft.refused(refusal.status, refusal.reason));
-                return refusal.respond();
-            }
-        };
+    let Sent {
+        connection,
+        credential,
+        response: upstream,
+        admitted,
+    } = match send_upstream(
+        &proxy,
+        &installation.id,
+        (&wanted, &permit),
+        &matched,
+        method,
+        headers,
+    )
+    .await
+    {
+        Ok(sent) => sent,
+        Err(refusal) => {
+            journal_slot.send(draft.refused(refusal.status, refusal.reason));
+            return refusal.respond();
+        }
+    };
 
     let status = upstream.status();
     let mut response_headers =
@@ -770,7 +895,7 @@ pub(crate) async fn proxy(
         unreadable: AtomicU32::new(0),
     };
     tokio::spawn(async move {
-        let _permit = permit;
+        let _permits = (permit, admitted);
         let (bytes, end) = pump.run(upstream, tx).await;
         pump.proxy.journal_end(draft.end(status, bytes, end));
     });
@@ -803,18 +928,42 @@ fn unknown_connection(slot: &ConnectionSlot, connection: &str) -> Refusal {
     )
 }
 
+/// The 403 for a suspended connection's call (ADR 0097 §7).
+fn suspended(slot: &str, connection: &str) -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "suspended",
+        format!("connection `{connection}` of slot `{slot}` is suspended by an org admin"),
+    )
+}
+
+/// What [`send_upstream`] sent: the bound connection, its credential, the
+/// upstream's response head, and the connection's in-flight permit when the
+/// door gave none.
+struct Sent {
+    connection: PluginConnection,
+    credential: String,
+    response: reqwest::Response,
+    admitted: Option<OwnedSemaphorePermit>,
+}
+
 /// The bound connection, its credential, and the upstream's response head —
-/// or why not.
+/// or why not. The connection's in-flight permit is taken once its row is
+/// read and found not suspended, before its secret is read.
 async fn send_upstream(
     proxy: &BrokerProxy,
     installation_id: &str,
-    wanted: &Wanted<'_>,
+    (wanted, permit): (&Wanted<'_>, &ProxyPermit),
     matched: &ReadRequestMatch<'_>,
     method: axum::http::Method,
     mut headers: HeaderMap,
-) -> Result<(PluginConnection, String, reqwest::Response), Refusal> {
+) -> Result<Sent, Refusal> {
     let slot = wanted.slot;
-    let (connection, credential) = proxy.bound_credential(installation_id, wanted).await?;
+    let connection = proxy.bound_connection(installation_id, wanted).await?;
+    let admitted = proxy.admit(permit, installation_id, &connection)?;
+    let (connection, credential) = proxy
+        .bound_credential(installation_id, wanted, connection)
+        .await?;
     // Validated as visible ASCII at bind time; refuse rather than send a
     // malformed header if the store holds anything else.
     let credential = String::from_utf8(credential).map_err(|_| unusable_credential())?;
@@ -883,7 +1032,12 @@ async fn send_upstream(
                     ),
                 ));
             }
-            Ok((connection, credential, resp))
+            Ok(Sent {
+                connection,
+                credential,
+                response: resp,
+                admitted,
+            })
         }
         Ok(Err(e)) if denied_destination(&e) => {
             tracing::warn!(installation = %installation_id, slot = %slot.name, error = %e,
@@ -926,52 +1080,60 @@ fn unusable_credential() -> Refusal {
 }
 
 impl BrokerProxy {
-    /// The named connection's binding and its credential's bytes — that
-    /// connection's and no other's: an unbound name is never served another
-    /// name's binding. A re-bind between the two reads deletes the secret
-    /// the first read names; the binding is then read once more, so a valid
-    /// re-bind is not mistaken for a missing credential.
+    /// The named connection's binding — that connection's and no other's:
+    /// an unbound name is never served another name's binding — refused
+    /// while it is suspended. Read on every request, never cached.
+    async fn bound_connection(
+        &self,
+        installation_id: &str,
+        wanted: &Wanted<'_>,
+    ) -> Result<PluginConnection, Refusal> {
+        let slot = wanted.slot;
+        match self
+            .store
+            .connection(installation_id, &slot.name, wanted.connection)
+            .await
+        {
+            Ok(Some(c)) if c.suspended.is_some() => Err(suspended(&slot.name, &c.name)),
+            Ok(Some(c)) => Ok(c),
+            // The long route names the connection: one the slot does not
+            // hold is unknown, as a malformed name is. The short route
+            // keeps its 409, so installed plugins see no change.
+            Ok(None) if wanted.named => Err(unknown_connection(slot, wanted.connection)),
+            Ok(None) => Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "not bound",
+                format!(
+                    "connection `{}` is not bound: an org admin has not set its destination and \
+                     credential yet",
+                    slot.name
+                ),
+            )),
+            Err(e) => {
+                tracing::warn!(error = %e, "broker: connection read failed");
+                Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store busy",
+                    "the broker is busy; retry",
+                )
+                .retry_after(RETRY_AFTER_BUSY_SECS))
+            }
+        }
+    }
+
+    /// `connection`'s credential's bytes. A re-bind between reading the
+    /// binding and its secret deletes the secret the binding names; the
+    /// binding is then read once more, so a valid re-bind is not mistaken
+    /// for a missing credential.
     async fn bound_credential(
         &self,
         installation_id: &str,
         wanted: &Wanted<'_>,
+        mut connection: PluginConnection,
     ) -> Result<(PluginConnection, Vec<u8>), Refusal> {
         let slot = wanted.slot;
         let mut reread = false;
         loop {
-            let connection = match self
-                .store
-                .connection(installation_id, &slot.name, wanted.connection)
-                .await
-            {
-                Ok(Some(c)) => c,
-                // The long route names the connection: one the slot does not
-                // hold is unknown, as a malformed name is. The short route
-                // keeps its 409, so installed plugins see no change.
-                Ok(None) if wanted.named => {
-                    return Err(unknown_connection(slot, wanted.connection))
-                }
-                Ok(None) => {
-                    return Err(Refusal::new(
-                        StatusCode::CONFLICT,
-                        "not bound",
-                        format!(
-                        "connection `{}` is not bound: an org admin has not set its destination \
-                             and credential yet",
-                        slot.name
-                    ),
-                    ))
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "broker: connection read failed");
-                    return Err(Refusal::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "store busy",
-                        "the broker is busy; retry",
-                    )
-                    .retry_after(RETRY_AFTER_BUSY_SECS));
-                }
-            };
             if let Some(credential) = self.cached_credential(&connection.credential_ref) {
                 return Ok((connection, credential.as_ref().clone()));
             }
@@ -998,7 +1160,10 @@ impl BrokerProxy {
                     );
                     return Ok((connection, secret.value));
                 }
-                Err(scarab_secrets::SecretError::NotFound) if !reread => reread = true,
+                Err(scarab_secrets::SecretError::NotFound) if !reread => {
+                    reread = true;
+                    connection = self.bound_connection(installation_id, wanted).await?;
+                }
                 Err(scarab_secrets::SecretError::NotFound) => {
                     tracing::error!(
                         installation = %installation_id,

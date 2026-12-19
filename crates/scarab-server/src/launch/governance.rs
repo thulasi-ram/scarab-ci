@@ -242,9 +242,10 @@ pub(crate) enum AdmissionRefusal {
     /// file for it (ADR 0096 §3): a cron tick, a webhook or an upstream Run
     /// has none to give. Only a dispatch that names an Upload may start it.
     FileInput { messages: Vec<String> },
-    /// A plugin gate names a connection (ADR 0097 §2) that Run creation
-    /// cannot use. Until Run creation decides connection names, every such
-    /// Run is refused. Each message names the Step.
+    /// A plugin gate's chosen connection that Run creation cannot use
+    /// (ADR 0097 §3, §5, §9): a name its slot does not hold, a slot that
+    /// holds no `default` when the Step names none, or a name not decided
+    /// when the Run is created. Each message names the Step.
     PluginConnection { messages: Vec<String> },
 }
 
@@ -280,6 +281,9 @@ pub(crate) struct AdmittedFacts<'a> {
     /// recorded with its trigger context, where the `gate.resolve`
     /// Policies read it.
     pub(crate) started_by: Option<&'a policy_checkpoints::Named>,
+    /// Each plugin gate's chosen connections, which the Run stores on the
+    /// gate ([`gate_connections`](super::connections::gate_connections)).
+    pub(crate) connections: &'a super::connections::GateConnections,
 }
 
 /// The cache scope a new Run gets (git-bug efcec77, 31a2533): its symbolic

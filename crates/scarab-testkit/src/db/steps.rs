@@ -103,6 +103,7 @@ impl InMemoryState {
                 explicit_inputs: None,
                 evidence_attempt: None,
                 gate_releaser: None,
+                gate_connections: None,
                 status_changed: next_status_change(),
             },
         );

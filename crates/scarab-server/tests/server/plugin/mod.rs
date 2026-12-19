@@ -1,9 +1,11 @@
 mod api;
 mod broker_connections;
 mod broker_proxy;
+mod connection_waits;
 mod connections;
 mod endpoint_oauth;
 mod frame;
+mod gate_connections;
 mod gates;
 mod install;
 mod redteam_gates_r1;

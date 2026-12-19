@@ -30,7 +30,7 @@ import {
   type GateNote,
   type RunEnvironmentLike,
 } from "../gates";
-import { clock, clockLow } from "../run-origin";
+import { clock, clockLow, gateConnections, GATE_CONNECTION_TITLE } from "../run-origin";
 import { GateKindChip } from "./GateInbox";
 import { clockTime } from "../fmt";
 import Icon from "./Icon";
@@ -206,6 +206,22 @@ export default function RunGateBar(props: {
                       <span class="gate-who">
                         {pg().releaser}/{pg().gate}
                       </span>
+                      <Show when={gateConnections(pg().connections)}>
+                        {(c) => (
+                          <span class="gate-conn" title={GATE_CONNECTION_TITLE}>
+                            {c().label}{" "}
+                            <For each={c().items}>
+                              {(it, i) => (
+                                <>
+                                  {i() > 0 ? ", " : ""}
+                                  {it.slot ? `${it.slot}: ` : ""}
+                                  <b class="mono">{it.name}</b>
+                                </>
+                              )}
+                            </For>
+                          </span>
+                        )}
+                      </Show>
                       <Show when={pluginGateLeft(g(), props.now) != null}>
                         <span class="gate-clock" classList={{ low: clockLow(pluginGateLeft(g(), props.now)!) }}>
                           expires in <b class="mono">{clock(pluginGateLeft(g(), props.now)!)}</b>

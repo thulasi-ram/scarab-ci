@@ -1821,6 +1821,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Bind a plugin link slot to a base URL for one connection */
+        put: operations["put_plugin_link_connection"];
+        post?: never;
+        /** Clear a plugin link slot's base URL for one connection */
+        delete: operations["delete_plugin_link_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/plugins/{name}/open-waits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A plugin's open gate waits */
+        get: operations["list_plugin_open_waits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}": {
         parameters: {
             query?: never;
@@ -1840,6 +1875,40 @@ export interface paths {
         post?: never;
         /** Remove a named plugin connection and delete its credential */
         delete: operations["delete_plugin_slot_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume a suspended plugin connection */
+        post: operations["resume_plugin_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Suspend a plugin connection */
+        post: operations["suspend_plugin_connection"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5135,6 +5204,12 @@ export interface components {
              *     reason. Decided again by the server at the upgrade.
              */
             needs_step_up: boolean;
+            /**
+             * @description The open waits whose chosen connection is one of
+             *     `deleted_connections`, at most 100: their plugin can
+             *     no longer call it. The upgrade does not refuse them.
+             */
+            open_waits_on_deleted_connections: components["schemas"]["PluginOpenWaitDto"][];
             /** @description The source as read, pinned to its commit: pass it to `…/upgrade`. */
             source: string;
             /**
@@ -5754,17 +5829,24 @@ export interface components {
             authorize_url: string;
         };
         /**
-         * @description A link slot both manifests declare, whose description or
-         *     `prefill_from_connection` changed.
+         * @description A link slot both manifests declare, whose description,
+         *     `prefill_from_connection` or `per_connection_of` changed.
          */
         LinkSlotChangeDto: {
             name: string;
             /** @description The description in the new manifest. */
             new_description: string;
             /** @description The same, in the new manifest. */
+            new_per_connection_of?: string | null;
+            /** @description The same, in the new manifest. */
             new_prefill_from_connection?: string | null;
             /** @description The description in the installed manifest. */
             old_description: string;
+            /**
+             * @description The connection slot it is bound once per connection of, in the
+             *     installed manifest.
+             */
+            old_per_connection_of?: string | null;
             /**
              * @description The connection whose base URL the bind form starts from, in the
              *     installed manifest.
@@ -5776,6 +5858,11 @@ export interface components {
             /** @description What the link opens. */
             description: string;
             name: string;
+            /**
+             * @description The connection slot it is bound once per connection of: a gate's panel opens the binding of the connection the gate
+             *     chose. `null` on a slot bound once.
+             */
+            per_connection_of?: string | null;
             /**
              * @description A connection slot of the same manifest whose base URL the bind form
              *     offers as the value. Nothing is bound from it.
@@ -6072,6 +6159,17 @@ export interface components {
         /** @description A frame session: the page to load, and the token its data calls carry. */
         MintPluginFrameResponse: {
             /**
+             * @description For a `run_panel`: each link slot bound per connection, by the
+             *     connections the installation's gates in this Run chose, to that
+             *     connection's base URL. The panel names the connection when it asks
+             *     to open one. Absent for a `step_panel`.
+             */
+            connection_links?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /**
              * Format: int64
              * @description When the token stops answering if no data call uses it (Unix ms):
              *     each use moves this on, up to the session's whole life. Mint again
@@ -6084,7 +6182,10 @@ export interface components {
              * @description The installation's bound link slots: slot name to base URL
              *     (`https://host[:port][/prefix]`). The frame asks the page to open a
              *     slot and a path; the page opens the base URL with the path, for
-             *     these slots only. A slot no admin bound is not here.
+             *     these slots only. A slot no admin bound is not here. A slot bound
+             *     per connection is here on a `step_panel`, with the
+             *     base URL of the connection its gate chose, and only when that one is
+             *     bound; never on a `run_panel`.
              */
             links: {
                 [key: string]: string;
@@ -6569,6 +6670,15 @@ export interface components {
              */
             attempt: string;
             /**
+             * @description The connection the gate chose in each slot of the plugin's manifest:
+             *     the name its Step named, or `default`. A plugin whose
+             *     slot declares `multiple` calls `/slots/{slot}/connections/{name}/…`
+             *     for the wait.
+             */
+            connections?: {
+                [key: string]: string;
+            };
+            /**
              * Format: int64
              * @description When the wait expires and fails (Unix ms).
              */
@@ -6782,6 +6892,16 @@ export interface components {
         /** @description What a `gate: plugin` node waits on, and where its wait stands. */
         PluginGateViewDto: {
             /**
+             * @description The chosen connection in each connection slot of the installation,
+             *     decided when the Run was created: the name the step gave, or
+             *     `default` for a slot it named none for. A gate of a Run created
+             *     before Runs chose connections shows `default` in each slot. When the
+             *     installation is gone, what Run creation stored, if anything.
+             */
+            connections: {
+                [key: string]: string;
+            };
+            /**
              * Format: int64
              * @description The gate's `gate.expires_after`, seconds.
              */
@@ -6875,9 +6995,23 @@ export interface components {
             updated_at: number;
             updated_by: string;
         };
+        /**
+         * @description A link slot's binding for one connection, and its last base URL when it
+         *     has none now.
+         */
+        PluginLinkConnectionDto: {
+            binding?: null | components["schemas"]["PluginLinkBindingDto"];
+            connection: string;
+            last_base_url?: string | null;
+        };
         /** @description One link slot of an installation and the base URL bound to it. */
         PluginLinkDto: {
             binding?: null | components["schemas"]["PluginLinkBindingDto"];
+            /**
+             * @description One entry per connection with a binding or a last base URL,
+             *     `default` first, then by name.
+             */
+            connections: components["schemas"]["PluginLinkConnectionDto"][];
             /** @description What the link opens, as the manifest says. */
             description: string;
             /**
@@ -6887,6 +7021,11 @@ export interface components {
              *     set, or was never set.
              */
             last_base_url?: string | null;
+            /**
+             * @description The connection slot it is bound once per connection of; `null` on a slot bound once. `binding` and `last_base_url`
+             *     above are the connection `default`'s.
+             */
+            per_connection_of?: string | null;
             /**
              * @description A connection slot whose base URL the bind form offers as the value.
              *     Nothing is bound from it.
@@ -6957,8 +7096,33 @@ export interface components {
              */
             ui: components["schemas"]["PluginUiContributionDto"][];
         };
+        /** @description An open wait of one of the installation's gates. */
+        PluginOpenWaitDto: {
+            /**
+             * @description The chosen connection of each slot the installation's manifest
+             *     declares; `default` where the step named none.
+             */
+            connections: {
+                [key: string]: string;
+            };
+            run_id: string;
+            /** @description The gate step's id. */
+            step: string;
+            /**
+             * Format: int64
+             * @description When the wait opened (Unix ms).
+             */
+            waiting_since: number;
+        };
+        /** @description An installation's open waits. */
+        PluginOpenWaitsDto: {
+            /** @description More waits are open than listed. */
+            truncated: boolean;
+            /** @description By Run id, then step, at most 100. */
+            waits: components["schemas"]["PluginOpenWaitDto"][];
+        };
         /**
-         * @description One named connection bound in a slot (ADR 0097 §5). Never carries the
+         * @description One named connection bound in a slot. Never carries the
          *     credential, nor its secret key.
          */
         PluginSlotConnectionDto: {
@@ -6991,6 +7155,16 @@ export interface components {
              *     that names none uses.
              */
             name: string;
+            /**
+             * Format: int64
+             * @description When it was suspended (Unix-ms), while it is.
+             */
+            suspended_at?: number | null;
+            /**
+             * @description Who suspended it, while it is suspended: the broker
+             *     refuses the plugin's calls on it until it is resumed.
+             */
+            suspended_by?: string | null;
             /**
              * Format: int64
              * @description Unix-ms.
@@ -14375,6 +14549,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description an open wait chose it (`connection_chosen_by_open_waits`), naming the Runs and steps */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     enable_plugin: {
@@ -14544,7 +14725,7 @@ export interface operations {
                     "application/json": components["schemas"]["StepUpRefusal"];
                 };
             };
-            /** @description no such installation or link slot, or plugins not configured */
+            /** @description no such installation or link slot, or plugins not configured; on a slot bound per connection, no connection `default` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -14598,6 +14779,154 @@ export interface operations {
                 content?: never;
             };
             /** @description no such installation, or plugins not configured; or `{code: "link_not_set", message}` when the slot has no base URL to clear */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_plugin_link_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's link slot */
+                slot: string;
+                /** @description a connection of the slot's `per_connection_of` connection slot */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutPluginLinkRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginLinkConnectionDto"];
+                };
+            };
+            /** @description a malformed base URL or connection name, or a name other than `default` on a slot that names no `per_connection_of` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or a step-up is required — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such installation, link slot or connection, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the link was set, changed or cleared between the server's check and its write */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_plugin_link_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's link slot */
+                slot: string;
+                /** @description the connection the link is bound for */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation, or plugins not configured; or `{code: "link_not_set", message}` when the link has no base URL to clear */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_plugin_open_waits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginOpenWaitsDto"];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation, or plugins not configured */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -14706,6 +15035,106 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation or connection, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an open wait chose it (`connection_chosen_by_open_waits`), naming the Runs and steps */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resume_plugin_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's connection slot */
+                slot: string;
+                /** @description the connection's name in the slot */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSlotConnectionDto"];
+                };
+            };
+            /** @description not an org admin, or a step-up is required — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such installation or connection, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    suspend_plugin_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's connection slot */
+                slot: string;
+                /** @description the connection's name in the slot */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSlotConnectionDto"];
+                };
             };
             /** @description not an org admin */
             403: {

@@ -20,6 +20,7 @@ import {
   LINK_OPEN_EVERY_MS,
   mayOpenLink,
   mintRefusal,
+  openLinkBase,
   parseFrameMessage,
   refusedRemintDelay,
   remintDelay,
@@ -62,6 +63,8 @@ describe("messages from a frame", () => {
       { type: "scarab:open-link", v: 1, link: "dashboard" },
       { type: "scarab:open-link", v: 1, link: "dashboard", path: ["/x"] },
       { type: "scarab:open-link", v: 1, link: 1, path: "/x" },
+      { type: "scarab:open-link", v: 1, link: "dashboard", path: "/x", connection: 7 },
+      { type: "scarab:open-link", v: 1, link: "dashboard", path: "/x", connection: null },
     ]) {
       expect(parseFrameMessage(data)).toBeNull();
     }
@@ -70,6 +73,12 @@ describe("messages from a frame", () => {
       type: "scarab:open-link",
       link: "dashboard",
       path: "/apps/x",
+    });
+    expect(parseFrameMessage({ type: "scarab:open-link", v: 1, link: "dashboard", path: "/apps/x", connection: "qa" })).toEqual({
+      type: "scarab:open-link",
+      link: "dashboard",
+      path: "/apps/x",
+      connection: "qa",
     });
     expect(parseFrameMessage({ type: "scarab:token-refused", v: 1 })).toEqual({ type: "scarab:token-refused" });
     expect(parseFrameMessage({ type: "scarab:token-refused", v: 2 })).toBeNull();
@@ -220,6 +229,23 @@ describe("a link a frame asks to open", () => {
     expect(linkBase(null, "dashboard")).toBeNull();
     expect(linkBase(undefined, "dashboard")).toBeNull();
   });
+
+  it("names a connection only for a slot bound per connection, and never falls back to the other binding", () => {
+    const qa = "https://argocd-qa.example.com";
+    const session = { links: { docs: root }, connection_links: { dashboard: { qa } } };
+    expect(openLinkBase(session, { link: "dashboard", connection: "qa" })).toBe(qa);
+    expect(openLinkBase(session, { link: "docs" })).toBe(root);
+    // A connection the mint did not give, a plain slot named with a
+    // connection, and a per-connection slot named without one open nothing.
+    expect(openLinkBase(session, { link: "dashboard", connection: "staging" })).toBeNull();
+    expect(openLinkBase(session, { link: "docs", connection: "qa" })).toBeNull();
+    expect(openLinkBase(session, { link: "dashboard" })).toBeNull();
+    for (const name of ["__proto__", "constructor", "toString"]) {
+      expect(openLinkBase(session, { link: "dashboard", connection: name }), name).toBeNull();
+      expect(openLinkBase(session, { link: name, connection: "qa" }), name).toBeNull();
+    }
+    expect(openLinkBase(null, { link: "dashboard", connection: "qa" })).toBeNull();
+  });
 });
 
 describe("whether a frame's link opens", () => {
@@ -316,6 +342,29 @@ describe("the context a frame is sent", () => {
     const linked = { ...session, links: { docs: "https://docs.example.com", dashboard: "https://argocd.example.com/argo" } };
     const ctx = frameContext({ point: "step_panel", name: "argocd-prod", run, step: run.steps[0]!, theme, session: linked });
     expect(ctx.links).toEqual(["dashboard", "docs"]);
+    expect(JSON.stringify(ctx)).not.toContain("example.com");
+    expect(ctx.connection_links).toBeUndefined();
+  });
+
+  it("names each gate's chosen connections, and a run panel's per-connection link slots without their URLs", () => {
+    const chose = (id: string, connections: Record<string, string>) => ({
+      ...gate(id, "pending"),
+      plugin_gate: { releaser: "plugin:argocd-prod", plugin_state: "enabled", connections },
+    });
+    const run = { id: "r1", status: "suspended", steps: [chose("live-qa", { argocd: "qa" }), chose("live-dev", { argocd: "dev" })] };
+    const linked = {
+      ...session,
+      connection_links: {
+        dashboard: { qa: "https://argocd-qa.example.com", dev: "https://argocd-dev.example.com" },
+        empty: {},
+      },
+    };
+    const ctx = frameContext({ point: "run_panel", name: "argocd-prod", run, step: null, theme, session: linked });
+    expect(ctx.gates).toEqual([
+      { id: "live-qa", status: "pending", gate_state: "open", connections: { argocd: "qa" } },
+      { id: "live-dev", status: "pending", gate_state: "open", connections: { argocd: "dev" } },
+    ]);
+    expect(ctx.connection_links).toEqual({ dashboard: ["dev", "qa"] });
     expect(JSON.stringify(ctx)).not.toContain("example.com");
   });
 });

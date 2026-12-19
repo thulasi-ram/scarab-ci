@@ -30,6 +30,7 @@ fn facts() -> RunCreateFacts {
         event: Default::default(),
         guarded_off: scarab_pipeline::GuardedOff::none(),
         files: Vec::new(),
+        gate_connections: Default::default(),
     }
 }
 
@@ -65,7 +66,7 @@ steps:
         serde_json::json!([{
             "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"],
             "skip_when": "run.steps.build.status == 'failed'", "environment_approval_gate": true,
-            "upstream_skip_when": []
+            "upstream_skip_when": [], "connections": null
         }])
     );
     let step = |i: usize| &input["steps"][i];
@@ -440,4 +441,22 @@ fn file_inputs_are_listed_and_a_long_file_name_is_refused() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("file_inputs"), "{err}");
+}
+
+/// ADR 0097 §4 (s6): the choice rule the docs show, over every plugin
+/// gate's chosen connections, fits the checker's cost bound with room to
+/// spare, as the module doc says (about 6,400).
+/// Kills: a cap change on `connections` (or on gates) that pushes the rule
+/// the docs teach past what the checker accepts.
+#[test]
+fn a_choice_rule_over_connections_fits_the_cost_bound() {
+    use scarab_policy::check::{check, MAX_COST};
+    use scarab_policy::schema::Type;
+    let rule = "gates.exists(g, has(g.connections) && g.connections.exists(c, \
+                c.slot == 'argocd' && !(c.connection in ['staging', 'dev'])))";
+    let cost = check(&scarab_policy::run_create::schema(), rule, &Type::Bool)
+        .unwrap_or_else(|d| panic!("{:?}", d[0].message))
+        .cost;
+    assert!(cost < 10_000, "{cost}");
+    assert!(cost < MAX_COST);
 }

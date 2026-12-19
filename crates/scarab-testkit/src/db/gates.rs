@@ -1,6 +1,8 @@
 //! `impl GateStore for InMemoryDb`: gate steps, their releasers and their
 //! waits.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::GateStore;
@@ -38,9 +40,11 @@ impl InMemoryState {
         run: &RunId,
         step: &StepId,
         releaser: &str,
+        connections: Option<&BTreeMap<String, String>>,
     ) -> Result<(), DbError> {
         if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
             rec.gate_releaser = Some(releaser.to_string());
+            rec.gate_connections = connections.cloned();
         }
         Ok(())
     }
@@ -50,6 +54,17 @@ impl InMemoryState {
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.gate_releaser.clone()))
+    }
+
+    fn gate_connections(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<BTreeMap<String, String>>, DbError> {
+        Ok(self
+            .steps
+            .get(&(run.clone(), step.clone()))
+            .and_then(|r| r.gate_connections.clone()))
     }
 
     fn set_gate_wait_inputs(
@@ -173,6 +188,7 @@ impl InMemoryState {
                     attempt: a.id.clone(),
                     started_at: a.started_at,
                     inputs: inputs.clone(),
+                    connections: rec.gate_connections.clone(),
                 });
             }
         }
@@ -457,12 +473,22 @@ impl GateStore for InMemoryDb {
         run: &RunId,
         step: &StepId,
         releaser: &str,
+        connections: Option<&BTreeMap<String, String>>,
     ) -> Result<(), DbError> {
-        self.state().set_gate_releaser(run, step, releaser)
+        self.state()
+            .set_gate_releaser(run, step, releaser, connections)
     }
 
     async fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
         self.state().gate_releaser(run, step)
+    }
+
+    async fn gate_connections(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<BTreeMap<String, String>>, DbError> {
+        self.state().gate_connections(run, step)
     }
 
     async fn set_gate_wait_inputs(

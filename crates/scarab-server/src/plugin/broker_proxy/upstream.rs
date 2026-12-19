@@ -360,6 +360,7 @@ mod tests {
             ca_pem: None,
             updated_by: "amy".into(),
             updated_at: 1,
+            suspended: None,
         }
     }
 

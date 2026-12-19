@@ -6375,6 +6375,9 @@
           },
           "404": {
             "description": "no such installation or binding, or plugins not configured"
+          },
+          "409": {
+            "description": "an open wait chose it (`connection_chosen_by_open_waits`), naming the Runs and steps"
           }
         },
         "security": [
@@ -6637,7 +6640,7 @@
             }
           },
           "404": {
-            "description": "no such installation or link slot, or plugins not configured"
+            "description": "no such installation or link slot, or plugins not configured; on a slot bound per connection, no connection `default`"
           },
           "409": {
             "description": "the slot was set, changed or cleared between the server's check and its write"
@@ -6699,6 +6702,224 @@
           },
           "404": {
             "description": "no such installation, or plugins not configured; or `{code: \"link_not_set\", message}` when the slot has no base URL to clear"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}": {
+      "put": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Bind a plugin link slot to a base URL for one connection",
+        "operationId": "put_plugin_link_connection",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's link slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "a connection of the slot's `per_connection_of` connection slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPluginLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginLinkConnectionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a malformed base URL or connection name, or a name other than `default` on a slot that names no `per_connection_of`"
+          },
+          "403": {
+            "description": "not an org admin, or a step-up is required — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such installation, link slot or connection, or plugins not configured"
+          },
+          "409": {
+            "description": "the link was set, changed or cleared between the server's check and its write"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Clear a plugin link slot's base URL for one connection",
+        "operationId": "delete_plugin_link_connection",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's link slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "the connection the link is bound for",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "cleared"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation, or plugins not configured; or `{code: \"link_not_set\", message}` when the link has no base URL to clear"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugins/{name}/open-waits": {
+      "get": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "A plugin's open gate waits",
+        "operationId": "list_plugin_open_waits",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginOpenWaitsDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation, or plugins not configured"
           }
         },
         "security": [
@@ -6860,6 +7081,165 @@
           },
           "400": {
             "description": "a slot the manifest does not declare, with nothing of that name bound to it"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation or connection, or plugins not configured"
+          },
+          "409": {
+            "description": "an open wait chose it (`connection_chosen_by_open_waits`), naming the Runs and steps"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume": {
+      "post": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Resume a suspended plugin connection",
+        "operationId": "resume_plugin_connection",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's connection slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "the connection's name in the slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSlotConnectionDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin, or a step-up is required — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such installation or connection, or plugins not configured"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/suspend": {
+      "post": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Suspend a plugin connection",
+        "operationId": "suspend_plugin_connection",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's connection slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "the connection's name in the slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSlotConnectionDto"
+                }
+              }
+            }
           },
           "403": {
             "description": "not an org admin"
@@ -15569,6 +15949,7 @@
           "current_image",
           "diff",
           "deleted_connections",
+          "open_waits_on_deleted_connections",
           "step_up_reasons",
           "needs_step_up"
         ],
@@ -15611,6 +15992,13 @@
           "needs_step_up": {
             "type": "boolean",
             "description": "Whether `…/upgrade` asks for a step-up: exactly when there is a\nreason. Decided again by the server at the upgrade."
+          },
+          "open_waits_on_deleted_connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginOpenWaitDto"
+            },
+            "description": "The open waits whose chosen connection is one of\n`deleted_connections`, at most 100: their plugin can\nno longer call it. The upgrade does not refuse them."
           },
           "source": {
             "type": "string",
@@ -16829,7 +17217,7 @@
       },
       "LinkSlotChangeDto": {
         "type": "object",
-        "description": "A link slot both manifests declare, whose description or\n`prefill_from_connection` changed.",
+        "description": "A link slot both manifests declare, whose description,\n`prefill_from_connection` or `per_connection_of` changed.",
         "required": [
           "name",
           "old_description",
@@ -16843,6 +17231,13 @@
             "type": "string",
             "description": "The description in the new manifest."
           },
+          "new_per_connection_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same, in the new manifest."
+          },
           "new_prefill_from_connection": {
             "type": [
               "string",
@@ -16853,6 +17248,13 @@
           "old_description": {
             "type": "string",
             "description": "The description in the installed manifest."
+          },
+          "old_per_connection_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connection slot it is bound once per connection of, in the\ninstalled manifest."
           },
           "old_prefill_from_connection": {
             "type": [
@@ -16877,6 +17279,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "per_connection_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connection slot it is bound once per connection of: a gate's panel opens the binding of the connection the gate\nchose. `null` on a slot bound once."
           },
           "prefill_from_connection": {
             "type": [
@@ -17392,6 +17801,22 @@
           "links"
         ],
         "properties": {
+          "connection_links": {
+            "type": "object",
+            "description": "For a `run_panel`: each link slot bound per connection, by the\nconnections the installation's gates in this Run chose, to that\nconnection's base URL. The panel names the connection when it asks\nto open one. Absent for a `step_panel`.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "expires_at": {
             "type": "integer",
             "format": "int64",
@@ -17403,7 +17828,7 @@
           },
           "links": {
             "type": "object",
-            "description": "The installation's bound link slots: slot name to base URL\n(`https://host[:port][/prefix]`). The frame asks the page to open a\nslot and a path; the page opens the base URL with the path, for\nthese slots only. A slot no admin bound is not here.",
+            "description": "The installation's bound link slots: slot name to base URL\n(`https://host[:port][/prefix]`). The frame asks the page to open a\nslot and a path; the page opens the base URL with the path, for\nthese slots only. A slot no admin bound is not here. A slot bound\nper connection is here on a `step_panel`, with the\nbase URL of the connection its gate chose, and only when that one is\nbound; never on a `run_panel`.",
             "additionalProperties": {
               "type": "string"
             },
@@ -18306,6 +18731,16 @@
             "type": "string",
             "description": "The wait's Attempt: a release names it, and an answer to another wait\nis dropped."
           },
+          "connections": {
+            "type": "object",
+            "description": "The connection the gate chose in each slot of the plugin's manifest:\nthe name its Step named, or `default`. A plugin whose\nslot declares `multiple` calls `/slots/{slot}/connections/{name}/…`\nfor the wait.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "expires_at": {
             "type": [
               "integer",
@@ -18695,9 +19130,20 @@
           "releaser",
           "installation",
           "gate",
+          "connections",
           "outputs"
         ],
         "properties": {
+          "connections": {
+            "type": "object",
+            "description": "The chosen connection in each connection slot of the installation,\ndecided when the Run was created: the name the step gave, or\n`default` for a slot it named none for. A gate of a Run created\nbefore Runs chose connections shows `default` in each slot. When the\ninstallation is gone, what Run creation stored, if anything.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "expires_after": {
             "type": [
               "integer",
@@ -18926,12 +19372,41 @@
           }
         }
       },
+      "PluginLinkConnectionDto": {
+        "type": "object",
+        "description": "A link slot's binding for one connection, and its last base URL when it\nhas none now.",
+        "required": [
+          "connection"
+        ],
+        "properties": {
+          "binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginLinkBindingDto"
+              }
+            ]
+          },
+          "connection": {
+            "type": "string"
+          },
+          "last_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PluginLinkDto": {
         "type": "object",
         "description": "One link slot of an installation and the base URL bound to it.",
         "required": [
           "slot",
-          "description"
+          "description",
+          "connections"
         ],
         "properties": {
           "binding": {
@@ -18945,6 +19420,13 @@
               }
             ]
           },
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginLinkConnectionDto"
+            },
+            "description": "One entry per connection with a binding or a last base URL,\n`default` first, then by name."
+          },
           "description": {
             "type": "string",
             "description": "What the link opens, as the manifest says."
@@ -18955,6 +19437,13 @@
               "null"
             ],
             "description": "The base URL the slot had last, when it has none now: it was\ncleared, or an upgrade dropped the slot. Setting it to this one again\nneeds no step-up; any other base URL does. `null` when the slot is\nset, or was never set."
+          },
+          "per_connection_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connection slot it is bound once per connection of; `null` on a slot bound once. `binding` and `last_base_url`\nabove are the connection `default`'s."
           },
           "prefill_from_connection": {
             "type": [
@@ -19064,9 +19553,64 @@
           }
         }
       },
+      "PluginOpenWaitDto": {
+        "type": "object",
+        "description": "An open wait of one of the installation's gates.",
+        "required": [
+          "run_id",
+          "step",
+          "waiting_since",
+          "connections"
+        ],
+        "properties": {
+          "connections": {
+            "type": "object",
+            "description": "The chosen connection of each slot the installation's manifest\ndeclares; `default` where the step named none.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string",
+            "description": "The gate step's id."
+          },
+          "waiting_since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the wait opened (Unix ms)."
+          }
+        }
+      },
+      "PluginOpenWaitsDto": {
+        "type": "object",
+        "description": "An installation's open waits.",
+        "required": [
+          "waits",
+          "truncated"
+        ],
+        "properties": {
+          "truncated": {
+            "type": "boolean",
+            "description": "More waits are open than listed."
+          },
+          "waits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginOpenWaitDto"
+            },
+            "description": "By Run id, then step, at most 100."
+          }
+        }
+      },
       "PluginSlotConnectionDto": {
         "type": "object",
-        "description": "One named connection bound in a slot (ADR 0097 §5). Never carries the\ncredential, nor its secret key.",
+        "description": "One named connection bound in a slot. Never carries the\ncredential, nor its secret key.",
         "required": [
           "name",
           "base_url",
@@ -19110,6 +19654,21 @@
           "name": {
             "type": "string",
             "description": "Its name in the slot: a DNS-1123 label; `default` is the one a step\nthat names none uses."
+          },
+          "suspended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was suspended (Unix-ms), while it is."
+          },
+          "suspended_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who suspended it, while it is suspended: the broker\nrefuses the plugin's calls on it until it is resumed."
           },
           "updated_at": {
             "type": "integer",

@@ -105,6 +105,7 @@ export const fetchedPluginUpgrade = (
     current_manifest_sha256: installed.manifest_sha256,
     current_image: installed.image,
     deleted_connections: [],
+    open_waits_on_deleted_connections: [],
     diff: {
       capabilities: group([], [], [...argocdManifest.capabilities]),
       connections: group([], [], ["argocd"]),
@@ -359,6 +360,7 @@ export const pluginLink = (slot: string, base_url: string | null, last: string |
   prefill_from_connection: "argocd",
   binding: base_url ? { base_url, updated_by: "a.kim", updated_at: ago(3 * 24 * 60 * min) } : null,
   last_base_url: base_url ? null : last,
+  connections: [],
 });
 export const pluginLinks: Record<string, PluginLinkDto[]> = {
   argocd: [pluginLink("dashboard", "https://argocd.acme.example")],
