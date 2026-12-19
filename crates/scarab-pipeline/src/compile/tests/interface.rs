@@ -1023,6 +1023,46 @@ fn a_library_max_size_is_enforced() {
         .all(|p| p.max_size() == Some(4)));
 }
 
+/// Two libraries whose file inputs share a name but not a limit, bound to
+/// one Run input, each report their own limit.
+/// Kills: a check that reports once per library input name, so the second
+/// library's smaller limit goes unreported.
+#[test]
+fn each_library_limit_is_reported() {
+    let lib = |max: u64| {
+        format!(
+            "interface: {{ inputs: [{{ name: doc, type: file, path: d{max}/doc.md, max_size: {max} }}] }}\n\
+             steps: [{{ id: s, image: busybox }}]\n"
+        )
+    };
+    let (five, three) = (lib(5), lib(3));
+    let errs = errors_with(
+        &with_inputs(
+            MANUAL,
+            "{ name: notes, type: file, path: notes/release.md, max_size: 10 }",
+            "{ id: a, invoke: file:.scarab/lib/a.yaml, with: { doc: \"${{ inputs.notes }}\" } }, \
+             { id: b, invoke: file:.scarab/lib/b.yaml, with: { doc: \"${{ inputs.notes }}\" } }",
+        ),
+        &libs(&[
+            (".scarab/lib/a.yaml", five.as_str()),
+            (".scarab/lib/b.yaml", three.as_str()),
+        ]),
+    );
+    for (step, limit) in [("a/s", 5), ("b/s", 3)] {
+        assert!(
+            has(
+                &errs,
+                &format!(
+                    "step `{step}`: library input `doc` takes at most {limit} bytes, and file \
+                     input `notes` allows 10 bytes; set `max_size` of `notes` to at most {limit} \
+                     bytes"
+                )
+            ),
+            "{errs:?}"
+        );
+    }
+}
+
 /// An installed library with a file input passes the install check, alone
 /// and when it binds its file input to an inner installed library.
 /// Kills: the check's own wrapper declaring every input as `string`, which

@@ -71,7 +71,7 @@ pub(crate) fn validate_file_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String
     // receives: a Step written in the Pipeline file gets every file input at
     // its declared path; a library Step gets the files its own `with:` binds,
     // at the library's paths.
-    let mut limits_seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut limits_seen: BTreeSet<(String, String, u64)> = BTreeSet::new();
     for step in ir.steps.iter().filter(|s| !s.is_gate()) {
         let received: Vec<(&str, &str)> = if reads_run_inputs(step.scope.as_ref()) {
             files.clone()
@@ -108,13 +108,13 @@ pub(crate) fn validate_file_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String
 /// A library file input that takes at most `max_size` bytes must not be
 /// bound to a Run file input that allows more: the dispatch checks only the
 /// Run input's limit, so that limit must already hold for the library.
-/// Reported once for each library input and Run input.
+/// Reported once for each library input, Run input and limit.
 fn check_library_limit(
     ir: &PipelineIr,
     step: &str,
     name: &str,
     placement: &FilePlacement,
-    seen: &mut BTreeSet<(String, String)>,
+    seen: &mut BTreeSet<(String, String, u64)>,
     diagnostics: &mut Vec<String>,
 ) {
     let Some(limit) = placement.max_size() else {
@@ -125,7 +125,7 @@ fn check_library_limit(
         return;
     };
     let allows = run_input.max_size.unwrap_or(FILE_PARAM_MAX_BYTES);
-    if allows > limit && seen.insert((name.to_string(), x.to_string())) {
+    if allows > limit && seen.insert((name.to_string(), x.to_string(), limit)) {
         diagnostics.push(format!(
             "step `{step}`: library input `{name}` takes at most {limit} bytes, and file input \
              `{x}` allows {allows} bytes; set `max_size` of `{x}` to at most {limit} bytes"
