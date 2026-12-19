@@ -292,6 +292,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
                         path: "/api/v1/applications".into(),
                         query: vec![],
                     }],
+                    multiple: false,
                 }],
                 config_keys: vec![],
                 gates: Default::default(),
@@ -323,6 +324,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
         &PluginConnection {
             installation_id: id.into(),
             slot: "argocd".into(),
+            name: "default".into(),
             base_url: format!("https://argo.{org}.test"),
             auth_scheme: PluginConnectionAuthScheme::Bearer,
             credential_ref: credential_ref.clone(),

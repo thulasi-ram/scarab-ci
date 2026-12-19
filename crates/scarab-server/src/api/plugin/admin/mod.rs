@@ -5,12 +5,14 @@
 //! What a plugin itself calls lives on the CredentialBroker's own listener
 //! ([`crate::serve::broker`]), never here: this module is the public API.
 //!
-//! Slice d3 adds **PluginConnections** (ADR-0072 §5): per manifest connection
-//! slot, an admin binds the one destination (`base_url`) and credential the
-//! broker may use for it. The credential is write-only — written through to
-//! the SecretProvider under a server-minted key, never readable back by any
-//! endpoint — and every bind replaces destination and credential together,
-//! so a destination is never re-aimed with a credential entered for another.
+//! Slice d3 adds **PluginConnections** (ADR-0072 §5, [`connections`]): per
+//! manifest connection slot, an admin binds the destination (`base_url`) and
+//! credential the broker may use for it — one, `default`, or several named
+//! connections in a slot that declares `multiple` (ADR 0097). The credential
+//! is write-only — written through to the SecretProvider under a
+//! server-minted key, never readable back by any endpoint — and every bind
+//! replaces destination and credential together, so a destination is never
+//! re-aimed with a credential entered for another.
 //!
 //! **Every plugin installs the same way**, whoever published it: an org
 //! admin reads its PluginManifest from a git source pinned to a commit
@@ -36,6 +38,7 @@
 //! to the base URL a plugin's page on the Run page may link under. An
 //! upgrade that drops a slot deletes its binding.
 
+pub(crate) mod connections;
 mod dto;
 pub(crate) mod links;
 
@@ -48,8 +51,9 @@ pub use dto::{
     InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, LinkSlotChangeDto,
     LinkSlotDto, ManifestDiffDto, ManifestDiffGroupDto, ManifestItemChangeDto, ManifestItemDto,
     PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto, PluginManifestDto,
-    PluginStorageDto, PluginStorageRequest, PluginUiContributionDto, PutPluginConnectionRequest,
-    RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto, UpgradePluginRequest,
+    PluginSlotConnectionDto, PluginStorageDto, PluginStorageRequest, PluginUiContributionDto,
+    PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto,
+    UpgradePluginRequest,
 };
 
 use axum::extract::{Path, Query, State};
@@ -57,11 +61,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use scarab_identity::Action;
 use scarab_plugin::{
-    validate_installation_name, AdmittedManifest, BrokerJournalFilter, ConnectionSlot, ImageToRun,
-    InstallationState, ManifestDiff, PluginConnection, PluginConnectionAuthScheme,
-    PluginInstallation, PluginManifest, PluginStorage, PluginStorageState, PluginStoreError,
-    PluginUpgrade, RuntimeStatus, UpgradeBase, MAX_CONNECTION_BASE_URL_CHARS,
-    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+    validate_installation_name, AdmittedManifest, BrokerJournalFilter, ImageToRun,
+    InstallationState, ManifestDiff, PluginInstallation, PluginManifest, PluginStorage,
+    PluginStorageState, PluginStoreError, PluginUpgrade, RuntimeStatus, UpgradeBase,
 };
 
 use crate::auth::authorize_scoped;
@@ -71,12 +73,14 @@ use crate::base::orgs::rbac_scope;
 use crate::plugin::admin::manifest_sha256;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::state::PluginState;
-use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
+use crate::plugin::store::plugin_store_api_error;
 use crate::step_up::GuardCtx;
 
+use crate::api::plugin::admin::connections::{
+    delete_connection_credential, upgrade_connection_changes,
+};
 use crate::api::plugin::admin::dto::{
-    broker_journal_dto, connection_dto, installation_view, BROKER_JOURNAL_DEFAULT_LIMIT,
-    BROKER_JOURNAL_MAX_LIMIT,
+    broker_journal_dto, installation_view, BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
 };
 
 /// Check a manifest's endpoint registrations against this server
@@ -106,114 +110,6 @@ fn check_endpoint_operations(manifest: &PluginManifest) -> Result<(), String> {
 fn mint_installation_id() -> String {
     let bytes = uuid::Uuid::new_v4().into_bytes();
     bytes[..5].iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The bound form of an admin's base URL: an absolute `http(s)` URL with a
-/// host and no userinfo, query or fragment, without a trailing `/` — the
-/// broker appends the matched path to it.
-fn normalize_connection_base_url(raw: &str) -> Result<String, ApiError> {
-    let raw = raw.trim();
-    let bad = |why: &str| {
-        Err(ApiError::BadRequest(format!(
-            "base_url {why}; it is `https://host[:port][/prefix]`"
-        )))
-    };
-    if raw.chars().count() > MAX_CONNECTION_BASE_URL_CHARS {
-        return bad(&format!(
-            "is longer than {MAX_CONNECTION_BASE_URL_CHARS} characters"
-        ));
-    }
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return bad("is not an absolute URL");
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return bad("must be http or https");
-    }
-    if url.host_str().is_none_or(str::is_empty) {
-        return bad("needs a host");
-    }
-    // Userinfo would be a second credential beside the bound one; a query or
-    // fragment would be glued onto every request in ways nobody reads.
-    if !url.username().is_empty() || url.password().is_some() {
-        return bad("must not carry a user or password");
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return bad("must not carry a query or fragment");
-    }
-    Ok(url.as_str().trim_end_matches('/').to_string())
-}
-
-/// A passthrough destination (ADR-0090) is `https://host[:port]` with no
-/// path (flow audit 0.18.0 L17b). The plugin signs each exchange request
-/// with the path its manifest rule names, so a path prefix here would make
-/// the cloud see another path than the one signed; and the exchange carries
-/// a certificate-signed request and answers with a cloud credential, which
-/// never travels over plain http. `base_url` is already normalized.
-fn check_passthrough_base_url(base_url: &str) -> Result<(), ApiError> {
-    let url = reqwest::Url::parse(base_url)
-        .map_err(|_| ApiError::BadRequest("base_url is not an absolute URL".into()))?;
-    if url.scheme() != "https" {
-        return Err(ApiError::BadRequest(
-            "a passthrough connection's base_url must be https: it carries cloud credentials"
-                .into(),
-        ));
-    }
-    if url.path() != "/" {
-        return Err(ApiError::BadRequest(format!(
-            "a passthrough connection's base_url takes no path (`{}`): the plugin signs each \
-             request with the path its exchange rule names, so give `{}` alone",
-            url.path(),
-            url.origin().ascii_serialization()
-        )));
-    }
-    Ok(())
-}
-
-/// The credential as the broker will send it: a bearer token, so visible
-/// ASCII with no spaces — which also keeps it from ever splitting a header.
-fn check_connection_credential(raw: &str) -> Result<String, ApiError> {
-    let token = raw.trim();
-    if token.is_empty() {
-        return Err(ApiError::BadRequest("credential is required".into()));
-    }
-    if token.len() > MAX_CONNECTION_CREDENTIAL_BYTES {
-        return Err(ApiError::BadRequest(format!(
-            "credential is longer than {MAX_CONNECTION_CREDENTIAL_BYTES} bytes"
-        )));
-    }
-    if !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(ApiError::BadRequest(
-            "a bearer credential is visible ASCII with no spaces".into(),
-        ));
-    }
-    Ok(token.to_string())
-}
-
-/// A CA bundle an upstream client can actually be built with, for an
-/// `https` destination only (a CA means nothing over plain http).
-fn check_connection_ca(raw: Option<&str>, base_url: &str) -> Result<Option<String>, ApiError> {
-    let Some(pem) = raw.map(str::trim).filter(|p| !p.is_empty()) else {
-        return Ok(None);
-    };
-    if !base_url.starts_with("https://") {
-        return Err(ApiError::BadRequest(
-            "ca_pem applies to an https base_url only".into(),
-        ));
-    }
-    if pem.len() > MAX_CONNECTION_CA_PEM_BYTES {
-        return Err(ApiError::BadRequest(format!(
-            "ca_pem is larger than {MAX_CONNECTION_CA_PEM_BYTES} bytes"
-        )));
-    }
-    crate::plugin::broker_proxy::upstream_client(Some(pem))
-        .map_err(|e| ApiError::BadRequest(format!("ca_pem: {e}")))?;
-    Ok(Some(format!("{pem}\n")))
-}
-
-/// A fresh credential key: `pc-<uuid>`. Server-minted, so an admin can never
-/// point a connection at another connection's secret.
-fn mint_connection_credential_ref() -> String {
-    format!("pc-{}", uuid::Uuid::new_v4().simple())
 }
 
 // ---------------------------------------------------------------------------
@@ -730,7 +626,8 @@ fn upgrade_source(
         (status = 200, body = FetchedPluginUpgradeDto),
         (status = 400, description = "no source or commit, a bad source or image, a fetch that failed, a file that is not an admissible plugin manifest, another plugin's manifest, or an image the manifest does not name"),
         (status = 403, description = "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"),
-        (status = 404, description = "no such installation, or plugins not configured")
+        (status = 404, description = "no such installation, or plugins not configured"),
+        (status = 409, description = "the manifest drops `multiple` from a connection slot that holds connections other than `default`")
     )
 )]
 pub(crate) async fn fetch_plugin_upgrade(
@@ -770,6 +667,9 @@ pub(crate) async fn fetch_plugin_upgrade(
         None,
     )?;
     let sha = manifest_sha256(&manifest);
+    // Refused here when it drops `multiple` from a slot holding other names,
+    // so the review shows it before any step-up.
+    let deleted_connections = upgrade_connection_changes(&st, &current.id, &manifest).await?;
     let (diff, reasons) = upgrade_step_up(
         &current,
         &manifest,
@@ -778,6 +678,7 @@ pub(crate) async fn fetch_plugin_upgrade(
         connection.as_deref(),
     );
     Ok(Json(FetchedPluginUpgradeDto {
+        deleted_connections,
         source: src.to_string(),
         connection,
         content,
@@ -838,7 +739,7 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
         (status = 400, description = "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"),
         (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "no such installation, or plugins not configured"),
-        (status = 409, description = "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest")
+        (status = 409, description = "plugins are off, the installation changed since the review, the source no longer reads as the reviewed manifest, or the manifest drops `multiple` from a connection slot that holds connections other than `default`")
     )
 )]
 pub(crate) async fn upgrade_plugin(
@@ -893,6 +794,10 @@ pub(crate) async fn upgrade_plugin(
         None,
     )?;
     let manifest = manifest.into_manifest();
+    // Before any step-up: an upgrade that drops `multiple` from a slot that
+    // holds other names is refused (the store refuses it again under the
+    // installation's lock).
+    upgrade_connection_changes(&st, &current.id, &manifest).await?;
     let source = src.to_string();
     let (_, reasons) = upgrade_step_up(&current, &manifest, Some(&body.image), &source, connection);
     if !reasons.is_empty() {
@@ -1198,301 +1103,6 @@ pub(crate) async fn delete_plugin_storage(
     Ok(Json(installation_view(&st, &updated).await))
 }
 
-/// An installation in `org` and the manifest slot `slot` of it, or 404.
-async fn installation_and_slot(
-    st: &PluginState,
-    org: &str,
-    name: &str,
-    slot: &str,
-) -> Result<(PluginInstallation, ConnectionSlot), ApiError> {
-    let installation = store(st)?
-        .installation(org, name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    let slot = installation
-        .manifest
-        .connections
-        .iter()
-        .find(|s| s.name == slot)
-        .cloned()
-        .ok_or_else(|| {
-            ApiError::BadRequest(format!(
-                "plugin installation `{name}` declares no connection slot `{slot}`"
-            ))
-        })?;
-    Ok((installation, slot))
-}
-
-/// The keys present in the connection-credential scope — names only, never
-/// a value — so a binding whose secret went missing reads "not set".
-async fn credential_keys(st: &PluginState) -> Result<std::collections::BTreeSet<String>, ApiError> {
-    match st.secrets.as_deref() {
-        Some(secrets) => Ok(secrets
-            .list_scoped(&plugin_connection_secret_scope())
-            .await
-            .map_err(crate::base::orgs::secret_err)?
-            .into_iter()
-            .collect()),
-        None => Ok(Default::default()),
-    }
-}
-
-/// Delete a credential no binding references any more. Best effort: a
-/// failure leaves an unreachable secret (logged), never a broken binding.
-async fn delete_connection_credential(st: &PluginState, credential_ref: &str) {
-    if let Some(secrets) = st.secrets.as_deref() {
-        match secrets
-            .delete(&plugin_connection_secret_scope(), credential_ref)
-            .await
-        {
-            // A passthrough binding's key names no secret.
-            Ok(()) | Err(scarab_secrets::SecretError::NotFound) => {}
-            Err(e) => {
-                tracing::warn!(credential_ref, error = %e,
-                    "plugin connection: an unreferenced credential could not be deleted");
-            }
-        }
-    }
-}
-
-/// An installation's connection slots and what is bound to each, in
-/// manifest order — never a credential. Administer on the Org.
-#[utoipa::path(
-    get,
-    path = "/v1/orgs/{org}/plugins/{name}/connections",
-    params(
-        ("org" = String, Path, description = "org"),
-        ("name" = String, Path, description = "installation name")
-    ),
-    summary = "A plugin's connection slots and their bindings",
-    responses(
-        (status = 200, body = [PluginConnectionDto]),
-        (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, or plugins not configured")
-    )
-)]
-pub(crate) async fn list_plugin_connections(
-    State(st): State<PluginState>,
-    headers: HeaderMap,
-    Path((org, name)): Path<(String, String)>,
-) -> Result<Json<Vec<PluginConnectionDto>>, ApiError> {
-    org_admin(&st, &headers, &org).await?;
-    let store = store(&st)?;
-    let installation = store
-        .installation(&org, &name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    let bound = store
-        .connections(&installation.id)
-        .await
-        .map_err(plugin_store_api_error)?;
-    let keys = credential_keys(&st).await?;
-    let dtos: Vec<PluginConnectionDto> = installation
-        .manifest
-        .connections
-        .iter()
-        .map(|slot| connection_dto(slot, bound.iter().find(|c| c.slot == slot.name), &keys))
-        .collect();
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dtos).await,
-    ))
-}
-
-/// Bind a connection slot to its destination and credential (ADR-0072 §5),
-/// replacing any previous binding whole. Administer on the Org.
-///
-/// The credential is written through to the secret store under a fresh
-/// server-minted key and is never readable back; the previous binding's
-/// credential is deleted once the new binding is stored. A response stream
-/// the plugin has open on the old binding is cut within seconds.
-#[utoipa::path(
-    put,
-    path = "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
-    params(
-        ("org" = String, Path, description = "org"),
-        ("name" = String, Path, description = "installation name"),
-        ("slot" = String, Path, description = "the manifest's connection slot")
-    ),
-    request_body = PutPluginConnectionRequest,
-    summary = "Bind a plugin connection's destination and credential",
-    responses(
-        (status = 200, body = PluginConnectionDto),
-        (status = 400, description = "unknown slot, or a malformed base URL, credential or CA"),
-        (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, or plugins or the secret store not configured")
-    )
-)]
-pub(crate) async fn put_plugin_connection(
-    State(st): State<PluginState>,
-    headers: HeaderMap,
-    Path((org, name, slot)): Path<(String, String, String)>,
-    StrictJson(body): StrictJson<PutPluginConnectionRequest>,
-) -> Result<Json<PluginConnectionDto>, ApiError> {
-    let by = org_admin(&st, &headers, &org).await?;
-    let store = store(&st)?;
-    // No secret store, no write-through target: refusing is the only honest
-    // answer, as for forge connections (ADR-0060 part D).
-    let secrets = st.secrets.as_deref().ok_or(ApiError::NotFound)?;
-    let (installation, slot) = installation_and_slot(&st, &org, &name, &slot).await?;
-    // A passthrough slot (ADR-0090) holds no credential: the broker forwards
-    // the plugin's own signed exchange requests to the destination alone.
-    let auth_scheme = if slot.is_passthrough() {
-        if body.credential.is_some() {
-            return Err(ApiError::BadRequest(format!(
-                "connection slot `{}` is a passthrough slot: it holds no credential",
-                slot.name
-            )));
-        }
-        PluginConnectionAuthScheme::None
-    } else if slot
-        .auth_schemes
-        .iter()
-        .any(|s| s == PluginConnectionAuthScheme::Bearer.as_str())
-    {
-        PluginConnectionAuthScheme::Bearer
-    } else {
-        return Err(ApiError::BadRequest(format!(
-            "connection slot `{}` allows no scheme the broker can inject",
-            slot.name
-        )));
-    };
-    let base_url = normalize_connection_base_url(&body.base_url)?;
-    if auth_scheme == PluginConnectionAuthScheme::None {
-        check_passthrough_base_url(&base_url)?;
-    }
-    let ca_pem = check_connection_ca(body.ca_pem.as_deref(), &base_url)?;
-
-    // Secret first, row second: a failure in between leaves an orphan
-    // secret (deleted below), never a binding whose credential never landed.
-    // A passthrough binding's key names no secret.
-    let credential_ref = mint_connection_credential_ref();
-    if auth_scheme == PluginConnectionAuthScheme::Bearer {
-        let credential =
-            check_connection_credential(body.credential.as_deref().ok_or_else(|| {
-                ApiError::BadRequest(format!(
-                    "connection slot `{}` needs a `credential`",
-                    slot.name
-                ))
-            })?)?;
-        secrets
-            .put(
-                &plugin_connection_secret_scope(),
-                scarab_secrets::Secret {
-                    key: credential_ref.clone(),
-                    value: credential.into_bytes(),
-                },
-            )
-            .await
-            .map_err(crate::base::orgs::secret_err)?;
-    }
-    let connection = PluginConnection {
-        installation_id: installation.id.clone(),
-        slot: slot.name.clone(),
-        base_url,
-        auth_scheme,
-        credential_ref: credential_ref.clone(),
-        ca_pem,
-        updated_by: by.clone(),
-        updated_at: st.clock.now().await.0,
-    };
-    let previous = match store.put_connection(&connection).await {
-        Ok(previous) => previous,
-        Err(e) => {
-            delete_connection_credential(&st, &credential_ref).await;
-            return Err(plugin_store_api_error(e));
-        }
-    };
-    if let Some(previous) = previous {
-        delete_connection_credential(&st, &previous).await;
-    }
-    // The destination is part of the authority: who aimed it where is the
-    // audit line worth keeping. WARN, not INFO: the row keeps only the
-    // current binding's `updated_by`, so this line is the only record of an
-    // earlier binding, and must survive `RUST_LOG=warn`.
-    tracing::warn!(
-        org,
-        installation = %installation.name,
-        slot = %slot.name,
-        base_url = %connection.base_url,
-        by,
-        "plugin connection bound (ADR-0072 §5)"
-    );
-    let keys = credential_keys(&st).await?;
-    let dto = connection_dto(&slot, Some(&connection), &keys);
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dto).await,
-    ))
-}
-
-/// Unbind a connection slot and delete its credential. The broker answers
-/// the plugin's requests on it with 409 from then on, and cuts a response
-/// stream already open within seconds. Administer on the Org.
-#[utoipa::path(
-    delete,
-    path = "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
-    params(
-        ("org" = String, Path, description = "org"),
-        ("name" = String, Path, description = "installation name"),
-        ("slot" = String, Path, description = "the manifest's connection slot")
-    ),
-    summary = "Unbind a plugin connection and delete its credential",
-    responses(
-        (status = 204, description = "unbound"),
-        (status = 400, description = "a slot the manifest does not declare, with nothing bound to it"),
-        (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation or binding, or plugins not configured")
-    )
-)]
-pub(crate) async fn delete_plugin_connection(
-    State(st): State<PluginState>,
-    headers: HeaderMap,
-    Path((org, name, slot)): Path<(String, String, String)>,
-) -> Result<StatusCode, ApiError> {
-    let by = org_admin(&st, &headers, &org).await?;
-    let store = store(&st)?;
-    let installation = store
-        .installation(&org, &name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    // A binding is removed whether or not the manifest still declares its
-    // slot, so one an older server kept past an upgrade can be cleared
-    // (flow audit 0.14.0 L44). With none bound, an undeclared slot is 400.
-    let Some(removed) = store
-        .delete_connection(&installation.id, &slot)
-        .await
-        .map_err(plugin_store_api_error)?
-    else {
-        return Err(
-            if installation
-                .manifest
-                .connections
-                .iter()
-                .any(|s| s.name == slot)
-            {
-                ApiError::NotFound
-            } else {
-                ApiError::BadRequest(format!(
-                    "plugin installation `{name}` declares no connection slot `{slot}`"
-                ))
-            },
-        );
-    };
-    delete_connection_credential(&st, &removed.credential_ref).await;
-    // WARN: the row is gone, so this line is the only record of who unbound
-    // it, and must survive `RUST_LOG=warn`.
-    tracing::warn!(
-        org,
-        installation = %installation.name,
-        slot = %slot,
-        by,
-        "plugin connection unbound (ADR-0072 §5)"
-    );
-    Ok(StatusCode::NO_CONTENT)
-}
-
 /// An installation's broker journal, newest first: each request its plugin
 /// sent to the CredentialBroker, forwarded or refused, from the last 14 days.
 /// Administer on the Org.
@@ -1538,6 +1148,8 @@ pub(crate) async fn plugin_broker_journal(
                 before: q.before,
                 phase: q.phase.map(Into::into),
                 denied_only: q.denied.unwrap_or(false),
+                slot: q.slot.clone(),
+                connection: q.connection.clone(),
             },
         )
         .await
@@ -1563,23 +1175,6 @@ mod tests {
     fn the_argocd_fixture_manifest_is_admitted() {
         let m: PluginManifest = serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
         assert_eq!(scarab_plugin::admit_for_mmp(&m), Ok(()));
-    }
-
-    /// A passthrough destination is https with no path, as the cloud
-    /// identities docs say (flow audit 0.18.0 L17b). Kills: a binding at
-    /// `http://` (a cloud credential in clear) or with a path prefix (the
-    /// cloud sees another path than the one the plugin signed).
-    #[test]
-    fn a_passthrough_destination_is_https_with_no_path() {
-        let check = |raw: &str| {
-            normalize_connection_base_url(raw)
-                .is_ok_and(|url| check_passthrough_base_url(&url).is_ok())
-        };
-        assert!(check("https://sessions.example.com"));
-        assert!(check("https://sessions.example.com/"));
-        assert!(check("https://sessions.example.com:8443"));
-        assert!(!check("http://sessions.example.com"));
-        assert!(!check("https://sessions.example.com/v1"));
     }
 
     #[test]

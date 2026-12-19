@@ -183,6 +183,10 @@ pub enum SecretMatch {
         /// The plugin connection slot; absent for a forge connection.
         #[serde(skip_serializing_if = "Option::is_none")]
         slot: Option<String>,
+        /// The connection's name in the plugin connection slot (`default`,
+        /// `qa`); absent for a forge connection.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        connection_name: Option<String>,
         /// Where the credential is sent.
         #[serde(skip_serializing_if = "Option::is_none")]
         base_url: Option<String>,
@@ -579,9 +583,11 @@ fn matched_name(m: &SecretMatch) -> serde_json::Value {
             id,
             name,
             slot,
+            connection_name,
             ..
         } => serde_json::json!({
             "connection": connection, "id": id, "name": name, "slot": slot,
+            "connection_name": connection_name,
         }),
     }
 }
@@ -1069,6 +1075,7 @@ async fn search(
                 id: conn.id.clone(),
                 name: forge_name(conn),
                 slot: None,
+                connection_name: None,
                 base_url: Some(conn.base_url.clone()),
             });
         }
@@ -1096,6 +1103,7 @@ async fn search(
                         id: installation.id.clone(),
                         name: installation.name.clone(),
                         slot: Some(bound.slot.clone()),
+                        connection_name: Some(bound.name.clone()),
                         base_url: Some(bound.base_url.clone()),
                     });
                 }

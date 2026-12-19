@@ -37,6 +37,7 @@ fn plugin_installation() -> scarab_plugin::PluginInstallation {
                     path: "/api/version".into(),
                     query: vec![],
                 }],
+                multiple: false,
             }],
             config_keys: vec![],
             gates: Default::default(),

@@ -1305,15 +1305,25 @@ impl scarab_plugin::PluginStore for HeldJournal {
         &self,
         installation_id: &str,
         slot: &str,
+        name: &str,
     ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
-        self.inner.connection(installation_id, slot).await
+        self.inner.connection(installation_id, slot, name).await
     }
     async fn delete_connection(
         &self,
         installation_id: &str,
         slot: &str,
+        name: &str,
     ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
-        self.inner.delete_connection(installation_id, slot).await
+        self.inner
+            .delete_connection(installation_id, slot, name)
+            .await
+    }
+    async fn connection_last_calls(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<(String, String, i64)>, scarab_plugin::PluginStoreError> {
+        self.inner.connection_last_calls(installation_id).await
     }
     async fn put_link_binding(
         &self,
@@ -1827,47 +1837,55 @@ async fn every_broker_route_the_argocd_plugin_calls_is_served_and_wants_a_plugin
 }
 
 /// Flow audit 0.14.0 L44: a binding an older server kept for a slot the
-/// manifest no longer declares can be deleted through the API. With
-/// nothing bound, an undeclared slot is still 400.
+/// manifest no longer declares can be deleted through the API, on the
+/// short route and on the route that names the connection (ADR 0097 §5).
+/// With nothing bound, an undeclared slot is still 400 on both.
 /// Kills: looking the slot up in the manifest before deleting its binding.
 #[tokio::test]
 async fn a_binding_for_a_slot_the_manifest_no_longer_declares_can_be_deleted() {
     let Some(h) = harness().await else { return };
     let (id, _) = install(&h).await;
     let (_up, base) = spawn_upstream().await;
-    let (status, body) = bind(&h, &base).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // As an upgrade before this release left it: the row under a slot the
-    // installed manifest does not declare.
-    sqlx::query("UPDATE plugin_connections SET slot = 'legacy' WHERE installation_id = $1")
-        .bind(&id)
-        .execute(&h.tdb.pool)
-        .await
-        .unwrap();
-
-    let (status, body) = admin(
-        &h.public,
-        "DELETE",
-        "/v1/orgs/acme/plugins/argo/connections/legacy",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let left: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM plugin_connections WHERE installation_id = $1")
+    let to_legacy = |id: String| {
+        let pool = h.tdb.pool.clone();
+        async move {
+            // As an upgrade before this release left it: the row under a
+            // slot the installed manifest does not declare.
+            sqlx::query(
+                "UPDATE plugin_slot_connections SET slot = 'legacy' WHERE installation_id = $1",
+            )
             .bind(&id)
-            .fetch_one(&h.tdb.pool)
+            .execute(&pool)
             .await
             .unwrap();
-    assert_eq!(left, 0, "the binding is gone");
-
-    let (status, body) = admin(
-        &h.public,
-        "DELETE",
+        }
+    };
+    let left = |id: String| {
+        let pool = h.tdb.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM plugin_slot_connections WHERE installation_id = $1",
+            )
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for path in [
         "/v1/orgs/acme/plugins/argo/connections/legacy",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        "/v1/orgs/acme/plugins/argo/slots/legacy/connections/default",
+    ] {
+        let (status, body) = bind(&h, &base).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        to_legacy(id.clone()).await;
+
+        let (status, body) = admin(&h.public, "DELETE", path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {body}");
+        assert_eq!(left(id.clone()).await, 0, "{path}: the binding is gone");
+
+        let (status, body) = admin(&h.public, "DELETE", path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
     h.finish().await;
 }

@@ -108,6 +108,12 @@ pub(super) struct Draft {
     request_id: String,
     installation_id: String,
     pub(super) slot: String,
+    /// The connection the request named (ADR 0097 §6): `default` on the
+    /// short route and the exchange route, the name as sent on the long
+    /// one, and empty when the path did not parse (with the slot). Written
+    /// on every new row, so only rows from before the column read NULL,
+    /// which reads as `default`.
+    pub(super) connection: String,
     method: String,
     path: String,
     upstream_path: Option<String>,
@@ -141,6 +147,7 @@ impl Draft {
     pub(super) fn new(
         installation_id: &str,
         slot: &str,
+        connection: &str,
         method: &str,
         raw_path: &str,
         started_at: i64,
@@ -150,6 +157,7 @@ impl Draft {
             request_id: uuid::Uuid::new_v4().to_string(),
             installation_id: installation_id.to_string(),
             slot: bounded(slot, MAX_JOURNAL_SLOT_CHARS),
+            connection: bounded(connection, MAX_JOURNAL_SLOT_CHARS),
             method: bounded(method, 16),
             path: bounded(raw_path, MAX_JOURNAL_PATH_CHARS),
             upstream_path: None,
@@ -172,6 +180,7 @@ impl Draft {
             phase,
             installation_id: self.installation_id.clone(),
             slot: self.slot.clone(),
+            connection: Some(self.connection.clone()),
             method: self.method.clone(),
             path: self.path.clone(),
             upstream_path: self.upstream_path.clone(),
