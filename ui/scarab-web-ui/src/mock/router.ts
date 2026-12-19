@@ -1051,7 +1051,7 @@ export function route(pathname: string, search: string, method: string, body = "
   if (p === `/v1/runs/${RICH_RUN_ID}/artifacts`) return json(richArtifacts);
   if (p === `/v1/runs/${RICH_RUN_ID}/services`) return json(richServices);
   // The rerun PREVIEW (git-bug 4afaa3e). RunDetail fetches this
-  // per selection for LIVE runs too now, and the confirm popover renders it —
+  // per selection for LIVE runs too now, and the confirm dialog renders it —
   // so the mock answers with a small realistic cascade over the acme fixture's
   // chain (clone → build → test → approve[gate]) rather than understating the
   // scope as just the target. An off-chain target degrades to itself.
