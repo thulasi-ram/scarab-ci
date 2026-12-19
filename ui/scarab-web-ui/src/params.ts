@@ -4,7 +4,7 @@
 // (params.test.ts) covers them. The `validate:` CEL predicate is DELIBERATELY
 // not evaluated here: static constraints only (required / type / options), CEL
 // is server-only.
-import { formatSize } from "./log-stream";
+import { formatSize } from "./format";
 
 /** The closed parameter vocabulary — each maps to one bounded widget. A
  * `file` input has no widget yet: the browser cannot start a run that has
@@ -56,7 +56,7 @@ export function paramValueText(v: unknown): string {
   const file = asPinnedFile(v);
   if (file) {
     const what = `${file.filename} (${formatSize(file.size)})`;
-    return file.from_run ? `${what}, from Run ${file.from_run}` : what;
+    return file.from_run ? `${what}, from Run ${file.from_run.slice(0, 8)}` : what;
   }
   return typeof v === "string" ? v : JSON.stringify(v);
 }

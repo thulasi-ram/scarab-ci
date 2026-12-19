@@ -34,7 +34,7 @@ import { Checkbox, Field, Input } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
-import { formatSize } from "../log-stream";
+import { formatDeclaredSize } from "../format";
 import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
@@ -435,8 +435,8 @@ function ParamField(props: {
               </>
             )}
           </Show>
-          <Show when={spec.max_size}>{(m) => <>, up to {formatSize(m())}</>}</Show>. A run with a file input
-          cannot be started from the browser yet.
+          <Show when={spec.max_size}>{(m) => <>, up to {formatDeclaredSize(m())}</>}</Show>. A run with a file
+          input cannot be started yet.
         </p>
       </Field>
     );

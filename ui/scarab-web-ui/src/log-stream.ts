@@ -6,6 +6,7 @@
 // `skipped_bytes`, `total_bytes`), so the pane's own cap and the server's
 // cutoff add up in one notice.
 
+import { formatSize } from "./format";
 import { streamEndStep, type StreamEnd } from "./logs";
 
 const MiB = 1024 * 1024;
@@ -115,15 +116,6 @@ function countNewlines(s: string): number {
   let n = 0;
   for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++;
   return n;
-}
-
-/** A size for the notice: `512 B`, `1.5 KiB`, `2.0 MiB` (powers of 1024,
- * named as such: a 19,800,019-byte log is 18.9 MiB, or 19.8 MB). */
-export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < MiB) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * MiB) return `${(bytes / MiB).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * MiB)).toFixed(1)} GiB`;
 }
 
 /** One log as the pane holds it. */

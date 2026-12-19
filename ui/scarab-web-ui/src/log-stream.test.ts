@@ -5,7 +5,6 @@ import {
   backoffDelay,
   emptyLogBuffer,
   followLog,
-  formatSize,
   LOG_OPEN_TIMEOUT_MS,
   LOG_QUIET_MS,
   logNotice,
@@ -185,17 +184,6 @@ describe("logNotice", () => {
   it("counts lines the pane dropped, whose numbers stay put", () => {
     const b = appendLog(appendLog(emptyLogBuffer(), "a".repeat(1023) + "\n", 2048), "b".repeat(1500) + "\n", 2048);
     expect(logNotice(b)?.text).toBe("Showing the last 1.5 KiB of 2.5 KiB.");
-  });
-});
-
-describe("formatSize", () => {
-  it("uses powers of 1024 with one decimal, named KiB, MiB and GiB", () => {
-    expect(formatSize(512)).toBe("512 B");
-    expect(formatSize(1536)).toBe("1.5 KiB");
-    expect(formatSize(2 * MiB)).toBe("2.0 MiB");
-    expect(formatSize(3 * 1024 * MiB)).toBe("3.0 GiB");
-    // The reported log: 19,800,019 bytes stored.
-    expect(formatSize(19_800_019)).toBe("18.9 MiB");
   });
 });
 

@@ -146,6 +146,10 @@ describe("a file input", () => {
   it("shows as its name and size, and the run it came from", () => {
     expect(paramValueText({ filename: "release.md", size: 1234, sha256: sha })).toBe("release.md (1.2 KiB)");
     expect(paramValueText(priorParamsAsWritten(run).notes)).toBe("release.md (1.2 KiB), from Run r0");
+    // A run id is shown by its first eight characters.
+    expect(
+      paramValueText({ filename: "release.md", size: 1234, sha256: sha, from_run: "0190f8a2000071fb8c00f11e5a7c9d41" }),
+    ).toBe("release.md (1.2 KiB), from Run 0190f8a2");
     expect(paramValueText("1.0")).toBe("1.0");
     expect(paramValueText({ a: 1 })).toBe('{"a":1}');
   });
