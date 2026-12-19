@@ -10,6 +10,12 @@
 //! `…/connections/{slot}` binds and removes the slot's `default`, as before
 //! named connections; `…/slots/{slot}/connections/{connection}` names the
 //! connection. Both are the same operations, with the same step-up.
+//!
+//! A connection an open wait chose is not removed (409, [`super::waits`]).
+//! A connection can be suspended (no step-up: it tightens) and resumed (a
+//! step-up, as re-enabling a killed plugin): the broker refuses a suspended
+//! connection's calls and cuts its streams, and the binding and the open
+//! waits stay (ADR 0097 §7).
 
 use std::collections::BTreeSet;
 
@@ -17,7 +23,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_plugin::{
-    connections_an_upgrade_deletes, validate_connection_name, ConnectionSlot, PluginConnection,
+    connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, validate_connection_name,
+    ConnectionSlot, ConnectionSuspension, PluginConnection,
     PluginConnectionAuthScheme, PluginInstallation, PluginManifest, DEFAULT_CONNECTION,
     MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
@@ -221,27 +228,32 @@ async fn connection_views(
         .collect())
 }
 
-/// The connections an upgrade of `installation_id` to `manifest` deletes,
-/// as `slot/name` ([`connections_an_upgrade_deletes`]: every connection of
+/// The connections an upgrade of `installation` to `manifest` deletes, as
+/// `(slot, name)` ([`connections_an_upgrade_deletes`]: every connection of
 /// a slot the manifest drops, and each whose auth scheme its slot no longer
 /// lists), or 409 when the manifest drops `multiple` from a slot that holds
-/// a name other than `default`. The store decides again with the same
-/// function under the installation's lock; this answers it in the review,
-/// before any step-up.
+/// a name other than `default`, or changes a link slot's
+/// `per_connection_of` while it holds a link of such a name
+/// ([`link_bindings_an_upgrade_blocks`]). The store decides again with the
+/// same functions under the installation's lock; this answers it in the
+/// review, before any step-up.
 pub(super) async fn upgrade_connection_changes(
     st: &PluginState,
-    installation_id: &str,
+    installation: &PluginInstallation,
     manifest: &PluginManifest,
-) -> Result<Vec<String>, ApiError> {
-    let bound = store(st)?
-        .connections(installation_id)
+) -> Result<Vec<(String, String)>, ApiError> {
+    let store = store(st)?;
+    let bound = store
+        .connections(&installation.id)
         .await
         .map_err(plugin_store_api_error)?;
-    let deleted = connections_an_upgrade_deletes(manifest, &bound).map_err(ApiError::Conflict)?;
-    Ok(deleted
-        .into_iter()
-        .map(|(slot, name)| format!("{slot}/{name}"))
-        .collect())
+    let links = store
+        .link_bindings(&installation.id)
+        .await
+        .map_err(plugin_store_api_error)?;
+    link_bindings_an_upgrade_blocks(&installation.manifest, manifest, &links)
+        .map_err(ApiError::Conflict)?;
+    connections_an_upgrade_deletes(manifest, &bound).map_err(ApiError::Conflict)
 }
 
 /// An installation's connection slots and what is bound to each, in
@@ -370,6 +382,8 @@ async fn bind_connection(
         ca_pem,
         updated_by: by.clone(),
         updated_at: st.clock.now().await.0,
+        // A bind never suspends nor resumes: the store keeps the row's.
+        suspended: None,
     };
     let previous = match store.put_connection(&connection).await {
         Ok(previous) => previous,
@@ -511,6 +525,16 @@ async fn unbind_connection(
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
+    // Only a connection that is bound is refused for its waits: a name
+    // already gone keeps today's 404 (or 400) below.
+    if store
+        .connection(&installation.id, slot, connection)
+        .await
+        .map_err(plugin_store_api_error)?
+        .is_some()
+    {
+        super::waits::refuse_if_chosen(st, &installation, slot, connection).await?;
+    }
     let Some(removed) = store
         .delete_connection(&installation.id, slot, connection)
         .await
@@ -562,7 +586,8 @@ async fn unbind_connection(
         (status = 204, description = "unbound"),
         (status = 400, description = "a slot the manifest does not declare, with nothing bound to it"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation or binding, or plugins not configured")
+        (status = 404, description = "no such installation or binding, or plugins not configured"),
+        (status = 409, description = "an open wait chose it (`connection_chosen_by_open_waits`), naming the Runs and steps")
     )
 )]
 pub(crate) async fn delete_plugin_connection(
@@ -592,7 +617,8 @@ pub(crate) async fn delete_plugin_connection(
         (status = 204, description = "removed"),
         (status = 400, description = "a slot the manifest does not declare, with nothing of that name bound to it"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation or connection, or plugins not configured")
+        (status = 404, description = "no such installation or connection, or plugins not configured"),
+        (status = 409, description = "an open wait chose it (`connection_chosen_by_open_waits`), naming the Runs and steps")
     )
 )]
 pub(crate) async fn delete_plugin_slot_connection(
@@ -601,6 +627,123 @@ pub(crate) async fn delete_plugin_slot_connection(
     Path((org, name, slot, connection)): Path<(String, String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     unbind_connection(&st, &headers, (&org, &name, &slot), &connection).await
+}
+
+/// Suspend (`Some`) or resume (`None`) the connection `connection` of
+/// `slot`, and answer it as it now stands.
+async fn set_suspended(
+    st: &PluginState,
+    headers: &HeaderMap,
+    (org, name, slot, connection): (&str, &str, &str, &str),
+    suspend: bool,
+) -> Result<Json<PluginSlotConnectionDto>, ApiError> {
+    let by = org_admin(st, headers, org).await?;
+    let store = store(st)?;
+    let installation = store
+        .installation(org, name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let suspension = ConnectionSuspension {
+        by: by.clone(),
+        at: st.clock.now().await.0,
+    };
+    let now = store
+        .set_connection_suspended(
+            &installation.id,
+            slot,
+            connection,
+            suspend.then_some(&suspension),
+        )
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or_else(|| {
+            ApiError::NotFoundWith(format!(
+                "plugin installation `{name}` has no connection `{connection}` in slot `{slot}`"
+            ))
+        })?;
+    // WARN: the row keeps only the current suspension, so this line is the
+    // record of every suspend and resume.
+    tracing::warn!(
+        org,
+        installation = %installation.name,
+        slot,
+        connection,
+        by,
+        "{}",
+        if suspend {
+            "plugin connection suspended (ADR 0097 §7)"
+        } else {
+            "plugin connection resumed (ADR 0097 §7)"
+        }
+    );
+    let last_calls = store
+        .connection_last_calls(&installation.id)
+        .await
+        .map_err(plugin_store_api_error)?;
+    let keys = credential_keys(st).await?;
+    let dto = slot_connection_dto(&now, &keys, &last_calls);
+    Ok(Json(
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
+    ))
+}
+
+/// Suspend a connection (ADR 0097 §7): from the next request on, the broker
+/// refuses the plugin's calls on it (403 `suspended`), and it cuts a
+/// response stream already open on it within seconds. The binding and the
+/// open waits that chose it stay, and carry on after a resume. Suspending
+/// one already suspended keeps who suspended it, and when. No step-up: it
+/// tightens. Administer on the Org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/suspend",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name"),
+        ("slot" = String, Path, description = "the manifest's connection slot"),
+        ("connection" = String, Path, description = "the connection's name in the slot")
+    ),
+    summary = "Suspend a plugin connection",
+    responses(
+        (status = 200, body = PluginSlotConnectionDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation or connection, or plugins not configured")
+    )
+)]
+pub(crate) async fn suspend_plugin_connection(
+    State(st): State<PluginState>,
+    headers: HeaderMap,
+    Path((org, name, slot, connection)): Path<(String, String, String, String)>,
+) -> Result<Json<PluginSlotConnectionDto>, ApiError> {
+    set_suspended(&st, &headers, (&org, &name, &slot, &connection), true).await
+}
+
+/// Resume a suspended connection (ADR 0097 §7): the broker serves the
+/// plugin's calls on it again. Needs a step-up, as re-enabling a killed
+/// plugin does. A connection that is not suspended is answered as it is.
+/// Administer on the Org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name"),
+        ("slot" = String, Path, description = "the manifest's connection slot"),
+        ("connection" = String, Path, description = "the connection's name in the slot")
+    ),
+    summary = "Resume a suspended plugin connection",
+    responses(
+        (status = 200, body = PluginSlotConnectionDto),
+        (status = 403, description = "not an org admin, or a step-up is required"),
+        (status = 404, description = "no such installation or connection, or plugins not configured")
+    )
+)]
+pub(crate) async fn resume_plugin_connection(
+    State(st): State<PluginState>,
+    headers: HeaderMap,
+    Path((org, name, slot, connection)): Path<(String, String, String, String)>,
+) -> Result<Json<PluginSlotConnectionDto>, ApiError> {
+    set_suspended(&st, &headers, (&org, &name, &slot, &connection), false).await
 }
 
 #[cfg(test)]

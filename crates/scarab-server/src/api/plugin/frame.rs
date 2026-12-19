@@ -34,7 +34,7 @@ use scarab_engine::{RunId, StepId};
 use scarab_identity::Action;
 use scarab_plugin::{
     PluginFrameSession, PluginInstallation, UiExtensionPoint, UiPageUnavailable, UiPath,
-    FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS,
+    DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS,
     MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION, PLUGIN_FRAME_CONTEXT_HEADER,
 };
 
@@ -85,8 +85,34 @@ pub struct MintPluginFrameResponse {
     /// The installation's bound link slots: slot name to base URL
     /// (`https://host[:port][/prefix]`). The frame asks the page to open a
     /// slot and a path; the page opens the base URL with the path, for
-    /// these slots only. A slot no admin bound is not here.
+    /// these slots only. A slot no admin bound is not here. A slot bound
+    /// per connection (ADR 0097 §11) is here on a `step_panel`, with the
+    /// base URL of the connection its gate chose, and only when that one is
+    /// bound; never on a `run_panel`.
     pub links: BTreeMap<String, String>,
+    /// For a `run_panel`: each link slot bound per connection, by the
+    /// connections the installation's gates in this Run chose, to that
+    /// connection's base URL. The panel names the connection when it asks
+    /// to open one. Absent for a `step_panel`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub connection_links: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// What a frame's page may link to ([`MintPluginFrameResponse::links`] and
+/// [`MintPluginFrameResponse::connection_links`]).
+#[derive(Default)]
+struct FrameLinks {
+    links: BTreeMap<String, String>,
+    connection_links: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Whose chosen connections a frame's links follow: its gate's, for a
+/// `step_panel`; every gate's the installation releases in the Run, for a
+/// `run_panel`. Each is the gate's stored choice (`step_runs.gate_connections`,
+/// `None` for NULL), never anything the mint request says.
+enum Panel<'a> {
+    Step(Option<&'a BTreeMap<String, String>>),
+    Run(Vec<Option<&'a BTreeMap<String, String>>>),
 }
 
 /// Why an installation shows no frame, as the mint answers it: to a signed-in
@@ -144,24 +170,58 @@ fn no_static_file(installation_id: &str, reason: &str) -> Response {
     static_not_found()
 }
 
-/// The base URL of each link slot of `installation` an admin bound, by
-/// slot. Only slots its manifest declares now: a bind that raced an upgrade
-/// dropping its slot is left out.
-async fn bound_links(
+/// The base URL of each link slot of `installation` an admin bound, for
+/// `panel`. Only slots its manifest declares now: a bind that raced an
+/// upgrade dropping its slot is left out. A slot bound once opens its
+/// binding (`default`); a slot bound per connection opens the binding of
+/// the connection the gate chose, and none when that one is not bound
+/// (never another connection's).
+async fn frame_links(
     st: &PluginState,
     installation: &PluginInstallation,
-) -> Result<BTreeMap<String, String>, ApiError> {
+    panel: &Panel<'_>,
+) -> Result<FrameLinks, ApiError> {
     let Some(plugins) = st.plugins.as_deref() else {
-        return Ok(BTreeMap::new());
+        return Ok(FrameLinks::default());
     };
-    Ok(plugins
+    let bound: BTreeMap<(String, String), String> = plugins
         .link_bindings(&installation.id)
         .await
         .map_err(plugin_store_api_error)?
         .into_iter()
-        .filter(|b| installation.manifest.links.contains_key(&b.slot))
-        .map(|b| (b.slot, b.base_url))
-        .collect())
+        .map(|b| ((b.slot, b.connection), b.base_url))
+        .collect();
+    let url = |slot: &str, connection: &str| {
+        bound
+            .get(&(slot.to_string(), connection.to_string()))
+            .cloned()
+    };
+    let mut out = FrameLinks::default();
+    for (slot, def) in &installation.manifest.links {
+        match (panel, def.per_connection_of.is_some()) {
+            (Panel::Step(chosen), _) => {
+                if let Some(u) = url(slot, def.connection_for(*chosen)) {
+                    out.links.insert(slot.clone(), u);
+                }
+            }
+            (Panel::Run(_), false) => {
+                if let Some(u) = url(slot, DEFAULT_CONNECTION) {
+                    out.links.insert(slot.clone(), u);
+                }
+            }
+            (Panel::Run(gates), true) => {
+                let by_connection: BTreeMap<String, String> = gates
+                    .iter()
+                    .map(|chosen| def.connection_for(*chosen))
+                    .filter_map(|c| Some((c.to_string(), url(slot, c)?)))
+                    .collect();
+                if !by_connection.is_empty() {
+                    out.connection_links.insert(slot.clone(), by_connection);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Mint a frame session for the viewer's browser: the page of one
@@ -252,6 +312,17 @@ pub(crate) async fn mint_plugin_frame(
             installation.name
         )));
     }
+    let panel = match &step {
+        Some(step) => Panel::Step(gates.chosen(step)),
+        None => Panel::Run(
+            gates
+                .released_by(&installation.name)
+                .iter()
+                .map(|g| gates.chosen(&g.step))
+                .collect(),
+        ),
+    };
+    let links = frame_links(&st, &installation, &panel).await?;
     let now = st.clock.now().await.0;
     let frame_session = PluginFrameSession {
         installation_id: installation.id.clone(),
@@ -284,7 +355,8 @@ pub(crate) async fn mint_plugin_frame(
         frame_url: st.frames.origins().page_url(&installation.id, &page.entry),
         token,
         expires_at: (now + FRAME_SESSION_IDLE_MS).min(frame_session.expires_at),
-        links: bound_links(&st, &installation).await?,
+        links: links.links,
+        connection_links: links.connection_links,
     }))
 }
 

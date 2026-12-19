@@ -442,7 +442,20 @@ pub static PLUGIN_LINK_DELETE: Op = op(
     ADMIN,
     OrgOf::Path("org"),
     &[],
-    &["path:org", "path:name", "path:slot"],
+    &["path:org", "path:name", "path:slot", "path:connection"],
+);
+
+// ADR 0097 §7: the broker refuses a suspended connection's calls, as the
+// kill switch refuses an installation's; the binding stays.
+pub static PLUGIN_CONNECTION_SUSPEND: Op = op(
+    "plugin_connection.suspend",
+    "Suspend a plugin connection",
+    Class::Exempt("suspending tightens"),
+    "§3 not on the list (as plugin.kill)",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot", "path:connection"],
 );
 
 pub static PLUGIN_STORAGE_DELETE: Op = op(
@@ -741,6 +754,17 @@ pub static PLUGIN_ENABLE: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:name"],
+);
+
+pub static PLUGIN_CONNECTION_RESUME: Op = op(
+    "plugin_connection.resume",
+    "Resume a suspended plugin connection",
+    Class::CrownJewel(W),
+    "§3 plugin install (as plugin.enable: the inverse of a suspend)",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot", "path:connection"],
 );
 
 pub static CONNECTION_CREATE: Op = op(
@@ -1308,7 +1332,7 @@ pub static PLUGIN_LINK_PUT: Op = op(
     ADMIN,
     OrgOf::Path("org"),
     &[],
-    &["path:org", "path:name", "path:slot"],
+    &["path:org", "path:name", "path:slot", "path:connection"],
 );
 
 pub static PASSKEY_ADD: Op = op(
@@ -1623,7 +1647,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 124] = [
+pub static ALL: [&Op; 126] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1663,6 +1687,7 @@ pub static ALL: [&Op; 124] = [
     &PLUGIN_KILL,
     &PLUGIN_CONNECTION_DELETE,
     &PLUGIN_LINK_DELETE,
+    &PLUGIN_CONNECTION_SUSPEND,
     &PLUGIN_STORAGE_DELETE,
     &IDENTITY_LINK,
     &IDENTITY_UNLINK,
@@ -1683,6 +1708,7 @@ pub static ALL: [&Op; 124] = [
     &ENVIRONMENT_DUPLICATE,
     &OVERLAY_DELETE,
     &PLUGIN_ENABLE,
+    &PLUGIN_CONNECTION_RESUME,
     &CONNECTION_CREATE,
     &CONNECTION_DELETE,
     &CONNECTION_ASSIGN_ORG,
