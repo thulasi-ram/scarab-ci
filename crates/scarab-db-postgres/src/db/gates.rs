@@ -46,15 +46,21 @@ impl GateStore for PostgresDb {
         run: &RunId,
         step: &StepId,
         releaser: &str,
+        connections: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<(), DbError> {
+        let connections = connections
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| DbError::Other(format!("gate connections: {e}")))?;
         sqlx::query(
-            "UPDATE step_runs SET gate_releaser = $3,
+            "UPDATE step_runs SET gate_releaser = $3, gate_connections = $4,
                  updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE run_id = $1 AND step_id = $2",
         )
         .bind(&run.0)
         .bind(&step.0)
         .bind(releaser)
+        .bind(connections)
         .execute(self.pool())
         .await
         .map_err(db_err)?;
@@ -70,6 +76,23 @@ impl GateStore for PostgresDb {
                 .await
                 .map_err(db_err)?;
         Ok(row.and_then(|r| r.get::<Option<String>, _>("gate_releaser")))
+    }
+
+    async fn gate_connections(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>, DbError> {
+        let row = sqlx::query(
+            "SELECT gate_connections FROM step_runs WHERE run_id = $1 AND step_id = $2",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(db_err)?;
+        let stored = row.and_then(|r| r.get::<Option<Value>, _>("gate_connections"));
+        gate_connections_of(run, step, stored)
     }
 
     async fn set_gate_wait_inputs(
@@ -214,7 +237,8 @@ impl GateStore for PostgresDb {
             None => ("", "", ""),
         };
         let rows = sqlx::query(&format!(
-            "SELECT a.run_id, a.step_id, a.attempt_id, a.started_at, a.gate_inputs
+            "SELECT a.run_id, a.step_id, a.attempt_id, a.started_at, a.gate_inputs,
+                    s.gate_connections
              FROM step_runs s
              JOIN runs r ON r.id = s.run_id
              JOIN attempts a ON a.run_id = s.run_id AND a.step_id = s.step_id
@@ -240,16 +264,22 @@ impl GateStore for PostgresDb {
         .fetch_all(self.pool())
         .await
         .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| scarab_engine::PendingGateWait {
-                run: RunId(r.get("run_id")),
-                step: StepId(r.get("step_id")),
-                attempt: AttemptId(r.get("attempt_id")),
-                started_at: Timestamp(r.get::<i64, _>("started_at")),
-                inputs: r.get::<Value, _>("gate_inputs"),
+        rows.into_iter()
+            .map(|r| {
+                let run = RunId(r.get("run_id"));
+                let step = StepId(r.get("step_id"));
+                let connections =
+                    gate_connections_of(&run, &step, r.get::<Option<Value>, _>("gate_connections"))?;
+                Ok(scarab_engine::PendingGateWait {
+                    run,
+                    step,
+                    attempt: AttemptId(r.get("attempt_id")),
+                    started_at: Timestamp(r.get::<i64, _>("started_at")),
+                    inputs: r.get::<Value, _>("gate_inputs"),
+                    connections,
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn open_gate_waits(
@@ -725,4 +755,24 @@ fn gate_run_label(r: &sqlx::postgres::PgRow) -> scarab_engine::GateRunLabel {
         actor: r.get("origin_actor"),
         environment: r.get("deploy_environment"),
     }
+}
+
+/// A plugin gate's stored choice of connection per slot (ADR 0097 §3), read
+/// from `step_runs.gate_connections`. A value that is not an object of
+/// strings is an error: it is never read as `default`.
+fn gate_connections_of(
+    run: &RunId,
+    step: &StepId,
+    stored: Option<Value>,
+) -> Result<Option<std::collections::BTreeMap<String, String>>, DbError> {
+    stored
+        .map(|v| {
+            serde_json::from_value(v).map_err(|_| {
+                DbError::Other(format!(
+                    "step_runs.gate_connections of {}/{} is not a map of connection names",
+                    run.0, step.0
+                ))
+            })
+        })
+        .transpose()
 }

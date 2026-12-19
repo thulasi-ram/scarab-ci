@@ -17,7 +17,7 @@
 //! one Run, one place and one installation, and hands its token to the
 //! frame in a message.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -611,13 +611,23 @@ pub(crate) fn passable_content_type(content_type: &str, data: bool) -> bool {
 // Where a frame shows
 // ---------------------------------------------------------------------------
 
-/// The gates of kind `plugin` of one Run, each with the releaser it names.
+/// The gates of kind `plugin` of one Run, each with the releaser it names
+/// and the connections it chose (ADR 0097 §3).
 pub(crate) struct RunPluginGates<'a> {
-    gates: Vec<(&'a StepRun, String)>,
+    gates: Vec<RunPluginGate<'a>>,
+}
+
+struct RunPluginGate<'a> {
+    step: &'a StepRun,
+    releaser: String,
+    /// The stored choice: `None` for a gate created before choices were
+    /// stored.
+    connections: Option<BTreeMap<String, String>>,
 }
 
 impl<'a> RunPluginGates<'a> {
-    /// Read the releaser of every plugin gate of `steps`, one Run's steps.
+    /// Read the releaser and the stored connection choice of every plugin
+    /// gate of `steps`, one Run's steps.
     pub(crate) async fn read(
         db: &dyn Db,
         run: &RunId,
@@ -629,7 +639,12 @@ impl<'a> RunPluginGates<'a> {
             .filter(|s| s.gate_kind.as_deref() == Some("plugin"))
         {
             if let Some(releaser) = db.gate_releaser(run, &step.step).await? {
-                gates.push((step, releaser));
+                let connections = db.gate_connections(run, &step.step).await?;
+                gates.push(RunPluginGate {
+                    step,
+                    releaser,
+                    connections,
+                });
             }
         }
         Ok(Self { gates })
@@ -640,9 +655,20 @@ impl<'a> RunPluginGates<'a> {
         let releaser = scarab_plugin::PluginPrincipal::of(installation_name);
         self.gates
             .iter()
-            .filter(|(_, r)| r == releaser.subject())
-            .map(|(s, _)| *s)
+            .filter(|g| g.releaser == releaser.subject())
+            .map(|g| g.step)
             .collect()
+    }
+
+    /// The connection gate `step` chose in each slot, as Run creation
+    /// stored it; `None` when it stored none. Read it through
+    /// [`scarab_plugin::chosen_connections`], which reads a slot the choice
+    /// does not hold as `default`.
+    pub(crate) fn chosen(&self, step: &StepId) -> Option<&BTreeMap<String, String>> {
+        self.gates
+            .iter()
+            .find(|g| &g.step.step == step)
+            .and_then(|g| g.connections.as_ref())
     }
 }
 
