@@ -60,6 +60,7 @@ pub(super) async fn multi_world(binds: &[(&str, &str)]) -> Option<MultiWorld> {
     let clock = Arc::new(FakeClock::new(CLOCK_START_MS));
     let fetcher = argocd_fetcher();
     fetcher.serve(&multi_at('1'), &multi_manifest());
+    fetcher.serve(&multi_at('2'), &super::connections::multi_without_grafana());
     let st = state(pg.clone(), clock.clone())
         .with_library_fetcher(Arc::new(fetcher))
         .with_policies(pg.clone())
@@ -529,8 +530,10 @@ async fn inputs_decide_the_name_and_unknown_values_are_refused() {
 }
 
 /// ADR 0097 §4, §9 (s5): a rerun keeps the Run's choice. The gate chose
-/// `qa`; `staging` is bound too; the plugin fails the wait and the gate is
-/// rerun: its new wait still lists `qa`, from the same stored Pipeline.
+/// `qa`; the plugin fails the wait, `qa` is removed (no wait is open), and
+/// the gate is rerun: its new wait still lists `qa`, from the same stored
+/// choice and Pipeline. A rerun that decided again would refuse `qa`, or
+/// pick another name.
 /// Kills: a rerun that decides the connection again.
 #[tokio::test]
 async fn a_rerun_keeps_the_choice() {
@@ -549,6 +552,15 @@ async fn a_rerun_keeps_the_choice() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     w.drive(&run).await;
+    let (status, body) = call(
+        &w.public,
+        "DELETE",
+        "/v1/orgs/acme/plugins/argo/slots/argocd/connections/qa",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     scarab_engine::rerun_step(
         w.pg.as_ref(),
         w.clock.as_ref(),
@@ -561,10 +573,9 @@ async fn a_rerun_keeps_the_choice() {
     w.drive(&run).await;
     let page = w.pending().await;
     assert_ne!(attempt_of(&page, "live"), first, "{page}");
-    assert_eq!(
-        w.listed("live").await,
-        json!({ "argocd": "qa", "grafana": "default" })
-    );
+    let chosen = json!({ "argocd": "qa", "grafana": "default" });
+    assert_eq!(w.listed("live").await, chosen);
+    assert_eq!(w.stored(&run, "live").await, Some(chosen));
     assert_eq!(
         w.stored_gate(&run, "live").await["connections"],
         json!({ "argocd": "qa" })
