@@ -771,10 +771,19 @@ fn loop_read_problems(
             ("matrix", Some(_)) if !first.matrix.contains_key(name) => continue,
             // A coordinate is text: compared with a number or a bool it is
             // never equal.
-            ("matrix", Some(Compared::NotText(kind))) => format!(
-                "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with {kind}; \
-                 matrix coordinates are text, so they are never equal: quote the value, such \
-                 as `'18'`"
+            ("matrix", Some(Compared::NotText(kind))) => {
+                let hint = match *kind {
+                    "a list" | "a map" => "to test several values, write `in [...]`",
+                    _ => "quote the value, such as `'18'`",
+                };
+                format!(
+                    "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with {kind}; \
+                     matrix coordinates are text, so they are never equal: {hint}"
+                )
+            }
+            ("matrix", Some(Compared::Container)) => format!(
+                "step `{reader}`: tests membership in `{var}.matrix.{name}` of `{path}`, which \
+                 is text, not a list; write `{var}.matrix.{name}.contains(...)` or `== ...`"
             ),
             // A value no leg has, compared anywhere in the expression: a
             // `filter` on it keeps nothing, `all` over nothing is true. Only

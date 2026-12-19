@@ -419,6 +419,29 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
     compile(&gate(
         "run.steps.plan.all(i, !i.matrix.phase.startsWith('ap') || i.status == 'succeeded')",
     ));
+    // A test of two variables may compare two different legs: the Run
+    // decides it.
+    for condition in [
+        "run.steps.plan.all(i, i.status == 'succeeded' || run.steps.plan.exists(j, j.matrix.phase != i.matrix.phase && j.status == 'succeeded'))",
+        "run.steps.plan.all(i, i.status == 'succeeded' || run.steps.plan.map(j, j.matrix.phase).exists(p, p != i.matrix.phase))",
+    ] {
+        compile(&gate(condition));
+    }
+    // A coordinate compared with a list, or used as the container of `in`.
+    for (condition, why) in [
+        (
+            "!run.steps.plan.exists(i, i.matrix.phase == ['base'] && i.status == 'failed')",
+            "compares `i.matrix.phase` of `run.steps.plan` with a list; matrix coordinates are \
+             text, so they are never equal: to test several values, write `in [...]`",
+        ),
+        (
+            "!run.steps.plan.exists(i, 'ba' in i.matrix.phase && i.status == 'failed')",
+            "tests membership in `i.matrix.phase` of `run.steps.plan`, which is text, not a list",
+        ),
+    ] {
+        let e = errors(&gate(condition));
+        assert!(e.iter().any(|d| d.contains(why)), "{condition}: {e:?}");
+    }
     // A number among the values only the Run knows is still a number.
     let e = errors(&plan_then(
         r#"{ id: s, needs: [plan], image: busybox, env: [[A, "${{ outputs.plan.exists(i, i.matrix.phase in [18, i.status]) }}"]] }"#,

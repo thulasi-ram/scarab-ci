@@ -71,9 +71,12 @@ pub(crate) struct LoopRead {
 pub(crate) enum Compared {
     /// Text: each value, one for `==` and `!=`, each of an `in` list.
     Text(Vec<String>),
-    /// A literal of another type, `a number` or `a bool`: a coordinate is
-    /// text, so it is never equal.
+    /// A literal of another type, `a number`, `a bool`, `a list`: a
+    /// coordinate is text, so it is never equal.
     NotText(&'static str),
+    /// The coordinate is the container of an `in` (`'ba' in i.matrix.d`),
+    /// which text is not.
+    Container,
 }
 
 /// Every [`LoopRead`] of `expr`, by the CEL parser. A variable bound again
@@ -644,11 +647,26 @@ fn compared_coordinate(
     }
     let (read, values) = match (c.func_name.as_str(), c.args.as_slice()) {
         (operators::EQUALS | operators::NOT_EQUALS, [a, b]) => {
+            // A list or a map is never equal to text either.
+            let operand = |e: &IdedExpr| {
+                literal(e).or(match &e.expr {
+                    Expr::List(_) => Some(Err("a list")),
+                    Expr::Map(_) => Some(Err("a map")),
+                    _ => None,
+                })
+            };
             match (coordinate_read(a, bound), coordinate_read(b, bound)) {
-                (Some(read), None) => (read, vec![literal(b)?]),
-                (None, Some(read)) => (read, vec![literal(a)?]),
+                (Some(read), None) => (read, vec![operand(b)?]),
+                (None, Some(read)) => (read, vec![operand(a)?]),
                 _ => return None,
             }
+        }
+        (operators::IN, [_, b]) if coordinate_read(b, bound).is_some() => {
+            let read = coordinate_read(b, bound)?;
+            return Some(LoopRead {
+                compared: Some(Compared::Container),
+                ..read
+            });
         }
         (operators::IN, [a, b]) => {
             let read = coordinate_read(a, bound)?;
@@ -1004,6 +1022,13 @@ impl TestWalk<'_, '_> {
         let Some(list) = list.cloned() else {
             return;
         };
+        // Two variables over the list may stand for two different legs
+        // (`j.matrix.arch != i.matrix.arch`): only a test of one leg is
+        // decided here, the rest by the Run.
+        let vars: std::collections::BTreeSet<&String> = reads.iter().map(|r| &r.var).collect();
+        if vars.len() != 1 {
+            return;
+        }
         let Some(legs) = self.legs.get(&list.path()) else {
             return;
         };
@@ -1011,7 +1036,6 @@ impl TestWalk<'_, '_> {
             return;
         }
         *self.budget -= legs.len();
-        let vars: std::collections::BTreeSet<&String> = reads.iter().map(|r| &r.var).collect();
         let points: Vec<Vec<(String, serde_json::Value)>> = legs
             .iter()
             .map(|coord| {
@@ -1042,8 +1066,8 @@ impl TestWalk<'_, '_> {
 }
 
 /// Whether `c` compares `<v>.matrix.<name>`, `v` an entry of a list, with
-/// a literal or a list of literals (`==`, `!=`, `in`): the read checks
-/// report a value no leg has, naming it.
+/// a literal (`==`, `!=`) or is in a list of literals (`in`): the read
+/// checks report a value no leg has, naming it.
 fn compares_entry_coordinate(
     c: &::cel::common::ast::CallExpr,
     bound: &BTreeMap<String, Bound>,
@@ -1058,18 +1082,14 @@ fn compares_entry_coordinate(
         matches!((&var.expr, part.as_deref()), (Expr::Ident(v), Some("matrix"))
             if matches!(bound.get(v), Some(Bound::Entry(_))))
     };
-    let literal = |e: &IdedExpr| match &e.expr {
-        Expr::Literal(_) => true,
-        Expr::List(l) => l
-            .elements
-            .iter()
-            .all(|x| matches!(x.expr, Expr::Literal(_))),
-        _ => false,
-    };
-    let comparison =
-        [operators::EQUALS, operators::NOT_EQUALS, operators::IN].contains(&c.func_name.as_str());
-    match (comparison, &c.target, c.args.as_slice()) {
-        (true, None, [a, b]) => (coordinate(a) && literal(b)) || (literal(a) && coordinate(b)),
+    let scalar = |e: &IdedExpr| matches!(e.expr, Expr::Literal(_));
+    let literals = |e: &IdedExpr| matches!(&e.expr, Expr::List(l) if l.elements.iter().all(|x| matches!(x.expr, Expr::Literal(_))));
+    // Exactly the comparisons `compared_coordinate` reports.
+    match (c.func_name.as_str(), &c.target, c.args.as_slice()) {
+        (operators::EQUALS | operators::NOT_EQUALS, None, [a, b]) => {
+            (coordinate(a) && scalar(b)) || (scalar(a) && coordinate(b))
+        }
+        (operators::IN, None, [a, b]) => coordinate(a) && literals(b),
         _ => false,
     }
 }
