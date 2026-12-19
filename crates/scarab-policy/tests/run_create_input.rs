@@ -66,7 +66,7 @@ steps:
         serde_json::json!([{
             "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"],
             "skip_when": "run.steps.build.status == 'failed'", "environment_approval_gate": true,
-            "upstream_skip_when": []
+            "upstream_skip_when": [], "connections": null
         }])
     );
     let step = |i: usize| &input["steps"][i];
