@@ -439,12 +439,14 @@ async fn pipeline_input(
     // As Run creation does first: a library Step's `registry_auth` taken
     // from an input, decided with the launch parameters Run creation would
     // have: the inputs' defaults, for every trigger (flow audit 0.14.0 M4),
-    // the policy test supplying no values of its own.
+    // the policy test supplying no values of its own. So is each plugin
+    // gate connection taken from an input (ADR 0097 §9).
     let params = scarab_pipeline::params::default_params(&ir.interface);
-    let ir =
-        crate::launch::admission::registry_auth_ir(&ir, Some(&params), st.placement.as_deref())
-            .0
-            .into_owned();
+    let ir = crate::launch::connections::connections_ir(
+        crate::launch::admission::registry_auth_ir(&ir, Some(&params), st.placement.as_deref()).0,
+        Some(&params),
+    )
+    .into_owned();
 
     let refused = |why: String| {
         ApiError::BadRequest(format!(
@@ -500,7 +502,10 @@ async fn pipeline_input(
                 &refusal, org, &repo.name,
             ))
         })?;
-    // The library and credential refusals, as Run creation decides them.
+    // The library and credential refusals, as Run creation decides them,
+    // and each plugin gate's chosen connections, which the input lists (an
+    // empty list after a refusal: the answer carries the refusal).
+    let mut connections = crate::launch::connections::GateConnections::new();
     let admitted = match crate::launch::admission::library_admission(
         st.forge.as_deref(),
         st.admission_ports(),
@@ -512,7 +517,10 @@ async fn pipeline_input(
     )
     .await
     {
-        Ok(Ok(admitted)) => Ok(admitted.clone_url().map(str::to_string)),
+        Ok(Ok(admitted)) => {
+            connections = admitted.connections().clone();
+            Ok(admitted.clone_url().map(str::to_string))
+        }
         // With no forge port this server cannot ask whether the forge mints
         // tokens, and Run creation always has one: a forge credential is not
         // checked here rather than refused for a reason Run creation would
@@ -526,6 +534,17 @@ async fn pipeline_input(
                 ?messages,
                 "policy test: forge credentials not checked, this server has no forge"
             );
+            // The connections were checked before the forge credentials,
+            // so they pass here too.
+            connections = crate::launch::connections::gate_connections(
+                st.admission_ports().plugins,
+                org,
+                &ir,
+                &guarded_off,
+            )
+            .await
+            .map_err(|e| ApiError::Db(DbError::Other(e)))?
+            .unwrap_or_default();
             crate::exec::forge_token::repo_clone_url(&event, st.admission_ports().connections)
                 .await
                 .map(Ok)
@@ -607,7 +626,8 @@ async fn pipeline_input(
     );
     let plugin_gates = run_create::plugin_gates(&ir);
     let input = match facts {
-        Ok(facts) => {
+        Ok(mut facts) => {
+            facts.gate_connections = connections;
             blocking(move || crate::launch::admission::run_create_input(&ir, facts)).await?
         }
         Err(e) => Err(e),
