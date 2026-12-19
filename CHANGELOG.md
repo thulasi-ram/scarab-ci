@@ -20,10 +20,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- Upgrade every server replica before a Pipeline compiles at IR version 7. A Pipeline file
-  whose steps read a matrix need, or a matrix step's `run.steps`, compiles at IR version 7, which
-  a server before this one refuses to advance: its container steps do not launch, and its gates
-  wait for a person.
+- Upgrade every server replica before a Pipeline compiles at IR version 7. A Pipeline compiles at
+  IR version 7 when a step reads `outputs.<id>` of a matrix need (by its id, whole, or with a
+  computed key, in any template, condition or `with:`), or `run.steps.<id>` of a matrix step (a
+  library step included); reading one leg by its id does not. A server before this one refuses
+  to advance such a Run: its container steps do not launch, and its gates wait for a person.
 - In a Pipeline file, a field read on a matrix need, `outputs.plan.changes` in `env`, `command`
   or `approve_when`, no longer compiles. It compiled before and never had a value: a container
   step failed when it launched, and a gate waited for a person. The error shows the form to
@@ -37,6 +38,19 @@ release.yml uses that version's section as the GitHub Release text. See
 - A condition's recorded values can hold a whole list: in the Run's events, on the Run page and
   in the `gate.resolve` Policy input (`condition`). A Policy that reads those values should
   expect a list.
+- These no longer compile:
+  - a field read on a matrix need in a `with:`, such as `with: { x: "${{ outputs.plan.changes }}" }`;
+  - a `gate.approve_when` that reads `outputs` whole, or with a computed name, beside a matrix
+    need;
+  - in a Pipeline file, a read of another step's `outputs` that names a step it does not need,
+    in a step that reads a matrix need or an invoke's outputs. Such a step is now checked as other
+    steps are;
+  - a read of `outputs.<id>` with no field, such as `size(outputs.plan)`, of a step this step does
+    not need, or of a matrix step it needs only one leg of;
+  - a condition that compares a leg's coordinate with a value no leg has, such as
+    `run.steps.plan.filter(i, i.matrix.phase == 'hed')`;
+  - an index on the result of `map` or `filter` over a matrix list in a `gate.approve_when`, such
+    as `outputs.plan.map(i, i.status)[0]`.
 
 ### Features
 
