@@ -69,7 +69,15 @@ import {
   type StoreState,
 } from "../log-stream";
 import { approvalReleaseIn, pluginGateWaitText, type GateConditionLines, type GateStatus } from "../gates";
-import { clock, clockLow, expiryPercent, isYankRefusal, pluginGateState } from "../run-origin";
+import {
+  clock,
+  clockLow,
+  expiryPercent,
+  gateConnections,
+  GATE_CONNECTION_TITLE,
+  isYankRefusal,
+  pluginGateState,
+} from "../run-origin";
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
 import { waitApprovers, type WaitResolution } from "../run-tabs";
@@ -1543,6 +1551,23 @@ export default function StepPane(props: {
                             {g().killed_at ? ` · ${absTime(g().killed_at!)}` : ""}
                           </Show>
                         </div>
+                        <Show when={gateConnections(g().connections)}>
+                          {(c) => (
+                            <div class="gp-line" title={GATE_CONNECTION_TITLE}>
+                              {c().label}{" "}
+                              <For each={c().items}>
+                                {(it, i) => (
+                                  <>
+                                    {i() > 0 ? ", " : ""}
+                                    {it.slot ? `${it.slot}: ` : ""}
+                                    <span class="mono">{it.name}</span>
+                                  </>
+                                )}
+                              </For>{" "}
+                              · chosen when the Run was created
+                            </div>
+                          )}
+                        </Show>
                         <div class="gp-line">
                           Only {g().installation} can pass this gate. Anyone with write access to the
                           Project can reject it with a reason. Nobody can approve it in the plugin's

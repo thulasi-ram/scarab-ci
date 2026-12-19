@@ -4997,6 +4997,8 @@ code.c { font: var(--t-mono); color: var(--copper); }
 
 /* An Environment approval gate: its label on the gate bar and the step pane. */
 .gate-env { color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
+/* A plugin gate's chosen connection, beside its installation on the gate bar. */
+.gate-conn { color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
 .gate-status.gate-env-line { color: var(--copper); }
 
 /* Settings › Policies */
