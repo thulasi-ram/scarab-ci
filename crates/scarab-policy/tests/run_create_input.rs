@@ -29,6 +29,7 @@ fn facts() -> RunCreateFacts {
         params: Default::default(),
         event: Default::default(),
         guarded_off: scarab_pipeline::GuardedOff::none(),
+        files: Vec::new(),
     }
 }
 

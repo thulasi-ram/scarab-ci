@@ -51,6 +51,8 @@ pub const MAX_SIDECAR_SERVICES: usize = 8;
 pub const MAX_SHARED_SERVICES: usize = 32;
 /// The most grants one service may request: today only `run-as-root`.
 pub const MAX_SERVICE_GRANTS: usize = 4;
+/// The most file inputs a Run may have: the Pipeline's cap.
+pub const MAX_FILE_INPUTS: usize = scarab_pipeline::MAX_FILE_INPUTS;
 
 policy_enum! {
     /// What started the Run (`scarab_forge::TriggerKind`).
@@ -293,6 +295,26 @@ policy_struct! {
 }
 
 policy_struct! {
+    /// A file the Run takes as a `type: file` input (ADR 0096 §1): the
+    /// Upload the dispatch named, checked before the Run's first row.
+    pub struct FileInput {
+        /// The input's name.
+        pub name: String,
+        /// Where the file lands in the Workspace: the input's declared
+        /// `path:`, and the input's text in `when:` and templates.
+        pub path: String,
+        /// The name the uploader gave the file. Untrusted text.
+        pub filename: FreeText,
+        /// Its size in bytes.
+        pub size: u64,
+        /// Its sha256, lowercase hex.
+        pub sha256: String,
+        /// The id of the person who uploaded it.
+        pub uploader: String,
+    }
+}
+
+policy_struct! {
     /// The root: each field is a CEL variable.
     pub struct RunCreateInput {
         pub org: Org,
@@ -305,6 +327,10 @@ policy_struct! {
         /// existed, so a rule reads it as
         /// `services != null && services.exists(v, v.run_as_root)`.
         pub services: Option<Capped<SharedService, MAX_SHARED_SERVICES>>,
+        /// The Run's file inputs, empty for a Run with none. Absent from
+        /// inputs recorded before it existed, so a rule reads it as
+        /// `has(file_inputs) && file_inputs.exists(f, f.size > 1048576)`.
+        pub file_inputs: Option<Capped<FileInput, MAX_FILE_INPUTS>>,
         /// The handle of the human or token creating the Run; absent for a
         /// webhook.
         pub principal: Option<String>,
@@ -352,6 +378,9 @@ pub struct RunCreateFacts {
     /// The Steps the Run leaves out by their `when:` (ADR 0093): each is
     /// listed, marked `guarded_off`.
     pub guarded_off: scarab_pipeline::GuardedOff,
+    /// The Run's file inputs, checked before its first row (ADR 0096 §3).
+    /// Empty for a Run with none, and for a Policy dry run.
+    pub files: Vec<FileInput>,
 }
 
 /// A Run whose Steps or gates do not fit a list cap of the input schema. Its
@@ -746,6 +775,7 @@ pub fn input_from_pipeline(
         steps: capped(steps, &run, "Steps")?,
         gates: capped(gates, &run, "gates")?,
         services: Some(capped(shared, &run, "shared services")?),
+        file_inputs: Some(capped(facts.files, &run, "file inputs")?),
         principal: facts.principal,
         principal_id: facts.principal_id,
         time: facts.time,
