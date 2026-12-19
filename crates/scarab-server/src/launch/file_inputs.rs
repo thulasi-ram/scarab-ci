@@ -917,7 +917,11 @@ impl CheckedFiles<'_> {
                 })
             }
             Source::Reused(r) => self.storage.read_reused(r).await.map_err(|_| {
-                not_stored(run, format!("could not read the file of {}", r.label), false)
+                not_stored(
+                    run,
+                    format!("could not read the file of {}", r.label),
+                    false,
+                )
             }),
         }
     }
