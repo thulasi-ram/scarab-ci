@@ -4,6 +4,7 @@ mod broker_proxy;
 mod connections;
 mod endpoint_oauth;
 mod frame;
+mod gate_connections;
 mod gates;
 mod install;
 mod redteam_gates_r1;
