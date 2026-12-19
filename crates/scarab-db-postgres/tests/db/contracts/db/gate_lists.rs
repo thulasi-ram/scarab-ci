@@ -428,6 +428,62 @@ async fn gate_wait_approvers_reads_the_current_wait_s_approvals(db: &dyn Db) {
         .is_empty());
 }
 
+/// ADR 0097 §3 (s5): a plugin gate's chosen connections, written with its
+/// releaser, read back by `gate_connections` and by the pending-gates list,
+/// the same in both stores; a gate stored with none reads `None` (a reader
+/// fills `default`), never an empty choice.
+async fn gate_connections_round_trip(db: &dyn Db) {
+    let run = RunId("r-plugin".into());
+    labelled_run(db, &run, "acme", "web").await;
+    let leader = db
+        .lease(scarab_engine::ports::SCHEDULER_LEASE, "sched", 60_000)
+        .await
+        .unwrap()
+        .held_by(scarab_engine::ports::SCHEDULER_LEASE, "sched")
+        .expect("the scheduler's lease");
+    let chosen = std::collections::BTreeMap::from([
+        ("argocd".to_string(), "qa".to_string()),
+        ("grafana".to_string(), "default".to_string()),
+    ]);
+    for (step, connections) in [("live", Some(&chosen)), ("old", None)] {
+        gate(db, &run, step, "plugin", Some(10)).await;
+        let step = StepId(step.into());
+        db.set_gate_releaser(&run, &step, "plugin:argo", connections)
+            .await
+            .unwrap();
+        assert!(db
+            .set_gate_wait_inputs(
+                &leader,
+                &run,
+                &step,
+                &AttemptId("a1".into()),
+                &serde_json::json!({ "app": "web" }),
+            )
+            .await
+            .unwrap());
+        assert_eq!(
+            db.gate_connections(&run, &step).await.unwrap().as_ref(),
+            connections
+        );
+    }
+    let waits = db
+        .pending_plugin_gates("acme", "plugin:argo", None, 10)
+        .await
+        .unwrap();
+    let listed: Vec<_> = waits
+        .iter()
+        .map(|w| (w.step.0.as_str(), w.connections.as_ref()))
+        .collect();
+    assert_eq!(listed, [("live", Some(&chosen)), ("old", None)]);
+    assert_eq!(
+        db.gate_connections(&run, &StepId("nope".into()))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+contract_test!(gate_connections, gate_connections_round_trip);
 contract_test!(
     gate_lists,
     gate_lists_read_waits_and_failures_of_tenanted_runs
