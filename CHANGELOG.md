@@ -47,10 +47,14 @@ release.yml uses that version's section as the GitHub Release text. See
     steps are;
   - a read of `outputs.<id>` with no field, such as `size(outputs.plan)`, of a step this step does
     not need, or of a matrix step it needs only one leg of;
-  - a condition that compares a leg's coordinate with a value no leg has, such as
-    `run.steps.plan.filter(i, i.matrix.phase == 'hed')`;
-  - an index on the result of `map` or `filter` over a matrix list in a `gate.approve_when`, such
-    as `outputs.plan.map(i, i.status)[0]`.
+  - `run.steps.<id>` of a matrix step whose every leg is not upstream of the step, such as a step
+    that needs one leg, `needs: ["plan[phase=base]"]`;
+  - in a Pipeline file, a `filter` over a matrix step's legs, decided by their coordinates alone,
+    that keeps no leg, such as `run.steps.plan.filter(i, i.matrix.phase == 'hed')`; and a
+    coordinate compared with a number or a bool, such as `i.matrix.node == 18`;
+  - in a `gate.approve_when`, what `map` or `filter` over a matrix list returns, read other than
+    with `size`, `all`, `exists`, `exists_one`, `filter` or `map`: an index
+    (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`.
 
 ### Features
 

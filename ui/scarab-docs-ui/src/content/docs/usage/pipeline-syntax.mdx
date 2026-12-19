@@ -968,9 +968,11 @@ The list is read with CEL's `size`, `all`, `exists`, `exists_one`, `filter` and 
 A read of `i.results.<name>` must name a result the matrix step lists in `results:`, as a read of
 a plain need's `outputs.<id>.<name>` must. A field read on the list itself has no value, so
 `outputs.plan.changes` is a compile error whose message shows the form to write,
-`outputs.plan.map(i, i.results.changes)`, and so is `run.steps.plan.status`. A coordinate
-compared with a value no instance has, `i.matrix.phase == 'hed'`, is a compile error too: a
-`filter` on it keeps nothing, and `all` over nothing is true.
+`outputs.plan.map(i, i.results.changes)`, and so is `run.steps.plan.status`. In a Pipeline file,
+a `filter` whose condition reads only coordinates is decided when the Pipeline compiles, and one
+that keeps no instance, such as `i.matrix.phase == 'hed'`, is a compile error: `all` over no
+instance is true. A coordinate is text, so comparing it with a number, `i.matrix.node == 18`, is
+a compile error too; write `'18'`.
 
 One instance stays readable by its id: `outputs['plan[phase=base]']` is that instance's results
 (`outputs['plan[phase=base]'].changes`), and `run.steps['plan[phase=base]'].status` its status.
@@ -1577,9 +1579,11 @@ The condition reads:
 - `outputs.<id>` of a `matrix` need, which is the list of its instances (see
   [Reading every instance](#reading-every-instance)). In `approve_when` the list is read only as `size(outputs.plan)` or as the list of `all`, `exists`,
   `exists_one`, `filter` or `map` (a `filter` of it counts as the list), and each entry only as
-  `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. Indexing the list or what `map`
-  or `filter` returns from it, passing it or an entry whole, or `'changes' in i.results` is a
-  compile error, so no form can ask whether a result is missing. A condition that reads only statuses and coordinates,
+  `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. What `map` or `filter` returns
+  from it is read only with `size`, `all`, `exists`, `exists_one`, `filter` or `map`. Indexing
+  either, `join`, `+` or `==` on either, passing an entry whole, or `'changes' in i.results` is
+  a compile error, so no form can ask whether a result is missing or name an instance by its
+  place. A condition that reads only statuses and coordinates,
   `outputs.plan.all(i, i.status == 'succeeded')`, needs no `results:`;
 - `run.steps.<id>.status` of any step upstream of the gate through `needs`
   (see [Reading a step's status](#reading-a-steps-status-runsteps)). A status is not a result,
