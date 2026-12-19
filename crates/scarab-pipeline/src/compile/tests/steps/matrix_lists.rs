@@ -192,6 +192,8 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
         "run.steps.plan.all(i, i.status == 'succeeded')",
         "run.steps.plan.map(i, i.status).all(s, s == 'succeeded')",
         "size(run.steps.plan.map(i, i.status).filter(s, s == 'failed')) == 0",
+        // Membership does not depend on the order of the legs.
+        "!('failed' in run.steps.plan.map(i, i.status))",
         "run.steps.plan.exists(i, i.matrix.phase == 'app' && i.status == 'failed')",
         "size(run.steps.plan) == 2",
         "run.steps.plan.filter(i, i.matrix.phase == 'base').all(j, j.status == 'succeeded')",
@@ -245,6 +247,16 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
         (
             "run.steps.plan.map(i, i.status) == ['succeeded', 'succeeded']",
             DERIVED_RUN_STEPS,
+        ),
+        // Nothing carries an entry's values past these forms.
+        (
+            "run.steps.plan.filter(i, [1].exists(x, i.matrix.phase == 'base')).all(j, j.status == 'succeeded')",
+            "ranges a macro over something other than a matrix list inside a condition over \
+             `run.steps.plan`",
+        ),
+        (
+            "size(run.steps.plan.map(i, {'p': i.matrix.phase, 's': i.status}).filter(m, m.s == 'failed')) == 0",
+            "builds a list or map from an entry of `run.steps.plan`",
         ),
         (
             "run.steps.plan.all(i, i.status == 'succeeded') && \
@@ -359,10 +371,36 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
         "i.matrix.phase.matches('^hed$')",
         "i.matrix.phase == 'base' && i.matrix.phase == 'app'",
         "i.matrix.phase in ['hed', 'head']",
+        // A coordinate part of `&&` keeps no leg: the rest cannot add one.
+        "i.matrix.phase == 'hed' && i.status == 'succeeded'",
     ] {
         let e = errors(&gate(&over(filter)));
         assert!(e.iter().any(|d| d.contains(keeps_none)), "{filter}: {e:?}");
     }
+    // A coordinate compared with a value no leg has, anywhere in the
+    // condition, not only in a filter it decides alone.
+    let no_such_value = "compares `i.matrix.phase` of `run.steps.plan` with `hed`, which no leg \
+                         of step `plan` has (its values of `phase`: [base, app])";
+    for condition in [
+        "size(run.steps.plan.filter(i, i.matrix.phase == 'hed' && i.status == 'failed')) == 0",
+        "run.steps.plan.all(i, i.matrix.phase != 'hed' || i.status == 'succeeded')",
+        "!run.steps.plan.exists(i, i.matrix.phase == 'hed' && i.status == 'failed')",
+        "run.steps.plan.exists(i, 'hed' == i.matrix.phase)",
+    ] {
+        let e = errors(&gate(condition));
+        assert!(
+            e.iter().any(|d| d.contains(no_such_value)),
+            "{condition}: {e:?}"
+        );
+    }
+    let e = errors(&plan_then(
+        r#"{ id: s, needs: [plan], image: busybox, env: [[A, "${{ outputs.plan.exists(i, i.matrix.phase in ['base', 'hed']) }}"]] }"#,
+    ));
+    assert!(
+        e.iter()
+            .any(|d| d.contains("with `hed`, which no leg of step `plan` has")),
+        "{e:?}"
+    );
     // A coordinate compared with a number is never equal.
     let e = errors(&gate(&over("i.matrix.phase == 18")));
     assert!(
@@ -413,7 +451,7 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
         "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n",
         &libs(&[(
             ".scarab/lib/q.yaml",
-            "steps:\n  - { id: build, image: busybox, matrix: { dimensions: { arch: [linux/amd64] } } }\n  - { id: approve, needs: [build], gate: { kind: manual, approve_when: \"size(outputs.build.filter(i, i.matrix.arch == 'linux/arm64')) == 0\" } }\n",
+            "steps:\n  - { id: build, image: busybox, matrix: { dimensions: { arch: [linux/amd64] } } }\n  - { id: approve, needs: [build], gate: { kind: manual, approve_when: \"size(outputs.build.filter(i, i.matrix.arch == 'linux/arm64')) == 0 && !outputs.build.exists(i, i.matrix.arch == 'linux/arm64')\" } }\n",
         )]),
     );
 }

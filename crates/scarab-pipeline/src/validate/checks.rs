@@ -1,7 +1,8 @@
 //! Checks of single step blocks: cache, secrets, results and the reads of
 //! other steps' outputs.
 
-use crate::cel;
+use crate::cel::{self, Compared};
+use crate::compile::limits::MAX_FILTER_LEG_CHECKS;
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
@@ -529,6 +530,8 @@ pub(crate) fn declared_results(ir: &PipelineIr) -> BTreeMap<&str, Vec<String>> {
 /// same name elsewhere.
 pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
     let declared = declared_results(ir);
+    // The leg evaluations the filters of this Pipeline may make.
+    let mut filter_budget = MAX_FILTER_LEG_CHECKS;
     // A `with:` template already checked, by the invoke Step that wrote it:
     // every Step a library inlines carries its invocation's bindings.
     let mut seen: BTreeSet<(&str, String, &str)> = BTreeSet::new();
@@ -555,7 +558,7 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                     // A library's legs depend on its caller's `with:`: only
                     // the Pipeline file's are known for every Run.
                     if scope.inputs == ScopeInputs::Run {
-                        empty_filter_problems(expr, scope, reader, diagnostics);
+                        empty_filter_problems(expr, scope, reader, &mut filter_budget, diagnostics);
                     }
                 }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
@@ -659,7 +662,13 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
 /// reads only those ([`cel::empty_filters`]): `all` over no leg is true, so
 /// a mistyped value (`i.matrix.phase == 'hed'`, a combination `exclude`
 /// removed) would approve or skip with nothing read.
-fn empty_filter_problems(expr: &str, scope: &Scope, reader: &str, diagnostics: &mut Vec<String>) {
+fn empty_filter_problems(
+    expr: &str,
+    scope: &Scope,
+    reader: &str,
+    budget: &mut usize,
+    diagnostics: &mut Vec<String>,
+) {
     fn coordinates(list: &[crate::scope::InstanceSource]) -> Vec<cel::Coordinate> {
         list.iter().map(|i| i.matrix.clone()).collect()
     }
@@ -672,12 +681,14 @@ fn empty_filter_problems(expr: &str, scope: &Scope, reader: &str, diagnostics: &
     for (name, list) in &scope.run_lists {
         legs.insert(format!("run.steps.{name}"), coordinates(list));
     }
-    for list in cel::empty_filters(expr, &legs).unwrap_or_default() {
+    /// The most legs a message lists.
+    const SHOWN: usize = 8;
+    for list in cel::empty_filters(expr, &legs, budget).unwrap_or_default() {
         let path = list.path();
-        let shown: Vec<String> = legs
-            .get(&path)
-            .into_iter()
-            .flatten()
+        let all = legs.get(&path).map(Vec::as_slice).unwrap_or_default();
+        let mut shown: Vec<String> = all
+            .iter()
+            .take(SHOWN)
             .map(|c| {
                 c.iter()
                     .map(|(k, v)| format!("{k}={v}"))
@@ -685,6 +696,9 @@ fn empty_filter_problems(expr: &str, scope: &Scope, reader: &str, diagnostics: &
                     .join(",")
             })
             .collect();
+        if all.len() > SHOWN {
+            shown.push(format!("and {} more", all.len() - SHOWN));
+        }
         let d = format!(
             "step `{reader}`: a `filter` over `{path}` keeps no leg of `{}` (legs: {}); `all` \
              over no leg is true and `exists` false, whatever the legs did",
@@ -702,7 +716,8 @@ fn empty_filter_problems(expr: &str, scope: &Scope, reader: &str, diagnostics: &
 /// Result that Step declares, as `outputs.<id>.<name>` of a plain need
 /// must; a Step that declares nothing keeps the open map. Each
 /// `i.matrix.<name>` names one of its dimensions, through `outputs` or
-/// `run.steps` (ADR-0095 §1), and is compared only with text. An entry of
+/// `run.steps` (ADR-0095 §1), and is compared only with text; in the
+/// Pipeline file, only with a value some leg has. An entry of
 /// `run.steps.<id>` has no `results`.
 fn loop_read_problems(
     expr: &str,
@@ -724,31 +739,53 @@ fn loop_read_problems(
             continue;
         };
         let (var, part, name, path) = (&r.var, r.part, &r.name, r.list.path());
-        let d = match part {
-            // Every leg has the matrix Step's dimensions.
-            "matrix" if !first.matrix.contains_key(name) => format!(
+        let d = match (part, &r.compared) {
+            // Every leg has the matrix Step's dimensions: reported once, by
+            // the read, not again by each comparison.
+            ("matrix", None) if !first.matrix.contains_key(name) => format!(
                 "step `{reader}`: reads `{var}.matrix.{name}` of `{path}`, but step \
                  `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
                 first.matrix.keys().cloned().collect::<Vec<_>>().join(", ")
             ),
+            ("matrix", Some(_)) if !first.matrix.contains_key(name) => continue,
             // A coordinate is text: compared with a number or a bool it is
             // never equal.
-            "matrix" => match r.not_text {
-                Some(kind) => format!(
-                    "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with {kind}; \
-                     matrix coordinates are text, so they are never equal: quote the value, \
-                     such as `'18'`"
-                ),
-                None => continue,
-            },
+            ("matrix", Some(Compared::NotText(kind))) => format!(
+                "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with {kind}; \
+                 matrix coordinates are text, so they are never equal: quote the value, such \
+                 as `'18'`"
+            ),
+            // A value no leg has, compared anywhere in the expression: a
+            // `filter` on it keeps nothing, `all` over nothing is true. Only
+            // the Pipeline file's legs are known for every Run; a library's
+            // depend on its caller's `with:`.
+            ("matrix", Some(Compared::Text(values))) if scope.inputs == ScopeInputs::Run => {
+                let legs = legs.map(Vec::as_slice).unwrap_or_default();
+                let has = |v: &String| legs.iter().any(|leg| leg.matrix.get(name) == Some(v));
+                let Some(value) = values.iter().find(|&v| !has(v)) else {
+                    continue;
+                };
+                let mut known: Vec<&str> = Vec::new();
+                for v in legs.iter().filter_map(|leg| leg.matrix.get(name)) {
+                    if !known.contains(&v.as_str()) {
+                        known.push(v);
+                    }
+                }
+                format!(
+                    "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with \
+                     `{value}`, which no leg of step `{list_name}` has (its values of \
+                     `{name}`: [{}])",
+                    known.join(", ")
+                )
+            }
             // An entry of `run.steps` holds a leg's coordinate and status.
-            "results" if r.list.run => format!(
+            ("results", _) if r.list.run => format!(
                 "step `{reader}`: reads `{var}.results.{name}` of `{path}`, whose entries hold \
                  each leg's `matrix` and `status` only; read its Results through \
                  `outputs.{list_name}`"
             ),
             // Every leg declares the Results its matrix Step does.
-            "results" => match declared.get(first.step.as_str()) {
+            ("results", _) => match declared.get(first.step.as_str()) {
                 Some(results) if !results.contains(name) => format!(
                     "step `{reader}`: reads `{var}.results.{name}` of `{path}`, which step \
                      `{list_name}` does not declare (it declares results: [{}])",
