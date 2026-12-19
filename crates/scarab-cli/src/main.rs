@@ -485,11 +485,19 @@ async fn run(args: RunArgs) -> i32 {
         }
     };
 
+    // A dispatch with files takes the same slot an upload does; a busy
+    // server's 429 or 503 then created nothing, and is tried again.
+    let retry = !file_values.is_empty();
     let body = build_dispatch_body(&args, file_values, checked_sha.as_deref());
     let url = format!("{base}/v1/repos/{org}/{repo}/dispatch");
-    let req = with_auth(client.post(&url).json(&body), &args.token);
+    let req = || with_auth(client.post(&url).json(&body), &args.token);
+    let sent = if retry {
+        files::send_retrying(req).await
+    } else {
+        req().send().await
+    };
 
-    let resp = match req.send().await {
+    let resp = match sent {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: request to {url} failed: {e}");

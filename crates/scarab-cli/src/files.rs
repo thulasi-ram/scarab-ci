@@ -17,6 +17,7 @@
 
 use std::io::Read;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -86,6 +87,58 @@ pub fn encode_query(s: &str) -> String {
         }
     }
     out
+}
+
+/// The most tries of one upload or file dispatch the server asks to wait for.
+const MAX_ATTEMPTS: u32 = 5;
+/// The most time spent waiting between those tries, in all.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// How long to wait before trying again, when the server answered `status`
+/// with `retry_after` (the `Retry-After` header, in seconds) to try number
+/// `attempt` (from 1), after `waited` in all so far. Only a 429 or a 503 that
+/// asks for a wait is tried again: the server says so when it is busy with
+/// other files (an upload slot), not when the person holds too many
+/// Uploads. The wait is clamped to 1..=10 s; `None` once `MAX_ATTEMPTS`
+/// tries were made or the wait would pass `MAX_WAIT`.
+pub fn retry_wait(status: u16, retry_after: Option<&str>, attempt: u32, waited: Duration) -> Option<Duration> {
+    if status != 429 && status != 503 {
+        return None;
+    }
+    let secs: u64 = retry_after?.trim().parse().ok()?;
+    let wait = Duration::from_secs(secs.clamp(1, 10));
+    if attempt >= MAX_ATTEMPTS || waited + wait > MAX_WAIT {
+        return None;
+    }
+    Some(wait)
+}
+
+/// Send the request `build` makes, again while the server answers with a
+/// wait ([`retry_wait`]), printing one line to stderr per wait. `build` is
+/// called once per try, over the same bytes. The last answer is returned
+/// as it came.
+pub async fn send_retrying(
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> reqwest::Result<reqwest::Response> {
+    let mut waited = Duration::ZERO;
+    let mut attempt = 1;
+    loop {
+        let resp = build().send().await?;
+        let header = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok());
+        let Some(wait) = retry_wait(resp.status().as_u16(), header, attempt, waited) else {
+            return Ok(resp);
+        };
+        eprintln!(
+            "server busy with another file; retrying in {}s",
+            wait.as_secs()
+        );
+        tokio::time::sleep(wait).await;
+        waited += wait;
+        attempt += 1;
+    }
 }
 
 /// One `--file` input, checked and ready to send.
@@ -337,12 +390,17 @@ impl<'a> Repo<'a> {
             file.max_size,
         );
         let sent = file.bytes.len() as u64;
-        let req = self
-            .client
-            .post(&url)
-            .header("content-type", "application/octet-stream")
-            .body(file.bytes);
-        let resp = match self.authed(req).send().await {
+        // Each try sends the bytes read once, which `file.sha256` is of.
+        let resp = match send_retrying(|| {
+            self.authed(
+                self.client
+                    .post(&url)
+                    .header("content-type", "application/octet-stream")
+                    .body(file.bytes.clone()),
+            )
+        })
+        .await
+        {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("error: `{name}`: upload to {url} failed: {e}");
@@ -465,6 +523,36 @@ mod tests {
         // A text `--param` and a `run:` file pass, and nothing is read.
         let ready = prepare(&iface(), &[("version".into(), "1".into())], &[run("notes")]).unwrap();
         assert_eq!(ready.len(), 1);
+    }
+
+    #[test]
+    fn a_busy_server_is_tried_again_after_the_wait_it_asks_for() {
+        let none = Duration::ZERO;
+        // The header's seconds, on a 429 or a 503.
+        assert_eq!(retry_wait(429, Some("2"), 1, none), Some(Duration::from_secs(2)));
+        assert_eq!(retry_wait(503, Some(" 3 "), 1, none), Some(Duration::from_secs(3)));
+        // No header, or one that is not a number of seconds (an HTTP date):
+        // not tried again, the answer is reported as it came.
+        assert_eq!(retry_wait(429, None, 1, none), None);
+        assert_eq!(retry_wait(429, Some("soon"), 1, none), None);
+        assert_eq!(retry_wait(429, Some("Wed, 21 Oct 2026 07:28:00 GMT"), 1, none), None);
+        // Another status is never tried again.
+        assert_eq!(retry_wait(413, Some("2"), 1, none), None);
+        assert_eq!(retry_wait(500, Some("2"), 1, none), None);
+        // Clamped to 1..=10 s.
+        assert_eq!(retry_wait(429, Some("0"), 1, none), Some(Duration::from_secs(1)));
+        assert_eq!(retry_wait(429, Some("120"), 1, none), Some(Duration::from_secs(10)));
+        // At most five tries, and about 30 s of waiting in all.
+        assert_eq!(retry_wait(429, Some("1"), 4, none), Some(Duration::from_secs(1)));
+        assert_eq!(retry_wait(429, Some("1"), 5, none), None);
+        assert_eq!(
+            retry_wait(429, Some("10"), 2, Duration::from_secs(25)),
+            None
+        );
+        assert_eq!(
+            retry_wait(429, Some("5"), 2, Duration::from_secs(25)),
+            Some(Duration::from_secs(5))
+        );
     }
 
     #[test]

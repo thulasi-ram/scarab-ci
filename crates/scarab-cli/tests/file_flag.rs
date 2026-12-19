@@ -337,3 +337,85 @@ async fn a_dispatch_only_token_dispatches_text_parameters() {
     assert_eq!(server.staging.len(), 0, "nothing was staged");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A server busy with another file answers an upload 429 with
+/// `Retry-After`: the CLI waits the one second it asks for and sends the
+/// same bytes again. The server here is a stand-in, since the real one's
+/// busy answer needs another upload held open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_upload_is_tried_again_after_the_wait_the_server_asks_for() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{get, post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tries = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let (t, b) = (tries.clone(), bodies.clone());
+    let app = axum::Router::new()
+        .route(
+            "/v1/repos/acme/web/pipelines/release/interface",
+            get(|| async {
+                axum::Json(serde_json::json!({
+                    "sha": SHA,
+                    "manual": true,
+                    "api": false,
+                    "inputs": [{"name": "notes", "type": "file", "required": true, "path": "notes/release.md", "max_size": 4}]
+                }))
+            }),
+        )
+        .route(
+            "/v1/repos/acme/web/uploads",
+            post(move |body: axum::body::Bytes| {
+                let (t, b) = (t.clone(), b.clone());
+                async move {
+                    b.lock().unwrap().push(body.to_vec());
+                    let mut headers = HeaderMap::new();
+                    if t.fetch_add(1, Ordering::SeqCst) == 0 {
+                        headers.insert("retry-after", "1".parse().unwrap());
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            headers,
+                            "you have 1 files in progress on this server; wait for one to finish"
+                                .to_string(),
+                        );
+                    }
+                    let answer = serde_json::json!({
+                        "id": "upl_1",
+                        "filename": "abcd.md",
+                        "size": 4,
+                        "sha256": "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589",
+                    });
+                    (StatusCode::CREATED, headers, answer.to_string())
+                }
+            }),
+        )
+        .route(
+            "/v1/repos/acme/web/dispatch",
+            post(|| async { (StatusCode::CREATED, axum::Json(serde_json::json!({"id": "run-1"}))) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = workdir("busy");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_scarab"));
+    c.args(["run", "acme/web", "release", "--file", "notes=./abcd.md", "--server", &base])
+        .env_remove("SCARAB_SERVER")
+        .env_remove("SCARAB_TOKEN")
+        .current_dir(&dir)
+        .stdin(Stdio::null());
+    let out = tokio::task::spawn_blocking(move || c.output().expect("run scarab"))
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "run-1\n");
+    assert!(
+        stderr.contains("server busy with another file; retrying in 1s"),
+        "{stderr}"
+    );
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
+    // The same bytes both times.
+    assert_eq!(*bodies.lock().unwrap(), vec![b"abcd".to_vec(), b"abcd".to_vec()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
