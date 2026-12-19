@@ -145,9 +145,13 @@ picker. The picked file shows in a card that names it and says who will be able 
 and a **Cancel** button. When it finishes the input shows the file's name, size and the start of
 its SHA-256, and **Run** starts the Run.
 
+![The Run form with a picked file, waiting for Upload](../../../assets/file-input-confirm.jpg)
+
 **New run with these inputs** on a Run's page reuses that Run's file. The input shows
 `from Run #<n>` and who uploaded the file; **Replace** picks another file. When the Run's file has
 expired, the form asks for the file again.
+
+![New run with these inputs: the file comes from the earlier Run](../../../assets/file-input-run-again.jpg)
 
 ### With the CLI
 
@@ -233,6 +237,8 @@ What the dispatch answers when it does not start the Run:
 An inline Run (`POST /v1/runs`) cannot declare a file input.
 
 ## Downloading a Run's file
+
+![The Run page's Files table with Download](../../../assets/file-input-run-page.jpg)
 
 The Run page lists the Run's files under **Files**: each input's file name, who uploaded it and
 when, or the Run it was reused from, and a **Download** link. The API:
