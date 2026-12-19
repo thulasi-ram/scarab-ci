@@ -276,34 +276,17 @@ fn plugin_connections(
 /// names, and not bound by a caller to a template that reads `outputs` or
 /// `run`: a connection is decided when the Run is created.
 fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
-    let (declared, by) = match level.library {
-        Some((_, inputs)) => (inputs, "the library"),
-        None => (level.run_params, "the Pipeline"),
-    };
-    let Some(p) = declared.iter().find(|p| p.name == name) else {
+    let Some(p) = declared_input(name, level) else {
+        let by = match level.library {
+            Some(_) => "the library",
+            None => "the Pipeline",
+        };
         return Some(format!(
             ", which {by} does not declare in `interface.inputs`"
         ));
     };
-    match p.r#type {
-        ParamType::String => {}
-        ParamType::Choice => {
-            let bad = p.options.iter().flatten().find(|o| !is_connection_name(o));
-            if let Some(option) = bad {
-                return Some(format!(
-                    ", whose option `{option}` is not a connection name: lowercase letters, \
-                     digits and `-`, at most 63 characters, starting and ending with a letter \
-                     or digit"
-                ));
-            }
-        }
-        other => {
-            let ty = other.as_str();
-            return Some(format!(
-                ", which is a `{ty}`; a connection name comes only from a `string` or `choice` \
-                 input"
-            ));
-        }
+    if let Some(why) = connection_type_problem(p) {
+        return Some(why);
     }
     if level.late.contains(name) {
         return Some(format!(
@@ -312,11 +295,47 @@ fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
         ));
     }
     (level.composed.contains(name) || bound_to_a_literal_not_a_name(name, level)).then(|| {
-        ", which a caller's `with:` binds to text other than a connection name or exactly \
-         `${{ inputs.<name> }}`; a connection comes only from a name or a launch parameter \
-         passed down unchanged"
+        ", which a caller's `with:` binds to something other than a connection name or \
+         exactly `${{ inputs.<name> }}` of a `string` input or a `choice` of connection names; \
+         a connection comes only from a name or a launch parameter passed down unchanged"
             .to_string()
     })
+}
+
+/// The input `inputs.<name>` reads at `level`: one the library declares, or
+/// a launch parameter of the Pipeline file.
+fn declared_input<'a>(name: &str, level: &Level<'a>) -> Option<&'a ParamSpec> {
+    let declared = match level.library {
+        Some((_, inputs)) => inputs,
+        None => level.run_params,
+    };
+    declared.iter().find(|p| p.name == name)
+}
+
+/// Why an input of `p`'s type cannot hold a connection name, as the rest of
+/// a sentence that begins with its read; `None` for a `string`, or a
+/// `choice` whose options are all connection names.
+fn connection_type_problem(p: &ParamSpec) -> Option<String> {
+    match p.r#type {
+        ParamType::String => None,
+        ParamType::Choice => {
+            let bad = p.options.iter().flatten().find(|o| !is_connection_name(o));
+            bad.map(|option| {
+                format!(
+                    ", whose option `{option}` is not a connection name: lowercase letters, \
+                     digits and `-`, at most 63 characters, starting and ending with a letter \
+                     or digit"
+                )
+            })
+        }
+        other => {
+            let ty = other.as_str();
+            Some(format!(
+                ", which is a `{ty}`; a connection name comes only from a `string` or `choice` \
+                 input"
+            ))
+        }
+    }
 }
 
 /// Whether this level's input `name` is bound to a literal (a caller's
@@ -407,10 +426,16 @@ pub(crate) fn bind_with(
                 {
                     late.insert(p.name.clone());
                 }
-                // Anything but one input passed down whole (ADR 0097 §2): a
-                // connection decided from it would be built from text.
+                // Anything but one input passed down whole (ADR 0097 §2),
+                // that input itself able to hold a connection name: a
+                // connection decided from it would be built from text, or
+                // from a value of another type.
                 let passed_down = exact_input_name(raw).filter(|n| {
-                    !level.composed.contains(n) && !bound_to_a_literal_not_a_name(n, level)
+                    !level.composed.contains(n)
+                        && !bound_to_a_literal_not_a_name(n, level)
+                        && declared_input(n, level).is_some_and(|c| {
+                            connection_type_problem(c).is_none()
+                        })
                 });
                 if passed_down.is_none() {
                     composed.insert(p.name.clone());

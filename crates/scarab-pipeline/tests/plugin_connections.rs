@@ -433,9 +433,10 @@ fn a_stored_connection_that_is_not_a_name_or_an_input_read_does_not_decode() {
 }
 
 const BUILT: &str = "library `.scarab/lib/deploy.yaml`, step `live`: `connections.argocd` reads \
-                     `inputs.argo`, which a caller's `with:` binds to text other than a \
-                     connection name or exactly `${{ inputs.<name> }}`; a connection comes only \
-                     from a name or a launch parameter passed down unchanged";
+                     `inputs.argo`, which a caller's `with:` binds to something other than a \
+                     connection name or exactly `${{ inputs.<name> }}` of a `string` input or a \
+                     `choice` of connection names; a connection comes only from a name or a \
+                     launch parameter passed down unchanged";
 
 /// `LIBRARY` at `LIB_PATH`, and `.scarab/lib/outer.yaml`, which passes its
 /// own input `argo` down to it unchanged.
@@ -509,4 +510,29 @@ fn a_name_or_a_launch_parameter_passed_down_whole_chooses_a_connection() {
         plugin_gate(&ir, "d/x/live").connections["argocd"],
         ConnectionChoice::Input("${{ inputs.argo }}".into())
     );
+}
+
+/// A launch parameter passed down whole must itself be able to hold a
+/// connection name, as it must when the Pipeline file reads it directly: a
+/// `boolean`, or a `choice` with an option that is not a name, is refused
+/// through a library as it is without one.
+#[test]
+fn a_launch_parameter_that_cannot_hold_a_name_is_refused_when_passed_down() {
+    for param in [
+        "{ name: env, type: boolean }",
+        "{ name: env, type: number }",
+        "{ name: env, type: choice, options: [qa, Prod!] }",
+    ] {
+        let yaml = format!(
+            "interface: {{ inputs: [{param}] }}\n\
+             steps: [{{ id: d, invoke: file:.scarab/lib/deploy.yaml, with: {{ argo: \"${{{{ inputs.env }}}}\" }} }}]\n"
+        );
+        let errs = errors_with(&yaml, &libraries(Some(LIBRARY)));
+        assert!(errs.iter().any(|e| e == BUILT), "{param}\n{errs:?}");
+
+        // Through a library between, too.
+        let chained_yaml = yaml.replace("deploy.yaml", "outer.yaml");
+        let errs = errors_with(&chained_yaml, &chained());
+        assert!(errs.iter().any(|e| e == BUILT), "{param} (chained)\n{errs:?}");
+    }
 }
