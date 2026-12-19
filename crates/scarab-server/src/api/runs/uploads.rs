@@ -311,3 +311,31 @@ pub(crate) fn clean_filename(raw: &str) -> Result<String, &'static str> {
     }
     Ok(name.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_filename, MAX_FILENAME_CHARS};
+
+    /// Kills: a control or bidirectional character kept in a shown name,
+    /// a name of only such characters stored as empty, a byte count taken
+    /// for the character count (a 255-character name in a script of
+    /// multibyte letters refused), or 256 characters let through.
+    #[test]
+    fn clean_filename_strips_controls_and_counts_characters() {
+        assert_eq!(
+            clean_filename("  re\u{202E}lease\u{0007}\t.md\u{2066} ").unwrap(),
+            "release.md"
+        );
+        for c in ['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202D}', '\u{2069}'] {
+            assert_eq!(clean_filename(&format!("a{c}b")).unwrap(), "ab", "{c:?}");
+        }
+        assert_eq!(clean_filename("dir/notes.md").unwrap(), "dir/notes.md");
+        assert!(clean_filename("").is_err());
+        assert!(clean_filename("\u{202E}\u{0000} \n").is_err());
+
+        let at_limit = "й".repeat(MAX_FILENAME_CHARS);
+        assert_eq!(clean_filename(&at_limit).unwrap(), at_limit);
+        assert!(clean_filename(&"й".repeat(MAX_FILENAME_CHARS + 1)).is_err());
+        assert!(clean_filename(&"a".repeat(MAX_FILENAME_CHARS + 1)).is_err());
+    }
+}
