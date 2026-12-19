@@ -1,7 +1,10 @@
 //! `impl GateStore for PostgresDb`: gate steps, their releasers and their
 //! waits.
 
+use std::collections::BTreeMap;
+
 use scarab_engine::stores::GateStore;
+use sqlx::types::Json;
 
 use crate::*;
 
@@ -82,7 +85,7 @@ impl GateStore for PostgresDb {
         &self,
         run: &RunId,
         step: &StepId,
-    ) -> Result<Option<std::collections::BTreeMap<String, String>>, DbError> {
+    ) -> Result<Option<BTreeMap<String, String>>, DbError> {
         let row = sqlx::query(
             "SELECT gate_connections FROM step_runs WHERE run_id = $1 AND step_id = $2",
         )
@@ -91,8 +94,14 @@ impl GateStore for PostgresDb {
         .fetch_optional(self.pool())
         .await
         .map_err(db_err)?;
-        let stored = row.and_then(|r| r.get::<Option<Value>, _>("gate_connections"));
-        gate_connections_of(run, step, stored)
+        // A value that is not an object of strings fails to decode: it is
+        // never read as `default`.
+        Ok(row
+            .map(|r| r.try_get::<Option<Json<BTreeMap<String, String>>>, _>("gate_connections"))
+            .transpose()
+            .map_err(db_err)?
+            .flatten()
+            .map(|Json(chosen)| chosen))
     }
 
     async fn set_gate_wait_inputs(
@@ -268,11 +277,10 @@ impl GateStore for PostgresDb {
             .map(|r| {
                 let run = RunId(r.get("run_id"));
                 let step = StepId(r.get("step_id"));
-                let connections = gate_connections_of(
-                    &run,
-                    &step,
-                    r.get::<Option<Value>, _>("gate_connections"),
-                )?;
+                let connections = r
+                    .try_get::<Option<Json<BTreeMap<String, String>>>, _>("gate_connections")
+                    .map_err(db_err)?
+                    .map(|Json(chosen)| chosen);
                 Ok(scarab_engine::PendingGateWait {
                     run,
                     step,
@@ -758,24 +766,4 @@ fn gate_run_label(r: &sqlx::postgres::PgRow) -> scarab_engine::GateRunLabel {
         actor: r.get("origin_actor"),
         environment: r.get("deploy_environment"),
     }
-}
-
-/// A plugin gate's stored choice of connection per slot (ADR 0097 §3), read
-/// from `step_runs.gate_connections`. A value that is not an object of
-/// strings is an error: it is never read as `default`.
-fn gate_connections_of(
-    run: &RunId,
-    step: &StepId,
-    stored: Option<Value>,
-) -> Result<Option<std::collections::BTreeMap<String, String>>, DbError> {
-    stored
-        .map(|v| {
-            serde_json::from_value(v).map_err(|_| {
-                DbError::Other(format!(
-                    "step_runs.gate_connections of {}/{} is not a map of connection names",
-                    run.0, step.0
-                ))
-            })
-        })
-        .transpose()
 }
