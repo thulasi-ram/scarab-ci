@@ -229,7 +229,7 @@ export default function RunDetail() {
   // snapshots widen the rerun upstream, resolved before the click so the
   // button can say which it is.
   const [plan, setPlan] = createSignal<RerunPlan | null>(null);
-  // "Preview still loading" vs "preview FAILED", for the confirm popover: both
+  // "Preview still loading" vs "preview FAILED", for the confirm dialog: both
   // still allow confirm (disclosure, never prevention).
   const [planFailed, setPlanFailed] = createSignal(false);
   // The workspace-snapshot pin, mirrored locally so the toggle re-renders from
@@ -758,7 +758,7 @@ export default function RunDetail() {
   // Fetch the rerun PREVIEW for the selected step. Lazy and per selection: the
   // preview asks the object store whether each input snapshot is still there,
   // far too expensive for a 1.2s poll. Fetched for live runs too: the cascade
-  // exists there as well, and the confirm popover has to name it.
+  // exists there as well, and the confirm dialog has to name it.
   createEffect(() => {
     const step = sel();
     // Clear unconditionally, so a previous step's plan never renders under
@@ -816,18 +816,12 @@ export default function RunDetail() {
     if (toastTimer) clearTimeout(toastTimer);
   });
 
-  // The confirm popover: the first click on Rerun, Retry or Ask anyway opens
+  // The confirm dialog: the first click on Rerun, Retry or Ask anyway opens
   // it; the POST fires only from its confirm button.
-  const [confirming, setConfirming] = createSignal<{
-    kind: ConfirmKind;
-    step: string;
-    top: number;
-    left: number;
-  } | null>(null);
-  function openConfirm(kind: ConfirmKind, step: string, e: MouseEvent) {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const [confirming, setConfirming] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
+  function openConfirm(kind: ConfirmKind, step: string) {
     setAgainError(null);
-    setConfirming({ kind, step, top: r.bottom + 6, left: r.left });
+    setConfirming({ kind, step });
   }
   // The plan FOR this step, or null: a plan for another step is a stale
   // leftover mid-fetch.
@@ -835,7 +829,7 @@ export default function RunDetail() {
     const p = plan();
     return p && p.target === step ? p : null;
   };
-  // A moved selection or version switch invalidates what the popover named.
+  // A moved selection or version switch invalidates what the dialog named.
   createEffect(() => {
     void sel();
     void viewTake();
@@ -844,9 +838,9 @@ export default function RunDetail() {
 
   // Rerun, Retry (another try in the CURRENT version, no fork; failed steps
   // only), or Ask anyway (a rerun of a gate its `skip_when` skipped, without
-  // the condition, so a person decides). One runs at a time. The confirm popover stays open, its
+  // the condition, so a person decides). One runs at a time. The confirm dialog stays open, its
   // button busy, until the request and the refresh after it end; a failure
-  // stays in the popover. If the popover is closed meanwhile, the button
+  // stays in the dialog. If the dialog is closed meanwhile, the button
   // that opened it shows the request running.
   const againAct = useAction(async (kind: ConfirmKind, step: string) => {
     const previewed = planFor(step);
@@ -856,7 +850,7 @@ export default function RunDetail() {
         : kind === "ask_anyway"
           ? await askAnyway(id(), step)
           : await rerunStep(id(), step);
-    // Sent: the popover closes even if reading the run again fails, so a
+    // Sent: the dialog closes even if reading the run again fails, so a
     // second confirm cannot send it twice.
     try {
       const note = planDivergence(previewed, executed, kind);
@@ -871,7 +865,7 @@ export default function RunDetail() {
   // What the running request is for: its button shows it running only while
   // that step is the one selected.
   const [againFor, setAgainFor] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
-  // The refusal shown in the popover; opening it again clears it.
+  // The refusal shown in the dialog; opening it again clears it.
   const [againError, setAgainError] = createSignal<string | null>(null);
   const runAgain = async (kind: ConfirmKind, step: string) => {
     if (againAct.busy()) return;
@@ -880,13 +874,13 @@ export default function RunDetail() {
     const out = await againAct.run(kind, step);
     if (out.kind !== "failed") return;
     const msg = failureText(out.error);
-    // In the popover when it is still open for this request; otherwise it
+    // In the dialog when it is still open for this request; otherwise it
     // was closed meanwhile, and the refusal shows as a toast.
     const c = confirming();
     if (c && c.kind === kind && c.step === step) setAgainError(msg);
     else showToast(msg);
   };
-  /** Whether a `kind` request for the selected step runs and no popover
+  /** Whether a `kind` request for the selected step runs and no dialog
    *  shows it. */
   const againBusyOutside = (kind: ConfirmKind) => {
     const f = againFor();
@@ -1621,7 +1615,7 @@ export default function RunDetail() {
                         <Show when={selectedStatus() === "failed" && !timeTraveling()}>
                           <BusyButton
                             class="btn btn-ghost btn-sm"
-                            onClick={(e) => sel() && openConfirm("retry", sel()!, e)}
+                            onClick={() => sel() && openConfirm("retry", sel()!)}
                             busy={againBusyOutside("retry")}
                             busyLabel="Retrying step…"
                             disabled={
@@ -1646,7 +1640,7 @@ export default function RunDetail() {
                         <Show when={!timeTraveling() && selectedStep() && canAskAnyway(selectedStep()!)}>
                           <BusyButton
                             class="btn btn-ghost btn-sm"
-                            onClick={(e) => sel() && openConfirm("ask_anyway", sel()!, e)}
+                            onClick={() => sel() && openConfirm("ask_anyway", sel()!)}
                             busy={againBusyOutside("ask_anyway")}
                             busyLabel="Asking…"
                             disabled={againAct.busy() && !againBusyOutside("ask_anyway")}
@@ -1661,7 +1655,7 @@ export default function RunDetail() {
                         <BusyButton
                           class="btn btn-ghost btn-sm"
                           classList={{ widened: isWidened(plan()) }}
-                          onClick={(e) => sel() && openConfirm("rerun", sel()!, e)}
+                          onClick={() => sel() && openConfirm("rerun", sel()!)}
                           busy={againBusyOutside("rerun")}
                           busyLabel="Rerunning…"
                           disabled={
@@ -1727,8 +1721,8 @@ export default function RunDetail() {
               </Show>
             </div>
 
-            {/* The confirm popover: the whole cascade, named before the POST
-                fires. Anchored under whichever button opened it. */}
+            {/* The confirm dialog: the whole cascade, named before the POST
+                fires. */}
             <Show when={confirming()} keyed>
               {(c) => (
                 <RerunConfirm
@@ -1736,7 +1730,6 @@ export default function RunDetail() {
                   target={c.step}
                   plan={planFor(c.step)}
                   loading={!planFor(c.step) && !planFailed()}
-                  anchor={{ top: c.top, left: c.left }}
                   busy={againAct.busy()}
                   error={againError()}
                   onCancel={() => setConfirming(null)}

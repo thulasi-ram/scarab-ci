@@ -1,8 +1,7 @@
 // The confirm popover for Cancel run: the first click opens it, and the
 // cancel request is sent only from its confirm button, the same two-step
-// pattern Rerun and Retry use (RerunConfirm). It shares that popover's look
-// and its dismissal rules: Escape, a click outside, a scroll or a resize
-// closes it without cancelling. It opens with focus on "Keep running", the
+// pattern Rerun and Retry use (RerunConfirm, a dialog). Escape, a click
+// outside, a scroll or a resize closes it without cancelling. It opens with focus on "Keep running", the
 // choice that changes nothing, and gives focus back to the button that opened
 // it when it closes.
 import { Show, createEffect, onCleanup, onMount } from "solid-js";

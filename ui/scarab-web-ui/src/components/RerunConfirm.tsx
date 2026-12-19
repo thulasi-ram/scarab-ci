@@ -1,19 +1,19 @@
-// The rerun/retry CONFIRM popover (git-bug 4afaa3e): the first click opens
+// The rerun/retry confirm dialog (git-bug 4afaa3e): the first click opens
 // this; the POST fires only from its confirm button, so the whole cascade is
 // named BEFORE anything re-arms (smart never means mysterious).
 //
-// Portalled to <body> with fixed positioning, the same machinery as
-// SearchSelect (amendment F5: never clipped by an ancestor's
-// overflow). All copy comes from the pure derivations in ../rerun-confirm —
-// the no-DOM vitest tier covers those; this component only lays them out.
+// A Modal, so it closes on Escape and on the scrim (not while its request
+// runs), takes focus on open and gives it back to the button that opened it.
+// All copy comes from the pure derivations in ../rerun-confirm — the no-DOM
+// vitest tier covers those; this component only lays them out. A long step
+// list scrolls inside the dialog body; the footer stays in view.
 //
 // A missing plan (the preview fetch failed) still allows confirm: unknown is
 // not "expired", and disclosure must never become prevention.
-import { For, Show, createEffect, onCleanup } from "solid-js";
-import { Portal } from "solid-js/web";
+import { For, Show } from "solid-js";
 import BusyButton from "./BusyButton";
 import Icon from "./Icon";
-import { ModalMessage } from "./Modal";
+import Modal, { ModalMessage } from "./Modal";
 import {
   confirmFootnote,
   confirmHeadline,
@@ -37,122 +37,90 @@ export default function RerunConfirm(props: {
   /** True while the preview is still in flight — renders a loading line
    * instead of claiming the preview is unavailable. */
   loading?: boolean;
-  /** Viewport-fixed anchor (the trigger button's rect bottom edge). */
-  anchor: { top: number; left: number };
   /** While the request it sent runs: its button shows it, and Escape or a
-   * click outside does not close it. */
+   * click on the scrim does not close it. */
   busy: boolean;
   /** The server's refusal of the last confirm. */
   error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  let popEl: HTMLDivElement | undefined;
-
-  // Escape cancels; outside pointerdown cancels; scroll/resize would detach a
-  // fixed popover from its trigger, so they cancel too (SearchSelect's rule).
-  createEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !props.busy && props.onCancel();
-    const onDown = (e: PointerEvent) => {
-      if (popEl?.contains(e.target as Node) || props.busy) return;
-      props.onCancel();
-    };
-    const onShift = () => props.onCancel();
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("scroll", onShift, true);
-    window.addEventListener("resize", onShift);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("scroll", onShift, true);
-      window.removeEventListener("resize", onShift);
-    });
-  });
-
   // The plan as this button runs it: a retry leaves out what only a rerun
   // re-arms.
   const shown = () => (props.plan ? planForKind(props.plan, props.kind) : null);
 
-  // Keep the popover on-screen: clamp against the right edge.
-  const left = () => Math.max(8, Math.min(props.anchor.left, window.innerWidth - 380));
-
   return (
-    <Portal>
-      <div
-        ref={popEl}
-        class="rc-pop"
-        role="dialog"
-        aria-label={`confirm ${props.kind.replace("_", " ")}`}
-        style={{ top: `${props.anchor.top}px`, left: `${left()}px` }}
-      >
-        <p class="rc-headline">{confirmHeadline(props.kind, props.target)}</p>
-        <Show
-          when={shown()}
-          fallback={
-            <p class="rc-unavailable">
-              {props.loading ? "Resolving the scope…" : "Scope preview unavailable."}
-            </p>
-          }
-        >
-          {(p) => (
-            <>
-              <Show when={confirmWarning(p())}>
-                {(w) => (
-                  <p class="rc-warning">
-                    <Icon icon="alert-triangle" size={12} /> {w()}
-                  </p>
-                )}
-              </Show>
-              <Show
-                when={useExpandedList(p())}
-                fallback={<p class="rc-sentence">{confirmSentence(p(), props.kind)}</p>}
-              >
-                <For each={planGroups(p(), props.kind)}>
-                  {(g) => (
-                    <div class="rc-group">
-                      <p class="rc-group-title">{g.title}</p>
-                      <For each={g.rows}>
-                        {(row) => (
-                          <div class="rc-row">
-                            <span class="mono rc-step">{row.step}</span>
-                            <span class="rc-note">{row.note}</span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  )}
-                </For>
-              </Show>
-              <Show when={gateNote(p())}>
-                {(g) => (
-                  <p class="rc-gate">
-                    <Icon icon="shield-check" size={12} /> {g()}
-                  </p>
-                )}
-              </Show>
-              <p class="rc-foot">{confirmFootnote(p(), props.kind)}</p>
-            </>
-          )}
-        </Show>
-        <Show when={props.error}>
-          {(msg) => <ModalMessage>{msg()}</ModalMessage>}
-        </Show>
-        <div class="rc-actions">
-          <button type="button" class="btn btn-ghost btn-sm" disabled={props.busy} onClick={() => props.onCancel()}>
+    <Modal
+      title={confirmHeadline(props.kind, props.target)}
+      icon={props.kind === "retry" ? "rotate-cw" : props.kind === "ask_anyway" ? "user" : "rotate-ccw"}
+      busy={props.busy}
+      onClose={() => props.onCancel()}
+      footer={
+        <>
+          <Show when={props.error}>{(msg) => <ModalMessage>{msg()}</ModalMessage>}</Show>
+          <button type="button" class="btn btn-ghost" disabled={props.busy} onClick={() => props.onCancel()}>
             Cancel
           </button>
           <BusyButton
             type="button"
-            class="btn btn-primary btn-sm"
+            class="btn btn-primary"
             busy={props.busy}
             busyLabel={props.kind === "retry" ? "Retrying…" : props.kind === "ask_anyway" ? "Asking…" : "Rerunning…"}
             onClick={() => props.onConfirm()}
           >
             {confirmLabel(shown(), props.kind)}
           </BusyButton>
-        </div>
-      </div>
-    </Portal>
+        </>
+      }
+    >
+      <Show
+        when={shown()}
+        fallback={
+          <p class="rc-unavailable">{props.loading ? "Resolving the scope…" : "Scope preview unavailable."}</p>
+        }
+      >
+        {(p) => (
+          <>
+            <Show when={confirmWarning(p())}>
+              {(w) => (
+                <p class="rc-warning">
+                  <Icon icon="alert-triangle" size={13} /> {w()}
+                </p>
+              )}
+            </Show>
+            <Show
+              when={useExpandedList(p())}
+              fallback={<p class="rc-sentence">{confirmSentence(p(), props.kind)}</p>}
+            >
+              <For each={planGroups(p(), props.kind)}>
+                {(g) => (
+                  <section class="rc-group">
+                    <h3 class="rc-group-title">{g.title}</h3>
+                    <ul class="rc-list">
+                      <For each={g.rows}>
+                        {(row) => (
+                          <li class="rc-row">
+                            <span class="mono rc-step">{row.step}</span>
+                            <span class="rc-note">{row.note}</span>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </section>
+                )}
+              </For>
+            </Show>
+            <Show when={gateNote(p())}>
+              {(g) => (
+                <p class="rc-gate">
+                  <Icon icon="shield-check" size={13} /> {g()}
+                </p>
+              )}
+            </Show>
+            <p class="rc-foot">{confirmFootnote(p(), props.kind)}</p>
+          </>
+        )}
+      </Show>
+    </Modal>
   );
 }

@@ -935,8 +935,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .rd-widened { color: var(--warn); padding: 6px 14px; border-bottom: 1px solid var(--border-soft); }
 
-/* The rerun/retry CONFIRM popover (git-bug 4afaa3e): portalled + fixed, the
-   SearchSelect machinery, sized for a sentence or a grouped step list. */
+/* The Cancel run CONFIRM popover: portalled + fixed, the SearchSelect
+   machinery, sized for a sentence and two buttons. */
 .rc-pop {
   position: fixed; z-index: 1000;
   width: 360px; max-width: calc(100vw - 16px);
@@ -946,28 +946,38 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   font: var(--t-body);
 }
 .rc-headline { margin: 0 0 8px; font: var(--t-label); }
-.rc-warning {
-  display: flex; align-items: center; gap: 6px;
-  margin: 0 0 8px; color: var(--warn);
+.rc-pop .rc-sentence { margin: 0 0 10px; }
+
+/* The rerun/retry CONFIRM dialog body (a Modal; the body scrolls a long
+   list and keeps the footer in view). */
+.rc-warning, .rc-gate {
+  display: flex; align-items: flex-start; gap: 6px;
+  margin: 0; font: var(--t-body); line-height: 1.45;
 }
-.rc-sentence { margin: 0 0 10px; line-height: 1.45; }
-.rc-unavailable { margin: 0 0 10px; color: var(--muted-sage); }
-.rc-group { margin: 0 0 8px; }
+.rc-warning svg, .rc-gate svg { flex: none; margin-top: 3px; }
+.rc-warning { color: var(--warn); }
+.rc-gate { color: var(--emerald); }
+.rc-sentence { margin: 0; font: var(--t-body); line-height: 1.45; }
+.rc-unavailable { margin: 0; font: var(--t-body); color: var(--muted-sage); }
+.rc-group { margin: 0; }
 .rc-group-title {
-  margin: 0 0 4px; font: var(--t-label);
+  margin: 0 0 8px; font: var(--t-label);
   color: var(--soft-white);
 }
-.rc-row {
-  display: flex; align-items: baseline; gap: 10px;
-  padding: 2px 0 2px 8px;
+/* Two columns over the whole group: every reason starts at the same x, and a
+   long reason wraps within its own column, not under the step name. */
+.rc-list {
+  display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr);
+  gap: 6px 16px; margin: 0; padding: 0 0 0 8px; list-style: none;
 }
-.rc-step { flex: none; }
-.rc-note { color: var(--muted-sage); }
-.rc-gate {
-  display: flex; align-items: center; gap: 6px;
-  margin: 0 0 8px; color: var(--emerald);
+.rc-row { display: contents; }
+.rc-step { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
+.rc-note { min-width: 0; font: var(--t-body); line-height: 1.45; color: var(--muted-sage); }
+@media (max-width: 560px) {
+  .rc-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .rc-note { margin-bottom: 6px; }
 }
-.rc-foot { margin: 0 0 10px; color: var(--muted-sage); }
+.rc-foot { margin: 0; font: var(--t-body); line-height: 1.45; color: var(--muted-sage); }
 .rc-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* The TOCTOU disclosure toast (git-bug 4afaa3e): the executed plan was wider
