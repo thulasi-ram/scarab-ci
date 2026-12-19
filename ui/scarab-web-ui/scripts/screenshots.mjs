@@ -112,7 +112,9 @@ const SHOTS = [
       const dialog = page.getByRole("dialog", { name: "Run release-notes" });
       await dialog.waitFor();
       // The file field folds to the earlier run's file, linking that run.
-      await dialog.locator(".fp-done").getByRole("link", { name: "Run #126" }).waitFor();
+      await dumpOnTimeout(dialog, () =>
+        dialog.locator(".fp-done").getByRole("link", { name: "Run #126" }).waitFor(),
+      );
     },
   },
   {
@@ -127,6 +129,27 @@ const SHOTS = [
     },
   },
 ];
+
+/** Where a file-input capture writes the dialog's HTML when a wait in it
+ * times out, so the next run shows what rendered. */
+const DIALOG_DUMP = process.env.SCREENSHOT_DIALOG_DUMP ?? join(repo, "target", "screenshot-dialog.html");
+
+/** Run `wait`; on a failure, write `dialog`'s outerHTML to DIALOG_DUMP, then
+ * rethrow. */
+async function dumpOnTimeout(dialog, wait) {
+  try {
+    await wait();
+  } catch (e) {
+    try {
+      mkdirSync(dirname(DIALOG_DUMP), { recursive: true });
+      writeFileSync(DIALOG_DUMP, await dialog.evaluate((el) => el.outerHTML));
+      console.error(`wrote the dialog's HTML to ${DIALOG_DUMP}`);
+    } catch {
+      /* no dialog to dump */
+    }
+    throw e;
+  }
+}
 
 function startServer() {
   const child = spawn("npm", ["run", "dev:mock", "--", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {

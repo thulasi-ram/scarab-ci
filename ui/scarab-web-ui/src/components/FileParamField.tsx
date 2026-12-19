@@ -42,14 +42,16 @@ export default function FileParamField(props: {
 }) {
   const maxSize = () => props.spec.max_size ?? FILE_PARAM_MAX_BYTES;
   const [st, setSt] = createSignal<FieldState>(initialState(props.value));
-  // A value set from outside (the form filled in again) starts the field over.
+  // A value set from outside (the form filled in, or filled in again)
+  // starts the field over. Not deferred: the form's values are set by an
+  // effect that can run after this component was made and before this
+  // effect's first run, and a deferred effect would miss that value.
   createEffect(
     on(
       () => props.value,
       (v) => {
         if (v !== st().value) setSt(initialState(v));
       },
-      { defer: true },
     ),
   );
   const field = fileField({

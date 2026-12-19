@@ -97,3 +97,24 @@ test("a file input is picked, confirmed, uploaded, and the run names the upload"
   const [body] = (await dispatches(page)) as { pipeline: string; params: Record<string, unknown> }[];
   expect(body).toMatchObject({ pipeline: "release-notes", params: { notes: { upload: "upl_mock1" }, version: "0.8.2" } });
 });
+
+// "New run with these inputs" on a run with a file: the file field starts
+// folded on that run's file, linking the run whose page this was (#126,
+// FILE_REUSED_RUN_ID in src/mock/runs.ts), and the run sends a reference to
+// it, not the bytes.
+test("a new run with a run's inputs reuses its file", async ({ page }) => {
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c00f11e5a7c9d42");
+  await page.getByRole("tab", { name: /^Inputs/ }).click();
+  await page.locator(".ri-bar").getByRole("button", { name: "New run with these inputs" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run release-notes" });
+  const card = dialog.locator(".fp-done");
+  await expect(card.getByRole("link", { name: "Run #126" })).toHaveAttribute(
+    "href",
+    "/acme/scarab/runs/0190f8a2000071fb8c00f11e5a7c9d42",
+  );
+  await expect(card).toContainText("release.md");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [body] = (await dispatches(page)) as { params: Record<string, unknown> }[];
+  expect(body.params.notes).toEqual({ from_run: "0190f8a2000071fb8c00f11e5a7c9d42", param: "notes" });
+});
