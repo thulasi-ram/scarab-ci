@@ -152,7 +152,7 @@ Mark that step `deploy: true`.
 ## Waiting with the Argo CD plugin
 
 With Scarab's Argo CD plugin installed in your org (for example as `argocd-prod`, with its
-`argocd` connection bound to your Argo CD; see [Install the plugin](#install-the-plugin)), a
+`argocd` slot bound to your Argo CD; see [Install the plugin](#install-the-plugin)), a
 pipeline can wait on the plugin's `wait-live` gate instead of a wait step. No Pod waits and the
 pipeline holds no Argo token: the plugin reads the Application through Scarab's credential broker.
 
@@ -202,8 +202,12 @@ An org admin installs it like any other plugin ([Install a plugin](/scarab-ci/ge
 1. Fetch its manifest from the plugin's repository,
    [scarab-ci/plugin-argocd](https://github.com/scarab-ci/plugin-argocd), at a full commit:
    `github.com/scarab-ci/plugin-argocd//manifest.json@<commit>`.
-   It asks for `use_connection` and `resolve_gates`, one connection slot `argocd` that allows
-   only `GET` requests to a fixed list of Argo CD API paths, and the `wait-live` gate.
+   It asks for `use_connection`, `resolve_gates` and `contribute_ui`: one connection slot
+   `argocd` that allows only `GET` requests to a fixed list of Argo CD API paths, the
+   `wait-live` gate, a step panel on the Run page, and a link slot `dashboard` for the button
+   that opens the Application in Argo CD. From plugin-argocd 0.3.0 the `argocd` slot declares
+   `multiple` and `dashboard` is set once per connection
+   ([Several Argo CD instances](#several-argo-cd-instances)).
 2. Install it with its image pinned by digest. The plugin's repository publishes the image as
    `ghcr.io/scarab-ci/plugin-argocd`, for linux/amd64 and linux/arm64, tagged `edge` and
    `sha-<commit>` for each commit on `main`, and with the version for each release tag. Use
@@ -218,38 +222,46 @@ An org admin installs it like any other plugin ([Install a plugin](/scarab-ci/ge
    the plugin's repository and push it to a registry your cluster pulls from. The manifest
    names `ghcr.io/scarab-ci/plugin-argocd`, so an image from another repository needs a
    manifest that names that repository.
-3. Bind the `argocd` slot to your Argo CD's URL with a bearer token, and add the installation to
-   a plugin list (`plugins_allowed`, under Settings › Plugins › Plugin policies), which no
-   plugin's gates run without.
+3. Bind the `argocd` slot to your Argo CD's URL with a bearer token. The installation's page
+   binds the connection named `default`; bind more with the API
+   ([Several connections in one slot](/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)).
+   Give each token an Argo CD project role that can only `get` the Applications the plugin waits
+   on, as for [the token](#the-token) of a wait step.
+4. Add the installation to a plugin list (`plugins_allowed`, under Settings › Plugins › Plugin
+   policies), which no plugin's gates run without.
 
 ### Several Argo CD instances
 
-The plugin's manifest has one connection slot, `argocd`, without `multiple`, so each installation
-reaches one Argo CD. An org with five Argo CDs installs the plugin five times: five approvals,
-five upgrades per release and five Pods.
-
-Scarab lets a connection slot that declares `multiple` hold several named connections
+plugin-argocd 0.3.0 and later declares `multiple` on its `argocd` slot, so one installation can
+reach several Argo CDs, each a named connection
 ([Several connections in one slot](/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)).
-Once the plugin's manifest declares it on its `argocd` slot, group your Argo CDs into
-installations by how far you trust them to share a Pod:
+It needs Scarab 0.24.0 or later: an older server refuses a manifest that declares `multiple`.
+Releases of the plugin before 0.3.0 reach one Argo CD per installation, so an org with five
+Argo CDs installs them five times: five approvals, five upgrades per release and five Pods.
+
+Group your Argo CDs into installations by how far you trust them to share a Pod:
 
 | Installation | Connections | Listed for |
 |---|---|---|
-| `argocd-prod` | `prod-us`, `prod-eu` | Runs that deploy to production |
+| `argocd-prod` | `prod-us`, `prod-eu` | Runs governed by Environment `prod` |
 | `argocd-nonprod` | `staging`, `qa`, `dev` | every other Run |
 
-A sixth Argo CD in a group is then one more connection an org admin binds, with no new install.
+A sixth Argo CD in a group is then one more connection an org admin binds, with no new install,
+approval or Pod.
 
-:::caution[Keep prod and staging in separate installations]
-Connections of one installation are not isolated from each other. The plugin's Pod can call every
-Argo CD bound in its installation, for any Run. What keeps a staging Run away from the prod Argo
-CDs is that their connections live in another installation, which has its own Pod and its own
-place in the [plugin lists](/scarab-ci/usage/policies/#library-and-plugin-policies), and that each
-token can read only what its Argo CD project role allows.
+:::caution[Connections of one installation are not isolated from each other]
+The plugin's Pod can call every Argo CD bound in its installation, for any Run. Scarab does not
+check which Run or gate a call serves. What keeps a staging Run away from the prod Argo CDs is
+that their connections live in another installation, which has its own Pod, its own
+ServiceAccount and its own place in the
+[plugin lists](/scarab-ci/usage/policies/#library-and-plugin-policies), and that each token can
+read only what its Argo CD project role allows. Keep prod and staging in separate installations,
+and give each token only the role its Argo CD needs.
 :::
 
-Each step then picks its Argo CD by name, and a step that names none uses `default`
-([Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)):
+#### Choosing the Argo CD in a Pipeline
+
+Each step picks its Argo CD by name with the map form of `invoke:`:
 
 ```yaml
   - id: live
@@ -263,13 +275,50 @@ Each step then picks its Argo CD by name, and a step that names none uses `defau
     gate: { expires_after: 1800 }
 ```
 
-A Policy can keep each Environment's Runs on its own Argo CDs
-([Rules over chosen connections](/scarab-ci/usage/policies/#rules-over-chosen-connections)), and
-[Moving to fewer installations](/scarab-ci/get-started/deploy-helm/#moving-to-fewer-installations)
-lists the steps from five installations to two.
+- A step that names no connection uses the one named `default`. When the slot has connections but
+  none named `default`, as `argocd-nonprod` above, such a step's Run is refused, and the message
+  lists the names the slot holds.
+- The name can come from a launch parameter, `connections: { argocd: ${{ inputs.argo }} }`, so
+  the person who starts a manual dispatch picks the Argo CD, or from a library's input, so one
+  library serves every Argo CD of the installation.
+- Scarab decides the connection when the Run is created, refuses a name the slot does not hold,
+  and keeps the choice for the Run's retries and reruns. The Run page and
+  `scarab validate` show each gate's chosen connection.
 
-The plugin's manifest does not declare `multiple` yet. Until a release of the plugin does, keep
-one installation per Argo CD, as above.
+See [Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection) for every
+rule. A Policy can keep each Environment's Runs on its own Argo CDs
+([Rules over chosen connections](/scarab-ci/usage/policies/#rules-over-chosen-connections)). Such
+a rule governs which connection the Pipeline chooses, not which one the plugin calls; the broker
+journal shows what it called.
+
+The plugin reads each wait through the connection the wait chose, and keeps the reads of one
+Argo CD apart from another's: a `qa` wait's step panel never shows a read made for `staging`. The
+step panel's **Open in Argo CD** opens the `dashboard` link set for the gate's connection, and
+offers no link for a connection that has none. Set it per connection with
+`PUT /v1/orgs/{org}/plugins/{name}/links/dashboard/connections/{connection}`
+([A link per connection](/scarab-ci/usage/plugin-ui/#a-link-per-connection)).
+
+A [suspended](/scarab-ci/get-started/deploy-helm/#suspend-a-connection) connection's waits stay
+open, and the plugin does not read them until the connection is resumed. The gate's
+`expires_after` still runs.
+
+#### From one installation per Argo CD to a few
+
+1. Upgrade one installation in place to plugin-argocd 0.3.0 or later. The upgrade asks for your
+   passkey, because the manifest adds `multiple` and sets `dashboard` once per connection. The
+   installation's binding becomes its `default` connection, and its `dashboard` link becomes the
+   link of `default`.
+2. Bind the other Argo CDs of its group as named connections, set their `dashboard` links, and
+   list the installation in the plugin lists of the Runs that may use it.
+3. Move pipelines one repository at a time to
+   `invoke: { plugin: argocd-nonprod/wait-live, connections: { argocd: staging } }`. A repository
+   not moved yet keeps using its old installation.
+4. When an old installation has no open waits
+   (`GET /v1/orgs/{org}/plugins/{name}/open-waits`), uninstall it. A Pipeline that still names it
+   is refused at Run creation; it is never sent to another installation.
+
+[Moving to fewer installations](/scarab-ci/get-started/deploy-helm/#moving-to-fewer-installations)
+has the same steps for any plugin.
 
 ## What this doesn't cover
 
