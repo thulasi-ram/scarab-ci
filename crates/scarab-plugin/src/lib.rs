@@ -1661,6 +1661,50 @@ mod tests {
         assert_eq!(serde_json::to_string(&m).unwrap(), json);
     }
 
+    /// ADR 0097 §8: `multiple` is absent unless true, so a manifest approved
+    /// before it existed writes the bytes it wrote before (its SHA-256 is
+    /// over them), also when it spells `multiple: false` out. True is kept.
+    #[test]
+    fn a_slot_without_multiple_writes_the_bytes_it_wrote_before() {
+        let json = r#"{"plugin":"p","capabilities":["use_connection"],"connections":[{"name":"api","auth_schemes":["bearer"],"read_rules":[{"method":"GET","path":"/version"}]}],"config_keys":["X"]}"#;
+        let m: PluginManifest = serde_json::from_str(json).unwrap();
+        assert!(!m.connections[0].multiple);
+        assert_eq!(serde_json::to_string(&m).unwrap(), json);
+
+        let explicit = json.replace(r#""read_rules""#, r#""multiple":false,"read_rules""#);
+        let spelled: PluginManifest = serde_json::from_str(&explicit).unwrap();
+        assert_eq!(serde_json::to_string(&spelled).unwrap(), json);
+
+        let mut wide = m.clone();
+        wide.connections[0].multiple = true;
+        let written = serde_json::to_string(&wide).unwrap();
+        assert!(written.contains(r#""multiple":true"#), "{written}");
+        assert_eq!(serde_json::from_str::<PluginManifest>(&written).unwrap(), wide);
+    }
+
+    /// A passthrough slot carries one exchange's requests to one destination
+    /// (ADR-0090): it cannot hold several connections. A bearer slot can.
+    #[test]
+    fn multiple_is_refused_on_a_passthrough_slot_and_allowed_on_a_bearer_slot() {
+        let mut bearer = argo_like();
+        bearer.connections[0].multiple = true;
+        assert_eq!(bearer.validate(), Ok(()));
+
+        let mut passthrough = argo_like();
+        passthrough.connections[0] = ConnectionSlot {
+            name: "aws".into(),
+            auth_schemes: vec!["none".into()],
+            read_rules: vec![],
+            multiple: true,
+        };
+        assert!(matches!(
+            passthrough.validate(),
+            Err(PluginError::InvalidManifest(msg))
+                if msg == "connection slot `aws` is a passthrough slot (`none`): it cannot hold \
+                           several connections"
+        ));
+    }
+
     /// `contribute_ui` and its `ui` entries come together, and are admitted
     /// beside `resolve_gates` (a `ui` entry is not an extension
     /// registration). Neither the capability nor an entry makes the plugin

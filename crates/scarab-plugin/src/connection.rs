@@ -875,6 +875,35 @@ mod tests {
         ));
     }
 
+    /// ADR 0097 §5: a connection name is a DNS-1123 label, so it is one
+    /// broker path segment that never needs decoding.
+    #[test]
+    fn a_connection_name_is_a_dns_1123_label() {
+        let longest = "a".repeat(63);
+        for ok in ["default", "qa", "prod-us", "9", longest.as_str()] {
+            assert_eq!(validate_connection_name(ok), Ok(()), "{ok}");
+        }
+        let too_long = "a".repeat(64);
+        for bad in [
+            "",
+            "-x",
+            "x-",
+            "Qa",
+            "a_b",
+            too_long.as_str(),
+            "a/b",
+            "%71a",
+            "a.b",
+            "..",
+            "qa ",
+        ] {
+            assert!(
+                matches!(validate_connection_name(bad), Err(PluginError::Invalid(_))),
+                "{bad:?} was admitted"
+            );
+        }
+    }
+
     #[test]
     fn journal_phases_round_trip() {
         for phase in [

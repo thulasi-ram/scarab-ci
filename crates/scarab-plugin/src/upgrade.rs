@@ -639,6 +639,26 @@ mod tests {
         assert!(!d.widens());
     }
 
+    /// ADR 0097 §8: letting a slot hold several connections asks for more,
+    /// so it needs a step-up; taking `multiple` away does not widen (the
+    /// store refuses it while other names are bound).
+    #[test]
+    fn letting_a_slot_hold_several_connections_widens_and_taking_it_away_does_not() {
+        let mut several = manifest();
+        several.connections[0].multiple = true;
+        let d = ManifestDiff::between(&manifest(), &several);
+        assert_eq!(d.multiple.added, vec!["argocd".to_string()]);
+        assert_eq!(
+            d.widenings(),
+            vec!["lets connection slot `argocd` hold several connections".to_string()]
+        );
+
+        let back = ManifestDiff::between(&several, &manifest());
+        assert_eq!(back.multiple.removed, vec!["argocd".to_string()]);
+        assert!(back.multiple.added.is_empty());
+        assert!(!back.widens());
+    }
+
     #[test]
     fn removing_anything_or_adding_a_config_key_is_narrower() {
         let mut new = manifest();
