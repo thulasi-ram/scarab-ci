@@ -133,8 +133,7 @@ pub struct LinkSlotDto {
     /// A connection slot of the same manifest whose base URL the bind form
     /// offers as the value. Nothing is bound from it.
     pub prefill_from_connection: Option<String>,
-    /// The connection slot it is bound once per connection of (ADR 0097
-    /// §11): a gate's panel opens the binding of the connection the gate
+    /// The connection slot it is bound once per connection of: a gate's panel opens the binding of the connection the gate
     /// chose. `null` on a slot bound once.
     pub per_connection_of: Option<String>,
 }
@@ -753,7 +752,7 @@ pub struct FetchedPluginUpgradeDto {
     /// lists.
     pub deleted_connections: Vec<String>,
     /// The open waits whose chosen connection is one of
-    /// `deleted_connections` (ADR 0097 §10), at most 100: their plugin can
+    /// `deleted_connections`, at most 100: their plugin can
     /// no longer call it. The upgrade does not refuse them.
     pub open_waits_on_deleted_connections: Vec<super::waits::PluginOpenWaitDto>,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
@@ -833,7 +832,7 @@ pub struct PluginConnectionDto {
     pub connections: Vec<PluginSlotConnectionDto>,
 }
 
-/// One named connection bound in a slot (ADR 0097 §5). Never carries the
+/// One named connection bound in a slot. Never carries the
 /// credential, nor its secret key.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PluginSlotConnectionDto {
@@ -858,7 +857,7 @@ pub struct PluginSlotConnectionDto {
     /// When the plugin's last request through it was forwarded, from the
     /// broker journal's last 14 days (Unix-ms); absent when none was.
     pub last_call_at: Option<i64>,
-    /// Who suspended it, while it is suspended (ADR 0097 §7): the broker
+    /// Who suspended it, while it is suspended: the broker
     /// refuses the plugin's calls on it until it is resumed.
     pub suspended_by: Option<String>,
     /// When it was suspended (Unix-ms), while it is.

@@ -86,7 +86,7 @@ pub struct MintPluginFrameResponse {
     /// (`https://host[:port][/prefix]`). The frame asks the page to open a
     /// slot and a path; the page opens the base URL with the path, for
     /// these slots only. A slot no admin bound is not here. A slot bound
-    /// per connection (ADR 0097 §11) is here on a `step_panel`, with the
+    /// per connection is here on a `step_panel`, with the
     /// base URL of the connection its gate chose, and only when that one is
     /// bound; never on a `run_panel`.
     pub links: BTreeMap<String, String>,

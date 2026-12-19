@@ -62,8 +62,7 @@ pub struct PluginLinkDto {
     /// needs no step-up; any other base URL does. `null` when the slot is
     /// set, or was never set.
     pub last_base_url: Option<String>,
-    /// The connection slot it is bound once per connection of (ADR 0097
-    /// §11); `null` on a slot bound once. `binding` and `last_base_url`
+    /// The connection slot it is bound once per connection of; `null` on a slot bound once. `binding` and `last_base_url`
     /// above are the connection `default`'s.
     pub per_connection_of: Option<String>,
     /// One entry per connection with a binding or a last base URL,
@@ -429,7 +428,7 @@ pub(crate) async fn put_plugin_link(
 }
 
 /// Bind a link slot, for one connection of the connection slot it names in
-/// `per_connection_of`, to a base URL (ADR 0097 §11): a gate's panel whose
+/// `per_connection_of`, to a base URL: a gate's panel whose
 /// gate chose that connection opens links under it. The connection must be
 /// bound. Each connection's link has its own history, judged as a slot's
 /// is: any base URL other than the one it has or had last needs a step-up
@@ -546,7 +545,7 @@ pub(crate) async fn delete_plugin_link(
     clear_link(&st, &headers, (&org, &name, &slot), DEFAULT_CONNECTION).await
 }
 
-/// Clear a link slot's base URL for one connection (ADR 0097 §11), keeping
+/// Clear a link slot's base URL for one connection, keeping
 /// it as that connection's last. Administer on the Org; no step-up.
 #[utoipa::path(
     delete,

@@ -118,8 +118,8 @@ pub struct PendingGateDto {
     /// The gate's inputs, rendered when it was reached.
     #[schema(value_type = Object)]
     pub inputs: serde_json::Value,
-    /// The connection the gate chose in each slot of the plugin's manifest
-    /// (ADR 0097 §3): the name its Step named, or `default`. A plugin whose
+    /// The connection the gate chose in each slot of the plugin's manifest:
+    /// the name its Step named, or `default`. A plugin whose
     /// slot declares `multiple` calls `/slots/{slot}/connections/{name}/…`
     /// for the wait.
     #[serde(default)]

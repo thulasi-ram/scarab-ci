@@ -462,7 +462,7 @@ pub(crate) async fn put_plugin_connection(
 }
 
 /// Bind a named connection of a connection slot to its destination and
-/// credential (ADR 0097 §5), replacing any previous binding of that name
+/// credential, replacing any previous binding of that name
 /// whole. A name other than `default` needs a slot whose manifest declares
 /// `multiple`. Administer on the Org.
 ///
@@ -599,7 +599,7 @@ pub(crate) async fn delete_plugin_connection(
 }
 
 /// Remove a named connection of a connection slot and delete its
-/// credential (ADR 0097 §5). The broker answers the plugin's requests that
+/// credential. The broker answers the plugin's requests that
 /// name it with 404 from then on, and cuts a response stream already open on
 /// it within seconds; the slot's other connections are not touched.
 /// Administer on the Org.
@@ -688,7 +688,7 @@ async fn set_suspended(
     ))
 }
 
-/// Suspend a connection (ADR 0097 §7): from the next request on, the broker
+/// Suspend a connection: from the next request on, the broker
 /// refuses the plugin's calls on it (403 `suspended`), and it cuts a
 /// response stream already open on it within seconds. The binding and the
 /// open waits that chose it stay, and carry on after a resume. Suspending
@@ -718,7 +718,7 @@ pub(crate) async fn suspend_plugin_connection(
     set_suspended(&st, &headers, (&org, &name, &slot, &connection), true).await
 }
 
-/// Resume a suspended connection (ADR 0097 §7): the broker serves the
+/// Resume a suspended connection: the broker serves the
 /// plugin's calls on it again. Needs a step-up, as re-enabling a killed
 /// plugin does. A connection that is not suspended is answered as it is.
 /// Administer on the Org.

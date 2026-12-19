@@ -113,7 +113,7 @@ pub(super) async fn open_waits(
 }
 
 /// Refuse removing the connection `connection` of `slot` while an open
-/// wait of the installation's gates chose it (ADR 0097 §5): a 409 naming
+/// wait of the installation's gates chose it: a 409 naming
 /// the first Runs and steps. A wait from before choices were stored chose
 /// `default`.
 pub(super) async fn refuse_if_chosen(
@@ -147,7 +147,7 @@ pub(super) async fn refuse_if_chosen(
     })
 }
 
-/// The open waits of an installation's gates (ADR 0097 §10): what the
+/// The open waits of an installation's gates: what the
 /// uninstall confirm lists. An uninstall does not refuse them: they expire
 /// or are rejected. Administer on the Org.
 #[utoipa::path(
