@@ -461,6 +461,50 @@ impl WorkspaceClient {
         Ok(report)
     }
 
+    /// Make `blobs` (hash, byte length) durable under this client's fence:
+    /// each one the pack index does not hold is streamed from the Depot back
+    /// into it through this client, so it seals into this drain's packs. For
+    /// blobs a drain publishes without having them on its volume (the
+    /// inherited-path graft, ADR 0096 §4): the Depot commits a drain record
+    /// only when every published blob is durable, and an upstream root fed in
+    /// by the control plane is cache-only.
+    ///
+    /// Streamed, one blob at a time, so the copy holds no blob in memory and
+    /// stays inside the transfer byte budget whatever the blob's size (a file
+    /// input path can shadow a large tracked file). The GET's bytes are not
+    /// hashed here: the Depot hashes the PUT body and refuses one that does
+    /// not match its address.
+    pub(crate) async fn make_durable(&self, blobs: &[(String, u64)]) -> Result<(), StorageError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let hashes: Vec<String> = blobs.iter().map(|(hash, _)| hash.clone()).collect();
+        let missing = self.missing_hashes(&hashes, &[]).await?.durable_blobs;
+        for (hash, size) in blobs.iter().filter(|(hash, _)| missing.contains(hash)) {
+            let path = format!("/v1/cas/blobs/{hash}");
+            let got = self
+                .request(reqwest::Method::GET, &path)
+                .send()
+                .await
+                .map_err(Self::transport)?;
+            if !got.status().is_success() {
+                return Err(Self::status_error(got).await);
+            }
+            let mut put = self
+                .request(reqwest::Method::PUT, &path)
+                .timeout(put_timeout(*size))
+                .body(reqwest::Body::wrap_stream(got.bytes_stream()));
+            if let Some(label) = self.cas_put_label() {
+                put = put.header(DURABILITY_HEADER, label.as_str());
+            }
+            let resp = put.send().await.map_err(Self::transport)?;
+            if !resp.status().is_success() {
+                return Err(Self::status_error(resp).await);
+            }
+        }
+        Ok(())
+    }
+
     /// The label this client's [`Cas`] PUTs carry: `Some(CacheOnly)` for a
     /// [`cache_only_cas`](Self::cache_only_cas) twin, otherwise `None` (no
     /// header — the Depot defaults a fenced PUT to `durable` and a fenceless

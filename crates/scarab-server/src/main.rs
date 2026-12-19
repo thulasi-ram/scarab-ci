@@ -1279,6 +1279,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_step_credential_exchanges(pg.clone())
         // Artifact list/download (ADR-0052), served from the object store.
         .with_artifact_store(store.clone())
+        // Uploads for file inputs land in the same store, under `uploads/`.
+        .with_upload_limits(scarab_server::state::UploadLimits::with_max_bytes(
+            config.file_param_max_bytes,
+        ))
         // Read-only workspace browser (ADR-0029): serves a step's output
         // snapshot tree + file bytes for the run detail Inspector.
         .with_workspace_cas(workspace_cas.clone())

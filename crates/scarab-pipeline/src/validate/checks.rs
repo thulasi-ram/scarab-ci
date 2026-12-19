@@ -177,10 +177,17 @@ pub(crate) fn validate_cache(
 
 /// Do two workspace-relative paths name overlapping tree regions? True when
 /// one's components are a prefix of the other's, where a component containing
-/// `*` (outputs may be globs) conservatively matches anything.
-fn paths_overlap(a: &str, b: &str) -> bool {
-    let ac: Vec<&str> = a.trim_end_matches('/').split('/').collect();
-    let bc: Vec<&str> = b.trim_end_matches('/').split('/').collect();
+/// `*` (outputs may be globs) conservatively matches anything. Empty and `.`
+/// components are dropped first, as the drain's prune drops them, so
+/// `./notes` and `notes//` are the same region as `notes`.
+pub(crate) fn paths_overlap(a: &str, b: &str) -> bool {
+    let components = |p: &'_ str| -> Vec<String> {
+        p.split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .map(str::to_string)
+            .collect()
+    };
+    let (ac, bc) = (components(a), components(b));
     ac.iter()
         .zip(bc.iter())
         .all(|(x, y)| x == y || x.contains('*') || y.contains('*'))

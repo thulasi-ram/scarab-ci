@@ -4,6 +4,7 @@
 pub(crate) mod approve_when;
 pub(crate) mod checks;
 mod condition_reads;
+mod file_inputs;
 pub(crate) mod interface;
 pub(crate) mod lint;
 mod list_forms;
@@ -858,6 +859,9 @@ pub(crate) fn validate_with(
     // non-empty `options` for a choice, a default within those options, and a
     // parsable `validate:` predicate.
     params::validate_param_specs(&ir.interface.inputs, "interface", &mut diagnostics);
+    // A `type: file` input: its path, the triggers that may start the
+    // Pipeline, and the Steps whose Cache or `outputs:` would hold the file.
+    file_inputs::validate_file_inputs(ir, &mut diagnostics);
 
     // `${{ outputs.<step>.<name> }}` reads against declared `results:`.
     validate_output_reads(ir, &mut diagnostics);

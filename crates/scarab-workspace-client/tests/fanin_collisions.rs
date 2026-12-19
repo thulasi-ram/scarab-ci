@@ -116,10 +116,24 @@ fn run_wsfetch_fetch(
     target: &std::path::Path,
     termination_log: &std::path::Path,
 ) -> std::process::Output {
+    run_wsfetch_fetch_marked(depot_url, token_file, roots, "", target, termination_log)
+}
+
+/// [`run_wsfetch_fetch`] with `SCARAB_RUN_LEVEL_ROOTS` set to `marks` (blank
+/// is none).
+fn run_wsfetch_fetch_marked(
+    depot_url: &str,
+    token_file: &std::path::Path,
+    roots: &str,
+    marks: &str,
+    target: &std::path::Path,
+    termination_log: &std::path::Path,
+) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_scarab-wsfetch"))
         .env("SCARAB_WORKSPACE_URL", depot_url)
         .env("SCARAB_WORKSPACE_TOKEN_FILE", token_file)
         .env("SCARAB_SNAPSHOT_ROOTS", roots)
+        .env("SCARAB_RUN_LEVEL_ROOTS", marks)
         .env("SCARAB_WORKSPACE_TARGET", target)
         .env("SCARAB_WORKSPACE_STEP_TIMEOUT_SECS", "300")
         .env("SCARAB_TERMINATION_LOG", termination_log)
@@ -302,4 +316,135 @@ async fn a_type_conflict_exits_5_with_nothing_written() {
         scarab_workspace_client::parse_termination_summary(&msg).is_none(),
         "an exit-5 cause is plain text, not a summary"
     );
+}
+
+/// One fetch of `roots` with `marks`, into a fresh target: the output, the
+/// target and the termination log's text (empty when none was written).
+async fn fetch_marked(
+    h: &Harness,
+    roots: &[&str],
+    marks: &str,
+) -> (std::process::Output, tempfile::TempDir, String) {
+    let token_dir = tempfile::tempdir().unwrap();
+    let token_file = token_dir.path().join("token");
+    std::fs::write(&token_file, h.step_token(roots)).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let tlog = token_dir.path().join("termination-log");
+    let out = {
+        let base = h.base.clone();
+        let token_file = token_file.clone();
+        let roots = roots.join(",");
+        let marks = marks.to_string();
+        let target = target.path().to_path_buf();
+        let tlog = tlog.clone();
+        tokio::task::spawn_blocking(move || {
+            run_wsfetch_fetch_marked(&base, &token_file, &roots, &marks, &target, &tlog)
+        })
+        .await
+        .expect("join")
+    };
+    let msg = std::fs::read_to_string(&tlog).unwrap_or_default();
+    (out, target, msg)
+}
+
+/// A Run-level root (ADR 0096) placed over a tracked file at its path is an
+/// expected collision: the fetch drops exactly the marked `(index, path)` pair
+/// and nothing else. Another path's collision in the same fetch is still
+/// reported, and the right path marked at the wrong index suppresses nothing,
+/// so a mark cannot hide another input's overwrite.
+///
+/// Mutations killed: dropping by path alone; dropping by index alone;
+/// dropping every collision once any mark is set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marked_run_level_root_drops_only_its_exact_collision() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    let root_a = h
+        .seed(|p| {
+            std::fs::create_dir(p.join("notes")).unwrap();
+            std::fs::write(p.join("notes/release.md"), b"tracked").unwrap();
+            std::fs::write(p.join("other.txt"), b"a").unwrap();
+        })
+        .await;
+    let root_b = h
+        .seed(|p| std::fs::write(p.join("other.txt"), b"b").unwrap())
+        .await;
+    let root_r = h
+        .seed(|p| {
+            std::fs::create_dir(p.join("notes")).unwrap();
+            std::fs::write(p.join("notes/release.md"), b"uploaded").unwrap();
+        })
+        .await;
+    let roots = [root_a.as_str(), root_b.as_str(), root_r.as_str()];
+
+    // The exact mark: only `other.txt` is reported.
+    let (out, target, msg) =
+        fetch_marked(&h, &roots, r#"[{"index": 2, "path": "notes/release.md"}]"#).await;
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "stderr:\n{stderr}");
+    assert_eq!(
+        std::fs::read(target.path().join("notes/release.md")).unwrap(),
+        b"uploaded",
+        "the Run-level root, last, wins"
+    );
+    let summary = scarab_workspace_client::parse_termination_summary(&msg).expect("summary");
+    assert_eq!(summary.collisions, 1, "{msg}");
+    assert_eq!(summary.sample[0].p, "other.txt");
+    assert!(
+        !stderr.contains("COLLISION notes/release.md") && stderr.contains("COLLISION other.txt"),
+        "stderr:\n{stderr}"
+    );
+
+    // The right path at the wrong index: both collisions are reported.
+    let (out, _target, msg) =
+        fetch_marked(&h, &roots, r#"[{"index": 1, "path": "notes/release.md"}]"#).await;
+    assert!(out.status.success());
+    let summary = scarab_workspace_client::parse_termination_summary(&msg).expect("summary");
+    assert_eq!(summary.collisions, 2, "{msg}");
+    assert!(
+        summary
+            .sample
+            .iter()
+            .any(|s| s.p == "notes/release.md" && s.w == 2),
+        "{msg}"
+    );
+}
+
+/// A malformed `SCARAB_RUN_LEVEL_ROOTS` is executor/image skew: the fetch
+/// fails with the Config exit before writing, rather than read it as "no
+/// marks".
+///
+/// Mutation killed: a parse failure, or an index past the root list,
+/// treated as an empty list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_run_level_mark_is_a_config_failure() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    let root_a = h
+        .seed(|p| std::fs::write(p.join("plain.txt"), b"a").unwrap())
+        .await;
+    for marks in [
+        "2:notes/release.md",
+        r#"[{"index": 0, "path": "../escape"}]"#,
+        // Past the end of the one-root list: refused, not ignored.
+        r#"[{"index": 1, "path": "notes/release.md"}]"#,
+    ] {
+        let (out, target, _) = fetch_marked(&h, &[&root_a], marks).await;
+        assert_eq!(
+            out.status.code(),
+            Some(scarab_workspace_client::EXIT_FETCH_CONFIG),
+            "{marks}: stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("SCARAB_RUN_LEVEL_ROOTS"),
+            "the cause names the env var"
+        );
+        assert!(
+            std::fs::read_dir(target.path()).unwrap().next().is_none(),
+            "{marks}: nothing written"
+        );
+    }
 }

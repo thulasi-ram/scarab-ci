@@ -60,6 +60,7 @@ use crate::api::runs::read::{
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
+use crate::api::runs::uploads::UploadResponse;
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secrets::secret_match;
@@ -585,6 +586,7 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::results::ingest_step_results,
         api::runs::create::create_run,
         api::runs::create::dispatch,
+        api::runs::uploads::upload,
         api::runs::catalog::list_refs,
         api::runs::catalog::list_pipelines,
         api::runs::catalog::pipeline_interface,
@@ -657,6 +659,7 @@ impl utoipa::Modify for StepUpResponses {
         PipelineDto,
         StepDto,
         CreateRunResponse,
+        UploadResponse,
         RunListResponse,
         RunSummaryDto,
         WaitingGateDto,

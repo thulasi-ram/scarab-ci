@@ -628,6 +628,12 @@ pub enum PruneError {
     /// The published root's content identity could not be walked.
     #[error("content identity: {0}")]
     Identity(StorageError),
+    /// A file input path's inherited content cannot be published (ADR 0096
+    /// §4): the Step replaced a parent directory of the path with a file, or
+    /// an upstream snapshot holds a directory there. The message is the
+    /// author-facing cause.
+    #[error("{0}")]
+    InheritedPath(String),
 }
 
 /// Restrict `root` to exactly `paths`, returning the root of a new tree that
@@ -840,6 +846,101 @@ async fn exclude_one(cas: &dyn Cas, root: &TreeHash, path: &str) -> Result<TreeH
         }
     }
     Ok(root.clone())
+}
+
+/// Rebuild `root` with the entry at `path` set to `entry`, or removed when
+/// `entry` is `None` (ADR 0096 §4, the inherited-path rule: a drain publishes
+/// at a file input's path what the Step inherited, whatever the Step left
+/// there). The leaf is replaced whatever its kind; `entry`'s name is set to
+/// the path's last segment. Missing parent directories are created when
+/// inserting, each with the metadata of `parents[i]` (the directory for path
+/// segment `i`, outermost first; a missing element creates it without
+/// metadata). New trees are minted through `cas.put_tree`, bottom-up.
+///
+/// Unlike [`exclude_one`], removal happens only on an explicit `None`: a
+/// tracked file inherited at the path is put back, never dropped.
+///
+/// Removing from a path that is absent, or under a parent that is a file, is a
+/// no-op. Inserting under a parent that is a file or symlink is
+/// [`PruneError::InheritedPath`]: the Step replaced a directory the input
+/// lives in. A path with no segment or a `..` segment is
+/// [`PruneError::UnsafePath`].
+pub async fn replace_at(
+    cas: &dyn Cas,
+    root: &TreeHash,
+    path: &str,
+    entry: Option<TreeEntry>,
+    parents: &[content::FlatDir],
+) -> Result<TreeHash, PruneError> {
+    let comps: Vec<&str> = path
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    if comps.is_empty() || comps.contains(&"..") || path.starts_with('/') {
+        return Err(PruneError::UnsafePath(path.to_string()));
+    }
+    let leaf = comps.len() - 1;
+    let entry = entry.map(|e| TreeEntry {
+        name: comps[leaf].to_string(),
+        ..e
+    });
+    // Descend while the parents exist, remembering each level's entries and
+    // the index of the directory followed.
+    let mut chain: Vec<(Vec<TreeEntry>, usize)> = Vec::new();
+    let mut depth = 0;
+    let mut entries = cas.tree_entries(root).await?;
+    while depth < leaf {
+        let Some(idx) = entries.iter().position(|e| e.name == comps[depth]) else {
+            break;
+        };
+        match &entries[idx].target {
+            TreeTarget::Tree(sub) => {
+                let next = cas.tree_entries(sub).await?;
+                chain.push((std::mem::replace(&mut entries, next), idx));
+                depth += 1;
+            }
+            TreeTarget::Blob(_) if entry.is_none() => return Ok(root.clone()),
+            TreeTarget::Blob(_) => {
+                return Err(PruneError::InheritedPath(format!(
+                    "the step replaced `{}`, a parent directory of file input path `{path}`, \
+                     with a file or symlink, so the input's inherited content cannot be \
+                     published there",
+                    comps[..=depth].join("/")
+                )))
+            }
+        }
+    }
+    // `entries` is the deepest existing directory, at `depth`; below the leaf
+    // depth it is the level where `comps[depth]` is missing.
+    let existing = entries.iter().position(|e| e.name == comps[depth]);
+    match (entry, existing) {
+        (None, None) => return Ok(root.clone()),
+        (None, Some(i)) => {
+            entries.remove(i);
+        }
+        (Some(e), Some(i)) if depth == leaf => entries[i] = e,
+        (Some(e), _) => {
+            // Create the missing parents comps[depth..leaf], innermost first.
+            let mut child = e;
+            for k in (depth..leaf).rev() {
+                let sub = cas.put_tree(vec![child]).await?;
+                let meta = parents.get(k);
+                child = TreeEntry {
+                    name: comps[k].to_string(),
+                    target: TreeTarget::Tree(sub),
+                    mode: meta.and_then(|d| d.mode),
+                    mtime_ms: meta.and_then(|d| d.mtime_ms),
+                };
+            }
+            entries.push(child);
+        }
+    }
+    let mut child = cas.put_tree(entries).await?;
+    for (mut parent, idx) in chain.into_iter().rev() {
+        parent[idx].target = TreeTarget::Tree(child);
+        child = cas.put_tree(parent).await?;
+    }
+    Ok(child)
 }
 
 #[cfg(test)]
@@ -1074,5 +1175,131 @@ mod tests {
             published_root(&cas, &snapshot, none, none).await.unwrap(),
             None
         );
+    }
+
+    /// The inherited-path graft's tree surgery (ADR 0096 §4): inserting
+    /// creates the missing parents with the given metadata, removing drops
+    /// only the leaf, replacing swaps the entry in place, and each result is
+    /// the tree a hand-built equivalent hashes to. Removal under a file or
+    /// from an absent path is a no-op; inserting under a file is refused.
+    ///
+    /// Mutations killed: parents created without their upstream mode; a
+    /// removal that takes the parent directory too; a replace that appends a
+    /// second entry; a silent no-op where a parent was replaced by a file.
+    #[tokio::test]
+    async fn replace_at_inserts_removes_and_replaces_like_a_hand_built_tree() {
+        let cas = MemCas::default();
+        let web = dir(&cas, "web", vec![file("app.js", "app")]).await;
+        let root = cas
+            .put_tree(vec![file("README", "readme"), web.clone()])
+            .await
+            .unwrap();
+        let leaf = TreeEntry {
+            name: "ignored: replace_at names the leaf".into(),
+            target: TreeTarget::Blob(BlobHash(sha256_hex(b"inherited"))),
+            mode: Some(0o100_644),
+            mtime_ms: Some(7),
+        };
+        let named = |name: &str| TreeEntry {
+            name: name.into(),
+            ..leaf.clone()
+        };
+
+        // Insert two levels down: both parents are created, with the metadata
+        // of their upstream directories.
+        let parents = [
+            content::FlatDir {
+                path: "notes".into(),
+                mode: Some(0o040_750),
+                mtime_ms: Some(5),
+            },
+            content::FlatDir {
+                path: "notes/sub".into(),
+                mode: Some(0o040_700),
+                mtime_ms: None,
+            },
+        ];
+        let inserted = replace_at(
+            &cas,
+            &root,
+            "notes/sub/release.md",
+            Some(leaf.clone()),
+            &parents,
+        )
+        .await
+        .unwrap();
+        let sub = cas.put_tree(vec![named("release.md")]).await.unwrap();
+        let notes = cas
+            .put_tree(vec![TreeEntry {
+                name: "sub".into(),
+                target: TreeTarget::Tree(sub),
+                mode: Some(0o040_700),
+                mtime_ms: None,
+            }])
+            .await
+            .unwrap();
+        let expected = cas
+            .put_tree(vec![
+                file("README", "readme"),
+                web.clone(),
+                TreeEntry {
+                    name: "notes".into(),
+                    target: TreeTarget::Tree(notes),
+                    mode: Some(0o040_750),
+                    mtime_ms: Some(5),
+                },
+            ])
+            .await
+            .unwrap();
+        assert_eq!(inserted, expected, "insert with created parents");
+
+        // Remove a leaf: its directory stays, empty.
+        let removed = replace_at(&cas, &root, "web/app.js", None, &[])
+            .await
+            .unwrap();
+        let expected = cas
+            .put_tree(vec![
+                file("README", "readme"),
+                dir(&cas, "web", vec![]).await,
+            ])
+            .await
+            .unwrap();
+        assert_eq!(removed, expected, "remove the leaf only");
+
+        // Replace in place, through a `./` spelling of the path.
+        let replaced = replace_at(&cas, &root, "./README", Some(leaf.clone()), &[])
+            .await
+            .unwrap();
+        let expected = cas
+            .put_tree(vec![named("README"), web.clone()])
+            .await
+            .unwrap();
+        assert_eq!(replaced, expected, "replace in place, no second entry");
+
+        // Removal from an absent path or under a file changes nothing.
+        for absent in ["nope", "web/nope.js", "README/x", "nope/deeper/x"] {
+            assert_eq!(
+                replace_at(&cas, &root, absent, None, &[]).await.unwrap(),
+                root,
+                "{absent} removes nothing"
+            );
+        }
+        // Inserting under a file the step put where a parent directory was is
+        // refused, naming the parent.
+        match replace_at(&cas, &root, "README/x", Some(leaf.clone()), &[]).await {
+            Err(PruneError::InheritedPath(detail)) => {
+                assert!(detail.contains("`README`"), "{detail}")
+            }
+            other => panic!("expected InheritedPath, got {other:?}"),
+        }
+        for unsafe_path in ["", "/abs", "a/../b"] {
+            assert!(
+                matches!(
+                    replace_at(&cas, &root, unsafe_path, None, &[]).await,
+                    Err(PruneError::UnsafePath(_))
+                ),
+                "{unsafe_path:?} must be refused"
+            );
+        }
     }
 }

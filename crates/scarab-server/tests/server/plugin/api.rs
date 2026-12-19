@@ -981,3 +981,46 @@ async fn kill_upgrade_uninstall_and_delisting_end_open_handles() {
     assert_eq!(open_handles(&w.tdb.pool, &mcp.id).await, 0);
     w.cleanup().await;
 }
+
+/// A Plugin cannot upload a file for its caller: PluginApi does not serve
+/// the upload route, even with a handle that names `repo.upload` (written
+/// directly, as the mint refuses it), so the call is not found and nothing
+/// is journaled.
+/// Kills: `repo.upload` made delegable, which would let an agent put a file
+/// of its choosing into a person's Run.
+#[tokio::test]
+async fn plugin_api_never_serves_an_upload() {
+    let Some(w) = world().await else {
+        return;
+    };
+    let token = oauth_token(
+        "t-upload",
+        Scope::Org("acme".into()),
+        &audience(&w.mcp, "mcp"),
+        None,
+    );
+    put_token(&w.pg, &token).await;
+    let value = "scarab_dch_h-upload";
+    DelegatedCallStore::put_delegated_caller_handle(
+        &*w.pg,
+        &DelegatedCallerHandle {
+            id: "h-upload".into(),
+            installation_id: w.mcp.id.clone(),
+            org: "acme".into(),
+            token_id: "t-upload".into(),
+            operations: vec!["repo.upload".into()],
+            writes_left: 1,
+            calls_left: 50,
+            created_at: CLOCK_START_MS,
+            heartbeat_at: CLOCK_START_MS,
+            expires_at: CLOCK_START_MS + 10 * 60 * 1000,
+        },
+        &delegated_caller_handle_hash(value),
+    )
+    .await
+    .unwrap();
+    let (status, body) = call(&w, "POST", "/v1/repos/acme/web/uploads?filename=x", value).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(journal(&w.tdb.pool).await.is_empty());
+    w.cleanup().await;
+}

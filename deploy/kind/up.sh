@@ -401,7 +401,9 @@ echo "==> namespace $ns, Postgres, MinIO"
 kc create namespace "$ns" --dry-run=client -o yaml | kc apply -f - >/dev/null
 kc apply -n "$ns" -f "$here/postgres.yaml" >/dev/null
 # A Job's template is immutable; the bucket job is one-shot and idempotent, so
-# it is recreated each run instead of applied over.
+# it is recreated each run instead of applied over. Each run therefore also
+# applies the buckets' lifecycle rule (uploads/ expire after 2 days) to a
+# cluster made before the rule existed.
 kc delete job scarab-minio-mkbucket -n "$ns" --ignore-not-found >/dev/null
 kc apply -n "$ns" -f "$here/minio.yaml" >/dev/null
 kc rollout status -n "$ns" deploy/scarab-postgres --timeout=180s

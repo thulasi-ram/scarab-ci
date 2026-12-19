@@ -932,6 +932,8 @@ mod tests {
             options: None,
             validate: None,
             description: None,
+            path: None,
+            max_size: None,
         }
     }
 

@@ -31,6 +31,7 @@ pub mod health;
 mod hook_secrets;
 mod org_visits;
 pub mod step_path;
+mod upload_slots;
 
 pub(crate) use delivery_turns::{DeliveryTurns, Turn};
 pub use delivery_turns::{
@@ -39,6 +40,8 @@ pub use delivery_turns::{
 };
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 use org_visits::OrgVisits;
+pub use upload_slots::UploadLimits;
+pub(crate) use upload_slots::{NoSlot, UploadSlots};
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -342,6 +345,9 @@ pub struct AppState {
     /// Who this replica recorded opening which org lately. Written only by
     /// [`AppState::note_org_visit`].
     pub(crate) org_visits: Arc<OrgVisits>,
+    /// The upload endpoint's limits and the slots in use on this replica.
+    /// Set with [`with_upload_limits`](AppState::with_upload_limits).
+    pub(crate) uploads: Arc<UploadSlots>,
 }
 
 /// Wait, at most `wait`, for every webhook delivery task to end, and return
@@ -427,6 +433,7 @@ impl AppState {
             github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
             app_hook_secrets: Default::default(),
             org_visits: Arc::default(),
+            uploads: Arc::default(),
         }
     }
 
@@ -924,6 +931,15 @@ impl AppState {
     /// Serve the built web UI from `dir` (ADR-0054): `/` + SPA fallback.
     pub fn with_ui_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.ui_dir = Some(dir.into());
+        self
+    }
+
+    /// The upload endpoint's limits (`SCARAB_FILE_PARAM_MAX_BYTES` and the
+    /// counts in [`UploadLimits`]). Uploads are stored in the
+    /// [`artifact store`](Self::with_artifact_store); without one the
+    /// endpoint answers 503.
+    pub fn with_upload_limits(mut self, limits: UploadLimits) -> Self {
+        self.uploads = Arc::new(UploadSlots::new(limits));
         self
     }
 

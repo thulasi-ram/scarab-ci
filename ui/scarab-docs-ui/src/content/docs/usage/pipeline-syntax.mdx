@@ -387,8 +387,10 @@ steps:
     command: ["deploy", "${{ inputs.region }}", "n=${{ inputs.replicas }}"]
 ```
 
-- `type` is one of `string` (default), `boolean`, `number`, `choice`. A `choice` needs a non-empty
-  `options` list.
+- `type` is one of `string` (default), `boolean`, `number`, `choice`, `file`. A `choice` needs a
+  non-empty `options` list. A `file` input names the `path` the file is to land at and a
+  `max_size` (at most 10 MiB); a Pipeline with one compiles, but a Run cannot use a file input
+  yet, and every launch of such a Pipeline is refused.
 - `required` defaults to `true`. An optional parameter (`required: false`) **must** carry a
   `default`, so every parameter always has a resolved value.
 - An optional `validate:` CEL predicate over the resolved value (bound as `value`) rejects a launch

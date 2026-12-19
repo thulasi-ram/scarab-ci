@@ -14,5 +14,6 @@ mod harness;
 
 mod cache;
 mod cache_replicas;
+mod inherited;
 mod packs;
 mod records;

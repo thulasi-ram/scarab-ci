@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  asPinnedFile,
+  canRunForm,
   initialValues,
   paramInitialValue,
+  paramValueText,
   priorParamsAsWritten,
   reconcilePrefill,
   toRequestParams,
@@ -108,5 +111,67 @@ describe("a prior run's params as the server wrote them", () => {
 
   it("is empty for a run with no params", () => {
     expect(priorParamsAsWritten('{"id":"r1","steps":[]}')).toEqual({});
+  });
+});
+
+// A file input (a run's `params` holds the uploaded file's name, size and
+// digest). The browser cannot upload one yet: the form shows it as text and
+// cannot run, and a new run does not take the earlier run's file over.
+describe("a file input", () => {
+  const sha = "3f0c6d2b9a8e7f1c4d5b6a7e8f9c0d1b2a3e4f5c6d7b8a9e0f1c2d3b4a5e6f7c";
+  const notes: ParamSpec = { name: "notes", type: "file", required: true, path: "notes/release.md" };
+  const version: ParamSpec = { name: "version", type: "string", required: true };
+  const run = `{"id":"r1","params":{"notes":{"filename":"release.md","size":1234,"sha256":"${sha}","from_run":"r0"},"version":"1.0"},"steps":[]}`;
+
+  it("reads a run's file whether its size comes as a number or as text", () => {
+    const want = { filename: "release.md", size: 1234, sha256: sha, from_run: "r0" };
+    // priorParamsAsWritten gives every number as its text where the
+    // runtime's JSON.parse passes the source to the reviver.
+    expect(asPinnedFile(priorParamsAsWritten(run).notes)).toEqual(want);
+    expect(asPinnedFile({ filename: "release.md", size: "1234", sha256: sha, from_run: "r0" })).toEqual(want);
+    for (const bad of [
+      { filename: "release.md", size: 1234, sha256: "abc" },
+      { filename: "release.md", size: 1234, sha256: sha.toUpperCase() },
+      { size: 1234, sha256: sha },
+      { filename: "release.md", size: "12kb", sha256: sha },
+      { filename: "release.md", size: -1, sha256: sha },
+      "release.md",
+      null,
+      [sha],
+    ]) {
+      expect(asPinnedFile(bad)).toBeNull();
+    }
+  });
+
+  it("shows as its name and size, and the run it came from", () => {
+    expect(paramValueText({ filename: "release.md", size: 1234, sha256: sha })).toBe("release.md (1.2 KiB)");
+    expect(paramValueText(priorParamsAsWritten(run).notes)).toBe("release.md (1.2 KiB), from Run r0");
+    // A run id is shown by its first eight characters.
+    expect(
+      paramValueText({ filename: "release.md", size: 1234, sha256: sha, from_run: "0190f8a2000071fb8c00f11e5a7c9d41" }),
+    ).toBe("release.md (1.2 KiB), from Run 0190f8a2");
+    expect(paramValueText("1.0")).toBe("1.0");
+    expect(paramValueText({ a: 1 })).toBe('{"a":1}');
+  });
+
+  it("is not carried over to a new run, and is not called reset", () => {
+    const r = reconcilePrefill([notes, version], priorParamsAsWritten(run));
+    expect(r.notCarried).toEqual(["notes"]);
+    expect(r.reset).toEqual([]);
+    expect(r.dropped).toEqual([]);
+    expect(r.values).toEqual({ notes: "", version: "1.0" });
+    expect(JSON.stringify(r)).not.toContain("[object Object]");
+  });
+
+  it("is left out of the request and gives no field error", () => {
+    expect(validateField(notes, "")).toBeNull();
+    expect(toRequestParams([notes, version], { notes: "release.md", version: "1.0" })).toEqual({ version: "1.0" });
+  });
+
+  it("keeps the form from running", () => {
+    expect(canRunForm({ manual: true, inputs: [version] })).toBe(true);
+    expect(canRunForm({ manual: true, inputs: [version, notes] })).toBe(false);
+    expect(canRunForm({ manual: false, inputs: [version] })).toBe(false);
+    expect(canRunForm(undefined)).toBe(false);
   });
 });

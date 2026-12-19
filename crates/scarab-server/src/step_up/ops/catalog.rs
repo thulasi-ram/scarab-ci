@@ -293,6 +293,21 @@ pub static DISPATCH: Op = op(
     &["path:org", "path:repo"],
 );
 
+/// A file for a later Run's `type: file` input (ADR-0096 §3). Not on
+/// [`DELEGABLE_OPERATIONS`](crate::step_up::ops::DELEGABLE_OPERATIONS): an
+/// app never uploads.
+pub static REPO_UPLOAD: Op = op(
+    "repo.upload",
+    "Upload a file for a Run",
+    Class::NotGoverned("a file for a later Run; nothing runs, and the body streams"),
+    "§3 not on the list",
+    MEMBER,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:repo"],
+)
+.in_project(ProjectOf::Path("repo"));
+
 pub static WEBHOOK_GITHUB: Op = op(
     "webhook.github",
     "GitHub webhook delivery",
@@ -1608,7 +1623,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 123] = [
+pub static ALL: [&Op; 124] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1635,6 +1650,7 @@ pub static ALL: [&Op; 123] = [
     &SECRET_CELL_SILENCE,
     &SECRET_CELL_UNSILENCE,
     &DISPATCH,
+    &REPO_UPLOAD,
     &WEBHOOK_GITHUB,
     &WEBHOOK_FORGEJO,
     &WEBHOOK_FORGEJO_CONNECTION,

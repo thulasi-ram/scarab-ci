@@ -57,6 +57,7 @@
 //! | `SCARAB_DRIVER_STALLED_AFTER_SECS` | env | seconds the scheduler driver may go without progress before `/livez` fails, so Kubernetes restarts the Pod; default 90 (or the cutoff plus 30 when that is more), at least the cutoff plus 30, at most 3600 |
 //! | `SCARAB_LOG_AUTOMATA_BUDGET_MIB` | env | MiB of log redaction tables (ADR-0082 §3) the server keeps built at once; a log read that does not fit waits for another to end. Default 128, from 16 to 65536 |
 //! | `SCARAB_DEPOT_OUTAGE_WAIT_SECS` | env | seconds a Step whose inputs could not be fetched because the Data Depot was unavailable keeps being launched again (after 15 s, doubling to 5 min, without using an attempt), from its first such failure, before the next one fails it (GH 298); default 1800, at most 86400. `0` turns the wait off: such a failure uses an attempt like other never-started infra failures |
+//! | `SCARAB_FILE_PARAM_MAX_BYTES` | env | the most bytes one Upload (a file for a Run's `type: file` input) may hold; default and ceiling 10485760 (10 MiB, the most a Pipeline's `max_size` may name). Only a lower value is accepted: a higher one, 0 or text refuses boot |
 //! | `SCARAB_PROJECT_RUN_CAP` | env | how many of one project's Runs may be `Running` at once; the rest wait `Pending` (ADR-0011). Unset or `0` = no cap (default). A Run waiting on a gate is not counted |
 //! | `SCARAB_CLIENT_IP_HEADER` | env | a header the proxy in front of the server writes the client's address into (`X-Real-IP`, `X-Forwarded-For`). Set, per-client limits (the Plugin frame routes) count a request from a `SCARAB_TRUSTED_PROXIES` peer against the last entry of that header's last line (a port and IPv6 brackets stripped), or the peer IP when that entry is missing or is not an IP; any other peer counts as itself. Unset (default) = the peer IP, and the header is never read: behind a proxy every client then shares the proxy's address. Only a header the proxy overwrites or appends to is safe. `Forwarded:` is not read. An invalid name, or a name without `SCARAB_TRUSTED_PROXIES`, refuses boot |
 //! | `SCARAB_TRUSTED_PROXIES` | env | comma-separated CIDR ranges (or single addresses) of the proxy or ingress controller: `SCARAB_CLIENT_IP_HEADER` is read only on a connection from one of them. A range that also holds step Pods lets a step write the header. A value that is not CIDR refuses boot; unused without `SCARAB_CLIENT_IP_HEADER` |
@@ -291,6 +292,10 @@ pub struct Config {
     /// `SCARAB_PROJECT_RUN_CAP`: the most Runs of one project that may be
     /// `Running` at once (ADR-0011). `None` (unset or `0`) = no cap.
     pub project_run_cap: Option<u32>,
+    /// `SCARAB_FILE_PARAM_MAX_BYTES`: the most bytes one Upload may hold.
+    /// Default and ceiling [`scarab_pipeline::FILE_PARAM_MAX_BYTES`]; the
+    /// setting can only lower it.
+    pub file_param_max_bytes: u64,
     /// `SCARAB_DEPOT_OUTAGE_WAIT_SECS`: how long a Step waits for an
     /// unavailable Data Depot, from its first failure on it, before the next
     /// one fails it (GH 298). Default 1800; `0` turns the wait off.
@@ -751,6 +756,17 @@ impl Config {
             None => None,
         };
 
+        let file_param_max_bytes =
+            match env("SCARAB_FILE_PARAM_MAX_BYTES").filter(|v| !v.trim().is_empty()) {
+                Some(v) => v
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=scarab_pipeline::FILE_PARAM_MAX_BYTES).contains(n))
+                    .ok_or(ConfigError::InvalidFileParamMaxBytes(v))?,
+                None => scarab_pipeline::FILE_PARAM_MAX_BYTES,
+            };
+
         let depot_outage_wait_secs =
             match env("SCARAB_DEPOT_OUTAGE_WAIT_SECS").filter(|v| !v.trim().is_empty()) {
                 Some(v) => v
@@ -928,6 +944,7 @@ impl Config {
             driver_stalled_after_secs,
             log_automata_budget_mib,
             project_run_cap,
+            file_param_max_bytes,
             depot_outage_wait_secs,
             client_addresses,
             public_url,

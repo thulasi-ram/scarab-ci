@@ -528,6 +528,12 @@ async fn describe(
                     let opts: Vec<&str> = opts.iter().filter_map(|o| o.as_str()).collect();
                     print!(" options=[{}]", opts.join(", "));
                 }
+                if let Some(path) = p["path"].as_str() {
+                    print!(" path={path}");
+                }
+                if let Some(max) = p["max_size"].as_u64() {
+                    print!(" max_size={}", byte_size_text(max));
+                }
                 if let Some(desc) = p["description"].as_str() {
                     print!(" — {desc}");
                 }
@@ -537,6 +543,20 @@ async fn describe(
         _ => println!("parameters: (none)"),
     }
     0
+}
+
+/// A byte count as a file input's `max_size` is written: whole MiB or KiB
+/// when it is one, bytes otherwise (`5 MiB`, `512 KiB`, `1000 B`).
+fn byte_size_text(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    if bytes >= MIB && bytes % MIB == 0 {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= KIB && bytes % KIB == 0 {
+        format!("{} KiB", bytes / KIB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 /// `scarab api`: one raw API call. The answer's body goes to stdout (pretty

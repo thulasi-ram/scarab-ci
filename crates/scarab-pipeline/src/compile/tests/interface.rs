@@ -1,9 +1,9 @@
 //! Library interfaces and typed parameters.
 
-use super::{compile, compile_with, errors, errors_with, launch, libs};
+use super::{compile, compile_with, errors, errors_with, launch, libs, parse_error};
 use crate::compile::compile_yaml;
 use crate::diagnostic::PipelineError;
-use crate::ir::PipelineIr;
+use crate::ir::{PipelineIr, IR_VERSION_FILE_PARAMS, IR_VERSION_MATRIX_LISTS};
 use crate::params::{OutputSpec, ParamType};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -389,5 +389,329 @@ fn malformed_yaml_is_a_parse_error() {
     match compile_yaml("steps: [ this is : not valid") {
         Err(PipelineError::Parse(_)) => {}
         other => panic!("expected parse error, got {other:?}"),
+    }
+}
+
+// --- `type: file` inputs (ADR-0096) -----------------------------------------
+
+/// A Pipeline started by `on`, whose interface lists `inputs` (flow-style
+/// items) and whose Steps are `steps` (flow-style items).
+fn with_inputs(on: &str, inputs: &str, steps: &str) -> String {
+    format!("on: {on}\ninterface: {{ inputs: [{inputs}] }}\nsteps: [{steps}]\n")
+}
+
+const MANUAL: &str = "{ manual: {} }";
+const NOTES: &str = "{ name: notes, type: file, path: notes/release.md }";
+const STEP: &str = "{ id: a, image: busybox }";
+
+/// Whether `errs` holds a diagnostic containing `want`.
+fn has(errs: &[String], want: &str) -> bool {
+    errs.iter().any(|e| e.contains(want))
+}
+
+#[test]
+fn a_file_input_raises_the_ir_version_to_8_and_nothing_else_does() {
+    let ir = compile(&with_inputs(MANUAL, NOTES, STEP));
+    assert_eq!(ir.ir_version, IR_VERSION_FILE_PARAMS);
+    let notes = &ir.interface.inputs[0];
+    assert_eq!(
+        (notes.r#type, notes.path.as_deref(), notes.max_size),
+        (ParamType::File, Some("notes/release.md"), None)
+    );
+    // Without a file input the Pipeline keeps the version it had.
+    let plain = compile(&with_inputs(MANUAL, "{ name: v, type: string }", STEP));
+    assert_eq!(plain.ir_version, compile(STEP_ONLY).ir_version);
+    assert!(plain.ir_version < IR_VERSION_FILE_PARAMS);
+    // A matrix Step read as a list (7) and a file input: the higher one.
+    let lists = "{ id: build, image: alpine, command: [echo], matrix: { dimensions: { arch: [a, b] } } }, \
+                 { id: post, image: alpine, command: [echo], needs: [build], env: [[N, \"${{ size(outputs.build) }}\"]] }";
+    let v = "{ name: v, type: string }";
+    assert_eq!(
+        compile(&with_inputs(MANUAL, v, lists)).ir_version,
+        IR_VERSION_MATRIX_LISTS
+    );
+    assert_eq!(
+        compile(&with_inputs(MANUAL, NOTES, lists)).ir_version,
+        IR_VERSION_FILE_PARAMS
+    );
+}
+
+const STEP_ONLY: &str = "steps: [{ id: a, image: busybox }]";
+
+#[test]
+fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
+    let refused: &[(&str, &str)] = &[
+        (
+            "/a",
+            "must be relative to the Workspace root (no leading `/`)",
+        ),
+        ("", "is empty"),
+        ("a//b", "must not contain an empty, `.` or `..` segment"),
+        ("a/", "must not contain an empty, `.` or `..` segment"),
+        ("./a", "must not contain an empty, `.` or `..` segment"),
+        ("a/../b", "must not contain an empty, `.` or `..` segment"),
+        (
+            "a\0b",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        (
+            "a\u{7}b",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        (
+            "notes/\u{202E}dm.txt",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        (
+            "no\u{200B}tes/x",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        (
+            "notes/re\u{00AD}lease.md",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        (
+            "notes/x\u{E0041}.md",
+            "must not contain a control, bidi or zero-width character",
+        ),
+        ("notes/*.md", "must not contain `*`"),
+        (".git/x", "must not contain a `.git` segment"),
+        ("a/.GIT/b", "must not contain a `.git` segment"),
+        (".scarab/x", "must not be under `.scarab`"),
+        (".SCARAB/x", "must not be under `.scarab`"),
+    ];
+    for (path, why) in refused {
+        // JSON quoting is a valid YAML double-quoted scalar, escapes included.
+        let quoted = serde_json::to_string(path).unwrap();
+        let input = format!("{{ name: notes, type: file, path: {quoted} }}");
+        let errs = errors(&with_inputs(MANUAL, &input, STEP));
+        let prefix = format!(
+            "interface: file input `notes` path `{}` ",
+            path.escape_debug()
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.starts_with(&prefix) && e.ends_with(why)),
+            "{path:?}: {errs:?}"
+        );
+    }
+    // A name that only starts with `.git` is not source control state.
+    for path in [".github/x", ".gitignore", "a/.gitattributes"] {
+        let input = format!("{{ name: notes, type: file, path: {path} }}");
+        compile(&with_inputs(MANUAL, &input, STEP));
+    }
+}
+
+#[test]
+fn a_file_input_declaration_is_checked() {
+    let refused: &[(&str, &str)] = &[
+        (
+            "{ name: notes, type: file, path: n, required: false }",
+            "interface: file input `notes` must be required (a file input has no default)",
+        ),
+        (
+            "{ name: notes, type: file, path: n, default: x }",
+            "interface: file input `notes` cannot have a `default`",
+        ),
+        (
+            "{ name: notes, type: file }",
+            "interface: file input `notes` needs a `path:`, where the file lands in the Workspace",
+        ),
+        (
+            "{ name: v, type: string, path: n }",
+            "interface: parameter `v` declares `path:`/`max_size:`, which only a `type: file` input takes",
+        ),
+        (
+            "{ name: v, type: number, max_size: 10 }",
+            "interface: parameter `v` declares `path:`/`max_size:`, which only a `type: file` input takes",
+        ),
+        (
+            "{ name: notes, type: file, path: n, options: [a] }",
+            "interface: file input `notes` cannot have `options`/`validate`",
+        ),
+        (
+            "{ name: notes, type: file, path: n, validate: \"true\" }",
+            "interface: file input `notes` cannot have `options`/`validate`",
+        ),
+        (
+            "{ name: notes, type: file, path: n, max_size: 0 }",
+            "interface: file input `notes` `max_size` must be between 1 byte and 10 MiB",
+        ),
+        (
+            "{ name: notes, type: file, path: n, max_size: 10485761 }",
+            "interface: file input `notes` `max_size` must be between 1 byte and 10 MiB",
+        ),
+    ];
+    for (input, want) in refused {
+        let errs = errors(&with_inputs(MANUAL, input, STEP));
+        assert!(has(&errs, want), "{input}: {errs:?}");
+    }
+    for max in ["10485760", "10MiB", "1"] {
+        let input = format!("{{ name: notes, type: file, path: n, max_size: {max} }}");
+        compile(&with_inputs(MANUAL, &input, STEP));
+    }
+}
+
+#[test]
+fn a_pipeline_with_a_file_input_starts_only_by_hand_or_api() {
+    let errs = errors(&with_inputs("{ manual: {}, push: {} }", NOTES, STEP));
+    assert!(
+        has(
+            &errs,
+            "trigger `push`: a pipeline with a file input (`notes`) may only start on `manual` or `api`"
+        ),
+        "{errs:?}"
+    );
+    assert!(!has(&errs, "trigger `manual`"), "{errs:?}");
+    for on in ["{ manual: {}, api: {} }", "{ api: {} }", "{}"] {
+        compile(&with_inputs(on, NOTES, STEP));
+    }
+}
+
+#[test]
+fn nothing_written_in_the_pipeline_may_cache_or_publish_the_file() {
+    let refused: &[(&str, &str, &str)] = &[
+        (
+            NOTES,
+            "{ id: a, image: busybox, outputs: [./notes] }",
+            "step `a`: output `./notes` overlaps file input `notes` (`notes/release.md`)",
+        ),
+        (
+            NOTES,
+            "{ id: a, image: busybox, outputs: [notes//] }",
+            "step `a`: output `notes//` overlaps file input `notes` (`notes/release.md`)",
+        ),
+        (
+            NOTES,
+            "{ id: a, image: busybox, cache: { dirs: [notes], key: [k] } }",
+            "step `a`: cache dir `notes` overlaps file input `notes` (`notes/release.md`)",
+        ),
+        (
+            "{ name: a, type: file, path: notes }, { name: b, type: file, path: notes/release.md }",
+            STEP,
+            "interface: file inputs `a` and `b` overlap at `notes`",
+        ),
+    ];
+    for (inputs, steps, want) in refused {
+        let errs = errors(&with_inputs(MANUAL, inputs, steps));
+        assert!(has(&errs, want), "{want}: {errs:?}");
+    }
+    // A sibling folder whose name only starts the same does not overlap.
+    compile(&with_inputs(
+        MANUAL,
+        "{ name: a, type: file, path: notes/a.md }, { name: b, type: file, path: notes2/b.md }",
+        "{ id: a, image: busybox, outputs: [notes3], cache: { dirs: [notesx], key: [k] } }",
+    ));
+    // A library's Steps never get the file: their Cache is their own.
+    compile_with(
+        &with_inputs(
+            MANUAL,
+            NOTES,
+            "{ id: lib, invoke: file:.scarab/lib/c.yaml }",
+        ),
+        &libs(&[(
+            ".scarab/lib/c.yaml",
+            "steps: [{ id: warm, image: busybox, cache: { dirs: [notes], key: [k] } }]",
+        )]),
+    );
+}
+
+#[test]
+fn a_library_or_a_plugin_gate_takes_no_file() {
+    let errs = errors_with(
+        "steps: [{ id: lib, invoke: file:.scarab/lib/f.yaml }]",
+        &libs(&[(
+            ".scarab/lib/f.yaml",
+            "interface: { inputs: [{ name: doc, type: file, path: doc.md }] }\nsteps: [{ id: s, image: busybox }]",
+        )]),
+    );
+    assert!(
+        has(
+            &errs,
+            "input `doc` is `type: file`; a library file input is not supported yet"
+        ),
+        "{errs:?}"
+    );
+
+    let mut d = Vec::new();
+    crate::validate_gate_interface(
+        &serde_yaml::from_str(
+            "inputs: [{ name: doc, type: file, path: doc.md }]\noutputs: [{ name: out, type: file }]",
+        )
+        .unwrap(),
+        "gate",
+        &mut d,
+    );
+    assert!(
+        has(
+            &d,
+            "gate: input `doc` is `type: file`; a plugin gate takes no file"
+        ),
+        "{d:?}"
+    );
+    assert!(
+        has(
+            &d,
+            "gate: output `out` is a `file`; an output is a `string`, `boolean` or `number`"
+        ),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn a_launch_refuses_a_file_input_until_a_run_can_take_one() {
+    let ir = compile(&with_inputs(MANUAL, NOTES, STEP));
+    for supplied in [json!({}), json!({ "notes": "release.md" })] {
+        let supplied: BTreeMap<String, serde_json::Value> =
+            serde_json::from_value(supplied).unwrap();
+        let err = crate::params::resolve_params(&ir.interface, &supplied).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("`notes`: file inputs are not supported yet"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn an_interface_stored_before_file_inputs_reads_and_writes_as_it_did() {
+    // Byte for byte: no `path` or `max_size` key is added on the way back.
+    let stored = r#"{"inputs":[{"name":"env","type":"choice","required":false,"default":"a","options":["a","b"],"validate":"value != ''","description":"d"},{"name":"v","type":"string","required":true}],"outputs":["url"]}"#;
+    let iface: crate::Interface = serde_json::from_str(stored).unwrap();
+    assert!(iface
+        .inputs
+        .iter()
+        .all(|p| p.path.is_none() && p.max_size.is_none()));
+    assert_eq!(serde_json::to_string(&iface).unwrap(), stored);
+    // A whole compiled IR without a file input round-trips with no new key.
+    let ir = compile(&with_inputs(MANUAL, "{ name: v, type: string }", STEP));
+    let text = serde_json::to_string(&ir).unwrap();
+    assert!(
+        !text.contains("\"path\"") && !text.contains("\"max_size\""),
+        "{text}"
+    );
+    let back: PipelineIr = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), text);
+}
+
+#[test]
+fn max_size_is_bytes_or_binary_units() {
+    for (written, bytes) in [
+        ("5MiB", 5 * 1024 * 1024),
+        ("5242880", 5_242_880),
+        ("512KiB", 512 * 1024),
+        ("7B", 7),
+    ] {
+        let input = format!("{{ name: notes, type: file, path: n, max_size: {written} }}");
+        let ir = compile(&with_inputs(MANUAL, &input, STEP));
+        assert_eq!(ir.interface.inputs[0].max_size, Some(bytes), "{written}");
+        // Stored as the number of bytes.
+        let json = serde_json::to_value(&ir.interface).unwrap();
+        assert_eq!(json["inputs"][0]["max_size"], json!(bytes), "{written}");
+    }
+    for written in ["5MB", "99999999999999MiB", "MiB", "-1"] {
+        let input = format!("{{ name: notes, type: file, path: n, max_size: \"{written}\" }}");
+        let msg = parse_error(&with_inputs(MANUAL, &input, STEP));
+        assert!(msg.contains("is not a size"), "{written}: {msg}");
     }
 }

@@ -634,7 +634,11 @@ async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
         .await
         .unwrap();
     put_token(&db, "t1", "g1").await;
-    // Back past the loopback-redirect switch first.
+    // Back past the uploads and the loopback-redirect switch first.
+    sqlx::raw_sql(include_str!("../../../rollback/0144_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../rollback/0143_revert.sql"))
         .execute(&tdb.pool)
         .await

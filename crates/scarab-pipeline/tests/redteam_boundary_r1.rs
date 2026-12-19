@@ -57,6 +57,8 @@ fn param(name: &str, ty: ParamType, options: Option<&[&str]>) -> ParamSpec {
         options: options.map(|o| o.iter().map(|s| s.to_string()).collect()),
         validate: None,
         description: None,
+        path: None,
+        max_size: None,
     }
 }
 

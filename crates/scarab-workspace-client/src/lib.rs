@@ -47,6 +47,7 @@ mod canonical;
 mod client;
 mod drain;
 mod fan_in;
+mod inherited;
 mod labels;
 mod limits;
 mod local_fs;
@@ -64,11 +65,15 @@ pub use fan_in::{
     FetchCollisionSample, FetchTerminationSummary, InputCollision, InputTypeConflict,
     TERMINATION_SUMMARY_MAX_BYTES, TERMINATION_SUMMARY_MAX_SAMPLES,
 };
+pub use inherited::{inherited_entries, publish_inherited, Inherited, InheritedEntry};
 pub use labels::CacheSaveRoute;
 pub use limits::{put_timeout, HttpTuning, DEFAULT_TRANSFER_BYTE_BUDGET};
 pub use memo::MemoCas;
 pub use wsfetch_contract::{
-    parse_step_timeout_secs, retry_window, DEPOT_WARM_FULL_STATUS, EXIT_DRAIN_DEPOT_WARM_FULL,
-    EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_DEPOT_UNAVAILABLE, EXIT_FETCH_INPUT_CONFLICT,
-    EXIT_FETCH_MISSING_INPUTS, EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV, TRANSFER_BYTE_BUDGET_ENV,
+    inherited_upstream, normalise_input_path, parse_run_level_roots, parse_step_timeout_secs,
+    retry_window, DrainArgs, RunLevelRoot, DEFAULT_WORKSPACE_TARGET, DEPOT_WARM_FULL_STATUS,
+    EXIT_DRAIN_DEPOT_WARM_FULL, EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_DEPOT_UNAVAILABLE,
+    EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS, EXIT_FETCH_TRANSIENT,
+    INHERITED_PATH_FLAG, RUN_LEVEL_ROOTS_ENV, SNAPSHOT_ROOTS_ENV, STEP_TIMEOUT_ENV,
+    TRANSFER_BYTE_BUDGET_ENV, WORKSPACE_TARGET_ENV,
 };

@@ -6,6 +6,8 @@ import { mockStepId, withStepKeys } from "./step-keys";
 import { type OrgEnvironmentDto, json, min, now } from "./base";
 import {
   ENV_GATE_RUN_ID,
+  FILE_RUN_ID,
+  fileRunStatus,
   GATES_RUN_ID,
   REJECTED_RUN_ID,
   rejectedEventsBody,
@@ -949,6 +951,12 @@ export function route(pathname: string, search: string, method: string, body = "
     });
   if (p === `/v1/runs/${REJECTED_RUN_ID}/artifacts`) return json([]);
   if (p === `/v1/runs/${REJECTED_RUN_ID}/services`) return json([]);
+  // the FILE run (started with a file input; in no run list)
+  if (p === `/v1/runs/${FILE_RUN_ID}`) return json(withStepKeys(fileRunStatus));
+  if (p === `/v1/runs/${FILE_RUN_ID}/events`)
+    return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
+  if (p === `/v1/runs/${FILE_RUN_ID}/artifacts`) return json([]);
+  if (p === `/v1/runs/${FILE_RUN_ID}/services`) return json([]);
   // the ENVIRONMENT GATE run
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) return json(withStepKeys(withSecretsWithheld(envGateRunStatus)));
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}/events`)

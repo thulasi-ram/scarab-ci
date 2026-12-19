@@ -1,8 +1,10 @@
 //! `impl RunCreationStore for InMemoryDb`: Run creation, delivery outcomes
-//! and refused Runs.
+//! and refused Runs; and `impl UploadStore`, the files a Run's creation
+//! claims for its file inputs.
 
 use async_trait::async_trait;
-use scarab_engine::stores::RunCreationStore;
+use scarab_engine::ports::{Inserted, Upload, UploadTotals};
+use scarab_engine::stores::{RunCreationStore, UploadStore};
 use scarab_engine::{DbError, RunId, RunStatus, Timestamp};
 
 use super::{InMemoryDb, InMemoryState};
@@ -375,5 +377,101 @@ impl InMemoryState {
         self.creating.contains(run)
             && self.runs.get(run).is_some_and(|s| *s != RunStatus::Pending)
             && !self.run_replaced_by.contains_key(run)
+    }
+}
+
+impl InMemoryState {
+    /// Count and insert under the one state lock, as Postgres takes the
+    /// uploader's advisory lock for both.
+    fn insert_upload(&mut self, upload: &Upload, limit: UploadTotals) -> Result<Inserted, DbError> {
+        if self.uploads.contains_key(&upload.id) {
+            return Err(DbError::Conflict);
+        }
+        let held = self.unclaimed_uploads_of(&upload.uploader, upload.created_at);
+        if held.count >= limit.count || held.bytes.saturating_add(upload.size) > limit.bytes {
+            return Ok(Inserted::OverLimit);
+        }
+        self.uploads.insert(upload.id.clone(), upload.clone());
+        Ok(Inserted::Stored)
+    }
+
+    fn forget_upload(&mut self, id: &str) {
+        if self
+            .uploads
+            .get(id)
+            .is_some_and(|u| u.claimed_by_run.is_none())
+        {
+            self.uploads.remove(id);
+        }
+    }
+
+    fn upload(&self, id: &str) -> Option<Upload> {
+        self.uploads.get(id).cloned()
+    }
+
+    /// `uploader`'s unclaimed Uploads that expire after `now`.
+    fn unclaimed_uploads_of(&self, uploader: &str, now: Timestamp) -> UploadTotals {
+        let mut totals = UploadTotals::default();
+        for u in self.uploads.values() {
+            if u.uploader == uploader && u.claimed_by_run.is_none() && u.expires_at.0 > now.0 {
+                totals.count += 1;
+                totals.bytes += u.size;
+            }
+        }
+        totals
+    }
+
+    /// Remove and answer at most `limit` unclaimed Uploads that expired
+    /// before `before`, earliest first: under one lock, as the Postgres
+    /// statement is atomic per row.
+    fn take_expired_unclaimed_uploads(&mut self, before: Timestamp, limit: u32) -> Vec<Upload> {
+        let mut doomed: Vec<(i64, String)> = self
+            .uploads
+            .values()
+            .filter(|u| u.claimed_by_run.is_none() && u.expires_at.0 < before.0)
+            .map(|u| (u.expires_at.0, u.id.clone()))
+            .collect();
+        doomed.sort();
+        doomed
+            .into_iter()
+            .take(limit as usize)
+            .filter_map(|(_, id)| self.uploads.remove(&id))
+            .collect()
+    }
+}
+
+#[async_trait]
+impl UploadStore for InMemoryDb {
+    async fn insert_upload(
+        &self,
+        upload: &Upload,
+        limit: UploadTotals,
+    ) -> Result<Inserted, DbError> {
+        self.state().insert_upload(upload, limit)
+    }
+
+    async fn forget_upload(&self, id: &str) -> Result<(), DbError> {
+        self.state().forget_upload(id);
+        Ok(())
+    }
+
+    async fn upload(&self, id: &str) -> Result<Option<Upload>, DbError> {
+        Ok(self.state().upload(id))
+    }
+
+    async fn unclaimed_uploads_of(
+        &self,
+        uploader: &str,
+        now: Timestamp,
+    ) -> Result<UploadTotals, DbError> {
+        Ok(self.state().unclaimed_uploads_of(uploader, now))
+    }
+
+    async fn take_expired_unclaimed_uploads(
+        &self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<Upload>, DbError> {
+        Ok(self.state().take_expired_unclaimed_uploads(before, limit))
     }
 }

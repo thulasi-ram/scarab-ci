@@ -1052,6 +1052,75 @@ seconds for one step's revocations; a failed revocation is tried again after 1 m
 an hour, and a ledger is deleted anyway 24.5 hours after its first generation once its step is not
 running. A forge that does not answer delays no scheduling.
 
+### Uploads
+
+`POST /v1/repos/{org}/{repo}/uploads` stores a file for a Run's `type: file` input. A Run cannot
+use a file input yet: every launch of a Pipeline with one is refused, and the server deletes each
+upload when it expires.
+
+| Key | Default | Notes |
+|-----|---------|-------|
+| `scarab.fileParams.maxBytes` | `""` = 10485760 (10 MiB) | the most bytes one upload may hold (`SCARAB_FILE_PARAM_MAX_BYTES`). 10 MiB is also the ceiling: a lower value is accepted, and a higher one stops the server from booting |
+
+The server sends each upload to the bucket in one request, so it holds the body in memory while
+it reads it. These limits keep that bounded:
+
+| Limit | Value | Over it |
+|-------|-------|---------|
+| uploads one replica reads at once | 4 | 503 |
+| uploads one person sends at once, on one replica | 1 | 429 |
+| time to receive the body | 2 minutes in all, 30 seconds with no bytes | 408 |
+| time to store the file in the bucket | 60 seconds | 503, and nothing is kept |
+| size of one upload | `maxBytes` | 413 |
+| uploads one person holds that no Run has taken | 16 files, 64 MiB in all | 429 |
+| life of an upload no Run has taken | 24 hours | the server deletes it |
+
+An upload to a repository Scarab can no longer reach (its forge connection stopped covering it)
+is refused with 409, as a dispatch of it is: no Run of it could take the file.
+
+The first two count per replica: at 3 replicas, one person can send 3 files at once and the
+install reads up to 12. With 4 bodies in memory, and a copy of
+each while it is sent, count 8 times `maxBytes` (80 MiB at the default) in the server's memory
+limit.
+
+**The proxy in front of Scarab** must let a request body larger than `maxBytes` through. An
+upload it refuses never reaches Scarab. ingress-nginx refuses a body over 1 MiB by default, so set
+its limit just above `maxBytes`:
+
+```yaml
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 11m
+```
+
+**The bucket** needs a lifecycle rule that expires objects under `uploads/` after 2 days. Each
+upload is stored at `uploads/<id>` in `scarab.s3.bucket`. The server deletes one no Run has taken;
+the rule removes the rest, such as the files Runs took (each Run keeps its own copy) and what a
+crash left. Without it those objects stay in the bucket. On AWS S3,
+`put-bucket-lifecycle-configuration` replaces the bucket's whole lifecycle configuration, so list
+every rule the bucket has. This example keeps the rule that aborts incomplete multipart uploads,
+which the chart's `values.yaml` asks for:
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket scarab-artifacts \
+  --lifecycle-configuration '{"Rules": [
+    {"ID": "expire-uploads", "Status": "Enabled",
+     "Filter": {"Prefix": "uploads/"}, "Expiration": {"Days": 2}},
+    {"ID": "abort-incomplete-multipart", "Status": "Enabled",
+     "Filter": {"Prefix": ""}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}
+  ]}'
+```
+
+On MinIO, which expires incomplete multipart uploads by itself, import the `uploads/` rule
+(`mc ilm import` also replaces the bucket's lifecycle configuration):
+
+```bash
+echo '{"Rules":[{"ID":"expire-uploads","Status":"Enabled","Filter":{"Prefix":"uploads/"},"Expiration":{"Days":2}}]}' \
+  | mc ilm import <alias>/<bucket>
+```
+
+The kind stack's MinIO does this for its four buckets (`deploy/kind/minio.yaml`).
+
 ### Plugins
 
 `plugins.enabled` (default `false`) turns on the plugin runtime: a shared plugin namespace, the

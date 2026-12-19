@@ -143,9 +143,47 @@ impl<'de> Deserialize<'de> for OutputSpec {
     }
 }
 
+/// The largest file a `type: file` input may take, in bytes (10 MiB). It is a
+/// fixed ceiling: a `max_size:` above it is refused at compile, and the
+/// server's own upload limit may only lower it, so a Pipeline that compiles
+/// takes the same files on every server.
+pub const FILE_PARAM_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Whether `c` is a character a person cannot see in a name or a path, or
+/// that changes how the text around it reads: a control character, a bidi
+/// control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069), a
+/// zero-width or invisible character (U+00AD, U+115F, U+1160, U+180E,
+/// U+200B-U+200D, U+2060-U+2064, U+3164, U+FEFF), a variation selector
+/// (U+FE00-U+FE0F, U+E0100-U+E01EF), a tag character (U+E0000-U+E007F)
+/// or a line or paragraph separator (U+2028, U+2029). A file input's path
+/// refuses them, and an uploaded file's name drops them.
+pub fn is_hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0100}'..='\u{E01EF}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+}
+
 /// The declared type of a launch parameter (ADR-0043) — a **closed vocabulary**
 /// so a supplied value can be coerced to a known shape and validated
-/// fail-closed. Serialized lowercase (`string`, `boolean`, `number`, `choice`).
+/// fail-closed. Serialized lowercase (`string`, `boolean`, `number`, `choice`,
+/// `file`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ParamType {
@@ -158,6 +196,9 @@ pub enum ParamType {
     Number,
     /// A string constrained to one of a fixed `options` list.
     Choice,
+    /// A file the caller uploads, placed at the input's `path` in the
+    /// Workspace. It takes no text value and has no default.
+    File,
 }
 
 /// A single typed launch parameter (ADR-0043). Backward compatible with the
@@ -190,6 +231,16 @@ pub struct ParamSpec {
     /// Human-facing description (for a later describe/catalog surface).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// For `type: file`, where the file lands, relative to the Workspace
+    /// root. Left out of the stored IR when absent, so an IR stored before
+    /// file inputs existed serialises as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// For `type: file`, the largest file the input takes, in bytes. Written
+    /// as a number of bytes or as `<n>B`, `<n>KiB` or `<n>MiB`; stored as
+    /// the number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for ParamSpec {
@@ -214,6 +265,10 @@ impl<'de> Deserialize<'de> for ParamSpec {
             validate: Option<String>,
             #[serde(default)]
             description: Option<String>,
+            #[serde(default)]
+            path: Option<String>,
+            #[serde(default, deserialize_with = "byte_size")]
+            max_size: Option<u64>,
         }
 
         /// Dispatched on the input's SHAPE rather than by `#[serde(untagged)]`,
@@ -238,6 +293,8 @@ impl<'de> Deserialize<'de> for ParamSpec {
                     options: None,
                     validate: None,
                     description: None,
+                    path: None,
+                    max_size: None,
                 })
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -253,6 +310,8 @@ impl<'de> Deserialize<'de> for ParamSpec {
                     options: f.options,
                     validate: f.validate,
                     description: f.description,
+                    path: f.path,
+                    max_size: f.max_size,
                 })
             }
         }
@@ -262,6 +321,41 @@ impl<'de> Deserialize<'de> for ParamSpec {
 
 fn default_true() -> bool {
     true
+}
+
+/// `max_size:` as written: a whole number of bytes, or a string `<n>B`,
+/// `<n>KiB` or `<n>MiB`.
+fn byte_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Bytes(u64),
+        Text(String),
+    }
+    match Option::<Raw>::deserialize(d)? {
+        None => Ok(None),
+        Some(Raw::Bytes(n)) => Ok(Some(n)),
+        Some(Raw::Text(t)) => parse_byte_size(&t)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
+/// Parse a size written as `<n>B`, `<n>KiB` or `<n>MiB` (binary units only),
+/// or a bare number of bytes, into bytes.
+pub(crate) fn parse_byte_size(raw: &str) -> Result<u64, String> {
+    let t = raw.trim();
+    let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (num, unit) = t.split_at(digits);
+    let bad = || format!("`{raw}` is not a size; write bytes, or <n>B, <n>KiB or <n>MiB");
+    let n: u64 = num.parse().map_err(|_| bad())?;
+    let mult: u64 = match unit.trim() {
+        "" | "B" => 1,
+        "KiB" => 1024,
+        "MiB" => 1024 * 1024,
+        _ => return Err(bad()),
+    };
+    n.checked_mul(mult).ok_or_else(bad)
 }
 
 /// Is `s` a valid identifier (`[A-Za-z_][A-Za-z0-9_]*`)? Used to keep declared
@@ -326,6 +420,7 @@ pub fn coerce(raw: &serde_json::Value, ty: ParamType) -> Result<serde_json::Valu
                 "a choice value must be a string, got {other}"
             ))),
         },
+        ParamType::File => Err(param_err("a file input takes an uploaded file, not text")),
     }
 }
 
@@ -384,6 +479,12 @@ pub fn resolve_params(
     }
 
     for p in &iface.inputs {
+        // A Run cannot take a file yet: refused here, whether or not a value
+        // was supplied, so every launch path that resolves parameters refuses.
+        if p.r#type == ParamType::File {
+            errors.push(format!("`{}`: file inputs are not supported yet", p.name));
+            continue;
+        }
         match supplied.get(&p.name) {
             Some(raw) => match resolve_one(p, raw) {
                 Ok(v) => {
@@ -465,13 +566,16 @@ pub fn validate_param_specs(specs: &[ParamSpec], label: &str, diagnostics: &mut 
         if !seen.insert(p.name.as_str()) {
             diagnostics.push(format!("{label}: duplicate parameter `{}`", p.name));
         }
-        if p.required && p.default.is_some() {
+        // A file input's `required` and `default` rules have their own
+        // wording (validate/file_inputs.rs): it has no default at all.
+        let file = p.r#type == ParamType::File;
+        if p.required && p.default.is_some() && !file {
             diagnostics.push(format!(
                 "{label}: parameter `{}` is `required` but also declares a `default` (remove one)",
                 p.name
             ));
         }
-        if !p.required && p.default.is_none() {
+        if !p.required && p.default.is_none() && !file {
             diagnostics.push(format!(
                 "{label}: optional parameter `{}` must declare a `default`",
                 p.name
@@ -500,6 +604,7 @@ pub fn validate_param_specs(specs: &[ParamSpec], label: &str, diagnostics: &mut 
                     }
                 }
             },
+            ParamType::File => {}
             _ => {
                 if let Some(def) = &p.default {
                     if let Err(e) = coerce(def, p.r#type) {
@@ -545,6 +650,8 @@ mod tests {
             options: None,
             validate: None,
             description: None,
+            path: None,
+            max_size: None,
         }
     }
 

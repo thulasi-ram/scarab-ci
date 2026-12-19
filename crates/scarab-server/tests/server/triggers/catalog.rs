@@ -215,6 +215,22 @@ async fn interface_returns_typed_specs_and_resolved_sha() {
     );
 }
 
+/// A file input's `path` and `max_size` reach the form and the CLI through
+/// the interface endpoint, which serves the compiled specs as they are.
+#[tokio::test]
+async fn interface_serves_a_file_input_s_path_and_max_size() {
+    let yaml = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md, max_size: 5MiB }\nsteps: [{ id: b, image: busybox }]\n";
+    let forge = scarab_testkit::FakeForge::new().with_file(".scarab/notes.yaml", yaml);
+    let app = app(forge);
+    let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines/notes/interface").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let notes = &body["inputs"][0];
+    assert_eq!(notes["type"], "file");
+    assert_eq!(notes["required"], true);
+    assert_eq!(notes["path"], "notes/release.md");
+    assert_eq!(notes["max_size"], serde_json::json!(5 * 1024 * 1024));
+}
+
 #[tokio::test]
 async fn interface_of_unknown_pipeline_is_404() {
     let forge = scarab_testkit::FakeForge::new().with_file(".scarab/deploy.yaml", DEPLOY_YAML);
