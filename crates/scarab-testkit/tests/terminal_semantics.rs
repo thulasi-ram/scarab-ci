@@ -11,9 +11,9 @@
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    reject_gate, rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor,
-    OutboxId, OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
-    LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    reject_gate, release_gate, rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload,
+    Executor, OutboxId, OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
+    Timestamp, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -658,16 +658,14 @@ async fn a_rerun_of_the_failed_sibling_reopens_the_skipped_gate() {
 }
 
 /// Gates `a` and `b` (manual, no needs) and `deploy`, which needs both.
-/// With `ship`, also gate `w` and `ship`, which needs it: a branch that
-/// nothing on `deploy`'s side settles.
-async fn seed_deploy_behind_two_gates(db: &InMemoryDb, ship: bool) {
+/// With `ship` gates, also each of those gates and `ship`, which needs them:
+/// a branch that nothing on `deploy`'s side settles.
+async fn seed_deploy_behind_two_gates(db: &InMemoryDb, ship: &[&str]) {
     let at = Timestamp(1_000);
     let id = |s: &str| StepId(s.into());
     db.create_run(&run_id(), 1, 1, at).await.unwrap();
     let mut gates = vec!["a", "b"];
-    if ship {
-        gates.push("w");
-    }
+    gates.extend(ship);
     for &g in &gates {
         db.create_step_run(&run_id(), &id(g), None, &[], at)
             .await
@@ -690,11 +688,12 @@ async fn seed_deploy_behind_two_gates(db: &InMemoryDb, ship: bool) {
         .map(|g| serde_json::json!({ "id": g, "gate": "manual" }))
         .collect();
     ir_steps.push(serde_json::json!({ "id": "deploy", "image": "img", "needs": ["a", "b"] }));
-    if ship {
-        db.create_step_run(&run_id(), &id("ship"), Some(&spec()), &[id("w")], at)
+    if !ship.is_empty() {
+        let needs: Vec<StepId> = ship.iter().map(|g| id(*g)).collect();
+        db.create_step_run(&run_id(), &id("ship"), Some(&spec()), &needs, at)
             .await
             .unwrap();
-        ir_steps.push(serde_json::json!({ "id": "ship", "image": "img", "needs": ["w"] }));
+        ir_steps.push(serde_json::json!({ "id": "ship", "image": "img", "needs": ship }));
     }
     db.store_run_ir(
         &run_id(),
@@ -752,7 +751,7 @@ async fn a_waiting_gate_beside_a_rejected_one_is_settled_so_the_run_fails() {
         FakeClock::new(1_000),
         FakeExecutor::new(),
     );
-    seed_deploy_behind_two_gates(&db, false).await;
+    seed_deploy_behind_two_gates(&db, &[]).await;
     reject_b_with_a_waiting(&db, &clock, &exec).await;
 
     let steps = db.steps_of_run(&run_id()).await.unwrap();
@@ -783,7 +782,7 @@ async fn a_run_suspended_beside_an_unneeded_gate_stays_suspended() {
         FakeClock::new(1_000),
         FakeExecutor::new(),
     );
-    seed_deploy_behind_two_gates(&db, true).await;
+    seed_deploy_behind_two_gates(&db, &["w"]).await;
     reject_b_with_a_waiting(&db, &clock, &exec).await;
 
     let steps = db.steps_of_run(&run_id()).await.unwrap();
@@ -811,6 +810,55 @@ async fn a_run_suspended_beside_an_unneeded_gate_stays_suspended() {
     assert_eq!(
         db.run_status(&run_id()).await.unwrap(),
         Some(RunStatus::Suspended)
+    );
+}
+
+/// The suspend check reads a gate Skipped as no longer needed as admission
+/// does. A Rerun of `b` on a Run Suspended on `w` and `w2` re-arms
+/// `deploy`, which needs `a`, Skipped so, and `b`, waiting again; no pass
+/// runs in between. Approving `w` then asks whether the Run has more than
+/// gate waits: `deploy` is behind `b` and `ship` behind `w2`, so it stays
+/// Suspended and journals no reopen.
+#[tokio::test]
+async fn approving_a_gate_beside_one_skipped_as_unneeded_does_not_reopen_the_run() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed_deploy_behind_two_gates(&db, &["w", "w2"]).await;
+    reject_b_with_a_waiting(&db, &clock, &exec).await;
+    assert!(skipped_as_no_longer_needed(&db, "a").await);
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended)
+    );
+
+    let journalled = events(&db).await.len();
+    rerun_step(&db, &clock, &run_id(), &StepId("b".into()), None)
+        .await
+        .unwrap();
+    let steps = db.steps_of_run(&run_id()).await.unwrap();
+    assert_eq!(step_of(&steps, "deploy").status, StepStatus::Pending);
+    assert_eq!(step_of(&steps, "a").status, StepStatus::Skipped);
+    release_gate(&db, &clock, &run_id(), &StepId("w".into()), None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended)
+    );
+    let since = events(&db).await.split_off(journalled);
+    assert!(
+        !since.iter().any(|e| matches!(
+            e,
+            EventPayload::RunTransitioned {
+                to: RunStatus::Running,
+                ..
+            }
+        )),
+        "the Run never reopened: {since:?}"
     );
 }
 
