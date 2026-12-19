@@ -445,13 +445,19 @@ mod tests {
         .expect("`-x` is the flag's value");
         assert_eq!(parsed.inherited_paths, args(&["-x"]));
         assert!(parsed.outputs.is_empty());
-        assert_eq!(parsed.upstream, vec![scarab_storage::TreeHash("aaaa".into())]);
+        assert_eq!(
+            parsed.upstream,
+            vec![scarab_storage::TreeHash("aaaa".into())]
+        );
 
         let parsed = DrainArgs::parse(
             &args(&["--inherited-path", "--outputs"]),
             env(&[
                 (SNAPSHOT_ROOTS_ENV, "aaaa,rrrr"),
-                (RUN_LEVEL_ROOTS_ENV, r#"[{"index": 1, "path": "--outputs"}]"#),
+                (
+                    RUN_LEVEL_ROOTS_ENV,
+                    r#"[{"index": 1, "path": "--outputs"}]"#,
+                ),
             ]),
         )
         .expect("`--outputs` after the flag is its value");

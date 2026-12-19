@@ -16566,7 +16566,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: "upload_claimed", message}` when another Run took the Upload after this Run was created: the Run is Failed and the message names it */
+            /** @description the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: "upload_not_claimed", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17583,6 +17583,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the caller has as many files in progress on this server as allowed; try again later */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description the stored file does not match the SHA-256 or size the Run recorded */
             500: {
                 headers: {
@@ -17590,7 +17597,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description this server has no Data Depot to read the file from, or could not read it now */
+            /** @description this server has no Data Depot to read the file from, could not read it now, or holds as many files in memory as it allows */
             503: {
                 headers: {
                     [name: string]: unknown;

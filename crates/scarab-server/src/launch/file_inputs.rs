@@ -433,15 +433,13 @@ impl CheckedFiles<'_> {
         let mut rows = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
             let id = &e.upload.id;
-            let bytes = staged_bytes(self.storage, &e.upload)
-                .await
-                .map_err(|why| {
-                    let why = match why {
-                        Staged::Mismatch => format!("upload `{id}` no longer matches its record"),
-                        Staged::Unread => format!("could not read upload `{id}` from object storage"),
-                    };
-                    not_stored(run, why, false)
-                })?;
+            let bytes = staged_bytes(self.storage, &e.upload).await.map_err(|why| {
+                let why = match why {
+                    Staged::Mismatch => format!("upload `{id}` no longer matches its record"),
+                    Staged::Unread => format!("could not read upload `{id}` from object storage"),
+                };
+                not_stored(run, why, false)
+            })?;
             let root = self
                 .storage
                 .depot

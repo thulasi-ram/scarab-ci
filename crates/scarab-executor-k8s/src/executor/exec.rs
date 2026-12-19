@@ -581,7 +581,11 @@ mod tests {
     #[test]
     fn the_drain_argv_keeps_each_flag_with_its_value() {
         let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
-        let argv = drain_argv(&s(&["dist"]), &s(&["target"]), &s(&["-x", "notes/release.md"]));
+        let argv = drain_argv(
+            &s(&["dist"]),
+            &s(&["target"]),
+            &s(&["-x", "notes/release.md"]),
+        );
         assert_eq!(
             argv,
             s(&[

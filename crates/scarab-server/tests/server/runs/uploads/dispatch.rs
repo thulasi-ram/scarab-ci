@@ -991,9 +991,8 @@ async fn when_and_the_concurrency_group_read_a_file_input_as_its_path() {
     let s = w.h.browser_session(scoped("wes")).await;
     let id = w.upload(&s, b"hello").await;
 
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "POST",
             "/v1/repos/acme/web/dispatch",
             Some(dispatch_body("when", json!({ "notes": { "upload": id } }))),
@@ -1006,13 +1005,12 @@ async fn when_and_the_concurrency_group_read_a_file_input_as_its_path() {
     let status = |id: &str| steps.iter().find(|s| s.step.0 == id).unwrap().status;
     assert_ne!(status("kept"), scarab_engine::StepStatus::Skipped);
     assert_eq!(status("off"), scarab_engine::StepStatus::Skipped);
-    let (group, _) = w
-        .h
-        .db
-        .run_concurrency(&run)
-        .await
-        .unwrap()
-        .expect("a concurrency group");
+    let (group, _) =
+        w.h.db
+            .run_concurrency(&run)
+            .await
+            .unwrap()
+            .expect("a concurrency group");
     assert!(group.ends_with(":g-notes/release.md"), "{group}");
     depot.cleanup().await;
 }

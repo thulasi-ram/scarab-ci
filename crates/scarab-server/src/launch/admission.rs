@@ -1374,11 +1374,13 @@ mod file_input_tests {
             panic!("a Pipeline with a file input and no file must be refused");
         };
         assert_eq!(messages.len(), 1);
-        assert!(messages[0].starts_with("`notes` is a file input"), "{messages:?}");
+        assert!(
+            messages[0].starts_with("`notes` is a file input"),
+            "{messages:?}"
+        );
         assert!(file_input_refusal(&with, true).is_none());
 
-        let without =
-            scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
+        let without = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
         assert!(file_input_refusal(&without, false).is_none());
     }
 }
