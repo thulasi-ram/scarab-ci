@@ -310,13 +310,13 @@ async fn bind_link(
     let same = state
         .last_base_url()
         .is_some_and(|last| normalize_connection_base_url(last).ok().as_ref() == Some(&base_url));
+    if same && matches!(state, LinkSlotState::Set(_)) {
+        // Nothing changes, so nothing is written: who set it, and when,
+        // stay as they are.
+        guard.exempt("unchanged");
+        return Ok((def, state));
+    }
     match &state {
-        LinkSlotState::Set(_) if same => {
-            // Nothing changes, so nothing is written: who set it, and when,
-            // stay as they are.
-            guard.exempt("unchanged");
-            return Ok((def, state));
-        }
         LinkSlotState::Cleared { .. } if same => {
             guard.exempt("sets a cleared link slot to its last base URL")
         }
