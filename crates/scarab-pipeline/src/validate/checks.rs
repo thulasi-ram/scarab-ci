@@ -1,8 +1,7 @@
 //! Checks of single step blocks: cache, secrets, results and the reads of
 //! other steps' outputs.
 
-use crate::cel::{self, Compared};
-use crate::compile::limits::MAX_FILTER_LEG_CHECKS;
+use crate::cel;
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
@@ -10,6 +9,7 @@ use crate::step::{
     MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES,
     RESERVED_SECRET_FILES, SECRETS_DIR,
 };
+use crate::validate::list_forms::{self, Compared, Coordinate, MAX_FILTER_LEG_CHECKS};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `id` split at its last `/` outside a matrix leg's `[…]`: an inlined
@@ -659,7 +659,7 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
 
 /// Each `filter` of `expr` over a matrix Step's legs in `scope` that keeps
 /// none of them, decided from the legs' coordinates when its condition
-/// reads only those ([`cel::empty_filters`]): `all` over no leg is true, so
+/// reads only those ([`list_forms::empty_filters`]): `all` over no leg is true, so
 /// a mistyped value (`i.matrix.phase == 'hed'`, a combination `exclude`
 /// removed) would approve or skip with nothing read.
 fn empty_filter_problems(
@@ -669,10 +669,10 @@ fn empty_filter_problems(
     budget: &mut usize,
     diagnostics: &mut Vec<String>,
 ) {
-    fn coordinates(list: &[crate::scope::InstanceSource]) -> Vec<cel::Coordinate> {
+    fn coordinates(list: &[crate::scope::InstanceSource]) -> Vec<Coordinate> {
         list.iter().map(|i| i.matrix.clone()).collect()
     }
-    let mut legs: BTreeMap<String, Vec<cel::Coordinate>> = BTreeMap::new();
+    let mut legs: BTreeMap<String, Vec<Coordinate>> = BTreeMap::new();
     for (name, source) in &scope.outputs {
         if let OutputSource::Instances(list) = source {
             legs.insert(format!("outputs.{name}"), coordinates(list));
@@ -683,7 +683,7 @@ fn empty_filter_problems(
     }
     /// The most legs a message lists.
     const SHOWN: usize = 8;
-    for list in cel::empty_filters(expr, &legs, budget).unwrap_or_default() {
+    for list in list_forms::empty_filters(expr, &legs, budget).unwrap_or_default() {
         let path = list.path();
         let all = legs.get(&path).map(Vec::as_slice).unwrap_or_default();
         let mut shown: Vec<String> = all
@@ -726,7 +726,7 @@ fn loop_read_problems(
     reader: &str,
     diagnostics: &mut Vec<String>,
 ) {
-    for r in cel::loop_reads(expr).unwrap_or_default() {
+    for r in list_forms::loop_reads(expr).unwrap_or_default() {
         let list_name = &r.list.name;
         let legs = match r.list.run {
             true => scope.run_lists.get(list_name),

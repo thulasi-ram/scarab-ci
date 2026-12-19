@@ -1,5 +1,6 @@
-//! What a condition reads of a matrix Step's legs as a list (ADR-0095 §1):
-//! `outputs.<id>` of a matrix need, `run.steps.<id>` of a matrix Step.
+//! The forms a condition reads a matrix Step's legs in, as a list
+//! (ADR-0095 §1): `outputs.<id>` of a matrix need, `run.steps.<id>` of a
+//! matrix Step. The checks in `checks.rs` and `condition_reads.rs` call it.
 //!
 //! - [`list_uses`]: the forms an `approve_when` may read a list in, so no
 //!   form can ask whether a Result is missing or name a leg by its place.
@@ -13,11 +14,17 @@
 
 use std::collections::BTreeMap;
 
-use cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue};
-use cel::{Context, Deadline};
+use ::cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue};
 
-use super::{env, member_of, read_walk, to_cel, with_program, MAX_EVALUATION_TIME};
+use crate::cel::{eval_node_bool, member_of, read_walk, with_ast};
 use crate::PipelineError;
+
+/// The most legs of matrix Steps one compile evaluates a `filter` condition
+/// for, to refuse a filter over the legs that keeps none of them (ADR-0095
+/// §1), on the scale of
+/// [`MAX_MATRIX_EXCLUDE_CHECKS`](crate::MAX_MATRIX_EXCLUDE_CHECKS). Past it,
+/// filters are left to the Run: nothing is refused.
+pub(crate) const MAX_FILTER_LEG_CHECKS: usize = 1 << 18;
 
 /// A list of a matrix Step's legs a condition reads (ADR-0095 §1):
 /// `outputs.<name>`, each entry `{matrix, results, status}`, or
@@ -74,10 +81,10 @@ pub(crate) enum Compared {
 /// `run.steps.<list>` or a `filter` of either binds its variable; a macro
 /// over anything else does not.
 pub(crate) fn loop_reads(expr: &str) -> Result<Vec<LoopRead>, PipelineError> {
-    with_program(expr, |program| {
+    with_ast(expr, |ast| {
         let mut out = Vec::new();
-        loop_walk(program.expression(), &BTreeMap::new(), &mut out);
-        Ok(out)
+        loop_walk(ast, &BTreeMap::new(), &mut out);
+        out
     })
 }
 
@@ -121,7 +128,7 @@ fn list_range(e: &IdedExpr) -> Option<ListName> {
 /// The condition of `c` when it is a `filter` (or a `map` whose transform
 /// is the entry itself): its step is `cond ? @result + [v] : @result`, so
 /// its result holds entries of its range.
-fn filter_condition(c: &cel::common::ast::ComprehensionExpr) -> Option<&IdedExpr> {
+fn filter_condition(c: &::cel::common::ast::ComprehensionExpr) -> Option<&IdedExpr> {
     let Expr::Call(step) = &c.loop_step.expr else {
         return None;
     };
@@ -165,18 +172,18 @@ pub(crate) fn list_uses(
     if lists.is_empty() && run_lists.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let walked = with_program(expr, |program| {
+    let walked = with_ast(expr, |ast| {
         let mut w = ListWalk {
             lists,
             run_lists,
             uses: BTreeMap::new(),
             problem: None,
         };
-        w.walk(program.expression(), &BTreeMap::new());
-        Ok(match w.problem {
+        w.walk(ast, &BTreeMap::new());
+        match w.problem {
             Some(p) => Err(p),
             None => Ok(w.uses),
-        })
+        }
     });
     walked.map_err(|e| e.to_string())?
 }
@@ -595,7 +602,7 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<Loo
 /// compared with: `<e>.matrix.<dimension>` of a variable `bound` to a list,
 /// `==` or `!=` a literal (on either side), or `in` a list of literals.
 fn compared_coordinate(
-    c: &cel::common::ast::CallExpr,
+    c: &::cel::common::ast::CallExpr,
     bound: &BTreeMap<String, ListName>,
 ) -> Option<LoopRead> {
     /// Text, or what other literal it is; `None` for an expression that is
@@ -689,15 +696,15 @@ pub(crate) fn empty_filters(
     if legs.is_empty() {
         return Ok(Vec::new());
     }
-    with_program(expr, |program| {
+    with_ast(expr, |ast| {
         let mut walk = FilterWalk {
             legs,
             budget: &mut *budget,
             memo: std::collections::HashMap::new(),
             out: Vec::new(),
         };
-        walk.walk(program.expression());
-        Ok(walk.out)
+        walk.walk(ast);
+        walk.out
     })
 }
 
@@ -824,12 +831,7 @@ fn coordinate_parts<'e>(cond: &'e IdedExpr, var: &str) -> Vec<&'e IdedExpr> {
 /// condition that is not `true` or `false` there (an error) keeps it: the
 /// Run decides.
 fn keeps(cond: &IdedExpr, var: &str, coord: &Coordinate) -> bool {
-    let deadline = Deadline::after(MAX_EVALUATION_TIME);
-    let mut context = Context::with_env(env());
-    context.set_interrupt(&deadline);
-    let entry = serde_json::json!({ "matrix": coord });
-    context.add_variable_from_value(var.to_string(), to_cel(&entry));
-    !matches!(context.resolve(cond), Ok(cel::Value::Bool(false)))
+    eval_node_bool(cond, var, &serde_json::json!({ "matrix": coord })) != Some(false)
 }
 
 fn loop_entry(e: &EntryExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<LoopRead>) {

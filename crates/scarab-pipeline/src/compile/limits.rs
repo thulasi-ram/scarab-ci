@@ -33,11 +33,6 @@ pub const MAX_MATRIX_EXCLUDES: usize = 256;
 /// of the dimensions it reads, so this bounds the evaluations too.
 pub const MAX_MATRIX_EXCLUDE_CHECKS: usize = 1 << 18;
 
-/// The most legs of matrix Steps one compile evaluates a `filter` condition
-/// for, to refuse a filter over the legs that keeps none of them (ADR-0095
-/// §1). Past it, filters are left to the Run: nothing is refused.
-pub const MAX_FILTER_LEG_CHECKS: usize = 1 << 18;
-
 /// The most combinations, before `exclude`, of all the matrices one
 /// compile expands.
 pub const MAX_MATRIX_COMBINATIONS_PER_COMPILE: usize = 1 << 20;

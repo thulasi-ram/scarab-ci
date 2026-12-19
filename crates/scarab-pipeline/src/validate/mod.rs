@@ -6,6 +6,7 @@ pub(crate) mod checks;
 mod condition_reads;
 pub(crate) mod interface;
 pub(crate) mod lint;
+mod list_forms;
 pub(crate) mod skip_when;
 pub(crate) mod status_reads;
 

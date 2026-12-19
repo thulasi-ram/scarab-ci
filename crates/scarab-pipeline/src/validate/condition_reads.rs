@@ -8,7 +8,7 @@
 //! Step declares in `results:`, which must arrive. And it holds only when
 //! the condition cannot ask whether a Result is missing, so a list of a
 //! matrix Step's instances, through `outputs` or `run.steps`, is read only
-//! in the forms [`cel::list_uses`] allows. A read through an input that a caller's `with:` binds to a
+//! in the forms [`list_forms::list_uses`] allows. A read through an input that a caller's `with:` binds to a
 //! template over `outputs` counts as a read of the condition
 //! ([`condition_exprs`]). `skip_when` and the other templates keep the open
 //! map: a Step that declares nothing publishes any name.
@@ -19,6 +19,7 @@ use crate::scope::{condition_exprs, OutputSource, ScopeInputs};
 use crate::step::StepSpec;
 use crate::validate::approve_when::condition_of;
 use crate::validate::checks::declared_results;
+use crate::validate::list_forms;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each read an `approve_when` makes through `outputs`, its own and through
@@ -100,7 +101,7 @@ fn read_problems(
         .flat_map(|s| s.run_lists.keys())
         .map(String::as_str)
         .collect();
-    let uses = match cel::list_uses(read_in.expr, &lists, &run_lists) {
+    let uses = match list_forms::list_uses(read_in.expr, &lists, &run_lists) {
         Ok(uses) => uses,
         Err(why) => return vec![why],
     };

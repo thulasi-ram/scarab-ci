@@ -23,10 +23,6 @@ use cel::{Context, Deadline, Env, ExecutionError, Program, RuntimeOptions};
 
 use crate::PipelineError;
 
-mod lists;
-
-pub(crate) use lists::{empty_filters, list_uses, loop_reads, Compared, Coordinate};
-
 /// The longest CEL expression accepted, in bytes. The same cap ADR-0075 sets
 /// for policy rules. Applies to each `when:`, each matrix `exclude`, each
 /// parameter `validate`, and each `${{ … }}` on its own.
@@ -585,6 +581,36 @@ pub(crate) struct Read {
     pub third: Option<String>,
 }
 
+/// Run `f` on the parsed tree of `expr`, on the thread and under the limits
+/// every evaluation here has: for an analysis of what an expression reads
+/// that [`reads`] does not cover. [`member_of`], [`read_walk`] and
+/// [`eval_node_bool`] work on the tree.
+pub(crate) fn with_ast<T: Send>(
+    expr: &str,
+    f: impl FnOnce(&IdedExpr) -> T + Send,
+) -> Result<T, PipelineError> {
+    with_program(expr, |program| Ok(f(program.expression())))
+}
+
+/// The value of `node`, a part of a tree [`with_ast`] gave, with the
+/// variable `var` bound to `value`: `Some` when it is a boolean, `None` for
+/// any other value or an error. Under [`MAX_EVALUATION_TIME`]; called on
+/// the thread `with_ast` runs `f` on.
+pub(crate) fn eval_node_bool(
+    node: &IdedExpr,
+    var: &str,
+    value: &serde_json::Value,
+) -> Option<bool> {
+    let deadline = Deadline::after(MAX_EVALUATION_TIME);
+    let mut context = Context::with_env(env());
+    context.set_interrupt(&deadline);
+    context.add_variable_from_value(var.to_string(), to_cel(value));
+    match context.resolve(node) {
+        Ok(cel::Value::Bool(b)) => Some(b),
+        _ => None,
+    }
+}
+
 /// Every read of a variable in `expr`, by the CEL parser (ADR-0076). A
 /// comprehension's own variables are reported like any other name, which
 /// only ever makes a caller treat the expression as reading more.
@@ -623,7 +649,7 @@ pub(crate) fn path(expr: &str) -> Option<Vec<String>> {
 
 /// One member step of a selection chain: the operand, the member when it is
 /// a constant, and the key expression when it is computed.
-fn member_of(e: &IdedExpr) -> Option<(&IdedExpr, Option<String>, Option<&IdedExpr>)> {
+pub(crate) fn member_of(e: &IdedExpr) -> Option<(&IdedExpr, Option<String>, Option<&IdedExpr>)> {
     match &e.expr {
         Expr::Select(s) => Some((&s.operand, Some(s.field.clone()), None)),
         Expr::Call(c)
@@ -640,7 +666,7 @@ fn member_of(e: &IdedExpr) -> Option<(&IdedExpr, Option<String>, Option<&IdedExp
     }
 }
 
-fn read_walk(e: &IdedExpr, out: &mut Vec<Read>) {
+pub(crate) fn read_walk(e: &IdedExpr, out: &mut Vec<Read>) {
     // The longest selection chain starting here, innermost operand last.
     let mut keys: Vec<Option<String>> = Vec::new();
     let mut computed: Vec<&IdedExpr> = Vec::new();
