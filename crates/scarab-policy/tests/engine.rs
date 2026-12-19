@@ -671,6 +671,38 @@ fn many_offenders_are_counted_past_ten() {
     assert_eq!(d.messages()[10], "…and 15 more Steps or gates.");
 }
 
+/// The choice rule the docs show (ADR 0097 §4): a Run's argocd wait may
+/// point only at `staging` or `dev`.
+const CHOICE_RULE: &str = "gates.exists(g, has(g.connections) && g.connections.exists(c, \
+                           c.slot == 'argocd' && !(c.connection in ['staging', 'dev'])))";
+
+/// ADR 0097 §4 (s6): an input recorded before gates carried their chosen
+/// connections still evaluates: the rule reads the field as absent and
+/// allows, rather than failing as an input that does not match the schema
+/// (which denies). The same rule over a gate that chose `qa` denies, and
+/// over one that chose `staging` allows.
+/// Kills: a non-`Option` `connections` field (every stored decision's
+/// replay would deny); the rule never seeing the list.
+#[test]
+fn an_input_recorded_before_connections_re_evaluates() {
+    let ir = org_ir(deny_rule("choice", CHOICE_RULE));
+    let recorded = input();
+    assert!(recorded["gates"][0].get("connections").is_none());
+    let d = run(std::slice::from_ref(&ir), &recorded, &ctx("x", None));
+    assert_eq!(outcome(&d, 0), &PolicyOutcome::Passed, "{d:?}");
+    assert_eq!(d.outcome, DecisionOutcome::Allow);
+
+    let chose = |name: &str| {
+        let mut v = input();
+        v["gates"][0]["connections"] = json!([{ "slot": "argocd", "connection": name }]);
+        v
+    };
+    let d = run(std::slice::from_ref(&ir), &chose("qa"), &ctx("x", None));
+    assert!(d.is_denied(), "{d:?}");
+    let d = run(&[ir], &chose("staging"), &ctx("x", None));
+    assert_eq!(d.outcome, DecisionOutcome::Allow, "{d:?}");
+}
+
 // --- decisions and reads --------------------------------------------------
 
 #[test]
