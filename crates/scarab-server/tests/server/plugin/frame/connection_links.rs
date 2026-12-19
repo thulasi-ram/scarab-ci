@@ -83,10 +83,12 @@ async fn minted(w: &World, body: Value) -> Value {
     a.json()
 }
 
+/// The frame context the plugin's page gets names the same connection.
 /// Kills: a step panel falling back to `default`'s link when its gate's
 /// connection has none; the connection read from anywhere but the gate's
 /// stored choice; a run panel leaking the slot into `links`, or a link of a
-/// connection no gate chose into `connection_links`.
+/// connection no gate chose into `connection_links`; the frame context
+/// naming another connection than the gate's.
 #[tokio::test]
 async fn a_step_panel_opens_its_gates_connection_link_and_never_another() {
     let Some(w) = world().await else { return };
@@ -97,6 +99,10 @@ async fn a_step_panel_opens_its_gates_connection_link_and_never_another() {
     let a = minted(&w, step.clone()).await;
     assert_eq!(a["links"]["dashboard"], json!("https://qa.argo.example"), "{a}");
     assert!(a.get("connection_links").is_none(), "{a}");
+    let d = w.data(a["token"].as_str().unwrap(), "data").await;
+    assert_eq!(d.status, StatusCode::OK, "{:?}", d.json());
+    let ctx = context_of(&w.plugin_saw().last().unwrap().1);
+    assert_eq!(ctx["gate"]["connections"], json!({ "argocd": "qa" }), "{ctx}");
 
     // `dev` is bound but has no link: no link, not `default`'s.
     live_chose(&w, "dev").await;
@@ -110,6 +116,14 @@ async fn a_step_panel_opens_its_gates_connection_link_and_never_another() {
     assert_eq!(
         a["connection_links"],
         json!({ "dashboard": { "qa": "https://qa.argo.example" } })
+    );
+    let d = w.data(a["token"].as_str().unwrap(), "data").await;
+    assert_eq!(d.status, StatusCode::OK, "{:?}", d.json());
+    let ctx = context_of(&w.plugin_saw().last().unwrap().1);
+    assert_eq!(
+        ctx["gates"][0]["connections"],
+        json!({ "argocd": "qa" }),
+        "{ctx}"
     );
     w.cleanup().await;
 }
