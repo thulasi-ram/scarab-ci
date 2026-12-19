@@ -970,8 +970,9 @@ a plain need's `outputs.<id>.<name>` must. A field read on the list itself has n
 `outputs.plan.changes` is a compile error whose message shows the form to write,
 `outputs.plan.map(i, i.results.changes)`, and so is `run.steps.plan.status`. In a Pipeline file,
 comparing a coordinate with a value no instance has, `i.matrix.phase == 'hed'`, is a compile
-error, and so is a `filter` whose conditions on coordinates keep no instance: `all` over no
-instance is true. A coordinate is text, so comparing it with a number, `i.matrix.node == 18`, is
+error, and so are a `filter` whose conditions on coordinates keep no instance and any test on
+coordinates alone that is false for every instance, such as `i.matrix.phase.startsWith('hed')`:
+`all` over no instance is true. A coordinate is text, so comparing it with a number, `i.matrix.node == 18`, is
 a compile error too; write `'18'`.
 
 One instance stays readable by its id: `outputs['plan[phase=base]']` is that instance's results
