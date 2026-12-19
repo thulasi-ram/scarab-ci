@@ -258,3 +258,171 @@ pub fn inherited_upstream(
         .map(|(_, r)| scarab_storage::TreeHash(r.to_string()))
         .collect())
 }
+
+/// Where `scarab-wsfetch` builds the Workspace (fetch) or scans it (drain).
+/// Overridable only so the binary is testable.
+pub const WORKSPACE_TARGET_ENV: &str = "SCARAB_WORKSPACE_TARGET";
+/// The Workspace path when [`WORKSPACE_TARGET_ENV`] is unset or blank.
+pub const DEFAULT_WORKSPACE_TARGET: &str = "/workspace";
+
+/// A `scarab-wsfetch drain` invocation, parsed: its flags, and with
+/// [`INHERITED_PATH_FLAG`] the roots it reads inherited content from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrainArgs {
+    /// `--workspace`, else [`WORKSPACE_TARGET_ENV`], else
+    /// [`DEFAULT_WORKSPACE_TARGET`].
+    pub workspace: String,
+    /// `--outputs`, repeatable.
+    pub outputs: Vec<String>,
+    /// `--cache-dirs`, repeatable.
+    pub cache_dirs: Vec<String>,
+    /// [`INHERITED_PATH_FLAG`], repeatable, normalised.
+    pub inherited_paths: Vec<String>,
+    /// [`inherited_upstream`] over the root envs; empty without the flag.
+    pub upstream: Vec<scarab_storage::TreeHash>,
+}
+
+impl DrainArgs {
+    /// Parse `args` (after `drain`), reading env through `env` (`None` =
+    /// unset). Every error is a skew or a broken invocation, which the binary
+    /// exits 10 on: a flag without a value, an unsafe file input path, an
+    /// unknown argument (this image is older than the executor driving it),
+    /// and, with [`INHERITED_PATH_FLAG`], everything [`inherited_upstream`]
+    /// refuses.
+    pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let mut parsed = DrainArgs {
+            workspace: env(WORKSPACE_TARGET_ENV)
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| DEFAULT_WORKSPACE_TARGET.to_string()),
+            outputs: Vec::new(),
+            cache_dirs: Vec::new(),
+            inherited_paths: Vec::new(),
+            upstream: Vec::new(),
+        };
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            let flag = arg.as_str();
+            if !matches!(
+                flag,
+                "--workspace" | "--outputs" | "--cache-dirs" | INHERITED_PATH_FLAG
+            ) {
+                // A flag this binary does not know means the control plane is
+                // newer than this image. Transient (the CP's 5-min clock
+                // bounds it), and the message names the real cause.
+                return Err(format!(
+                    "unrecognised argument {flag:?} — probable image/CP skew (this image is \
+                     older than the executor driving it)"
+                ));
+            }
+            let value = it
+                .next()
+                .ok_or_else(|| format!("{flag} needs a value"))?
+                .clone();
+            match flag {
+                "--workspace" => parsed.workspace = value,
+                "--outputs" => parsed.outputs.push(value),
+                "--cache-dirs" => parsed.cache_dirs.push(value),
+                _ => parsed
+                    .inherited_paths
+                    .push(normalise_input_path(&value).map_err(|e| format!("{flag}: {e}"))?),
+            }
+        }
+        // Fail closed (ADR 0096 §4): with the flag, both root envs must be
+        // set and every flagged path must have its Run-level mark.
+        if !parsed.inherited_paths.is_empty() {
+            parsed.upstream = inherited_upstream(
+                env(SNAPSHOT_ROOTS_ENV).as_deref(),
+                env(RUN_LEVEL_ROOTS_ENV).as_deref(),
+                &parsed.inherited_paths,
+            )?;
+        }
+        Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An env holding exactly `pairs`.
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    /// An argument this image does not know is refused with the skew cause,
+    /// whatever follows it, and so is a flag with no value.
+    ///
+    /// Mutation killed: the unknown-flag arm skipping or accepting a flag.
+    #[test]
+    fn an_unknown_flag_is_refused_as_skew() {
+        let e = DrainArgs::parse(&args(&["--bogus", "x"]), env(&[])).unwrap_err();
+        assert!(e.contains("probable image/CP skew"), "{e}");
+        let e = DrainArgs::parse(&args(&["--outputs"]), env(&[])).unwrap_err();
+        assert!(e.contains("--outputs needs a value"), "{e}");
+    }
+
+    /// `--inherited-path` without `SCARAB_SNAPSHOT_ROOTS` is refused: read as
+    /// "inherited nothing", it would remove a tracked file from the publish.
+    ///
+    /// Mutation killed: an unset roots env read as an empty list.
+    #[test]
+    fn the_inherited_path_flag_without_the_roots_env_is_refused() {
+        let flagged = args(&["--inherited-path", "notes/release.md"]);
+        let marks = r#"[{"index": 0, "path": "notes/release.md"}]"#;
+        let e = DrainArgs::parse(&flagged, env(&[(RUN_LEVEL_ROOTS_ENV, marks)])).unwrap_err();
+        assert!(e.contains(SNAPSHOT_ROOTS_ENV), "{e}");
+    }
+
+    /// A valid invocation: flags in any order and repeated, the path
+    /// normalised, the workspace from env when `--workspace` is absent, and
+    /// the marked Run-level root left out of `upstream`.
+    #[test]
+    fn a_valid_drain_invocation_parses() {
+        let parsed = DrainArgs::parse(
+            &args(&[
+                "--outputs",
+                "dist",
+                "--inherited-path",
+                "./notes//release.md",
+                "--cache-dirs",
+                "node_modules",
+                "--outputs",
+                "bin",
+            ]),
+            env(&[
+                (WORKSPACE_TARGET_ENV, "/w"),
+                (SNAPSHOT_ROOTS_ENV, "aaaa, rrrr ,bbbb"),
+                (
+                    RUN_LEVEL_ROOTS_ENV,
+                    r#"[{"index": 1, "path": "notes/release.md"}]"#,
+                ),
+            ]),
+        )
+        .expect("a valid invocation");
+        assert_eq!(
+            parsed,
+            DrainArgs {
+                workspace: "/w".into(),
+                outputs: args(&["dist", "bin"]),
+                cache_dirs: args(&["node_modules"]),
+                inherited_paths: args(&["notes/release.md"]),
+                upstream: vec![
+                    scarab_storage::TreeHash("aaaa".into()),
+                    scarab_storage::TreeHash("bbbb".into()),
+                ],
+            }
+        );
+        // Without the flag the root envs are not read at all.
+        let plain = DrainArgs::parse(&args(&["--workspace", "/x"]), env(&[])).unwrap();
+        assert_eq!(plain.workspace, "/x");
+        assert!(plain.upstream.is_empty());
+    }
+}

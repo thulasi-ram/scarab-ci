@@ -114,8 +114,8 @@ use scarab_workspace_client::{
 use scarab_workspace_client::{parse_step_timeout_secs, retry_window};
 // The inherited-path rule and the Run-level root marks (ADR 0096 §4).
 use scarab_workspace_client::{
-    inherited_entries, inherited_upstream, normalise_input_path, parse_run_level_roots,
-    publish_inherited, RunLevelRoot, INHERITED_PATH_FLAG, RUN_LEVEL_ROOTS_ENV, SNAPSHOT_ROOTS_ENV,
+    inherited_entries, parse_run_level_roots, publish_inherited, DrainArgs, RunLevelRoot,
+    DEFAULT_WORKSPACE_TARGET, RUN_LEVEL_ROOTS_ENV, SNAPSHOT_ROOTS_ENV, WORKSPACE_TARGET_ENV,
 };
 
 /// The env var naming the tmpfs file holding the workspace token. Must agree
@@ -143,8 +143,8 @@ const ROOTS_ENV: &str = SNAPSHOT_ROOTS_ENV;
 /// executor's `WSFETCH_CACHE_ROOTS_ENV` — a wire contract.
 const CACHE_ROOTS_ENV: &str = "SCARAB_CACHE_ROOTS";
 /// Where to build the Workspace. Overridable only so the binary is testable.
-const TARGET_ENV: &str = "SCARAB_WORKSPACE_TARGET";
-const DEFAULT_TARGET: &str = "/workspace";
+const TARGET_ENV: &str = WORKSPACE_TARGET_ENV;
+const DEFAULT_TARGET: &str = DEFAULT_WORKSPACE_TARGET;
 
 /// Where the bounded fan-in summary (and an exit-5 conflict cause) is written
 /// for the kubelet to capture as the container's `terminated.message` (ticket
@@ -985,72 +985,11 @@ fn env_or(key: &str, default: &str) -> String {
 /// ([`URL_ENV`], [`TOKEN_FILE_ENV`]): same Pod, same tmpfs Secret, same
 /// service — only the direction differs.
 fn drain_main(args: &[String]) -> i32 {
-    let mut workspace = env_or(TARGET_ENV, DEFAULT_TARGET);
-    let mut outputs: Vec<String> = Vec::new();
-    let mut cache_dirs: Vec<String> = Vec::new();
-    let mut inherited_paths: Vec<String> = Vec::new();
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--workspace" => match it.next() {
-                Some(v) => workspace = v.clone(),
-                None => {
-                    eprintln!("scarab-wsfetch: drain: --workspace needs a value");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-            },
-            "--outputs" => match it.next() {
-                Some(v) => outputs.push(v.clone()),
-                None => {
-                    eprintln!("scarab-wsfetch: drain: --outputs needs a value");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-            },
-            "--cache-dirs" => match it.next() {
-                Some(v) => cache_dirs.push(v.clone()),
-                None => {
-                    eprintln!("scarab-wsfetch: drain: --cache-dirs needs a value");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-            },
-            INHERITED_PATH_FLAG => match it.next().map(|v| normalise_input_path(v)) {
-                Some(Ok(p)) => inherited_paths.push(p),
-                Some(Err(e)) => {
-                    eprintln!("scarab-wsfetch: drain: {INHERITED_PATH_FLAG}: {e}");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-                None => {
-                    eprintln!("scarab-wsfetch: drain: {INHERITED_PATH_FLAG} needs a value");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-            },
-            other => {
-                // A flag this binary does not know means the control plane is
-                // newer than this image. Transient (the CP's 5-min clock
-                // bounds it), and the message names the real cause.
-                eprintln!(
-                    "scarab-wsfetch: drain: unrecognised argument {other:?} — probable \
-                     image/CP skew (this image is older than the executor driving it)"
-                );
-                return EXIT_DRAIN_TRANSIENT;
-            }
-        }
-    }
-    // Fail closed (ADR 0096 §4): with the flag, both root envs must be set and
-    // every flagged path must have its Run-level mark.
-    let upstream = if inherited_paths.is_empty() {
-        Vec::new()
-    } else {
-        match inherited_upstream(
-            std::env::var(ROOTS_ENV).ok().as_deref(),
-            std::env::var(RUN_LEVEL_ROOTS_ENV).ok().as_deref(),
-            &inherited_paths,
-        ) {
-            Ok(u) => u,
-            Err(e) => {
-                eprintln!("scarab-wsfetch: drain: {e}");
-                return EXIT_DRAIN_TRANSIENT;
-            }
+    let drain = match DrainArgs::parse(args, |key| std::env::var(key).ok()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("scarab-wsfetch: drain: {e}");
+            return EXIT_DRAIN_TRANSIENT;
         }
     };
     let base = match std::env::var(URL_ENV) {
@@ -1086,7 +1025,7 @@ fn drain_main(args: &[String]) -> i32 {
     // that cannot be built only means the cache-dir content goes through the
     // service URL — a later miss, never a failed drain.
     let home = match std::env::var(CACHE_URL_ENV) {
-        Ok(url) if !url.is_empty() && !cache_dirs.is_empty() => {
+        Ok(url) if !url.is_empty() && !drain.cache_dirs.is_empty() => {
             match WorkspaceClient::from_token_file(&url, &token_file)
                 .map_err(|e| e.to_string())
                 .and_then(apply_transfer_budget)
@@ -1112,26 +1051,21 @@ fn drain_main(args: &[String]) -> i32 {
             return EXIT_DRAIN_TRANSIENT;
         }
     };
-    runtime.block_on(run_drain(
-        &client,
-        home.as_ref(),
-        &workspace,
-        &outputs,
-        &cache_dirs,
-        &upstream,
-        &inherited_paths,
-    ))
+    runtime.block_on(run_drain(&client, home.as_ref(), &drain))
 }
 
 async fn run_drain(
     client: &WorkspaceClient,
     cache_home: Option<&WorkspaceClient>,
-    workspace: &str,
-    outputs: &[String],
-    cache_dirs: &[String],
-    upstream: &[TreeHash],
-    inherited_paths: &[String],
+    drain: &DrainArgs,
 ) -> i32 {
+    let DrainArgs {
+        workspace,
+        outputs,
+        cache_dirs,
+        inherited_paths,
+        upstream,
+    } = drain;
     let t_ingest = std::time::Instant::now();
     // EACCES/EPERM anywhere in the walk surfaces HERE as a hard error — the
     // scan propagates every read_dir/read/metadata failure, it never skips a
@@ -1159,7 +1093,7 @@ async fn run_drain(
     // With `outputs:` nothing is grafted: s1 refuses an output overlapping a
     // file input path, so the pruned root never holds one (ADR 0096 §4).
     let graft_paths: &[String] = if outputs.is_empty() {
-        inherited_paths
+        inherited_paths.as_slice()
     } else {
         &[]
     };

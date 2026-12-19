@@ -107,6 +107,11 @@ fn absorb(found: &mut BTreeMap<String, Inherited>, root: usize, manifest: &FlatM
             dirs.insert(dir.path.as_str(), dir);
         }
     }
+    // A `Directory` is sticky: a later root's file never replaces it. The
+    // order cannot reach a drain anyway: the fetch's `fold_manifests`
+    // refuses a directory in one root against a file or symlink at the same
+    // path in another (exit 5), and the Run-level root holds a file here, so
+    // a Step whose roots mix the two never ran.
     for entry in &manifest.entries {
         let Some(slot) = found.get_mut(&entry.path) else {
             continue;
