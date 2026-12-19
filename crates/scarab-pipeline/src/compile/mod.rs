@@ -22,12 +22,13 @@ use crate::compile::matrix::{
 use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
-    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_MATRIX_LISTS,
+    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
 use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
-use crate::validate::checks::validate_allow_failure;
+use crate::validate::checks::{templates_of, validate_allow_failure};
 use crate::validate::validate_with;
 use crate::{cel, cron};
 use serde::Deserialize;
@@ -439,17 +440,13 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     };
     for step in &mut expanded {
         // Before `needs` fan in: they still name a matrix Step by its id.
-        skip_when_instances(step, &matrixed);
+        matrix_lists(step, &matrixed);
         step.needs.0 = fan_in(&step.needs.0);
-        // A Pipeline Step given a scope for an invoke's outputs reads every
-        // other need by its id, as a Step with no scope does; so does its
-        // `skip_when`, given its own scope for a matrix need's instances (a
-        // plugin gate's is its caller's, whose views were bound).
-        let skip_scope = match step.plugin_gate {
-            Some(_) => None,
-            None => step.skip_scope.as_mut(),
-        };
-        for scope in [step.scope.as_mut(), skip_scope].into_iter().flatten() {
+        // A Pipeline Step given a scope (for an invoke's outputs, or for the
+        // lists of its matrix needs) reads every other need by its id, as a
+        // Step with no scope does, and one leg of a matrix need by the leg's
+        // id.
+        if let Some(scope) = step.scope.as_mut() {
             if scope.inputs == ScopeInputs::Run {
                 for n in &step.needs.0 {
                     scope
@@ -464,8 +461,8 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         if let Some(inputs) = &step.inputs {
             step.inputs = Some(fan_in(inputs));
         }
-        // In a library, `outputs.<matrix Step>` is every instance, as a list
-        // in expansion order; `needs` above covers each one.
+        // A view that names a matrix Step by its id is every leg of it, as a
+        // list in expansion order; `needs` above covers each one.
         if let Some(scope) = &mut step.scope {
             instances_view(scope, &matrixed);
         }
@@ -515,6 +512,11 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     if ir.steps.iter().any(approve_when_reads_outputs) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_APPROVE_WHEN_OUTPUTS);
     }
+    // Nor may a server that reads no value where a matrix Step is now a
+    // list (ADR-0095 §1).
+    if ir.steps.iter().any(reads_matrix_lists) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_MATRIX_LISTS);
+    }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
 }
@@ -532,66 +534,146 @@ fn approve_when_reads_outputs(step: &StepSpec) -> bool {
         .any(|e| cel::reads(e.expr).map_or(true, |reads| reads.iter().any(|r| r.var == "outputs")))
 }
 
-/// Give a `skip_when` of the Pipeline file that reads a matrix Step among
-/// its `needs` a scope of its own, [`StepSpec::skip_scope`], that lists that
-/// Step's instances (ADR-0094 §3, as ADR-0085 lists them in a library):
-/// `outputs.<id>` is a list, one `{matrix, results, status}` per instance.
-/// It starts from the scope the condition would read otherwise (its own, a
-/// plugin gate's caller's, or the Run's with its own coordinate). The
-/// Step's `scope`, which its other templates and its `approve_when` read,
-/// is left as it is. A library's scope lists them already
-/// ([`instances_view`]).
-fn skip_when_instances(step: &mut StepSpec, matrixed: &BTreeMap<String, Vec<InstanceSource>>) {
-    let Some(expr) = step.skip_when.as_deref() else {
-        return;
-    };
-    let names: Vec<String> = cel::reads(expr)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| r.var == "outputs")
-        .filter_map(|r| r.first)
-        .filter(|n| matrixed.contains_key(n) && step.needs.0.contains(n))
-        .collect();
-    if names.is_empty() {
-        return;
-    }
-    let read = crate::skip_when_scope(None, step.scope.as_ref(), step.plugin_gate.is_some());
-    let mut scope = match (read, &step.plugin_gate) {
-        (Some(s), _) => s.clone(),
-        (None, Some(_)) => return,
-        (None, None) => Scope {
-            matrix: step.matrix_values.clone(),
-            ..Scope::run()
-        },
-    };
-    if scope.inputs != ScopeInputs::Run {
-        return;
-    }
-    for name in names {
-        let list = matrixed[&name].clone();
-        scope.outputs.insert(name, OutputSource::Instances(list));
-    }
-    step.skip_scope = Some(scope);
+/// The names read as lists in the scopes of a Step's chain, by hops out
+/// from its own scope ([`matrix_lists`]).
+#[derive(Default)]
+struct ListReads {
+    /// `outputs.<id>` of a matrix Step among the Step's `needs`.
+    outputs: BTreeSet<String>,
+    /// `run.steps.<id>` of a matrix Step.
+    run_steps: BTreeSet<String>,
 }
 
-/// Make each `outputs` view of a library scope in `scope`'s chain that
-/// names a matrix Step by its authored id (`app/build`) list every instance
-/// of it ([`OutputSource::Instances`]). A Pipeline's own scope is left as
-/// it is.
-fn instances_view(scope: &mut Scope, matrixed: &BTreeMap<String, Vec<InstanceSource>>) {
-    let mut hop = 0;
-    while let Some(s) = scope.at_mut(hop) {
-        if matches!(s.inputs, ScopeInputs::Bound(_)) {
-            for source in s.outputs.values_mut() {
-                if let OutputSource::Step(id) = source {
-                    if let Some(list) = matrixed.get(id.as_str()) {
-                        *source = OutputSource::Instances(list.clone());
+/// Give each scope of `step` whose `inputs` are the Run's the lists of the
+/// matrix Steps read there (ADR-0095 §1), each the list of its legs in
+/// expansion order: in the Step's own scope `outputs.<id>` of a matrix Step
+/// among its `needs` (a read of `outputs` whole or with a computed name
+/// counts every one), and in any such scope `run.steps.<id>` of a matrix
+/// Step. Such a scope is the Step's own when it is written in the Pipeline
+/// file, and the scope of an invoke Step there whose `with:` and
+/// `skip_when` a library Step or a plugin gate renders. A Step of the
+/// Pipeline file that reads one and has no scope is given one, with its own
+/// coordinate; one that reads none keeps its scope, or none, and renders as
+/// it did. Run before `needs` fan in, while they name a matrix Step by its
+/// id. A caller's `outputs` view, and a library scope, name a matrix Step by
+/// its id, which [`instances_view`] lists.
+fn matrix_lists(step: &mut StepSpec, matrixed: &BTreeMap<String, Vec<InstanceSource>>) {
+    if matrixed.is_empty() {
+        return;
+    }
+    let mut wanted: BTreeMap<usize, ListReads> = BTreeMap::new();
+    {
+        let chain: Vec<&Scope> = step.scope.iter().flat_map(Scope::chain).collect();
+        let matrix_needs: Vec<&String> = step
+            .needs
+            .0
+            .iter()
+            .filter(|n| matrixed.contains_key(n.as_str()))
+            .collect();
+        for w in templates_of(step) {
+            let hop = match w.scope {
+                None => 0,
+                Some(s) if s.inputs != ScopeInputs::Run => continue,
+                Some(s) => match chain.iter().position(|c| std::ptr::eq(*c, s)) {
+                    Some(hop) => hop,
+                    None => continue,
+                },
+            };
+            for expr in w.exprs() {
+                let Ok(reads) = cel::reads(expr) else {
+                    continue;
+                };
+                let lists = wanted.entry(hop).or_default();
+                for r in reads {
+                    match (r.var.as_str(), r.first, r.second) {
+                        // A caller's view names what its `with:` reads.
+                        ("outputs", _, _) if hop > 0 => {}
+                        ("outputs", Some(name), _) => {
+                            if matrix_needs.contains(&&name) {
+                                lists.outputs.insert(name);
+                            }
+                        }
+                        ("outputs", None, _) => {
+                            lists
+                                .outputs
+                                .extend(matrix_needs.iter().map(|n| (*n).clone()));
+                        }
+                        ("run", Some(steps), Some(name))
+                            if steps == "steps" && matrixed.contains_key(&name) =>
+                        {
+                            lists.run_steps.insert(name);
+                        }
+                        _ => {}
                     }
                 }
             }
         }
+    }
+    for (hop, lists) in wanted {
+        if lists.outputs.is_empty() && lists.run_steps.is_empty() {
+            continue;
+        }
+        if hop == 0 && step.scope.is_none() {
+            step.scope = Some(Scope {
+                matrix: step.matrix_values.clone(),
+                ..Scope::run()
+            });
+        }
+        let Some(scope) = step.scope.as_mut().and_then(|s| s.at_mut(hop)) else {
+            continue;
+        };
+        for name in lists.outputs {
+            let legs = matrixed[&name].clone();
+            scope.outputs.insert(name, OutputSource::Instances(legs));
+        }
+        for name in lists.run_steps {
+            let legs = matrixed[&name].clone();
+            scope.run_lists.insert(name, legs);
+        }
+    }
+}
+
+/// Make each view in `scope`'s chain that names a matrix Step by its
+/// authored id (`app/build`) list every leg of it, in expansion order: an
+/// `outputs` view becomes [`OutputSource::Instances`], and a `run.steps`
+/// view of a library scope moves to [`Scope::run_lists`] (ADR-0085 §3,
+/// ADR-0095 §1).
+fn instances_view(scope: &mut Scope, matrixed: &BTreeMap<String, Vec<InstanceSource>>) {
+    let mut hop = 0;
+    while let Some(s) = scope.at_mut(hop) {
+        for source in s.outputs.values_mut() {
+            if let OutputSource::Step(id) = source {
+                if let Some(list) = matrixed.get(id.as_str()) {
+                    *source = OutputSource::Instances(list.clone());
+                }
+            }
+        }
+        let listed: Vec<String> = s
+            .run_steps
+            .iter()
+            .filter(|(_, id)| matrixed.contains_key(id.as_str()))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in listed {
+            if let Some(id) = s.run_steps.remove(&name) {
+                s.run_lists.insert(name, matrixed[&id].clone());
+            }
+        }
         hop += 1;
     }
+}
+
+/// Whether a scope in `step`'s chain reads a matrix Step as a list where a
+/// server before [`IR_VERSION_MATRIX_LISTS`] reads none: `outputs` in a
+/// scope whose `inputs` are the Run's, or `run.steps` in any scope.
+fn reads_matrix_lists(step: &StepSpec) -> bool {
+    step.scope.iter().flat_map(Scope::chain).any(|s| {
+        !s.run_lists.is_empty()
+            || (s.inputs == ScopeInputs::Run
+                && s.outputs
+                    .values()
+                    .any(|o| matches!(o, OutputSource::Instances(_))))
+    })
 }
 
 /// Whether a scope in `step`'s chain lists the instances of a matrix Step

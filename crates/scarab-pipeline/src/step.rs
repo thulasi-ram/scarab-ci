@@ -230,9 +230,14 @@ pub struct StepSpec {
     /// [`IR_VERSION_SKIP_WHEN`](crate::IR_VERSION_SKIP_WHEN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_when: Option<String>,
-    /// The scope [`skip_when`](Self::skip_when) alone reads, where a matrix
-    /// need is the list of its instances (ADR-0094 §3); the Step's other
-    /// templates read [`scope`](Self::scope). Written only by the compiler.
+    /// The scope [`skip_when`](Self::skip_when) alone read in a Run stored
+    /// before [`IR_VERSION_MATRIX_LISTS`](crate::IR_VERSION_MATRIX_LISTS),
+    /// where a matrix need was the list of its legs there only (ADR-0094
+    /// §3). Since then a Step's own [`scope`](Self::scope) holds the lists,
+    /// and the compiler no longer writes this. Kept so such a stored Run
+    /// still decodes, and its `skip_when` still reads the list
+    /// ([`skip_when_scope`](crate::skip_when_scope)). Refused in a Pipeline
+    /// file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_scope: Option<Scope>,
     /// Placement targeting (ADR-0055): the names of the [`PlacementProfile`]s this

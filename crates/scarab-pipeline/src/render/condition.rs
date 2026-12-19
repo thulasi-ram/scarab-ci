@@ -138,10 +138,13 @@ impl SkipDecision {
 
 /// The scope a Step's `skip_when` reads, given its `skip_scope`, its own
 /// `scope` and whether it is a plugin gate (its `plugin_gate` is set): the
-/// `skip_scope` the compiler wrote for the condition alone, when there is
-/// one; else, for a plugin gate, whose condition was written on the
-/// `invoke:` Step, that Step's scope, the gate's caller; else its own. Pass
-/// the result to [`decide_skip_when`].
+/// `skip_scope` a Run stored before
+/// [`IR_VERSION_MATRIX_LISTS`](crate::IR_VERSION_MATRIX_LISTS) holds for
+/// the condition alone, when there is one, so that Run keeps the reading it
+/// was compiled with; else, for a plugin gate, whose condition was written
+/// on the `invoke:` Step, that Step's scope, the gate's caller; else its
+/// own, where a matrix need is a list since that version. Pass the result
+/// to [`decide_skip_when`].
 pub fn skip_when_scope<'a>(
     skip_scope: Option<&'a Scope>,
     scope: Option<&'a Scope>,
@@ -303,10 +306,10 @@ fn evaluate_condition(
     // A matrix need whose `exclude` removed every combination lists nothing,
     // and `[].all(...)` is true: the compiler refuses such a need, and a Run
     // compiled before it did decides no value (ADR-0095 §2).
-    if let Some(name) = empty_list_read(&reads, &ctx) {
+    if let Some(path) = empty_list_read(&reads, &ctx) {
         return (
             Err(format!(
-                "`outputs.{name}` lists no instances: its matrix keeps no combination"
+                "`{path}` lists no legs: its matrix keeps no combination"
             )),
             values,
         );
@@ -360,21 +363,35 @@ fn unread_output(reads: &[cel::Read], ctx: &Value) -> Option<String> {
     })
 }
 
-/// The name of the first `outputs.<name>` among `reads` that is an empty
-/// list in `ctx`; a read of `outputs` whole, or with a computed key, may
-/// reach any of them.
+/// The path of the first list among `reads` that is empty in `ctx`:
+/// `outputs.<name>`, or `run.steps.<name>` (ADR-0095 §1), which every
+/// upstream matrix Step reaches as some Step's need, so it cannot be empty
+/// today; checked too. A read of `outputs` or `run.steps` whole, or with a
+/// computed key, may reach any of them.
 fn empty_list_read(reads: &[cel::Read], ctx: &Value) -> Option<String> {
-    let outputs = ctx.get("outputs")?.as_object()?;
     let empty = |v: &Value| v.as_array().is_some_and(Vec::is_empty);
+    let first_empty = |map: Option<&Map<String, Value>>, name: Option<&String>| {
+        let map = map?;
+        match name {
+            Some(name) => map.get(name).filter(|v| empty(v)).map(|_| name.clone()),
+            None => map.iter().find(|(_, v)| empty(v)).map(|(n, _)| n.clone()),
+        }
+    };
+    let outputs = ctx.get("outputs").and_then(Value::as_object);
+    let steps = ctx
+        .get("run")
+        .and_then(|run| run.get("steps"))
+        .and_then(Value::as_object);
     reads
         .iter()
-        .filter(|r| r.var == "outputs")
-        .find_map(|r| match &r.first {
-            Some(name) => outputs.get(name).filter(|v| empty(v)).map(|_| name.clone()),
-            None => outputs
-                .iter()
-                .find(|(_, v)| empty(v))
-                .map(|(n, _)| n.clone()),
+        .find_map(|r| match (r.var.as_str(), r.first.as_deref()) {
+            ("outputs", _) => {
+                first_empty(outputs, r.first.as_ref()).map(|name| format!("outputs.{name}"))
+            }
+            ("run", Some("steps") | None) => {
+                first_empty(steps, r.second.as_ref()).map(|name| format!("run.steps.{name}"))
+            }
+            _ => None,
         })
 }
 

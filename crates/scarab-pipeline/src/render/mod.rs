@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::scope::{BoundValue, InputSources, OutputSource, Scope, ScopeInputs, Shape, Source};
+use crate::scope::{
+    BoundValue, InputSources, InstanceSource, OutputSource, Scope, ScopeInputs, Shape, Source,
+};
 use crate::step::RegistryAuth;
 use crate::{cel, params, ParamSpec};
 
@@ -624,13 +626,6 @@ fn bind_inputs(
     wanted: Option<&BTreeSet<String>>,
 ) -> Result<Bound, String> {
     let results = launched.map(|(r, _)| r);
-    let coordinate = |m: &BTreeMap<String, String>| {
-        Value::Object(
-            m.iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect(),
-        )
-    };
     let mut ctx = Map::new();
     // The Run's checked `event` values (ADR-0076 §9) are trigger facts, not
     // a caller's values: every scope reads them, a library's included.
@@ -647,7 +642,11 @@ fn bind_inputs(
         if let Some((_, statuses)) = launched {
             ctx.insert(
                 "run".into(),
-                run_value(statuses.keys().map(|id| (id, id)), statuses),
+                run_value(
+                    statuses.keys().map(|id| (id, id)),
+                    &BTreeMap::new(),
+                    statuses,
+                ),
             );
         }
         ctx.insert(
@@ -809,8 +808,12 @@ fn bind_inputs(
         // A scope whose `inputs` are the Run's reads Step ids as compiled; a
         // library scope reads the names the compiler mapped.
         let run = match &scope.inputs {
-            ScopeInputs::Run => run_value(statuses.keys().map(|id| (id, id)), statuses),
-            ScopeInputs::Bound(_) => run_value(scope.run_steps.iter(), statuses),
+            ScopeInputs::Run => run_value(
+                statuses.keys().map(|id| (id, id)),
+                &scope.run_lists,
+                statuses,
+            ),
+            ScopeInputs::Bound(_) => run_value(scope.run_steps.iter(), &scope.run_lists, statuses),
         };
         ctx.insert("run".into(), run);
     }
@@ -832,12 +835,16 @@ fn bind_inputs(
 
 /// The value of `run`: `{"steps": {<name>: {"status": <status>}}}` for each
 /// `(name, compiled id)` whose Step has a status. A name without one is
-/// absent, so a template that reads it does not render.
+/// absent, so a template that reads it does not render. Each name in
+/// `lists`, a matrix Step (ADR-0095 §1), is the list of its legs in
+/// expansion order, each `{"matrix": {<dim>: <value>}, "status": <status>}`;
+/// a leg without a status has no `status`.
 fn run_value<'a>(
     names: impl Iterator<Item = (&'a String, &'a String)>,
+    lists: &BTreeMap<String, Vec<InstanceSource>>,
     statuses: &StepStatuses,
 ) -> Value {
-    let steps: Map<String, Value> = names
+    let mut steps: Map<String, Value> = names
         .filter_map(|(name, id)| {
             let status = statuses.get(id)?;
             let mut entry = Map::new();
@@ -845,9 +852,32 @@ fn run_value<'a>(
             Some((name.clone(), Value::Object(entry)))
         })
         .collect();
+    for (name, legs) in lists {
+        let list = legs
+            .iter()
+            .map(|leg| {
+                let mut entry = Map::new();
+                entry.insert("matrix".into(), coordinate(&leg.matrix));
+                if let Some(status) = statuses.get(&leg.step) {
+                    entry.insert("status".into(), Value::String(status.clone()));
+                }
+                Value::Object(entry)
+            })
+            .collect();
+        steps.insert(name.clone(), Value::Array(list));
+    }
     let mut run = Map::new();
     run.insert("steps".into(), Value::Object(steps));
     Value::Object(run)
+}
+
+/// A matrix coordinate as a value: `{<dimension>: <value>}`.
+fn coordinate(m: &BTreeMap<String, String>) -> Value {
+    Value::Object(
+        m.iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect(),
+    )
 }
 
 /// The expression of a template that is exactly one `${{ e }}`, which
@@ -1012,6 +1042,7 @@ mod tests {
             matrix: BTreeMap::new(),
             caller: Some(Box::new(Scope::run())),
             run_steps: BTreeMap::new(),
+            run_lists: BTreeMap::new(),
         }
     }
 
@@ -1646,6 +1677,7 @@ mod tests {
             matrix: BTreeMap::new(),
             caller: Some(Box::new(Scope::run())),
             run_steps: BTreeMap::new(),
+            run_lists: BTreeMap::new(),
         };
         let res = results(json!({
             "x/build[arch=a]": { "image": { "digest": "d" } },

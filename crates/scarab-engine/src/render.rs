@@ -382,9 +382,12 @@ pub(crate) async fn skip_when_launch_refusal(
 /// (ADR-0094 §1), by [`scarab_pipeline::decide_skip_when`] with the Run's
 /// stored facts, as [`decide_gate_condition`] gathers them, in the scope
 /// [`scarab_pipeline::skip_when_scope`] gives: a plugin gate's condition
-/// reads its caller's scope. A Run this server does not know the IR version
-/// of, or a scope that does not read, decides no value. `steps` are the
-/// Run's Steps, read with the decision. `Err` is the store failing.
+/// reads its caller's scope, and a Run stored before
+/// [`scarab_pipeline::IR_VERSION_MATRIX_LISTS`] reads the `skip_scope`
+/// stored beside the condition, where a matrix need is a list, so it keeps
+/// the reading it was compiled with. A Run this server does not know the
+/// IR version of, or a scope that does not read, decides no value. `steps`
+/// are the Run's Steps, read with the decision. `Err` is the store failing.
 pub(crate) async fn decide_skip_when(
     db: &dyn Db,
     run: &RunId,
