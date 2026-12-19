@@ -1250,7 +1250,9 @@ async fn run_drain(
     let published = match published_root(&memo, &snapshot, outputs, cache_dirs).await {
         Ok(p) => {
             let base = p.clone().unwrap_or_else(|| snapshot.clone());
-            publish_inherited(&memo, &base, &inherited).await.map(|g| g.or(p))
+            publish_inherited(&memo, &base, &inherited)
+                .await
+                .map(|g| g.or(p))
         }
         Err(e) => Err(e),
     };

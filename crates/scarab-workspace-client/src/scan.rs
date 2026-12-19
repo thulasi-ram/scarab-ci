@@ -59,9 +59,7 @@ pub(crate) async fn durable_label_plan(
         }
         Err(
             PruneError::MissingPath(_) | PruneError::UnsafePath(_) | PruneError::InheritedPath(_),
-        ) => {
-            return Ok(LabelPlan::Pruned(std::collections::HashSet::new()))
-        }
+        ) => return Ok(LabelPlan::Pruned(std::collections::HashSet::new())),
     };
     // The published closure, over the memo — which now also holds the
     // parents the prune or exclusion minted through its `put_tree`.

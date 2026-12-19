@@ -117,7 +117,8 @@ fn absorb(found: &mut BTreeMap<String, Inherited>, root: usize, manifest: &FlatM
 
 /// `a/b/c` → `a`, `a/b`.
 fn parent_paths(path: &str) -> impl Iterator<Item = String> + '_ {
-    path.match_indices('/').map(move |(i, _)| path[..i].to_string())
+    path.match_indices('/')
+        .map(move |(i, _)| path[..i].to_string())
 }
 
 /// Apply `inherited` over `base` (the root the drain would publish): each path

@@ -1176,4 +1176,130 @@ mod tests {
             None
         );
     }
+
+    /// The inherited-path graft's tree surgery (ADR 0096 §4): inserting
+    /// creates the missing parents with the given metadata, removing drops
+    /// only the leaf, replacing swaps the entry in place, and each result is
+    /// the tree a hand-built equivalent hashes to. Removal under a file or
+    /// from an absent path is a no-op; inserting under a file is refused.
+    ///
+    /// Mutations killed: parents created without their upstream mode; a
+    /// removal that takes the parent directory too; a replace that appends a
+    /// second entry; a silent no-op where a parent was replaced by a file.
+    #[tokio::test]
+    async fn replace_at_inserts_removes_and_replaces_like_a_hand_built_tree() {
+        let cas = MemCas::default();
+        let web = dir(&cas, "web", vec![file("app.js", "app")]).await;
+        let root = cas
+            .put_tree(vec![file("README", "readme"), web.clone()])
+            .await
+            .unwrap();
+        let leaf = TreeEntry {
+            name: "ignored: replace_at names the leaf".into(),
+            target: TreeTarget::Blob(BlobHash(sha256_hex(b"inherited"))),
+            mode: Some(0o100_644),
+            mtime_ms: Some(7),
+        };
+        let named = |name: &str| TreeEntry {
+            name: name.into(),
+            ..leaf.clone()
+        };
+
+        // Insert two levels down: both parents are created, with the metadata
+        // of their upstream directories.
+        let parents = [
+            content::FlatDir {
+                path: "notes".into(),
+                mode: Some(0o040_750),
+                mtime_ms: Some(5),
+            },
+            content::FlatDir {
+                path: "notes/sub".into(),
+                mode: Some(0o040_700),
+                mtime_ms: None,
+            },
+        ];
+        let inserted = replace_at(
+            &cas,
+            &root,
+            "notes/sub/release.md",
+            Some(leaf.clone()),
+            &parents,
+        )
+        .await
+        .unwrap();
+        let sub = cas.put_tree(vec![named("release.md")]).await.unwrap();
+        let notes = cas
+            .put_tree(vec![TreeEntry {
+                name: "sub".into(),
+                target: TreeTarget::Tree(sub),
+                mode: Some(0o040_700),
+                mtime_ms: None,
+            }])
+            .await
+            .unwrap();
+        let expected = cas
+            .put_tree(vec![
+                file("README", "readme"),
+                web.clone(),
+                TreeEntry {
+                    name: "notes".into(),
+                    target: TreeTarget::Tree(notes),
+                    mode: Some(0o040_750),
+                    mtime_ms: Some(5),
+                },
+            ])
+            .await
+            .unwrap();
+        assert_eq!(inserted, expected, "insert with created parents");
+
+        // Remove a leaf: its directory stays, empty.
+        let removed = replace_at(&cas, &root, "web/app.js", None, &[])
+            .await
+            .unwrap();
+        let expected = cas
+            .put_tree(vec![
+                file("README", "readme"),
+                dir(&cas, "web", vec![]).await,
+            ])
+            .await
+            .unwrap();
+        assert_eq!(removed, expected, "remove the leaf only");
+
+        // Replace in place, through a `./` spelling of the path.
+        let replaced = replace_at(&cas, &root, "./README", Some(leaf.clone()), &[])
+            .await
+            .unwrap();
+        let expected = cas
+            .put_tree(vec![named("README"), web.clone()])
+            .await
+            .unwrap();
+        assert_eq!(replaced, expected, "replace in place, no second entry");
+
+        // Removal from an absent path or under a file changes nothing.
+        for absent in ["nope", "web/nope.js", "README/x", "nope/deeper/x"] {
+            assert_eq!(
+                replace_at(&cas, &root, absent, None, &[]).await.unwrap(),
+                root,
+                "{absent} removes nothing"
+            );
+        }
+        // Inserting under a file the step put where a parent directory was is
+        // refused, naming the parent.
+        match replace_at(&cas, &root, "README/x", Some(leaf.clone()), &[]).await {
+            Err(PruneError::InheritedPath(detail)) => {
+                assert!(detail.contains("`README`"), "{detail}")
+            }
+            other => panic!("expected InheritedPath, got {other:?}"),
+        }
+        for unsafe_path in ["", "/abs", "a/../b"] {
+            assert!(
+                matches!(
+                    replace_at(&cas, &root, unsafe_path, None, &[]).await,
+                    Err(PruneError::UnsafePath(_))
+                ),
+                "{unsafe_path:?} must be refused"
+            );
+        }
+    }
 }
