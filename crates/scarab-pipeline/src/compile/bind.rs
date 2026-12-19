@@ -347,6 +347,8 @@ fn bound_to_a_literal_not_a_name(name: &str, level: &Level<'_>) -> bool {
     bindings.get(name).is_some_and(|b| match &b.value {
         BoundValue::Literal(v) => !v.as_str().is_some_and(is_connection_name),
         BoundValue::Template(_) => false,
+        // A file is never a connection name.
+        BoundValue::File(_) => true,
     })
 }
 
@@ -465,6 +467,7 @@ pub(crate) fn bind_with(
         let binding = match value {
             BoundValue::Literal(v) => Binding::literal(v),
             BoundValue::Template(t) => Binding::template(t, p),
+            BoundValue::File(f) => Binding::file(f),
         };
         bindings.insert(p.name.clone(), binding);
     }

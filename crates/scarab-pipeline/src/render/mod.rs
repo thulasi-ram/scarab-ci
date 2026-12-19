@@ -689,7 +689,7 @@ fn bind_inputs(
                 .iter()
                 .filter_map(|(_, b)| match &b.value {
                     BoundValue::Template(t) => Some(t.as_str()),
-                    BoundValue::Literal(_) => None,
+                    BoundValue::Literal(_) | BoundValue::File(_) => None,
                 })
                 .collect();
             // The caller's inputs these templates read, when only some are
@@ -732,6 +732,12 @@ fn bind_inputs(
                 let template = match &binding.value {
                     BoundValue::Literal(v) => {
                         values.insert(name.clone(), v.clone());
+                        continue;
+                    }
+                    // The library's own path: where the Step finds the
+                    // Run's file, in `inputs` and `SCARAB_PARAM_<NAME>`.
+                    BoundValue::File(p) => {
+                        values.insert(name.clone(), Value::String(p.path().to_string()));
                         continue;
                     }
                     BoundValue::Template(t) => t,
@@ -1048,6 +1054,7 @@ mod tests {
                             match value {
                                 BoundValue::Literal(v) => Binding::literal(v),
                                 BoundValue::Template(t) => Binding::template(t, &param(n, ty)),
+                                BoundValue::File(p) => Binding::file(p),
                             },
                         )
                     })

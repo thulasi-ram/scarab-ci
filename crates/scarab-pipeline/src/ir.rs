@@ -6,6 +6,7 @@
 
 use crate::cel::shown;
 use crate::params::Interface;
+use crate::scope::{file_placements, FilePlacement};
 use crate::step::{
     is_false, Gate, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec,
 };
@@ -188,6 +189,33 @@ impl PipelineIr {
             .iter()
             .filter(|s| s.deploy)
             .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Every place one of the Run's file inputs lands (ADR 0096 §4): each
+    /// file input at the path the interface declares, then each placement a
+    /// library Step's `with:` binds, once per input and path, ordered by
+    /// path, then input. A Run stores the file once for each. When two
+    /// library inputs place the same file at the same path, the smaller
+    /// `max_size` is kept.
+    pub fn file_placements(&self) -> Vec<FilePlacement> {
+        let declared = &self.interface.inputs;
+        let mut all = file_placements(None, declared);
+        for step in self.steps.iter().filter(|s| s.gate.is_none()) {
+            all.extend(file_placements(step.scope.as_ref(), declared));
+        }
+        let mut kept: std::collections::BTreeMap<(String, String), Option<u64>> =
+            std::collections::BTreeMap::new();
+        for p in all {
+            let key = (p.path().to_string(), p.input().to_string());
+            let limit = kept.entry(key).or_insert(p.max_size());
+            *limit = match (*limit, p.max_size()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        kept.into_iter()
+            .map(|((path, input), max_size)| FilePlacement::new(input, path, max_size))
             .collect()
     }
 }

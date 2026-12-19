@@ -51,7 +51,8 @@ pub use render::{
     StepStatuses, Templates,
 };
 pub use scope::{
-    reads_run_inputs, Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs,
+    file_placements, reads_run_inputs, Binding, BoundValue, FilePlacement, Guard, InstanceSource,
+    OutputSource, Scope, ScopeInputs,
 };
 
 pub use compile::limits::{

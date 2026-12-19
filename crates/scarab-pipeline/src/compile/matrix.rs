@@ -85,6 +85,8 @@ pub(crate) fn resolve_matrix_inputs(
         }
         let value = match bindings.and_then(|b| b.get(&name)).map(|b| &b.value) {
             Some(BoundValue::Literal(v)) => v,
+            // A file input has no default, refused above.
+            Some(BoundValue::File(_)) => continue,
             Some(BoundValue::Template(t)) => {
                 diagnostics.push(format!(
                     "{reads}, which the caller's `with:` binds to the template `{}`; a matrix \
