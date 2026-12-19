@@ -407,8 +407,13 @@ struct InMemoryState {
     /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
     gate_resolve_race: Option<(StepId, Timestamp)>,
     /// The `uploads` rows, by id (implemented beside Run creation, which
-    /// will claim them).
+    /// claims them).
     uploads: std::collections::BTreeMap<String, scarab_engine::ports::Upload>,
+    /// The `run_file_inputs` rows, per Run, in insertion order.
+    run_file_roots: HashMap<RunId, Vec<scarab_engine::ports::RunFileRoot>>,
+    /// Test-only one-shot fault: the next `run_file_roots` read fails with a
+    /// backend error. See [`InMemoryDb::fail_next_run_file_roots`].
+    run_file_roots_failure: bool,
 }
 
 /// An in-memory [`Db`] for tests: an append-only event log, run/step state
