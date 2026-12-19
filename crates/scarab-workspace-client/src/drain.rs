@@ -31,6 +31,20 @@ pub fn drain_fence_key(run: &str, step: &str, attempt: &str) -> String {
     )
 }
 
+/// The fence attempt of a Run-level file (ADR 0096 §3): empty, which no
+/// Step Attempt's `a<n>` ever is.
+pub const RUN_FILE_FENCE_ATTEMPT: &str = "";
+
+/// The fence step under which a Run's creation drains the file its input
+/// `param` took, placed at `path`: `param:<param>@<path>`. With
+/// [`RUN_FILE_FENCE_ATTEMPT`] the fence `(run, this, "")` is the Run's own,
+/// never a Step's: [`drain_fence_key`] length-prefixes each part, and no
+/// Step's fence has an empty attempt. Input names are identifiers, so the
+/// first `@` ends the name.
+pub fn run_file_fence_step(param: &str, path: &str) -> String {
+    format!("param:{param}@{path}")
+}
+
 /// One in-Pod drain's outcome, as posted to and read back from the Depot
 /// (stage-1 drain: `POST /v1/drains` / `GET /v1/drains/{fence_key}`).
 ///
@@ -164,6 +178,20 @@ mod tests {
     /// kind's spelling drifts from `OutputContract|Ingest|RecordPost`) and the
     /// rendezvous silently forks: the helper would post records the CP-side
     /// deserializer drops or defaults.
+    /// A Run-level file's fence never shares a key with a Step's fence,
+    /// even one whose authored step id spells the same text.
+    #[test]
+    fn a_run_file_fence_differs_from_every_step_fence() {
+        let step = run_file_fence_step("notes", "notes/release.md");
+        assert_eq!(step, "param:notes@notes/release.md");
+        let file = drain_fence_key("r1", &step, RUN_FILE_FENCE_ATTEMPT);
+        assert_ne!(file, drain_fence_key("r1", &step, "a1"));
+        assert_ne!(
+            file,
+            drain_fence_key("r1", &run_file_fence_step("notes", "other.md"), "")
+        );
+    }
+
     #[test]
     fn a_drain_record_serialises_to_the_contract_field_names_exactly() {
         let rec = DrainRecord {
