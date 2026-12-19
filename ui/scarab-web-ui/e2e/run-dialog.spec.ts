@@ -74,3 +74,25 @@ test("a run whose steps get no secrets says so, on the run and on the step", asy
   await page.getByRole("button", { name: /^build/ }).first().click();
   await expect(page.getByText("so this step gets none of the secrets it declares")).toHaveCount(0);
 });
+
+// A file input: the picked file waits in a confirm card with the download
+// warning until Upload is pressed; the run then names the Upload. The mock's
+// upload endpoint answers from src/mock/runs.ts (`mockUpload`).
+test("a file input is picked, confirmed, uploaded, and the run names the upload", async ({ page }) => {
+  await page.goto("/acme/scarab/run");
+  await page.getByRole("button", { name: /^release-notes$/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run release-notes" });
+  await expect(dialog).toContainText("Upload notes to start the run.");
+  const chooser = page.waitForEvent("filechooser");
+  await dialog.getByRole("button", { name: "Choose file" }).click();
+  await (await chooser).setFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# 0.8.2\n") });
+  await expect(dialog).toContainText("Upload this file?");
+  await expect(dialog).toContainText("Anyone who can view this project's Runs will be able to download notes.md.");
+  await dialog.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Replace" })).toBeVisible();
+  await dialog.getByRole("textbox", { name: "version" }).fill("0.8.2");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [body] = (await dispatches(page)) as { pipeline: string; params: Record<string, unknown> }[];
+  expect(body).toMatchObject({ pipeline: "release-notes", params: { notes: { upload: "upl_mock1" }, version: "0.8.2" } });
+});

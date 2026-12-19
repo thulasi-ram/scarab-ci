@@ -37,6 +37,9 @@ const PALETTE = "mono";
 
 // The run the README's run view shows (RUN_ID in src/mock/runs.ts).
 const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
+// The run that reused an earlier run's file (FILE_REUSED_RUN_ID in
+// src/mock/runs.ts).
+const FILE_REUSED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d42";
 
 const SHOTS = [
   {
@@ -73,6 +76,50 @@ const SHOTS = [
       await page.getByRole("button", { name: "New secret" }).first().click();
       await page.getByPlaceholder("NAME").fill("NPM_PUBLISH_TOKEN");
       await page.getByPlaceholder("value (write-only)").fill("x".repeat(24));
+    },
+  },
+  {
+    // usage/file-parameters.mdx: a picked file in the Run dialog, waiting
+    // for Upload, with the download warning.
+    name: "file-input-confirm",
+    path: "/acme/scarab/run",
+    size: [1485, 812],
+    files: ["ui/scarab-docs-ui/src/assets/file-input-confirm.jpg"],
+    async act(page) {
+      await page.getByRole("button", { name: /^release-notes$/ }).click();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: "Choose file" }).click();
+      await (await chooser).setFiles({
+        name: "release-notes-0.8.2.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# 0.8.2\n\n".repeat(200)),
+        lastModified: CLOCK.getTime(),
+      });
+      await page.getByRole("textbox", { name: "version" }).fill("0.8.2");
+    },
+  },
+  {
+    // usage/file-parameters.mdx: "New run with these inputs" on a run with a
+    // file: the file comes along from that run.
+    name: "file-input-run-again",
+    path: `/acme/scarab/runs/${FILE_REUSED_RUN_ID}`,
+    size: [1485, 812],
+    files: ["ui/scarab-docs-ui/src/assets/file-input-run-again.jpg"],
+    async act(page) {
+      await page.getByRole("tab", { name: /Inputs/ }).click();
+      await page.getByRole("button", { name: "New run with these inputs" }).first().click();
+      await page.getByRole("dialog", { name: "Run release-notes" }).getByText("from Run #126").waitFor();
+    },
+  },
+  {
+    // usage/file-parameters.mdx: the Run page's Files table with Download.
+    name: "file-input-run-page",
+    path: `/acme/scarab/runs/${FILE_REUSED_RUN_ID}`,
+    size: [1485, 812],
+    files: ["ui/scarab-docs-ui/src/assets/file-input-run-page.jpg"],
+    async act(page) {
+      await page.getByRole("tab", { name: /Inputs/ }).click();
+      await page.getByRole("columnheader", { name: "File" }).waitFor();
     },
   },
 ];
