@@ -43,26 +43,33 @@ use scarab_workspace_client::{run_file_fence_step, WorkspaceClient, RUN_FILE_FEN
 use super::{registry, token, upload_req, uri, Auth};
 use crate::step_up_harness::*;
 
-const SECRET: &[u8] = b"dispatch-file-input-secret";
-const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+pub(super) const SECRET: &[u8] = b"dispatch-file-input-secret";
+pub(super) const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 /// Nothing listens here: a store against it fails at once.
-const CLOSED: &str = "http://127.0.0.1:9";
+pub(super) const CLOSED: &str = "http://127.0.0.1:9";
 
 const NOTES: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: read, image: busybox }]\n";
 const SMALL: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md, max_size: 4 }\nsteps: [{ id: read, image: busybox }]\n";
 const WHEN: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nconcurrency:\n  group: \"g-${{ inputs.notes }}\"\nsteps:\n  - { id: kept, image: busybox, when: \"inputs.notes == 'notes/release.md'\" }\n  - { id: off, image: busybox, when: \"inputs.notes != 'notes/release.md'\" }\n";
 const TWO: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: a, type: file, path: a.md }\n    - { name: b, type: file, path: b.md }\nsteps: [{ id: read, image: busybox }]\n";
+/// `notes`, also placed by a library Step at `docs/in.md`.
+const PLACED: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps:\n  - { id: read, image: busybox }\n  - { id: lib, invoke: file:.scarab/lib/doc.yaml, with: { doc: \"${{ inputs.notes }}\" } }\n";
+const DOC_LIBRARY: &str = "interface: { inputs: [{ name: doc, type: file, path: docs/in.md }] }\nsteps: [{ id: s, image: busybox }]\n";
 
-fn forge() -> FakeForge {
+/// The forge: `notes`, `small`, `two`, `when` and `placed` (with its
+/// library) at `main`.
+pub(super) fn forge() -> FakeForge {
     FakeForge::new()
         .with_file(".scarab/notes.yaml", NOTES)
+        .with_file(".scarab/placed.yaml", PLACED)
+        .with_file(".scarab/lib/doc.yaml", DOC_LIBRARY)
         .with_file(".scarab/small.yaml", SMALL)
         .with_file(".scarab/two.yaml", TWO)
         .with_file(".scarab/when.yaml", WHEN)
         .with_commit("refs/heads/main", SHA)
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -135,20 +142,20 @@ impl ObjectStore for Staging {
 /// The Data Depot on a real port, with a gate in front of its blob PUTs, a
 /// count of its `422` answers to drain records, and a switch that answers
 /// the next record with the Depot's own retryable 422.
-struct Depot {
-    base: String,
+pub(super) struct Depot {
+    pub(super) base: String,
     blob_gate: Arc<Gate>,
     incomplete: Arc<AtomicUsize>,
     refuse_next_record: Arc<AtomicBool>,
     _warm: tempfile::TempDir,
     _cold: Arc<tempfile::TempDir>,
-    pool: sqlx::PgPool,
+    pub(super) pool: sqlx::PgPool,
     db: Option<crate::common::TestDb>,
 }
 
 impl Depot {
     /// A Depot over a fresh database, or `None` without a test Postgres.
-    async fn start() -> Option<Depot> {
+    pub(super) async fn start() -> Option<Depot> {
         let (tdb, _pg) = crate::common::fresh_pg().await?;
         let pool = tdb.pool.clone();
         let cold = Arc::new(tempfile::tempdir().unwrap());
@@ -235,7 +242,7 @@ impl Depot {
     }
 
     /// The control plane's `browse` client.
-    fn browse(&self) -> WorkspaceClient {
+    pub(super) fn browse(&self) -> WorkspaceClient {
         let exp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -247,15 +254,15 @@ impl Depot {
         )
     }
 
-    async fn cleanup(mut self) {
+    pub(super) async fn cleanup(mut self) {
         if let Some(db) = self.db.take() {
             db.cleanup().await;
         }
     }
 }
 
-struct World {
-    h: Harness,
+pub(super) struct World {
+    pub(super) h: Harness,
     staging: Arc<Staging>,
 }
 
@@ -266,6 +273,16 @@ async fn world_with(
     depot: Option<&str>,
     limits: UploadLimits,
     policies: Option<Arc<InMemoryPolicies>>,
+) -> World {
+    world_reading(depot, limits, policies, None).await
+}
+
+/// [`world_with`], reading a Run's stored files through `reader`.
+pub(super) async fn world_reading(
+    depot: Option<&str>,
+    limits: UploadLimits,
+    policies: Option<Arc<InMemoryPolicies>>,
+    reader: Option<Arc<dyn Cas>>,
 ) -> World {
     let registry = registry().await;
     let staging = Arc::new(Staging::default());
@@ -278,6 +295,10 @@ async fn world_with(
             .with_upload_limits(limits)
             .with_forge(Arc::new(forge()))
             .with_run_file_depot(files);
+        let st = match reader {
+            Some(cas) => st.with_workspace_cas(cas),
+            None => st,
+        };
         match policies {
             Some(p) => st.with_policies(p),
             None => st,
@@ -295,7 +316,7 @@ async fn world(depot: Option<&str>) -> World {
 
 impl World {
     /// `who` uploads `bytes` as `notes.md`; the Upload's id.
-    async fn upload(&self, s: &Sess, bytes: &[u8]) -> String {
+    pub(super) async fn upload(&self, s: &Sess, bytes: &[u8]) -> String {
         let (st, b) = self
             .h
             .send(upload_req(
@@ -324,11 +345,11 @@ impl World {
             .unwrap();
     }
 
-    async fn upload_row(&self, id: &str) -> Upload {
+    pub(super) async fn upload_row(&self, id: &str) -> Upload {
         self.h.db.upload(id).await.unwrap().expect("the Upload row")
     }
 
-    async fn runs(&self) -> usize {
+    pub(super) async fn runs(&self) -> usize {
         self.h.db.list_runs(100).await.unwrap().len()
     }
 }
@@ -352,7 +373,7 @@ fn row(id: &str, bytes: &[u8], now: i64) -> Upload {
     }
 }
 
-fn dispatch_body(pipeline: &str, params: Value) -> Value {
+pub(super) fn dispatch_body(pipeline: &str, params: Value) -> Value {
     json!({ "ref": "refs/heads/main", "pipeline": pipeline, "params": params })
 }
 
@@ -377,7 +398,7 @@ fn named_run(body: &Value) -> RunId {
 }
 
 /// The reason a Run's creation failed with, from its event log.
-async fn creation_failure(db: &dyn Db, run: &RunId) -> String {
+pub(super) async fn creation_failure(db: &dyn Db, run: &RunId) -> String {
     db.events(run)
         .await
         .unwrap()
@@ -489,7 +510,8 @@ async fn a_dispatch_stores_the_file_under_the_runs_fence_and_pins_it() {
 /// id, so it tells nobody whether another person's id exists. Claimed is
 /// 409 naming the Run. An id named twice, a file over `max_size` or over
 /// the server's cap, and a staged object missing or changed are 400. A
-/// `from_run` value and a text value are 400 with what to send.
+/// `from_run` naming no Run of the Project is 400, and a text value is 400
+/// with what to send.
 /// Kills: an owner rule missing a column; an oracle (a distinct answer for
 /// someone else's id); a size check on the wrong cap; trusting the row's
 /// digest without reading the bytes; any refusal that leaves a Run row.
@@ -504,7 +526,8 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
         let text = body.as_str().unwrap_or_default().replace(id, "<id>");
         assert_eq!(
             text,
-            "invalid launch parameters: upload `<id>`: no unexpired Upload of yours in this Project"
+            "invalid launch parameters:\n  - upload `<id>`: no unexpired Upload of yours in this \
+             Project"
         );
     };
     let (st, b) = dispatch(&w, &s, json!({ "upload": "no-such-upload" })).await;
@@ -633,7 +656,7 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
     assert!(
         b.as_str()
             .unwrap()
-            .contains("reusing a Run's file is not supported yet"),
+            .contains("Run `r1` has no file `notes` in this Project that this Run can reuse"),
         "{b}"
     );
     let (st, b) = dispatch(&w, &s, json!("release.md")).await;
@@ -1078,4 +1101,112 @@ async fn a_policy_on_file_inputs_denies_before_any_row() {
     assert!(b.to_string().contains("no files over one byte"), "{b}");
     assert_eq!(w.runs().await, 0);
     assert_eq!(w.upload_row(&id).await.claimed_by_run, None);
+}
+
+/// A file a library Step places at its own path is stored once more, under
+/// its own fence: two rows for the one input, each root holding the bytes
+/// at its own path and nothing else. The Run page lists the input once, at
+/// the Pipeline's path, and the download serves it.
+/// Kills: a store that drains one path only (the library Step fails at
+/// launch); a root holding both paths (the library Step sees the
+/// Pipeline's path); one `file_params` entry per row.
+#[tokio::test]
+async fn a_library_placement_is_stored_under_its_own_fence() {
+    let Some(depot) = Depot::start().await else {
+        return;
+    };
+    let browse = depot.browse();
+    let w = world_reading(
+        Some(&depot.base),
+        UploadLimits::default(),
+        None,
+        Some(Arc::new(depot.browse()) as Arc<dyn Cas>),
+    )
+    .await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let id = w.upload(&s, b"hello").await;
+
+    let (st, b) = w
+        .h
+        .cookie(
+            "POST",
+            "/v1/repos/acme/web/dispatch",
+            Some(dispatch_body("placed", json!({ "notes": { "upload": id } }))),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let run = RunId(b["id"].as_str().unwrap().to_string());
+
+    let rows = w.h.db.run_file_roots(&run).await.unwrap();
+    let placed: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r.param.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        placed,
+        [("notes", "docs/in.md"), ("notes", "notes/release.md")]
+    );
+    assert_ne!(rows[0].root, rows[1].root, "each path is its own root");
+    for row in &rows {
+        assert_eq!(row.upload_id.as_deref(), Some(id.as_str()));
+        let record = browse
+            .drain_record(
+                &run.0,
+                &run_file_fence_step("notes", &row.path),
+                RUN_FILE_FENCE_ATTEMPT,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("no drain record at the fence of `{}`", row.path));
+        assert_eq!(record.root, row.root);
+        // Walk the root: one entry per level, down to the file.
+        let mut tree = TreeHash(row.root.clone());
+        let segments: Vec<&str> = row.path.split('/').collect();
+        for (i, segment) in segments.iter().enumerate() {
+            let entries = browse.tree_entries(&tree).await.unwrap();
+            assert_eq!(entries.len(), 1, "{}: {entries:?}", row.path);
+            assert_eq!(entries[0].name, *segment);
+            match &entries[0].target {
+                TreeTarget::Tree(next) if i + 1 < segments.len() => tree = next.clone(),
+                TreeTarget::Blob(blob) if i + 1 == segments.len() => {
+                    assert_eq!(browse.get_blob(blob).await.unwrap(), b"hello");
+                }
+                other => panic!("{}: unexpected {other:?} at `{segment}`", row.path),
+            }
+        }
+    }
+
+    let (st, status) = w
+        .h
+        .cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{status}");
+    let files = status["file_params"].as_array().expect("file_params");
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["name"], "notes");
+    assert_eq!(files[0]["path"], "notes/release.md");
+    assert_eq!(files[0]["filename"], "notes.md");
+    assert_eq!(files[0]["size"], 5);
+    assert_eq!(files[0]["sha256"], sha256(b"hello"));
+    assert_eq!(files[0]["uploader"], "wes");
+    assert!(files[0].get("from_run").is_none(), "{files:?}");
+
+    let resp =
+        w.h.app
+            .clone()
+            .oneshot(cookie_req(
+                "GET",
+                &format!("/v1/runs/{}/params/notes/file", run.0),
+                None,
+                &s,
+            ))
+            .await
+            .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"hello");
+    depot.cleanup().await;
 }

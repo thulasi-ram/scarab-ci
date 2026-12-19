@@ -34,7 +34,7 @@ use crate::step_up_harness::*;
 /// One CAS tier: blobs and trees in memory, a way to lose them all, and a
 /// way to make every read fail as a store that does not answer.
 #[derive(Default)]
-struct MemTier {
+pub(super) struct MemTier {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
     trees: Mutex<HashMap<String, Vec<TreeEntry>>>,
     down: Mutex<Option<String>>,
@@ -43,13 +43,13 @@ struct MemTier {
 impl MemTier {
     /// Lose every object, as an expired fence's packs, or a Depot volume
     /// that no longer holds them.
-    fn forget_all(&self) {
+    pub(super) fn forget_all(&self) {
         self.blobs.lock().unwrap().clear();
         self.trees.lock().unwrap().clear();
     }
 
     /// Fail every read from now on with `why`.
-    fn go_down(&self, why: &str) {
+    pub(super) fn go_down(&self, why: &str) {
         *self.down.lock().unwrap() = Some(why.into());
     }
 
