@@ -40,6 +40,9 @@ pub(crate) async fn gates_for_compile(
                 scarab_pipeline::PluginGateDef {
                     interface: def.interface.clone(),
                     manifest_sha256: i.manifest_sha256.clone(),
+                    connection_slots: Some(
+                        i.manifest.connections.iter().map(|s| s.name.clone()).collect(),
+                    ),
                 },
             );
         }

@@ -2,6 +2,7 @@
 //! a plugin gate) and the path a repository library resolves to.
 
 use crate::ir::library_name_error;
+use crate::step::StepSpec;
 
 /// What an `invoke:` names (ADR-0076 §1), parsed from its prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +32,15 @@ impl InvokeTarget {
 /// with the invoke step's own id.
 pub(crate) fn is_plugin_invoke(raw: &str) -> bool {
     matches!(parse_invoke_target(raw), Ok(InvokeTarget::Plugin(_)))
+}
+
+/// Whether `step` is a node at its own level, read as a Step by its id: a
+/// Step that invokes nothing, or a plugin gate. A library invoke is read
+/// through the outputs it exposes instead.
+pub(crate) fn is_own_node(step: &StepSpec) -> bool {
+    step.invoke
+        .as_ref()
+        .is_none_or(|i| i.target().is_some_and(is_plugin_invoke))
 }
 
 /// Parse an `invoke:` value into its [`InvokeTarget`] (ADR-0076 §1). Every

@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// [`MAX_INLINE_DIAGNOSTICS`] problems.
 pub(super) fn inline_invokes(
     steps: &[StepSpec],
+    run_params: &[ParamSpec],
     libs: LibsRef<'_>,
 ) -> Result<Vec<StepSpec>, Vec<String>> {
     let mut diagnostics = Vec::new();
@@ -48,6 +49,7 @@ pub(super) fn inline_invokes(
         scope: &root,
         library: None,
         late: &late,
+        run_params,
     };
     let out = inline_level(
         steps,
@@ -333,7 +335,7 @@ fn inline_level(
                 ));
             }
         }
-        let Some(raw_target) = &step.invoke else {
+        let Some(invoke) = &step.invoke else {
             // `with:` supplies inputs to a library — meaningless off an invoke step.
             if !step.with.is_empty() {
                 diagnostics.push(format!(
@@ -358,6 +360,12 @@ fn inline_level(
             ) {
                 return out;
             }
+            continue;
+        };
+        // The map form's own problems (ADR 0097 §2): no kind or two, an
+        // unknown key, `connections:` beside a library.
+        diagnostics.extend(invoke.problems().iter().map(|p| format!("{who}: {p}")));
+        let Some(raw_target) = invoke.target() else {
             continue;
         };
         // Every expansion counts, so invokes that fail cannot fan out
@@ -667,6 +675,7 @@ fn inline_level(
                 scope: &lib_scope,
                 library: Some((&label, &lib.interface.inputs)),
                 late: &late,
+                run_params: &[],
             },
             stack,
             budget,

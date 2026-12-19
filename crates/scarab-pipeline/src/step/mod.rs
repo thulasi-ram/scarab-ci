@@ -10,6 +10,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+mod invoke;
+pub(crate) use invoke::is_connection_name;
+pub use invoke::{ConnectionChoice, Invoke};
+
 /// One step. The step contract (ADR-0008) is an OCI `image` + a `command`; the
 /// rest are DAG/placement modifiers. In authored YAML a step may carry a
 /// [`matrix`](StepSpec::matrix); after [`compile_yaml`] that field is always
@@ -77,13 +81,15 @@ pub struct StepSpec {
     /// it inlines *at compile time*, named with a prefix: `file:<path>` (a
     /// repo-relative library file, read at the caller's ref; no absolute
     /// paths, no `..`, no remote forms), `lib:<name>` (a library
-    /// installed in the org) or `plugin:<installation>/<gate>` (not available
-    /// yet). The step launches nothing itself; [`compile_with_libraries`]
+    /// installed in the org) or `plugin:<installation>/<gate>` (a plugin
+    /// gate). Written as that string or as a map naming one kind, where a
+    /// plugin gate may also choose its `connections:` (ADR 0097 §2; see
+    /// [`Invoke`]). The step launches nothing itself; [`compile_with_libraries`]
     /// flattens the library's steps into the caller's DAG, id-namespaced by
     /// this step's id (`deploy/build`), with `needs` rewritten across the
     /// seam. After compile this field is always `None` (like `matrix`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invoke: Option<String>,
+    pub invoke: Option<Invoke>,
     /// Inputs supplied to an invoked library (ADR-0038), `name → value`. Only
     /// meaningful on an [`invoke`](StepSpec::invoke) step. Validated at compile
     /// against the library's [`Interface::inputs`] (every required input present,
@@ -358,6 +364,14 @@ pub struct PluginGateSpec {
     /// ([`check_gate_outputs`](crate::check_gate_outputs)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputSpec>,
+    /// The connection the gate uses in each slot it names (ADR 0097 §2):
+    /// slot to a connection name or exactly `${{ inputs.<name> }}`, which
+    /// Run creation decides. A slot left out uses its connection `default`.
+    /// Left out of the IR when empty, so a gate that names none is stored
+    /// as before; one that names any raises the IR version to
+    /// [`IR_VERSION_PLUGIN_CONNECTIONS`](crate::IR_VERSION_PLUGIN_CONNECTIONS).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<String, ConnectionChoice>,
 }
 
 impl PluginGateSpec {
@@ -378,6 +392,11 @@ pub struct PluginGateDef {
     /// SHA-256 of the installation's approved manifest, recorded as the
     /// gate's `origin` content hash.
     pub manifest_sha256: String,
+    /// The connection slots the manifest declares, which an invoke's
+    /// `connections:` may name (ADR 0097 §2). `None` for an offline
+    /// stand-in ([`unresolved_plugin_gate_stubs`](crate::unresolved_plugin_gate_stubs)),
+    /// which accepts any slot.
+    pub connection_slots: Option<BTreeSet<String>>,
 }
 
 /// A gate Step's `gate:` (ADR-0091 §1): the gate's kind, and the settings

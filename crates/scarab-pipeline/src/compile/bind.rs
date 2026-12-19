@@ -2,15 +2,15 @@
 //! read, its outputs, plugin gates, and placement maps.
 
 use super::LibsRef;
-use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarget};
+use crate::compile::library::{is_own_node, is_plugin_invoke, parse_invoke_target, InvokeTarget};
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOURCE_BYTES};
 use crate::ir::PipelineIr;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, ParamType};
 use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
 use crate::step::Gate;
 use crate::step::{
-    CoordinatePlacement, MatrixDimension, OriginEntry, OriginKind, PlacementProfiles,
-    PluginGateDef, PluginGateSpec, StepSpec, When,
+    is_connection_name, ConnectionChoice, CoordinatePlacement, MatrixDimension, OriginEntry,
+    OriginKind, PlacementProfiles, PluginGateDef, PluginGateSpec, StepSpec, When,
 };
 use crate::validate::checks::own_templates;
 use crate::validate::interface::check_with;
@@ -59,6 +59,7 @@ pub(super) fn plugin_gate_nodes(
             ));
         }
     }
+    let connections = plugin_connections(step, installation, def, level, diagnostics);
     let before = diagnostics.len();
     params::validate_param_specs(&def.interface.inputs, &what, diagnostics);
     check_with(step, &what, &def.interface.inputs, diagnostics);
@@ -174,6 +175,7 @@ pub(super) fn plugin_gate_nodes(
                 installation: installation.to_string(),
                 gate: gate.to_string(),
                 outputs: def.interface.outputs.clone(),
+                connections: connections.clone(),
             });
             for n in bound.with_needs.iter().chain(&skip_needs) {
                 if !node.needs.0.contains(n) {
@@ -207,6 +209,104 @@ pub(super) fn plugin_gate_nodes(
             node
         })
         .collect()
+}
+
+/// The connection an `invoke: plugin:` Step chooses for each slot it names
+/// (ADR 0097 §2), checked: the plugin declares the slot (an offline
+/// stand-in accepts any), and the value is a connection name or exactly one
+/// read of an input known when the Run is created ([`connection_input_problem`]).
+/// Whether a name is bound, and whether the slot holds several, is Run
+/// creation's to decide. Every copy of a matrix invoke gets the same map.
+fn plugin_connections(
+    step: &StepSpec,
+    installation: &str,
+    def: &PluginGateDef,
+    level: &Level<'_>,
+    diagnostics: &mut Vec<String>,
+) -> BTreeMap<String, ConnectionChoice> {
+    let mut out = BTreeMap::new();
+    let Some(invoke) = &step.invoke else {
+        return out;
+    };
+    let at = match level.library {
+        Some((l, _)) => format!("library `{l}`, step `{}`:", step.id),
+        None => format!("step `{}`:", step.id),
+    };
+    for (slot, choice) in invoke.connection_choices() {
+        if let Some(slots) = def.connection_slots.as_ref().filter(|s| !s.contains(slot)) {
+            let declared = if slots.is_empty() {
+                "none".to_string()
+            } else {
+                slots
+                    .iter()
+                    .map(|s| format!("`{s}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            diagnostics.push(format!(
+                "{at} plugin `{installation}` declares no connection slot `{slot}`; it declares \
+                 {declared}"
+            ));
+            continue;
+        }
+        let choice = match choice {
+            Ok(c) => c,
+            Err(why) => {
+                diagnostics.push(format!("{at} {why}"));
+                continue;
+            }
+        };
+        if let Some(name) = choice.input_name() {
+            if let Some(why) = connection_input_problem(&name, level) {
+                diagnostics.push(format!("{at} `connections.{slot}` reads `inputs.{name}`{why}"));
+                continue;
+            }
+        }
+        out.insert(slot.to_string(), choice);
+    }
+    out
+}
+
+/// Why `inputs.<name>` at `level` cannot choose a connection, as the rest of
+/// a sentence that begins with the read; `None` when it can. It must be
+/// declared (a library's `interface.inputs`, or the Pipeline file's launch
+/// parameters), a `string` or a `choice` whose options are all connection
+/// names, and not bound by a caller to a template that reads `outputs` or
+/// `run`: a connection is decided when the Run is created.
+fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
+    let (declared, by) = match level.library {
+        Some((_, inputs)) => (inputs, "the library"),
+        None => (level.run_params, "the Pipeline"),
+    };
+    let Some(p) = declared.iter().find(|p| p.name == name) else {
+        return Some(format!(", which {by} does not declare in `interface.inputs`"));
+    };
+    match p.r#type {
+        ParamType::String => {}
+        ParamType::Choice => {
+            let bad = p.options.iter().flatten().find(|o| !is_connection_name(o));
+            if let Some(option) = bad {
+                return Some(format!(
+                    ", whose option `{option}` is not a connection name: lowercase letters, \
+                     digits and `-`, at most 63 characters, starting and ending with a letter \
+                     or digit"
+                ));
+            }
+        }
+        other => {
+            let ty = format!("{other:?}").to_lowercase();
+            return Some(format!(
+                ", which is a `{ty}`; a connection name comes only from a `string` or `choice` \
+                 input"
+            ));
+        }
+    }
+    level.late.contains(name).then(|| {
+        format!(
+            ": a connection is decided when the Run is created; `inputs.{name}` has no value \
+             until a step launches"
+        )
+    })
 }
 
 /// A library's or a plugin gate's inputs, bound by an invoke step's `with:`
@@ -365,6 +465,10 @@ pub(crate) struct Level<'a> {
     /// `outputs`, directly or through the caller's own inputs: they have no
     /// value until a Step launches, so a `when:` cannot read them.
     pub(crate) late: &'a BTreeSet<String>,
+    /// The Pipeline file's launch parameters (its `interface.inputs`), which
+    /// its `${{ inputs.<name> }}` reads; empty inside a library, whose inputs
+    /// are in [`library`](Self::library).
+    pub(crate) run_params: &'a [ParamSpec],
 }
 
 /// The `outputs.<name>` reads of templates written at one level: each name
@@ -502,7 +606,7 @@ fn status_view(
     let Some((label, _)) = level.library else {
         return view;
     };
-    let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
+    let own = |s: &&StepSpec| is_own_node(s);
     for expr in exprs {
         let Ok(reads) = cel::reads(expr) else {
             continue;
@@ -562,15 +666,15 @@ pub(super) fn exposed_outputs(
     steps
         .iter()
         .filter_map(|s| {
-            let raw = s.invoke.as_ref()?;
+            let raw = s.invoke.as_ref()?.target();
             // A plugin gate is one node with the invoke's id: it is read as
             // a Step, not through a view.
-            if is_plugin_invoke(raw) {
+            if raw.is_some_and(is_plugin_invoke) {
                 return None;
             }
             let outputs = (s.matrix.is_none())
                 .then(|| {
-                    let target = parse_invoke_target(raw).ok()?;
+                    let target = parse_invoke_target(raw?).ok()?;
                     let src = match &target {
                         InvokeTarget::File(key) => libs.files.get(key)?.as_str(),
                         InvokeTarget::Lib(name) => libs.installed.get(name)?.content.as_str(),
@@ -634,7 +738,7 @@ fn output_view(
         // A Step here, by its id or, for a matrixed Step, one instance's id
         // (`build[os=linux]`), which its authored id fans onto.
         let sibling = siblings.iter().find(|s| {
-            s.invoke.as_deref().is_none_or(is_plugin_invoke)
+            is_own_node(s)
                 && (*name == s.id
                     || name
                         .strip_prefix(s.id.as_str())

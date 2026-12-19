@@ -232,6 +232,10 @@ pub(crate) enum AdmissionRefusal {
     /// a gate (missing-gate mode `refuse`, ADR-0078 §3); or an Environment
     /// approval gate has a `gate.approve_when` (ADR-0091 §2).
     ApprovalGate { messages: Vec<String> },
+    /// A plugin gate names a connection (ADR 0097 §2) that Run creation
+    /// cannot use. Until Run creation decides connection names, every such
+    /// Run is refused. Each message names the Step.
+    PluginConnection { messages: Vec<String> },
 }
 
 /// What admission fixed for a Run besides its governance (ADR-0076 §9),
@@ -551,7 +555,8 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::CloudIdentity { messages } => {
             Refusal::CloudIdentity(messages).to_string()
         }
-        AdmissionRefusal::ApprovalGate { messages } => messages.join("; "),
+        AdmissionRefusal::ApprovalGate { messages }
+        | AdmissionRefusal::PluginConnection { messages } => messages.join("; "),
     }
 }
 

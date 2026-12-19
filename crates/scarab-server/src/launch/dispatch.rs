@@ -162,6 +162,9 @@ pub enum DispatchError {
     /// approval gate has a `gate.approve_when` (ADR-0091 §2).
     #[error("{}", .0.join("; "))]
     ApprovalGate(Vec<String>),
+    /// A plugin gate names a connection the Run cannot use (ADR 0097 §2).
+    #[error("{}", .0.join("; "))]
+    PluginConnection(Vec<String>),
     #[error(transparent)]
     Db(DbError),
 }
@@ -194,7 +197,8 @@ impl From<DispatchError> for ApiError {
             | DispatchError::Sandbox(_)
             | DispatchError::RegistryCredential(_)
             | DispatchError::CloudIdentity(_)
-            | DispatchError::ApprovalGate(_)) => ApiError::Denied(refused.to_string()),
+            | DispatchError::ApprovalGate(_)
+            | DispatchError::PluginConnection(_)) => ApiError::Denied(refused.to_string()),
             other => ApiError::BadRequest(other.to_string()),
         }
     }
@@ -786,5 +790,8 @@ pub async fn dispatch_run_via(
         }
         AdmissionRefusal::CloudIdentity { messages } => DispatchError::CloudIdentity(messages),
         AdmissionRefusal::ApprovalGate { messages } => DispatchError::ApprovalGate(messages),
+        AdmissionRefusal::PluginConnection { messages } => {
+            DispatchError::PluginConnection(messages)
+        }
     })
 }
