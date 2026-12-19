@@ -45,10 +45,12 @@ pub(super) fn inline_invokes(
     // The Pipeline file's own scope: `inputs` are the Run's launch parameters.
     let root = Scope::run();
     let late = BTreeSet::new();
+    let composed = BTreeSet::new();
     let level = Level {
         scope: &root,
         library: None,
         late: &late,
+        composed: &composed,
         run_params,
     };
     let out = inline_level(
@@ -617,6 +619,7 @@ fn inline_level(
         let BoundWith {
             bindings,
             late,
+            composed,
             caller_view,
             caller_run_steps,
             with_needs,
@@ -675,6 +678,7 @@ fn inline_level(
                 scope: &lib_scope,
                 library: Some((&label, &lib.interface.inputs)),
                 late: &late,
+                composed: &composed,
                 run_params: &[],
             },
             stack,

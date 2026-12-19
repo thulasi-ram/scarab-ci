@@ -82,13 +82,17 @@ impl Invoke {
                 match value {
                     serde_json::Value::Object(slots) => {
                         for (slot, v) in slots {
-                            // A value that is not text is kept as its JSON,
-                            // so the refusal quotes what was written.
-                            let text = match v {
-                                serde_json::Value::String(s) => s.clone(),
-                                other => other.to_string(),
-                            };
-                            connections.insert(slot.clone(), text);
+                            match v {
+                                serde_json::Value::String(text) => {
+                                    connections.insert(slot.clone(), text.clone());
+                                }
+                                // A number, a bool or null is not a name,
+                                // even where its text would be one.
+                                other => problems.push(format!(
+                                    "`connections.{slot}` must be text: a connection name or \
+                                     exactly `${{{{ inputs.<name> }}}}`, not `{other}`"
+                                )),
+                            }
                         }
                     }
                     _ => problems.push(
@@ -230,13 +234,15 @@ impl Serialize for ConnectionChoice {
 }
 
 impl<'de> Deserialize<'de> for ConnectionChoice {
-    /// What the compiler stored: an input read, or else a name. Run
-    /// creation checks a name against what the slot holds.
+    /// What the compiler stored: a connection name or exactly one input
+    /// read. Any other text is an error, so a stored IR cannot carry a name
+    /// the compiler would refuse.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        Ok(match exact_input_name(&text) {
-            Some(_) => ConnectionChoice::Input(text),
-            None => ConnectionChoice::Name(text),
+        ConnectionChoice::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "`{text}` is neither a connection name nor exactly `${{{{ inputs.<name> }}}}`"
+            ))
         })
     }
 }

@@ -9,7 +9,7 @@ use crate::params::{ParamSpec, ParamType};
 use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
 use crate::step::Gate;
 use crate::step::{
-    is_connection_name, ConnectionChoice, CoordinatePlacement, MatrixDimension, OriginEntry,
+    exact_input_name, is_connection_name, ConnectionChoice, CoordinatePlacement, MatrixDimension, OriginEntry,
     OriginKind, PlacementProfiles, PluginGateDef, PluginGateSpec, StepSpec, When,
 };
 use crate::validate::checks::own_templates;
@@ -298,18 +298,36 @@ fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
             }
         }
         other => {
-            let ty = format!("{other:?}").to_lowercase();
+            let ty = other.as_str();
             return Some(format!(
                 ", which is a `{ty}`; a connection name comes only from a `string` or `choice` \
                  input"
             ));
         }
     }
-    level.late.contains(name).then(|| {
-        format!(
+    if level.late.contains(name) {
+        return Some(format!(
             ": a connection is decided when the Run is created; `inputs.{name}` has no value \
              until a step launches"
-        )
+        ));
+    }
+    (level.composed.contains(name) || bound_to_a_literal_not_a_name(name, level)).then(|| {
+        ", which a caller's `with:` binds to text other than a connection name or exactly \
+         `${{ inputs.<name> }}`; a connection comes only from a name or a launch parameter \
+         passed down unchanged"
+            .to_string()
+    })
+}
+
+/// Whether this level's input `name` is bound to a literal (a caller's
+/// `with:` value or the input's default) that is not a connection name.
+fn bound_to_a_literal_not_a_name(name: &str, level: &Level<'_>) -> bool {
+    let ScopeInputs::Bound(bindings) = &level.scope.inputs else {
+        return false;
+    };
+    bindings.get(name).is_some_and(|b| match &b.value {
+        BoundValue::Literal(v) => !v.as_str().is_some_and(is_connection_name),
+        BoundValue::Template(_) => false,
     })
 }
 
@@ -319,6 +337,10 @@ pub(crate) struct BoundWith {
     pub(crate) bindings: BTreeMap<String, Binding>,
     /// The inputs bound to a template that reads `outputs` or `run`.
     pub(crate) late: BTreeSet<String>,
+    /// The inputs bound to a template that is not exactly one read of a
+    /// launch parameter or of a caller's input passed down unchanged: text
+    /// built from other values, which cannot choose a connection.
+    pub(crate) composed: BTreeSet<String>,
     /// The `outputs` view of the caller scope the templates render in.
     pub(crate) caller_view: BTreeMap<String, OutputSource>,
     /// The `run.steps` view of that scope ([`status_view`]).
@@ -352,6 +374,7 @@ pub(crate) fn bind_with(
     let who = format!("{at} `with:`");
     let mut bindings: BTreeMap<String, Binding> = BTreeMap::new();
     let mut late: BTreeSet<String> = BTreeSet::new();
+    let mut composed: BTreeSet<String> = BTreeSet::new();
     let mut with_reads: OutputNames = Vec::new();
     let mut with_templates: Vec<&str> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
@@ -383,6 +406,14 @@ pub(crate) fn bind_with(
                         .any(|i| reads_run(raw[i.inner.clone()].trim()))
                 {
                     late.insert(p.name.clone());
+                }
+                // Anything but one input passed down whole (ADR 0097 §2): a
+                // connection decided from it would be built from text.
+                let passed_down = exact_input_name(raw).filter(|n| {
+                    !level.composed.contains(n) && !bound_to_a_literal_not_a_name(n, level)
+                });
+                if passed_down.is_none() {
+                    composed.insert(p.name.clone());
                 }
                 with_reads.extend(reads);
                 with_templates.push(raw.as_str());
@@ -450,6 +481,7 @@ pub(crate) fn bind_with(
     BoundWith {
         bindings,
         late,
+        composed,
         caller_view,
         caller_run_steps,
         with_needs,
@@ -469,6 +501,10 @@ pub(crate) struct Level<'a> {
     /// `outputs`, directly or through the caller's own inputs: they have no
     /// value until a Step launches, so a `when:` cannot read them.
     pub(crate) late: &'a BTreeSet<String>,
+    /// This level's inputs a caller binds to text other than one launch
+    /// parameter or caller input passed down unchanged ([`BoundWith::composed`]):
+    /// they cannot choose a connection. Empty for the Pipeline file.
+    pub(crate) composed: &'a BTreeSet<String>,
     /// The Pipeline file's launch parameters (its `interface.inputs`), which
     /// its `${{ inputs.<name> }}` reads; empty inside a library, whose inputs
     /// are in [`library`](Self::library).
