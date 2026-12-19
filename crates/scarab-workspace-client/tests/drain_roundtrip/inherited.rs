@@ -11,7 +11,7 @@ use std::path::Path;
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
 use scarab_storage::content::{FlatEntry, FlatManifest};
-use scarab_storage::TreeHash;
+use scarab_storage::{Cas as _, TreeHash};
 use scarab_workspace_client::{DrainErrorKind, DrainRecord};
 
 use crate::harness::{far_future, Harness, SECRET};

@@ -2681,6 +2681,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/repos/{org}/{repo}/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Store a file for a later Run's `type: file` input. */
+        post: operations["upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs": {
         parameters: {
             query?: never;
@@ -8970,6 +8987,25 @@ export interface components {
              *     again here.
              */
             source: string;
+        };
+        /** @description A stored Upload. */
+        UploadResponse: {
+            /**
+             * Format: int64
+             * @description Unix ms after which an Upload no Run took is deleted.
+             */
+            expires_at: number;
+            /** @description The file name as stored. */
+            filename: string;
+            /** @description The Upload's id: what a dispatch names for the file input. */
+            id: string;
+            /** @description Lowercase hex SHA-256 of the bytes. */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            size: number;
         };
         /** @description The gate a suspended Run is held at ([`RunSummaryDto::waiting_for`]). */
         WaitingForDto: {
@@ -16882,6 +16918,98 @@ export interface operations {
             };
             /** @description coverage annotations not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upload: {
+        parameters: {
+            query: {
+                /**
+                 * @description The file's name, shown with the Run. Control and bidirectional
+                 *     formatting characters are removed; empty after that, or longer than
+                 *     255 characters, is 400.
+                 */
+                filename: string;
+                /**
+                 * @description The input's `max_size`, when the client knows it: a lower cap than
+                 *     the server's for this request. The Run checks the input's own
+                 *     `max_size` again when it takes the file.
+                 */
+                max_size?: number;
+            };
+            header?: never;
+            path: {
+                /** @description the Project's org */
+                org: string;
+                /** @description the Project's name */
+                repo: string;
+            };
+            cookie?: never;
+        };
+        /** @description the file's bytes */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Stored. It is deleted 24 hours later unless a Run took it */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadResponse"];
+                };
+            };
+            /** @description no `filename`, a `filename` empty once control and bidirectional characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the caller may not write in the Project, a cookie request without its CSRF token, an API token whose operation list does not name `repo.upload`, or an app (an OAuth token or a Plugin): only a person uploads a file */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the org has no such Project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the body was not received within 5 minutes; nothing is stored */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the body is larger than the server's cap (`SCARAB_FILE_PARAM_MAX_BYTES`, at most 10 MiB) or the request's `max_size`; nothing is stored. JSON `{code: "upload_too_large", message}` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server reads as many uploads as it allows at once, or has no object storage; try again later */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

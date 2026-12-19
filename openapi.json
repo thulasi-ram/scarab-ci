@@ -10182,6 +10182,107 @@
         ]
       }
     },
+    "/v1/repos/{org}/{repo}/uploads": {
+      "post": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "Store a file for a later Run's `type: file` input.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the Project's org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "the Project's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "description": "The file's name, shown with the Run. Control and bidirectional\nformatting characters are removed; empty after that, or longer than\n255 characters, is 400.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_size",
+            "in": "query",
+            "description": "The input's `max_size`, when the client knows it: a lower cap than\nthe server's for this request. The Run checks the input's own\n`max_size` again when it takes the file.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "the file's bytes",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Stored. It is deleted 24 hours later unless a Run took it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "no `filename`, a `filename` empty once control and bidirectional characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early"
+          },
+          "403": {
+            "description": "the caller may not write in the Project, a cookie request without its CSRF token, an API token whose operation list does not name `repo.upload`, or an app (an OAuth token or a Plugin): only a person uploads a file"
+          },
+          "404": {
+            "description": "the org has no such Project"
+          },
+          "408": {
+            "description": "the body was not received within 5 minutes; nothing is stored"
+          },
+          "413": {
+            "description": "the body is larger than the server's cap (`SCARAB_FILE_PARAM_MAX_BYTES`, at most 10 MiB) or the request's `max_size`; nothing is stored. JSON `{code: \"upload_too_large\", message}`"
+          },
+          "429": {
+            "description": "the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later"
+          },
+          "503": {
+            "description": "this server reads as many uploads as it allows at once, or has no object storage; try again later"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/runs": {
       "get": {
         "tags": [
@@ -22483,6 +22584,42 @@
           }
         },
         "additionalProperties": false
+      },
+      "UploadResponse": {
+        "type": "object",
+        "description": "A stored Upload.",
+        "required": [
+          "id",
+          "filename",
+          "size",
+          "sha256",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms after which an Upload no Run took is deleted."
+          },
+          "filename": {
+            "type": "string",
+            "description": "The file name as stored."
+          },
+          "id": {
+            "type": "string",
+            "description": "The Upload's id: what a dispatch names for the file input."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of the bytes."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes.",
+            "minimum": 0
+          }
+        }
       },
       "WaitingForDto": {
         "type": "object",

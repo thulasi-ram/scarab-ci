@@ -21,7 +21,6 @@ use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use scarab_engine::ports::{SignedInVia, Upload, UPLOAD_TTL_MS};
-use scarab_engine::stores::UploadStore;
 use scarab_engine::{DbError, Timestamp};
 use scarab_identity::{Action, PrincipalTokenKind};
 
@@ -113,7 +112,9 @@ pub(crate) async fn upload(
     }
     let project = stored_project(&st, &org, &repo).await?;
     let limits = st.uploads.limits;
-    let cap = q.max_size.map_or(limits.max_bytes, |m| m.min(limits.max_bytes));
+    let cap = q
+        .max_size
+        .map_or(limits.max_bytes, |m| m.min(limits.max_bytes));
     let declared = declared_length(&headers);
     if declared.is_some_and(|n| n > cap) {
         return Err(too_large(cap));
@@ -125,7 +126,10 @@ pub(crate) async fn upload(
     if held.count >= limits.unclaimed_count
         || held.bytes + declared.unwrap_or(0) > limits.unclaimed_bytes
     {
-        return Err(unclaimed_full(limits.unclaimed_count, limits.unclaimed_bytes));
+        return Err(unclaimed_full(
+            limits.unclaimed_count,
+            limits.unclaimed_bytes,
+        ));
     }
     let _slot = st.uploads.try_take(&uploader).map_err(|no| match no {
         NoSlot::Person(n) => ApiError::TooManyRequests(format!(
@@ -148,7 +152,10 @@ pub(crate) async fn upload(
         })??;
     let size = bytes.len() as u64;
     if held.bytes + size > limits.unclaimed_bytes {
-        return Err(unclaimed_full(limits.unclaimed_count, limits.unclaimed_bytes));
+        return Err(unclaimed_full(
+            limits.unclaimed_count,
+            limits.unclaimed_bytes,
+        ));
     }
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
 
@@ -258,7 +265,9 @@ async fn read_capped(body: Body, cap: u64, declared: Option<u64>) -> Result<Vec<
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| {
-            ApiError::BadRequest(format!("the file's body ended early: {e}; nothing is stored"))
+            ApiError::BadRequest(format!(
+                "the file's body ended early: {e}; nothing is stored"
+            ))
         })?;
         if (buf.len() + chunk.len()) as u64 > cap {
             return Err(too_large(cap));
@@ -326,7 +335,9 @@ mod tests {
             clean_filename("  re\u{202E}lease\u{0007}\t.md\u{2066} ").unwrap(),
             "release.md"
         );
-        for c in ['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202D}', '\u{2069}'] {
+        for c in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202D}', '\u{2069}',
+        ] {
             assert_eq!(clean_filename(&format!("a{c}b")).unwrap(), "ab", "{c:?}");
         }
         assert_eq!(clean_filename("dir/notes.md").unwrap(), "dir/notes.md");

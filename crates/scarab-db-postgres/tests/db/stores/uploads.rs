@@ -54,7 +54,9 @@ async fn contract(db: &dyn UploadStore) {
 
     // At 120: amy's b (200) and d (150); a has expired, c is claimed, e is bob's.
     assert_eq!(
-        db.unclaimed_uploads_of("amy", Timestamp(120)).await.unwrap(),
+        db.unclaimed_uploads_of("amy", Timestamp(120))
+            .await
+            .unwrap(),
         UploadTotals {
             count: 2,
             bytes: 100
@@ -144,16 +146,16 @@ async fn the_sweep_never_deletes_an_upload_a_claim_holds() {
 
     let sweep = {
         let db = db.clone();
-        tokio::spawn(async move {
-            db.take_expired_unclaimed_uploads(Timestamp(1000), 10)
-                .await
-        })
+        tokio::spawn(async move { db.take_expired_unclaimed_uploads(Timestamp(1000), 10).await })
     };
     wait_until_blocked(&pool, "%WITH doomed%").await;
     claim.commit().await.unwrap();
 
     let taken = sweep.await.unwrap().unwrap();
-    assert!(taken.is_empty(), "the sweep took a claimed Upload: {taken:?}");
+    assert!(
+        taken.is_empty(),
+        "the sweep took a claimed Upload: {taken:?}"
+    );
     let row = db.upload("u1").await.unwrap().expect("the row stays");
     assert_eq!(row.claimed_by_run, Some(RunId("r1".into())));
     tdb.cleanup().await;

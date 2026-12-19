@@ -22,7 +22,12 @@ use super::*;
 
 /// The stored row of a 201's answer, after checking the answer against it
 /// and the object against `bytes`.
-async fn stored(db: &InMemoryDb, store: &InMemoryObjectStore, answer: &Value, bytes: &[u8]) -> Upload {
+async fn stored(
+    db: &InMemoryDb,
+    store: &InMemoryObjectStore,
+    answer: &Value,
+    bytes: &[u8],
+) -> Upload {
     let id = answer["id"].as_str().expect("an id");
     let row = db.upload(id).await.unwrap().expect("a row");
     let sha = format!("{:x}", Sha256::digest(bytes));
@@ -53,14 +58,32 @@ async fn a_member_uploads_and_the_row_records_how_they_signed_in() {
     let pat = token(&w.h, "wes", "wes-ci", PrincipalTokenKind::Issued, None).await;
 
     let cases: [(Auth<'_>, &[u8], SignedInVia, Option<&str>); 3] = [
-        (Auth::Cookie(&browser), b"release notes\n", SignedInVia::Session, None),
-        (Auth::Bearer(&cli.id), b"\x00\x01binary\xff", SignedInVia::CliSession, None),
-        (Auth::Bearer(&pat), b"from a token", SignedInVia::ApiToken, Some("wes-ci")),
+        (
+            Auth::Cookie(&browser),
+            b"release notes\n",
+            SignedInVia::Session,
+            None,
+        ),
+        (
+            Auth::Bearer(&cli.id),
+            b"\x00\x01binary\xff",
+            SignedInVia::CliSession,
+            None,
+        ),
+        (
+            Auth::Bearer(&pat),
+            b"from a token",
+            SignedInVia::ApiToken,
+            Some("wes-ci"),
+        ),
     ];
     for (auth, bytes, via, token_id) in cases {
-        let (st, answer) = w
-            .h
-            .send(upload_req(&uri("notes.md", ""), auth, Body::from(bytes.to_vec())))
+        let (st, answer) =
+            w.h.send(upload_req(
+                &uri("notes.md", ""),
+                auth,
+                Body::from(bytes.to_vec()),
+            ))
             .await;
         assert_eq!(st, StatusCode::CREATED, "{via:?}: {answer}");
         assert_eq!(answer["filename"], "notes.md");
@@ -125,7 +148,12 @@ async fn refusals_of_the_caller_come_before_the_body_is_read() {
 
     let cases: Vec<(&str, Auth<'_>, StatusCode, Option<&str>)> = vec![
         ("nobody", Auth::Nobody, StatusCode::UNAUTHORIZED, None),
-        ("a Viewer", Auth::Cookie(&reader), StatusCode::FORBIDDEN, None),
+        (
+            "a Viewer",
+            Auth::Cookie(&reader),
+            StatusCode::FORBIDDEN,
+            None,
+        ),
         (
             "a cookie without its CSRF token",
             Auth::CookieWithoutCsrf(&member),
@@ -140,7 +168,12 @@ async fn refusals_of_the_caller_come_before_the_body_is_read() {
         ),
         // An OAuth token is accepted only at its audience: on a core route it
         // authenticates nothing.
-        ("an app's OAuth token", Auth::Bearer(&app), StatusCode::UNAUTHORIZED, None),
+        (
+            "an app's OAuth token",
+            Auth::Bearer(&app),
+            StatusCode::UNAUTHORIZED,
+            None,
+        ),
     ];
     for (who, auth, want, code) in cases {
         let (body, polled) = tripwire_body();
@@ -202,9 +235,8 @@ async fn the_stored_file_name_has_no_control_or_bidi_characters() {
     let w = world(UploadLimits::default()).await;
     let wes = w.h.browser_session(scoped("wes")).await;
     // "re" U+202E "lease" BEL ".md", percent-encoded.
-    let (st, answer) = w
-        .h
-        .send(upload_req(
+    let (st, answer) =
+        w.h.send(upload_req(
             &uri("re%E2%80%AElease%07.md", ""),
             Auth::Cookie(&wes),
             Body::from("x"),
@@ -216,9 +248,12 @@ async fn the_stored_file_name_has_no_control_or_bidi_characters() {
     assert_eq!(row.filename, "release.md");
 
     let (body, polled) = tripwire_body();
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("%E2%80%8F%09", ""), Auth::Cookie(&wes), body))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("%E2%80%8F%09", ""),
+            Auth::Cookie(&wes),
+            body,
+        ))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{answer}");
     assert!(!polled.load(Ordering::SeqCst));

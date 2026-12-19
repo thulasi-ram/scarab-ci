@@ -23,7 +23,11 @@ async fn the_cap_refuses_a_larger_file_and_stores_nothing() {
     let w = world(UploadLimits::with_max_bytes(1024)).await;
     let wes = w.h.browser_session(scoped("wes")).await;
     let send = |extra: &'static str, n: usize| {
-        let req = upload_req(&uri("f", extra), Auth::Cookie(&wes), Body::from(vec![b'x'; n]));
+        let req = upload_req(
+            &uri("f", extra),
+            Auth::Cookie(&wes),
+            Body::from(vec![b'x'; n]),
+        );
         w.h.send(req)
     };
 
@@ -41,7 +45,10 @@ async fn the_cap_refuses_a_larger_file_and_stores_nothing() {
         .insert("content-length", "1025".parse().unwrap());
     let (st, answer) = w.h.send(req).await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
-    assert!(!polled.load(Ordering::SeqCst), "read a body declared too large");
+    assert!(
+        !polled.load(Ordering::SeqCst),
+        "read a body declared too large"
+    );
 
     let (st, answer) = send("", 1024).await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
@@ -76,14 +83,20 @@ async fn uploads_in_progress_are_limited_per_person_and_per_replica() {
         held.push((task, tx));
     }
 
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("fifth", ""), Auth::Cookie(&wes), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("fifth", ""),
+            Auth::Cookie(&wes),
+            Body::from("x"),
+        ))
         .await;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{answer}");
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("other", ""), Auth::Cookie(&amy), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("other", ""),
+            Auth::Cookie(&amy),
+            Body::from("x"),
+        ))
         .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
 
@@ -91,11 +104,18 @@ async fn uploads_in_progress_are_limited_per_person_and_per_replica() {
     let (task, _tx) = held.pop().unwrap();
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("again", ""), Auth::Cookie(&wes), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("again", ""),
+            Auth::Cookie(&wes),
+            Body::from("x"),
+        ))
         .await;
-    assert_eq!(st, StatusCode::CREATED, "the aborted upload's slot is free: {answer}");
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "the aborted upload's slot is free: {answer}"
+    );
 
     for (task, tx) in held {
         tx.send(Ok(Bytes::from_static(b"held"))).await.unwrap();
@@ -121,17 +141,19 @@ async fn a_stalled_body_times_out_and_frees_its_slot() {
     let wes = w.h.browser_session(scoped("wes")).await;
     // The sender stays alive and sends nothing: the body never ends.
     let (body, _polled, _tx) = gated_body();
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("slow", ""), Auth::Cookie(&wes), body))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("slow", ""), Auth::Cookie(&wes), body))
+            .await;
     assert_eq!(st, StatusCode::REQUEST_TIMEOUT, "{answer}");
     assert_eq!(answer["code"], "upload_timed_out", "{answer}");
     assert_eq!(w.objects().await, 0);
 
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("next", ""), Auth::Cookie(&wes), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("next", ""),
+            Auth::Cookie(&wes),
+            Body::from("x"),
+        ))
         .await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
 }
@@ -151,23 +173,28 @@ async fn unclaimed_uploads_are_capped_per_person() {
     let wes = w.h.browser_session(scoped("wes")).await;
     let amy = w.h.browser_session(owner("amy")).await;
     for name in ["one", "two"] {
-        let (st, answer) = w
-            .h
-            .send(upload_req(&uri(name, ""), Auth::Cookie(&wes), Body::from("x")))
+        let (st, answer) =
+            w.h.send(upload_req(
+                &uri(name, ""),
+                Auth::Cookie(&wes),
+                Body::from("x"),
+            ))
             .await;
         assert_eq!(st, StatusCode::CREATED, "{answer}");
     }
     let (body, polled) = tripwire_body();
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("three", ""), Auth::Cookie(&wes), body))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("three", ""), Auth::Cookie(&wes), body))
+            .await;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     assert!(!polled.load(Ordering::SeqCst));
     // Another person's count is their own.
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("amy", ""), Auth::Cookie(&amy), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("amy", ""),
+            Auth::Cookie(&amy),
+            Body::from("x"),
+        ))
         .await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
 
@@ -178,15 +205,13 @@ async fn unclaimed_uploads_are_capped_per_person() {
     .await;
     let wes = w.h.browser_session(scoped("wes")).await;
     let six = || Body::from(vec![b'x'; 6]);
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("a", ""), Auth::Cookie(&wes), six()))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("a", ""), Auth::Cookie(&wes), six()))
+            .await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("b", ""), Auth::Cookie(&wes), six()))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("b", ""), Auth::Cookie(&wes), six()))
+            .await;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     assert_eq!(w.objects().await, 1);
     assert_eq!(w.rows_of("wes").await, 1);

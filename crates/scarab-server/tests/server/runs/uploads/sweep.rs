@@ -50,20 +50,27 @@ async fn the_sweep_deletes_expired_unclaimed_uploads_after_the_grace() {
     }
     let clock: Arc<dyn Clock> = clock;
 
-    let n = sweep_uploads(&db, &store, &clock, "replica-a").await.unwrap();
+    let n = sweep_uploads(&db, &store, &clock, "replica-a")
+        .await
+        .unwrap();
     assert_eq!(n, 1);
     assert_eq!(db.upload("gone").await.unwrap(), None);
     assert!(store.get("uploads/gone").await.is_err(), "the object stays");
     for kept in ["in-grace", "claimed"] {
         assert!(db.upload(kept).await.unwrap().is_some(), "{kept}");
-        assert!(store.get(&format!("uploads/{kept}")).await.is_ok(), "{kept}");
+        assert!(
+            store.get(&format!("uploads/{kept}")).await.is_ok(),
+            "{kept}"
+        );
     }
 
     // Another replica, not the leader, deletes nothing.
     db.insert_upload(&upload("later", NOW - UPLOAD_SWEEP_GRACE_MS - 1, None))
         .await
         .unwrap();
-    let n = sweep_uploads(&db, &store, &clock, "replica-b").await.unwrap();
+    let n = sweep_uploads(&db, &store, &clock, "replica-b")
+        .await
+        .unwrap();
     assert_eq!(n, 0);
     assert!(db.upload("later").await.unwrap().is_some());
 }
