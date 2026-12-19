@@ -1136,8 +1136,9 @@ impl scarab_storage::Cas for EmptyCas {
     }
 }
 
-/// A Run `id` of `acme/web` created from `pipeline`, with its file input
-/// `notes` stored at `root-<id>`, as a dispatch leaves it.
+/// A Run `id` of `acme/<project>` created from `pipeline`, with its file
+/// input `notes` stored at `root-<id>` from amy's Upload `up-<id>`, as a
+/// dispatch leaves it.
 async fn seed_file_run(pg: &PostgresDb, id: &str, project: &str, pipeline: &str) -> RunId {
     use scarab_engine::Timestamp;
     let run = RunId(id.into());
@@ -1163,13 +1164,34 @@ async fn seed_file_run(pg: &PostgresDb, id: &str, project: &str, pipeline: &str)
     )
     .await
     .unwrap();
+    let upload = format!("up-{id}");
+    pg.insert_upload(
+        &scarab_engine::ports::Upload {
+            id: upload.clone(),
+            org: "acme".into(),
+            project: project.into(),
+            object_key: format!("uploads/{upload}"),
+            sha256: "ab".repeat(32),
+            size: 5,
+            filename: "notes.md".into(),
+            uploader: "amy".into(),
+            signed_in_via: scarab_engine::ports::SignedInVia::Session,
+            api_token_id: None,
+            created_at: Timestamp(1),
+            expires_at: Timestamp(CLOCK_START_MS + HOUR_MS),
+            claimed_by_run: None,
+        },
+        scarab_engine::ports::UploadTotals::UNLIMITED,
+    )
+    .await
+    .unwrap();
     pg.insert_run_file_roots(
         &run,
         &[scarab_engine::ports::RunFileRoot {
             param: "notes".into(),
             path: "notes/release.md".into(),
             root: format!("root-{id}"),
-            upload_id: None,
+            upload_id: Some(upload),
             from_run: None,
         }],
         Timestamp(1),
@@ -1183,10 +1205,12 @@ async fn seed_file_run(pg: &PostgresDb, id: &str, project: &str, pipeline: &str)
 /// Run of the same Pipeline file, for the same input. Another Project's
 /// Run gets the generic 400, which names nothing of it; another Pipeline's
 /// Run or another input is 403; the same Pipeline and input get past the
-/// rule (here to "expired": the store holds nothing). No Run is written.
+/// rule (here to "expired": the store holds nothing). A call whose handle
+/// lacks `run.read` may not reuse at all. No Run is written.
 /// Kills: the rule keyed on `oauth` tokens only; the rule checked before
 /// the tenant (an agent reads other Projects' Pipeline paths); "same
-/// Pipeline" compared by `name:` rather than the file.
+/// Pipeline" compared by `name:` rather than the file; a `run.read` check
+/// that reads only the person's token, not the handle.
 #[tokio::test]
 async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     let Some(w) = world().await else {
@@ -1194,7 +1218,7 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     };
     w.fetcher.serve(
         &source('2'),
-        &endpoint_manifest(&["run.cancel", "repo.dispatch"]),
+        &endpoint_manifest(&["run.cancel", "repo.dispatch", "run.read"]),
     );
     upgrade(&w, '2', &image('b')).await;
     let mcp = w.installation("mcp").await;
@@ -1205,22 +1229,31 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
         None,
     );
     put_token(&w.pg, &token).await;
+    let handle = |id: &str, operations: &[&str]| DelegatedCallerHandle {
+        id: id.into(),
+        installation_id: mcp.id.clone(),
+        org: "acme".into(),
+        token_id: "t-reuse".into(),
+        operations: operations.iter().map(|o| o.to_string()).collect(),
+        writes_left: 10,
+        calls_left: 50,
+        created_at: CLOCK_START_MS,
+        heartbeat_at: CLOCK_START_MS,
+        expires_at: CLOCK_START_MS + 10 * 60 * 1000,
+    };
     let value = "scarab_dch_h-reuse";
     DelegatedCallStore::put_delegated_caller_handle(
         &*w.pg,
-        &DelegatedCallerHandle {
-            id: "h-reuse".into(),
-            installation_id: mcp.id.clone(),
-            org: "acme".into(),
-            token_id: "t-reuse".into(),
-            operations: vec!["repo.dispatch".into()],
-            writes_left: 10,
-            calls_left: 50,
-            created_at: CLOCK_START_MS,
-            heartbeat_at: CLOCK_START_MS,
-            expires_at: CLOCK_START_MS + 10 * 60 * 1000,
-        },
+        &handle("h-reuse", &["repo.dispatch", "run.read"]),
         &delegated_caller_handle_hash(value),
+    )
+    .await
+    .unwrap();
+    let no_read = "scarab_dch_h-no-read";
+    DelegatedCallStore::put_delegated_caller_handle(
+        &*w.pg,
+        &handle("h-no-read", &["repo.dispatch"]),
+        &delegated_caller_handle_hash(no_read),
     )
     .await
     .unwrap();
@@ -1243,12 +1276,12 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     seed_file_run(&w.pg, "same", "web", ".scarab/notes.yaml").await;
     let runs = w.pg.list_runs(100).await.unwrap().len();
 
-    let dispatch = |run: &str, param: &str| {
+    let dispatch_with = |handle: &str, run: &str, param: &str| {
         Request::builder()
             .method("POST")
             .uri("/v1/repos/acme/web/dispatch")
             .header("authorization", format!("Bearer tok-{}", mcp.id))
-            .header(DELEGATED_CALLER_HANDLE_HEADER, value)
+            .header(DELEGATED_CALLER_HANDLE_HEADER, handle)
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({
@@ -1260,6 +1293,7 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
             ))
             .unwrap()
     };
+    let dispatch = |run: &str, param: &str| dispatch_with(value, run, param);
 
     let (status, body) = read(send(&broker, dispatch("other-project", "notes")).await).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -1290,6 +1324,15 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
         body.contains("`notes`: the file of Run `same` has expired; upload the file again"),
+        "{body}"
+    );
+
+    // The handle does not hold `run.read`, though the person's token
+    // would.
+    let (status, body) = read(send(&broker, dispatch_with(no_read, "same", "notes")).await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body.contains("`notes`: this token may not read Runs (`run.read`)"),
         "{body}"
     );
 

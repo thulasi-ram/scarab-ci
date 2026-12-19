@@ -597,7 +597,7 @@ async fn refuse_recreated_repo(
         (status = 201, description = "Run created", body = CreateRunResponse),
         (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"),
         (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it"),
-        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"),
+        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"),
         (status = 429, description = "the caller has as many uploads or file dispatches in progress on this server as allowed. No run is created"),
         (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it")
     )
@@ -644,12 +644,9 @@ pub(crate) async fn dispatch(
     let claimant = Claimant {
         subject: principal.subject.clone(),
         may_claim: !caller.is_app(),
-        // Reusing a Run's file reads that Run: a token must name `run.read`
-        // among its operations, beside the dispatch's own.
-        may_read_runs: caller
-            .grant
-            .as_ref()
-            .is_none_or(|t| t.admits_operation(Some("run.read"))),
+        // Reusing a Run's file reads that Run: the token, and a Plugin
+        // call's handle, must name `run.read`.
+        may_read_runs: caller.admits_operation("run.read"),
     };
 
     let run = dispatch_run_via(

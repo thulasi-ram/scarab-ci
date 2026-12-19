@@ -78,9 +78,8 @@ async fn work_of(db: &InMemoryDb, run: &RunId) -> (StepStatus, usize) {
 /// `file_expired` while the CAS lacks `root-f`, and `work` is left as it
 /// was. With `root-f` back, the Retry is accepted.
 /// Kills: one of the three call sites not checking; the check run after the
-/// re-arm; a check over every snapshot of the Run instead of its file roots
-/// (a Run whose step outputs are gone would be refused too; the control
-/// lacks them and is accepted).
+/// re-arm. Ask anyway shares `Intervention::plan_rerun` with the Rerun, so
+/// the Rerun case covers it.
 #[tokio::test]
 async fn rerun_retry_and_the_plan_refuse_a_run_whose_file_has_expired() {
     let db = Arc::new(InMemoryDb::new());

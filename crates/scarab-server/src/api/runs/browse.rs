@@ -147,9 +147,6 @@ pub(crate) async fn download_artifact(
     Ok(resp)
 }
 
-/// A file input's value as the Run stores it (`runs.params`): what the
-/// file was, never where it is. Read here only; the request type is
-/// another.
 /// Download the file a Run took for its file input `name`. The bytes are
 /// read from the Run's own copy in the Data Depot (the tree root stored
 /// while the Run was created), never from the upload, and checked against

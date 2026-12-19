@@ -220,7 +220,7 @@ struct Reused {
     path: String,
     /// The original Upload, copied forward.
     upload_id: Option<String>,
-    /// Who uploaded it first; empty when the Upload row is gone.
+    /// Who uploaded it first.
     uploader: String,
     /// What the source Run records the file is.
     pinned: PinnedFile,
@@ -534,14 +534,18 @@ impl ReuseContext<'_, '_> {
         else {
             return Err(not_reusable(name, &run, &param));
         };
+        // A claimed Upload row is never deleted: a source with none is a Run
+        // whose creation failed after its copy, and its file is not reused.
         let uploader = match &row.upload_id {
             Some(id) => db
                 .upload(id)
                 .await
                 .map_err(FileRefusal::Db)?
-                .map(|u| u.uploader)
-                .unwrap_or_default(),
-            None => String::new(),
+                .map(|u| u.uploader),
+            None => None,
+        };
+        let Some(uploader) = uploader.filter(|u| !u.is_empty()) else {
+            return Err(not_reusable(name, &run, &param));
         };
         let cap = self.storage.cap(spec);
         if stored.size() > cap {

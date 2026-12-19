@@ -99,6 +99,11 @@ pub(crate) async fn file_params_of(
     run: &RunId,
     params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<RunFileParamDto>, DbError> {
+    // A Run with a file always pins it in `params`: one with none reads
+    // nothing more.
+    if !params.keys().any(|k| PinnedFile::of(params, k).is_some()) {
+        return Ok(Vec::new());
+    }
     let declared = declared_file_inputs(db.run_ir(run).await?);
     if declared.is_empty() {
         return Ok(Vec::new());

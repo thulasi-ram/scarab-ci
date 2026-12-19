@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use scarab_engine::ports::RunFileRoot;
+use scarab_engine::ports::{RunFileRoot, SignedInVia, Upload, UploadTotals};
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, RunPipelineSource, Timestamp};
 use scarab_identity::PrincipalTokenKind;
@@ -62,8 +62,9 @@ async fn put_file(cas: &dyn Cas, bytes: &[u8]) -> TreeHash {
 
 /// A Run `id` of `org`/`project` created from `pipeline`, declaring the
 /// file input `notes` at [`PATH`] and the string input `env`, with `notes`
-/// pinned to `pin`. With `stored`, those bytes are in `cas` and the root
-/// row written, as a dispatch leaves them.
+/// pinned to `pin`. With `stored`, those bytes are in `cas`, and the root
+/// row and the Upload `up-<id>` it came from (wes's) are written, as a
+/// dispatch leaves them.
 #[allow(clippy::too_many_arguments)] // one seeded Run's facts
 async fn seed(
     w: &World,
@@ -110,13 +111,34 @@ async fn seed(
     db.set_run_params(&run, &params).await.unwrap();
     if let Some(bytes) = stored {
         let root = put_file(cas, bytes).await;
+        let upload = format!("up-{id}");
+        db.insert_upload(
+            &Upload {
+                id: upload.clone(),
+                org: org.into(),
+                project: project.into(),
+                object_key: format!("uploads/{upload}"),
+                sha256: sha256(bytes),
+                size: bytes.len() as u64,
+                filename: "notes.md".into(),
+                uploader: "wes".into(),
+                signed_in_via: SignedInVia::Session,
+                api_token_id: None,
+                created_at: Timestamp(1),
+                expires_at: Timestamp(2),
+                claimed_by_run: None,
+            },
+            UploadTotals::UNLIMITED,
+        )
+        .await
+        .unwrap();
         db.insert_run_file_roots(
             &run,
             &[RunFileRoot {
                 param: "notes".into(),
                 path: PATH.into(),
                 root: root.0,
-                upload_id: None,
+                upload_id: Some(upload),
                 from_run: None,
             }],
             Timestamp(1),
@@ -149,7 +171,8 @@ fn invalid(text: &str) -> String {
 
 /// Every reuse the dispatch may not make is refused before the Run's first
 /// row. A Run that is unknown, in another Project, in another org, or has
-/// no stored file of that name gets the same text but for the id and the
+/// no stored file of that name, or whose Upload row is gone (so a Policy
+/// would read no uploader), gets the same text but for the id and the
 /// name, so it tells nothing about other Projects; a Run of this Project
 /// spelled in another case is this Project's. A file too large for the
 /// input, one whose bytes are not the source Run's record, one the store
@@ -180,6 +203,10 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
     seed(&w, cas, "globex-run", "globex", "Web", NOTES_FILE, hello, Some(hello)).await;
     seed(&w, cas, "unstored", "acme", "Web", NOTES_FILE, hello, None).await;
     seed(&w, cas, "other-pin", "acme", "Web", NOTES_FILE, b"jello", Some(hello)).await;
+    // A source whose Upload row is gone: its creation failed after the copy
+    // and the sweep took the released Upload.
+    seed(&w, cas, "upload-gone", "acme", "Web", NOTES_FILE, hello, Some(hello)).await;
+    w.h.db.forget_upload("up-upload-gone").await.unwrap();
     let runs = w.runs().await;
 
     for (run, param) in [
@@ -189,6 +216,7 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
         ("src", "env"),
         ("src", "nope"),
         ("unstored", "notes"),
+        ("upload-gone", "notes"),
     ] {
         let (st, b) = dispatch_as(&w, &s, "notes", reuse(run, param)).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{run} {param}: {b}");
