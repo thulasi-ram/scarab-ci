@@ -481,9 +481,10 @@ steps:
   `validate:` rule, like any string input such a step reads.
 - **Only in a library.** A Pipeline file's own matrix is a literal list.
 
-**Reading every instance.** In a library, a step that needs a matrix step of the same library
-and reads `outputs.<step>` gets a list, one entry per instance, in expansion order (dimensions
-sorted by name, the last changing fastest, `exclude` applied):
+**Reading every instance.** A step that needs a matrix step of the same library and reads
+`outputs.<step>` gets a list, one entry per instance, in expansion order (dimensions sorted by
+name, the last changing fastest, `exclude` applied), as a step in a Pipeline file does
+([Reading every instance](/scarab-ci/usage/pipeline-syntax/#reading-every-instance)):
 
 ```
 [ { "matrix": { "arch": "linux/amd64" }, "status": "succeeded", "results": { "image": { … } } },
@@ -507,9 +508,10 @@ gate's `approve_when` reads, follows the same rules
 An input cannot hold a list, so a caller computes the value the gate needs, such as a count,
 rather than passing the list through `with:`. An `<e>.matrix.<dimension>` read must name one of
 the matrix step's dimensions.
-One instance stays readable by its id, `outputs["build[arch=linux/amd64]"]`. A Pipeline file's
-own steps see no change. Results are text a step wrote, so they
-reach a step only through `env:`, as every result does.
+One instance stays readable by its id, `outputs["build[arch=linux/amd64]"]`.
+`run.steps.build` is the list of `{matrix, status}`, and `run.steps["build[arch=linux/amd64]"].status`
+one instance's status. A whole list in a template renders as JSON text. Results are text a step
+wrote, so they reach a step only through `env:`, as every result does.
 
 **`join`.** `<list>.join()` and `<list>.join(<separator>)` join a list of strings; any other
 element is an error when the step launches. It works in every Pipeline and library expression:
