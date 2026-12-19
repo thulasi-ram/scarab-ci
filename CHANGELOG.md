@@ -18,6 +18,45 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Upgrade every server replica before a Pipeline compiles at IR version 7. A Pipeline file
+  whose steps read a matrix need, or a matrix step's `run.steps`, compiles at IR version 7, which
+  a server before this one refuses to advance: its container steps do not launch, and its gates
+  wait for a person.
+- In a Pipeline file, a field read on a matrix need, `outputs.plan.changes` in `env`, `command`
+  or `approve_when`, no longer compiles. It compiled before and never had a value: a container
+  step failed when it launched, and a gate waited for a person. The error shows the form to
+  write, `outputs.plan.map(i, i.results.changes)`. In a `gate.approve_when`, an index read of a
+  matrix step's statuses, `run.steps.plan[0].status`, does not compile either; write
+  `run.steps.plan.all(i, i.status == 'succeeded')`.
+- In a Pipeline file, a `gate.approve_when` over a matrix need,
+  `outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)`, waited for a person on
+  every Run, because the list had no value there. It is now decided, and can approve the gate.
+  Read your Pipelines' `approve_when` conditions before you upgrade.
+- A condition's recorded values can hold a whole list: in the Run's events, on the Run page and
+  in the `gate.resolve` Policy input (`condition`). A Policy that reads those values should
+  expect a list.
+
+### Features
+
+- **A matrix need reads as a list in a Pipeline file.** `outputs.<id>` of a matrix step a step
+  needs is the list of its instances in expansion order, each `{matrix, results, status}`, in
+  every template and condition (`env`, `command`, `approve_when`, `skip_when`), as in a library.
+  `run.steps.<id>` of a matrix step is the list of `{matrix, status}`. One instance stays
+  readable by its id, `outputs['plan[phase=base]']` and `run.steps['plan[phase=base]'].status`.
+  A whole list in a template renders as JSON text, for a tool such as `jq` to read. The Run page
+  shows a long value a gate's condition read on several lines, in a box that scrolls. A Run
+  stored before keeps the reading it was compiled with. See
+  [Reading every instance](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#reading-every-instance).
+
+### Bug Fixes
+
+- A Run with a gate waiting for a person and a gate that was rejected no longer stays Suspended
+  when a step needs both. Before, that step was never Skipped and the Run stayed Suspended on
+  the waiting gate. Now the step is Skipped, the waiting gate is
+  settled as no longer needed and the Run ends Failed.
+
 ## [0.23.3] - 2026-12-18
 
 ### Bug Fixes
