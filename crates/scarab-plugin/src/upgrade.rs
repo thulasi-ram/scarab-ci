@@ -337,7 +337,10 @@ impl ManifestDiff {
                 .iter()
                 .filter_map(|(name, now)| {
                     let of = now.per_connection_of.as_ref()?;
-                    let was = old.links.get(name).and_then(|w| w.per_connection_of.as_ref());
+                    let was = old
+                        .links
+                        .get(name)
+                        .and_then(|w| w.per_connection_of.as_ref());
                     (was != Some(of)).then(|| (name.clone(), of.clone()))
                 })
                 .collect(),

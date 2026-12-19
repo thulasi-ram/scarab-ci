@@ -997,7 +997,8 @@ async fn a_link_per_connection_asks_for_a_passkey_by_its_own_history() {
     let qa = format!("{DASHBOARD}/connections/qa");
     let first = ["base_url = https://a.example/", "base_url host = a.example"];
 
-    e.put_confirmed(DASHBOARD, "https://a.example", &first).await;
+    e.put_confirmed(DASHBOARD, "https://a.example", &first)
+        .await;
     // `default` has this base URL; `qa` never had one: a passkey.
     let (st, b) = e.put(&qa, "https://a.example").await;
     crate::step_up_harness::assert_step_up(st, &b, "action");
@@ -1013,7 +1014,9 @@ async fn a_link_per_connection_asks_for_a_passkey_by_its_own_history() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
-    let (st, b) = e.put(&format!("{DASHBOARD}/connections/zz"), "https://a.example").await;
+    let (st, b) = e
+        .put(&format!("{DASHBOARD}/connections/zz"), "https://a.example")
+        .await;
     assert_eq!(st, StatusCode::NOT_FOUND, "{b}");
     e.tdb.cleanup().await;
 }

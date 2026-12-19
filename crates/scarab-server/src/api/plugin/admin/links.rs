@@ -118,7 +118,11 @@ fn connection_dto(connection: &str, state: Option<&LinkSlotState>) -> PluginLink
 }
 
 /// Link slot `name` with every connection's state `states` holds for it.
-fn link_dto(name: &str, slot: &LinkSlot, states: &BTreeMap<LinkKey, LinkSlotState>) -> PluginLinkDto {
+fn link_dto(
+    name: &str,
+    slot: &LinkSlot,
+    states: &BTreeMap<LinkKey, LinkSlotState>,
+) -> PluginLinkDto {
     let mut connections: Vec<PluginLinkConnectionDto> = states
         .iter()
         .filter(|((s, _), _)| s == name)

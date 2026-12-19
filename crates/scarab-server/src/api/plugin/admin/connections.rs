@@ -24,9 +24,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_plugin::{
     connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, validate_connection_name,
-    ConnectionSlot, ConnectionSuspension, PluginConnection,
-    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, DEFAULT_CONNECTION,
-    MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+    ConnectionSlot, ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme,
+    PluginInstallation, PluginManifest, DEFAULT_CONNECTION, MAX_CONNECTION_BASE_URL_CHARS,
+    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
 use crate::base::error::{ApiError, StrictJson};

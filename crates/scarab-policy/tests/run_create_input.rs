@@ -460,4 +460,3 @@ fn a_choice_rule_over_connections_fits_the_cost_bound() {
     assert!(cost < 10_000, "{cost}");
     assert!(cost < MAX_COST);
 }
-

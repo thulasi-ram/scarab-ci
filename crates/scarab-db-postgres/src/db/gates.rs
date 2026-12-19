@@ -268,8 +268,11 @@ impl GateStore for PostgresDb {
             .map(|r| {
                 let run = RunId(r.get("run_id"));
                 let step = StepId(r.get("step_id"));
-                let connections =
-                    gate_connections_of(&run, &step, r.get::<Option<Value>, _>("gate_connections"))?;
+                let connections = gate_connections_of(
+                    &run,
+                    &step,
+                    r.get::<Option<Value>, _>("gate_connections"),
+                )?;
                 Ok(scarab_engine::PendingGateWait {
                     run,
                     step,

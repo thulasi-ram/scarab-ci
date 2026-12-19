@@ -14,9 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    chosen_connection, is_dns1123_label, ConnectionSlot, PluginError, DEFAULT_CONNECTION,
-};
+use crate::{chosen_connection, is_dns1123_label, ConnectionSlot, PluginError, DEFAULT_CONNECTION};
 
 /// The most link slots a manifest may declare.
 pub const MAX_LINK_SLOTS: usize = 8;
@@ -49,10 +47,7 @@ impl LinkSlot {
     /// `chosen` (its stored choice, `step_runs.gate_connections`) opens:
     /// the gate's chosen connection of the `per_connection_of` slot, else
     /// [`DEFAULT_CONNECTION`].
-    pub fn connection_for<'a>(
-        &self,
-        chosen: Option<&'a BTreeMap<String, String>>,
-    ) -> &'a str {
+    pub fn connection_for<'a>(&self, chosen: Option<&'a BTreeMap<String, String>>) -> &'a str {
         match &self.per_connection_of {
             Some(slot) => chosen_connection(chosen, slot),
             None => DEFAULT_CONNECTION,

@@ -148,7 +148,10 @@ async fn the_0152_revert_refuses_per_connection_of_and_keeps_only_default() {
     db.migrate().await.unwrap();
     seed_installation(&pool).await;
     set_manifest(&pool, true).await;
-    for (connection, url) in [("default", "https://argo.example"), ("qa", "https://qa.example")] {
+    for (connection, url) in [
+        ("default", "https://argo.example"),
+        ("qa", "https://qa.example"),
+    ] {
         sqlx::query(
             "INSERT INTO plugin_link_bindings
                  (installation_id, slot, connection, base_url, updated_by, updated_at)
@@ -197,11 +200,10 @@ async fn the_0152_revert_refuses_per_connection_of_and_keeps_only_default() {
     .execute(&pool)
     .await;
     assert!(second.is_err(), "the slot holds one row");
-    let left: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 152")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 152")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(left, 0);
     tdb.cleanup().await;
 }

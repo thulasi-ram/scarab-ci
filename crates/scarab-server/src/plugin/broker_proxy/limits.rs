@@ -232,11 +232,7 @@ impl BrokerPermits {
     /// gate; otherwise one of the installation's, from its budget, and the
     /// connection's permit is taken by [`Self::admit`] once the store has
     /// returned its row.
-    pub(super) fn at_the_door(
-        &mut self,
-        key: &ConnectionKey,
-        now: Instant,
-    ) -> Result<Door, Limit> {
+    pub(super) fn at_the_door(&mut self, key: &ConnectionKey, now: Instant) -> Result<Door, Limit> {
         if let Some(gate) = self
             .connections
             .get(key, CONNECTION, CONNECTION_GATE_IDLE, now)
@@ -412,19 +408,49 @@ mod tests {
         let t0 = Instant::now();
         let t = |minutes: u64| t0 + Duration::from_secs(60 * minutes);
         let mut permits = BrokerPermits::default();
-        let a = permits.try_take_installation("a", t(0)).expect("a's first permit");
-        drop(permits.try_take_installation("b", t(1)).expect("b's first permit"));
-        assert_eq!(permits.installations.tracked(), 2, "a holds a permit, b was just used");
+        let a = permits
+            .try_take_installation("a", t(0))
+            .expect("a's first permit");
+        drop(
+            permits
+                .try_take_installation("b", t(1))
+                .expect("b's first permit"),
+        );
+        assert_eq!(
+            permits.installations.tracked(),
+            2,
+            "a holds a permit, b was just used"
+        );
 
-        drop(permits.try_take_installation("c", t(2)).expect("c's first permit"));
-        assert_eq!(permits.installations.tracked(), 2, "b had nothing in flight: dropped");
+        drop(
+            permits
+                .try_take_installation("c", t(2))
+                .expect("c's first permit"),
+        );
+        assert_eq!(
+            permits.installations.tracked(),
+            2,
+            "b had nothing in flight: dropped"
+        );
 
         drop(a);
-        drop(permits.try_take_installation("d", t(3)).expect("d's first permit"));
-        assert_eq!(permits.installations.tracked(), 1, "only d, just used, is left");
+        drop(
+            permits
+                .try_take_installation("d", t(3))
+                .expect("d's first permit"),
+        );
+        assert_eq!(
+            permits.installations.tracked(),
+            1,
+            "only d, just used, is left"
+        );
 
         let held: Vec<_> = (0..PROXY_CONCURRENCY_PER_INSTALLATION)
-            .map(|_| permits.try_take_installation("e", t(4)).expect("within e's limit"))
+            .map(|_| {
+                permits
+                    .try_take_installation("e", t(4))
+                    .expect("within e's limit")
+            })
             .collect();
         drop(permits.try_take_installation("f", t(4)));
         assert_eq!(
@@ -454,11 +480,18 @@ mod tests {
             permits.try_take_installation("a", t0).err(),
             Some(Limit::InstallationRate)
         );
-        assert!(permits.try_take_installation("b", t0).is_ok(), "b's budget is its own");
+        assert!(
+            permits.try_take_installation("b", t0).is_ok(),
+            "b's budget is its own"
+        );
 
         let tick =
             Duration::from_millis(60_000 / PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION as u64);
-        drop(permits.try_take_installation("a", t0 + tick).expect("refilled by one"));
+        drop(
+            permits
+                .try_take_installation("a", t0 + tick)
+                .expect("refilled by one"),
+        );
         assert_eq!(
             permits.try_take_installation("a", t0 + tick).err(),
             Some(Limit::InstallationRate)
@@ -471,10 +504,18 @@ mod tests {
             - PROXY_CONCURRENCY_PER_INSTALLATION
             - 1;
         for _ in 0..spare {
-            drop(permits.try_take_installation("c", t1).expect("within c's budget"));
+            drop(
+                permits
+                    .try_take_installation("c", t1)
+                    .expect("within c's budget"),
+            );
         }
         let held: Vec<_> = (0..PROXY_CONCURRENCY_PER_INSTALLATION)
-            .map(|_| permits.try_take_installation("c", t1).expect("within c's limit"))
+            .map(|_| {
+                permits
+                    .try_take_installation("c", t1)
+                    .expect("within c's limit")
+            })
             .collect();
         for _ in 0..1000 {
             assert_eq!(
@@ -501,7 +542,11 @@ mod tests {
         let t0 = Instant::now();
         let mut permits = BrokerPermits::default();
         let held: Vec<_> = (0..PROXY_CONCURRENCY_PER_INSTALLATION)
-            .map(|_| permits.try_take_installation("a", t0).expect("within a's limit"))
+            .map(|_| {
+                permits
+                    .try_take_installation("a", t0)
+                    .expect("within a's limit")
+            })
             .collect();
         assert_eq!(
             permits.try_take_installation("a", t0).err(),
@@ -607,7 +652,11 @@ mod tests {
             permits.at_the_door(&key("qa"), t0),
             Ok(Door::Connection(_))
         ));
-        assert_eq!(permits.connections.tracked(), 1, "no gate for a made-up name");
+        assert_eq!(
+            permits.connections.tracked(),
+            1,
+            "no gate for a made-up name"
+        );
     }
 
     /// Audit 1: a connection's gate outlives the request that made it, so
@@ -635,7 +684,11 @@ mod tests {
         );
 
         let later = t0 + Duration::from_secs(61);
-        drop(permits.admit(&key("staging"), later).expect("staging admitted"));
+        drop(
+            permits
+                .admit(&key("staging"), later)
+                .expect("staging admitted"),
+        );
         assert!(
             !permits.connections.by_key.contains_key(&key("qa")),
             "qa unused for 61 s: its gate is gone"

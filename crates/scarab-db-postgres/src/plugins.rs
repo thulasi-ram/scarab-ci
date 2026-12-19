@@ -40,10 +40,10 @@ use scarab_plugin::{
     validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
     BrokerJournalRecord, ConnectionSuspension, DelegatedCallJournalEntry, DelegatedCallSpend,
     DelegatedCallStore, DelegatedCallerHandle, InstallationState, LinkKey, LinkSlotState,
-    PluginConnection, PluginConnectionAuthScheme, PluginFrameSession,
-    PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion, PluginLinkBinding,
-    PluginManifest, PluginStorage, PluginStorageState, PluginStore, PluginStoreError,
-    PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus, UiExtensionPoint, UpgradeBase,
+    PluginConnection, PluginConnectionAuthScheme, PluginFrameSession, PluginFrameSessionStore,
+    PluginInstallation, PluginInstallationVersion, PluginLinkBinding, PluginManifest,
+    PluginStorage, PluginStorageState, PluginStore, PluginStoreError, PluginUninstall,
+    PluginUpgrade, PluginUpgraded, RuntimeStatus, UiExtensionPoint, UpgradeBase,
     DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT,
     PAGE_MAX_LIMIT,
 };
@@ -190,12 +190,12 @@ async fn forget_links_of_gone_connections(
     }
     let (slots, connections): (Vec<String>, Vec<String>) = keys.into_iter().unzip();
     sqlx::query(FORGET_LINKS_OF_GONE_CONNECTIONS)
-    .bind(installation_id)
-    .bind(&slots)
-    .bind(&connections)
-    .execute(&mut **tx)
-    .await
-    .map_err(plugin_store_err)?;
+        .bind(installation_id)
+        .bind(&slots)
+        .bind(&connections)
+        .execute(&mut **tx)
+        .await
+        .map_err(plugin_store_err)?;
     Ok(())
 }
 
@@ -1271,8 +1271,7 @@ impl PluginStore for PostgresDb {
         // change: whether it needed a step-up was decided from that. Read
         // under the installation's lock, which a clear and an upgrade take
         // too, so nothing moves it before the commit.
-        let current =
-            link_slot_state(&mut tx, &b.installation_id, &b.slot, &b.connection).await?;
+        let current = link_slot_state(&mut tx, &b.installation_id, &b.slot, &b.connection).await?;
         if !current.same_as(expected) {
             return Err(PluginStoreError::Changed(b.installation_id.clone()));
         }

@@ -122,10 +122,8 @@ pub(super) async fn refuse_if_chosen(
     slot: &str,
     connection: &str,
 ) -> Result<(), ApiError> {
-    let (waits, more) = open_waits(st, installation, usize::MAX, |w| {
-        w.chose(slot, connection)
-    })
-    .await?;
+    let (waits, more) =
+        open_waits(st, installation, usize::MAX, |w| w.chose(slot, connection)).await?;
     if waits.is_empty() {
         return Ok(());
     }
@@ -177,7 +175,8 @@ pub(crate) async fn list_plugin_open_waits(
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
-    let (waits, truncated) = open_waits(&st, &installation, MAX_OPEN_WAITS_LISTED, |_| true).await?;
+    let (waits, truncated) =
+        open_waits(&st, &installation, MAX_OPEN_WAITS_LISTED, |_| true).await?;
     Ok(Json(PluginOpenWaitsDto {
         waits: waits.iter().map(|w| w.dto(&installation)).collect(),
         truncated,

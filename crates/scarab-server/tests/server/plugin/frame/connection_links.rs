@@ -97,12 +97,20 @@ async fn a_step_panel_opens_its_gates_connection_link_and_never_another() {
 
     live_chose(&w, "qa").await;
     let a = minted(&w, step.clone()).await;
-    assert_eq!(a["links"]["dashboard"], json!("https://qa.argo.example"), "{a}");
+    assert_eq!(
+        a["links"]["dashboard"],
+        json!("https://qa.argo.example"),
+        "{a}"
+    );
     assert!(a.get("connection_links").is_none(), "{a}");
     let d = w.data(a["token"].as_str().unwrap(), "data").await;
     assert_eq!(d.status, StatusCode::OK, "{:?}", d.json());
     let ctx = context_of(&w.plugin_saw().last().unwrap().1);
-    assert_eq!(ctx["gate"]["connections"], json!({ "argocd": "qa" }), "{ctx}");
+    assert_eq!(
+        ctx["gate"]["connections"],
+        json!({ "argocd": "qa" }),
+        "{ctx}"
+    );
 
     // `dev` is bound but has no link: no link, not `default`'s.
     live_chose(&w, "dev").await;
@@ -111,7 +119,11 @@ async fn a_step_panel_opens_its_gates_connection_link_and_never_another() {
 
     // The run panel names the connection; only `qa`, which the gate chose.
     live_chose(&w, "qa").await;
-    let a = minted(&w, json!({ "installation_id": w.prod, "point": "run_panel" })).await;
+    let a = minted(
+        &w,
+        json!({ "installation_id": w.prod, "point": "run_panel" }),
+    )
+    .await;
     assert!(a["links"].get("dashboard").is_none(), "{a}");
     assert_eq!(
         a["connection_links"],

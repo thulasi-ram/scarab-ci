@@ -634,4 +634,3 @@ fn a_choice_that_cannot_be_decided_is_left_as_written() {
         );
     }
 }
-

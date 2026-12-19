@@ -177,7 +177,9 @@ async fn the_upgrade_review_lists_the_open_waits_on_connections_it_deletes() {
         body["deleted_connections"],
         json!(["grafana/default", "grafana/qa"])
     );
-    let waits = body["open_waits_on_deleted_connections"].as_array().unwrap();
+    let waits = body["open_waits_on_deleted_connections"]
+        .as_array()
+        .unwrap();
     assert_eq!(waits.len(), 1, "{body}");
     assert_eq!(waits[0]["run_id"], json!(run.0));
     assert_eq!(waits[0]["step"], json!("live"));

@@ -1301,7 +1301,10 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         db.delete_link_binding(id, "logs", "default").await.unwrap(),
         Some(link_binding(id, "logs", "https://logs.example"))
     );
-    assert_eq!(db.delete_link_binding(id, "logs", "default").await.unwrap(), None);
+    assert_eq!(
+        db.delete_link_binding(id, "logs", "default").await.unwrap(),
+        None
+    );
     tdb.cleanup().await;
 }
 
@@ -1363,7 +1366,9 @@ async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
 
     // A clear keeps the last base URL: the slot stands as cleared.
     assert_eq!(
-        db.delete_link_binding(id, "dashboard", "default").await.unwrap(),
+        db.delete_link_binding(id, "dashboard", "default")
+            .await
+            .unwrap(),
         Some(b.clone())
     );
     assert_eq!(db.link_bindings(id).await.unwrap(), vec![]);
@@ -1381,7 +1386,9 @@ async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
     assert_eq!(state().await, set(&a));
 
     // An uninstall takes the last base URLs with it.
-    db.delete_link_binding(id, "dashboard", "default").await.unwrap();
+    db.delete_link_binding(id, "dashboard", "default")
+        .await
+        .unwrap();
     assert!(db
         .uninstall("acme", "rollouts", "ada", 2)
         .await
@@ -1620,11 +1627,7 @@ async fn removing_a_connection_clears_its_links_and_an_upgrade_cannot_strand_the
 
     // Taking `per_connection_of` away strands `qa`'s link: refused.
     let mut plain = argo.manifest.clone();
-    plain
-        .links
-        .get_mut("dashboard")
-        .unwrap()
-        .per_connection_of = None;
+    plain.links.get_mut("dashboard").unwrap().per_connection_of = None;
     let upgrade = PluginUpgrade {
         image: argo.image.clone(),
         manifest: plain,
@@ -1729,7 +1732,10 @@ async fn an_upgrade_dropping_a_link_slot_with_its_connections_forgets_their_link
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(upgraded.connection_credential_refs, vec!["pc-qa".to_string()]);
+    assert_eq!(
+        upgraded.connection_credential_refs,
+        vec!["pc-qa".to_string()]
+    );
     assert_eq!(
         db.link_slot_states(id)
             .await

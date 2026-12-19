@@ -62,7 +62,10 @@ async fn a_malformed_choice_fails_and_the_revert_waits_for_open_choices() {
     db.set_gate_releaser(&run, &live, "plugin:argo", Some(&chosen))
         .await
         .unwrap();
-    assert_eq!(db.gate_connections(&run, &live).await.unwrap(), Some(chosen));
+    assert_eq!(
+        db.gate_connections(&run, &live).await.unwrap(),
+        Some(chosen)
+    );
 
     for malformed in [r#"["qa"]"#, r#"{"argocd": 1}"#, r#""qa""#] {
         sqlx::query("UPDATE step_runs SET gate_connections = $1::jsonb WHERE step_id = 'live'")
@@ -92,7 +95,10 @@ async fn a_malformed_choice_fails_and_the_revert_waits_for_open_choices() {
         .await
         .unwrap();
     let refused = sqlx::raw_sql(REVERT).execute(&pool).await;
-    assert!(refused.is_err(), "a Run that has not ended can rerun its gate");
+    assert!(
+        refused.is_err(),
+        "a Run that has not ended can rerun its gate"
+    );
     assert!(has_column(&pool).await && migrated_151(&pool).await);
 
     sqlx::query("UPDATE runs SET status = 'cancelled' WHERE id = $1")

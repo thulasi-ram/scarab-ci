@@ -562,9 +562,9 @@ impl BrokerProxy {
             .await
         {
             // Suspended: its binding stays, and so does the cached credential.
-            Ok(Some(c)) if c.credential_ref == credential_ref && c.suspended.is_some() => Err(
-                Recheck::Decided("cut: the connection was suspended"),
-            ),
+            Ok(Some(c)) if c.credential_ref == credential_ref && c.suspended.is_some() => {
+                Err(Recheck::Decided("cut: the connection was suspended"))
+            }
             Ok(Some(c)) if c.credential_ref == credential_ref => Ok(()),
             Ok(_) => {
                 self.forget_credential(credential_ref);

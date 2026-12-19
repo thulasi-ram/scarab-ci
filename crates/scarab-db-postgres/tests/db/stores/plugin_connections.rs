@@ -19,10 +19,9 @@ use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, ConnectionSlot,
-    ConnectionSuspension, InstallationState,
-    PluginCapability, PluginConnection, PluginConnectionAuthScheme, PluginInstallation,
-    PluginManifest, PluginStore, PluginStoreError, RequestRule, RuntimeStatus, DEFAULT_CONNECTION,
-    MAX_CONNECTIONS_PER_SLOT,
+    ConnectionSuspension, InstallationState, PluginCapability, PluginConnection,
+    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, PluginStore, PluginStoreError,
+    RequestRule, RuntimeStatus, DEFAULT_CONNECTION, MAX_CONNECTIONS_PER_SLOT,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -999,7 +998,11 @@ async fn suspend_keeps_the_first_and_a_rebind_does_not_resume() {
         .unwrap()
         .unwrap();
     assert_eq!(read.credential_ref, "pc-qa-again");
-    assert_eq!(read.suspended, Some(first), "a re-bind keeps the suspension");
+    assert_eq!(
+        read.suspended,
+        Some(first),
+        "a re-bind keeps the suspension"
+    );
     assert_eq!(
         db.connection("0000000001", "argocd", "staging")
             .await

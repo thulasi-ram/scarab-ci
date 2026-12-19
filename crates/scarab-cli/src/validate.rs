@@ -574,11 +574,7 @@ fn offline_connection_line(id: &str, g: &scarab_pipeline::PluginGateSpec) -> Str
                 s(slot),
                 s(&input)
             ),
-            None => format!(
-                "connection `{}` in slot `{}`",
-                s(choice.as_str()),
-                s(slot)
-            ),
+            None => format!("connection `{}` in slot `{}`", s(choice.as_str()), s(slot)),
         })
         .collect();
     format!("{head} {}; `default` in any other slot", named.join(", "))
@@ -641,7 +637,11 @@ fn print_resolved_connections(answer: &Value, ir: &scarab_pipeline::PipelineIr) 
                         )
                     })
                     .collect();
-                format!("gate `{}`: `{target}` chooses {}", s(base), chosen.join(", "))
+                format!(
+                    "gate `{}`: `{target}` chooses {}",
+                    s(base),
+                    chosen.join(", ")
+                )
             }
             None => match local(id) {
                 Some(g) => offline_connection_line(base, g),

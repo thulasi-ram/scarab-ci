@@ -557,7 +557,10 @@ async fn made_up_names_spend_the_installation_s_budget() {
     for n in 0..tries {
         let (status, _, body) = send(
             &h.broker,
-            get(&token, &format!("/slots/argocd/connections/zz{n}/api/version")),
+            get(
+                &token,
+                &format!("/slots/argocd/connections/zz{n}/api/version"),
+            ),
         )
         .await;
         if status == StatusCode::TOO_MANY_REQUESTS {

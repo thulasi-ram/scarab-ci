@@ -31,8 +31,7 @@ use utoipa::ToSchema;
 use scarab_engine::{Db, DbError, EventKind, RunId, StepId, StepRun};
 use scarab_plugin::{
     PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginStore, PluginStoreError,
-    UiExtensionPoint,
-    FRAME_SESSION_IDLE_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
+    UiExtensionPoint, FRAME_SESSION_IDLE_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
 use crate::plugin::endpoint::{EndpointAdmission, PluginEndpointLimits, RequestLimit};
@@ -929,8 +928,7 @@ pub(crate) async fn frame_context(
         UiExtensionPoint::RunPanel => {
             let mut out = Vec::with_capacity(released.len());
             for g in &released {
-                let (attempt, gate) =
-                    gate_context(db, &run, g, &steps, &events, chosen(g)).await?;
+                let (attempt, gate) = gate_context(db, &run, g, &steps, &events, chosen(g)).await?;
                 out.push(RunGateContext {
                     step: g.step.0.clone(),
                     attempt,

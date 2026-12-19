@@ -70,8 +70,7 @@ pub use frame::{
 };
 
 pub use link::{
-    LinkKey, LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS,
-    MAX_LINK_SLOTS,
+    LinkKey, LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS,
 };
 
 pub use step_credential::{
