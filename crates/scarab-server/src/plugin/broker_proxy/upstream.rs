@@ -474,17 +474,39 @@ mod tests {
         assert!(has_body(&h));
     }
 
+    /// [`split_broker_path`] of `BROKER_PREFIX` + `p`, owned: (slot,
+    /// connection, named, path).
+    fn split(p: &str) -> Option<(String, String, bool, String)> {
+        let path = format!("{BROKER_PREFIX}{p}");
+        split_broker_path(&path).map(|t| {
+            (
+                t.slot.to_string(),
+                t.connection.to_string(),
+                t.named,
+                t.path,
+            )
+        })
+    }
+
+    fn owned(
+        slot: &str,
+        connection: &str,
+        named: bool,
+        path: &str,
+    ) -> (String, String, bool, String) {
+        (slot.into(), connection.into(), named, path.into())
+    }
+
     #[test]
     fn the_slot_and_path_are_split_raw() {
-        let split = |p: &str| split_broker_path(&format!("{BROKER_PREFIX}{p}"));
         assert_eq!(
             split("/connections/argocd/api/v1/applications/a%2Fb"),
-            Some(BrokerTarget {
-                slot: "argocd",
-                connection: "default",
-                named: false,
-                path: "/api/v1/applications/a%2Fb".to_string(),
-            })
+            Some(owned(
+                "argocd",
+                "default",
+                false,
+                "/api/v1/applications/a%2Fb"
+            ))
         );
         assert_eq!(split("/connections/argocd"), None);
         assert_eq!(split("/connections//api"), None);
@@ -494,19 +516,13 @@ mod tests {
     /// empty name is no route at all.
     #[test]
     fn the_named_route_splits_slot_name_and_path_raw() {
-        let split = |p: &str| split_broker_path(&format!("{BROKER_PREFIX}{p}"));
         assert_eq!(
             split("/slots/argocd/connections/qa/api/version"),
-            Some(BrokerTarget {
-                slot: "argocd",
-                connection: "qa",
-                named: true,
-                path: "/api/version".to_string(),
-            })
+            Some(owned("argocd", "qa", true, "/api/version"))
         );
         assert_eq!(
-            split("/slots/argocd/connections/%71a/api").map(|t| t.connection),
-            Some("%71a")
+            split("/slots/argocd/connections/%71a/api").map(|t| t.1),
+            Some("%71a".to_string())
         );
         assert_eq!(split("/slots/argocd/connections//api"), None);
         assert_eq!(split("/slots//connections/qa/api"), None);
