@@ -370,9 +370,11 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
         .with_cloud_identity_signer(signer.clone())
         .with_step_credential_exchanges(pg.clone())
         .with_broker_upstream_loopback_allowed(true);
-    let (broker, _journal) = broker::router_with_journal(st);
+    let (broker, journal) = broker::router_with_journal(st);
     let broker = serve(broker).await;
     let exchanged = Arc::new(Mutex::new(Exchanged::default()));
+    // Read again after the guard below shadows `exchanged`.
+    let last_exchange = exchanged.clone();
     let smuggle = Arc::new(Mutex::new(None));
     let plugin = serve(
         axum::Router::new()
@@ -571,6 +573,63 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
     );
     // The exchange itself went through: the cloud answered it.
     assert_eq!(cloud_seen.lock().unwrap().len(), 4);
+
+    // A suspended exchange connection (ADR 0097 §7): the Run is created,
+    // the broker refuses the declared request (403, journaled
+    // `suspended`), the cloud sees nothing more, and the Step is not
+    // launched. Kills: the exchange route without the suspension check.
+    *smuggle.lock().unwrap() = None;
+    pg.set_connection_suspended(
+        PLUGIN_ID,
+        "sessions",
+        "default",
+        Some(&scarab_plugin::ConnectionSuspension {
+            by: "amy".into(),
+            at: 2,
+        }),
+    )
+    .await
+    .unwrap()
+    .expect("bound");
+    let third: RunId = trigger_run_from_event(&forge, db.as_ref(), clock.as_ref(), ports(), &push)
+        .await
+        .expect("admission answers")[0]
+        .clone();
+    scheduler.tick(&third).await.unwrap();
+    let step = db
+        .steps_of_run(&third)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step.0 == "build")
+        .unwrap();
+    assert!(
+        backend
+            .launched_spec(&FakeExecutor::handle_for(&step))
+            .is_none(),
+        "a Step launched through a suspended connection"
+    );
+    assert_eq!(cloud_seen.lock().unwrap().len(), 4);
+    assert_eq!(
+        last_exchange.lock().unwrap().statuses.get(2),
+        Some(&StatusCode::FORBIDDEN),
+        "the declared request"
+    );
+    assert!(
+        journal
+            .expect("the broker journals")
+            .finish(std::time::Duration::from_secs(5))
+            .await
+    );
+    let suspended: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM plugin_broker_journal
+          WHERE installation_id = $1 AND denied_reason = 'suspended'",
+    )
+    .bind(PLUGIN_ID)
+    .fetch_one(&tdb.pool)
+    .await
+    .unwrap();
+    assert!(suspended >= 1, "no `suspended` row in the journal");
     tdb.cleanup().await;
 }
 
