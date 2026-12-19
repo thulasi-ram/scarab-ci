@@ -44,6 +44,9 @@ pub(super) const REPO: &str = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
 const NAMESPACE: &str = "scarab-plugins";
 /// What the admin binds. It must reach the upstream, and nothing else.
 pub(super) const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
+/// How often the harness's open streams re-check their binding and the kill
+/// switch: short, so a cut arrives within a test's deadline at once.
+pub(super) const RECHECK: Duration = Duration::from_millis(100);
 
 // ---------------------------------------------------------------------------
 // The fake upstream: a real HTTP server that records what reaches it.
@@ -222,7 +225,8 @@ pub(super) async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> O
         .with_library_fetcher(Arc::new(argocd_fetcher()))
         .with_secrets(secrets.clone())
         // The fake upstream listens on 127.0.0.1.
-        .with_broker_upstream_loopback_allowed(true);
+        .with_broker_upstream_loopback_allowed(true)
+        .with_broker_recheck_interval(RECHECK);
     let st = adjust(st);
     let (broker, journal) = broker::router_with_journal(st.clone());
     Some(Harness {
@@ -1329,7 +1333,8 @@ impl scarab_plugin::PluginStore for HeldJournal {
     async fn connection_last_calls(
         &self,
         installation_id: &str,
-    ) -> Result<Vec<(String, String, i64)>, scarab_plugin::PluginStoreError> {
+    ) -> Result<std::collections::BTreeMap<(String, String), i64>, scarab_plugin::PluginStoreError>
+    {
         self.inner.connection_last_calls(installation_id).await
     }
     async fn put_link_binding(

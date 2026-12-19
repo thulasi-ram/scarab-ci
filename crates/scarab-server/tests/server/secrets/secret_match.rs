@@ -269,8 +269,8 @@ async fn forge(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, value: &str) -
     id
 }
 
-/// A plugin installed in `org` with its one connection bound, the
-/// credential stored as `value`. Returns the installation id.
+/// A plugin installed in `org` with one connection bound, `qa` in a slot
+/// that holds several, the credential stored as `value`.
 async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, value: &str) {
     PluginStore::install(
         pg,
@@ -292,7 +292,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
                         path: "/api/v1/applications".into(),
                         query: vec![],
                     }],
-                    multiple: false,
+                    multiple: true,
                 }],
                 config_keys: vec![],
                 gates: Default::default(),
@@ -324,7 +324,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
         &PluginConnection {
             installation_id: id.into(),
             slot: "argocd".into(),
-            name: "default".into(),
+            name: "qa".into(),
             base_url: format!("https://argo.{org}.test"),
             auth_scheme: PluginConnectionAuthScheme::Bearer,
             credential_ref: credential_ref.clone(),
@@ -572,11 +572,16 @@ async fn every_scope_is_searched_and_named() {
     assert_eq!(f["name"], "git.acme.test");
     assert_eq!(f["base_url"], "https://git.acme.test");
     assert!(f.get("slot").is_none());
+    assert!(f.get("connection_name").is_none());
 
     let p = find(&body, |m| m["connection"] == "plugin");
     assert_eq!(p["id"], "0000000001");
     assert_eq!(p["name"], "argocd");
     assert_eq!(p["slot"], "argocd");
+    assert_eq!(
+        p["connection_name"], "qa",
+        "the connection, not the slot alone"
+    );
     assert_eq!(p["base_url"], "https://argo.acme.test");
 
     tdb.cleanup().await;

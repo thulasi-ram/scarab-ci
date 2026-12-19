@@ -110,9 +110,7 @@ pub(super) struct Draft {
     pub(super) slot: String,
     /// The connection the request named (ADR 0097 §6): `default` on the
     /// short route and the exchange route, the name as sent on the long
-    /// one, and empty when the path did not parse (with the slot). Written
-    /// on every new row, so only rows from before the column read NULL,
-    /// which reads as `default`.
+    /// one, and empty when the path did not parse (with the slot).
     pub(super) connection: String,
     method: String,
     path: String,
@@ -180,7 +178,7 @@ impl Draft {
             phase,
             installation_id: self.installation_id.clone(),
             slot: self.slot.clone(),
-            connection: Some(self.connection.clone()),
+            connection: self.connection.clone(),
             method: self.method.clone(),
             path: self.path.clone(),
             upstream_path: self.upstream_path.clone(),

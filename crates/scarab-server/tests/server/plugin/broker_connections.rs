@@ -15,17 +15,15 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use futures::StreamExt;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tower::ServiceExt;
 
 use scarab_plugin::{BrokerJournalEntry, BrokerJournalPhase, PLUGIN_BROKER_TOKEN_HEADER};
-use scarab_server::plugin::broker_proxy::{
-    CONNECTION_HEADER, KILL_RECHECK_INTERVAL, PROXY_CONCURRENCY_PER_INSTALLATION,
-};
+use scarab_server::plugin::broker_proxy::{CONNECTION_HEADER, PROXY_CONCURRENCY_PER_INSTALLATION};
 
 use super::broker_proxy::{
     admin, ends_in_error, harness, install, journal_until, send, spawn_upstream, Harness,
-    ARGO_TOKEN,
+    ARGO_TOKEN, RECHECK,
 };
 use super::connections::{bind_named, install_multi, multi_harness};
 
@@ -151,13 +149,13 @@ async fn each_route_reaches_its_own_connection_and_says_which() {
             == 3
     })
     .await;
-    let heads: Vec<Option<&str>> = entries
+    let heads: Vec<&str> = entries
         .iter()
         .filter(|r| r.phase == BrokerJournalPhase::Head)
-        .map(|r| r.connection.as_deref())
+        .map(|r| r.connection.as_str())
         .collect();
     // Newest first.
-    assert_eq!(heads, [Some("default"), Some("qa"), Some("default")]);
+    assert_eq!(heads, ["default", "qa", "default"]);
     h.finish().await;
 }
 
@@ -212,6 +210,10 @@ async fn a_name_the_slot_does_not_hold_is_404_and_reaches_no_upstream() {
         let (status, _, body) = send(&h.broker, get(&token, &path)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {body}");
         assert!(body.contains("`argocd`"), "{name}: {body}");
+        // It never tells the plugin which names the slot does hold.
+        for held in ["`qa`", "`default`"] {
+            assert!(!body.contains(held), "{name}: {body}");
+        }
     }
     let (status, _, _) = send(
         &h.broker,
@@ -321,7 +323,7 @@ async fn a_rebind_cuts_only_the_streams_of_its_own_connection() {
     let mut qa = open_stream_at(&h, &token, "/slots/argocd/connections/qa").await;
     let (status, _) = bind_named(&h, "argocd", "qa", &base, ARGO_TOKEN).await;
     assert_eq!(status, StatusCode::OK);
-    let deadline = tokio::time::Instant::now() + KILL_RECHECK_INTERVAL + Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + RECHECK + Duration::from_secs(3);
     assert!(ends_in_error(&mut qa, deadline).await, "re-bind");
     still_streaming(&mut default, "argocd/default after the re-bind").await;
     still_streaming(&mut grafana_qa, "grafana/qa after the re-bind").await;
@@ -336,7 +338,7 @@ async fn a_rebind_cuts_only_the_streams_of_its_own_connection() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let deadline = tokio::time::Instant::now() + KILL_RECHECK_INTERVAL + Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + RECHECK + Duration::from_secs(3);
     assert!(ends_in_error(&mut qa, deadline).await, "unbind");
     still_streaming(&mut default, "argocd/default after the unbind").await;
     still_streaming(&mut grafana_qa, "grafana/qa after the unbind").await;
@@ -353,8 +355,8 @@ async fn a_rebind_cuts_only_the_streams_of_its_own_connection() {
         .filter(|r| r.phase == BrokerJournalPhase::End)
     {
         assert_eq!(
-            (end.slot.as_str(), end.connection.as_deref()),
-            ("argocd", Some("qa")),
+            (end.slot.as_str(), end.connection.as_str()),
+            ("argocd", "qa"),
             "only argocd/qa ended: {end:?}"
         );
         assert_eq!(
@@ -366,13 +368,12 @@ async fn a_rebind_cuts_only_the_streams_of_its_own_connection() {
     h.finish().await;
 }
 
-/// The journal filter: `connection=qa` returns the `qa` rows of every slot,
-/// `slot=` with it one slot's; `connection=default` also returns rows from
-/// before the column (NULL), and not a row whose path named no slot. Each
-/// connection's last call is its own newest row, a NULL row counting for
-/// `default`.
+/// The journal filter names one connection by slot and name: the `qa` of
+/// `argocd` and the `qa` of `grafana` are different connections. One of
+/// the two alone is 400. Each connection's last call is the newest request
+/// forwarded through it; a connection never called has none.
 #[tokio::test]
-async fn the_journal_filters_by_slot_and_connection_and_a_null_row_is_default() {
+async fn the_journal_filters_by_slot_and_connection_together() {
     let Some(h) = multi_harness().await else {
         return;
     };
@@ -401,36 +402,28 @@ async fn the_journal_filters_by_slot_and_connection_and_a_null_row_is_default() 
             == 2
     })
     .await;
-    // A row from before the column, and one whose path named no slot.
-    for (request_id, slot) in [("legacy", "argocd"), ("unparsed", "")] {
-        sqlx::query(
-            "INSERT INTO plugin_broker_journal
-                 (request_id, phase, installation_id, slot, method, path, started_at)
-             VALUES ($1, 'refused', $2, $3, 'GET', '/api/version', 500)",
-        )
-        .bind(request_id)
-        .bind(&id)
-        .bind(slot)
-        .execute(&h.tdb.pool)
-        .await
-        .unwrap();
+
+    for slot in ["argocd", "grafana"] {
+        let rows = journal_api(&h, &format!("slot={slot}&connection=qa")).await;
+        assert_eq!(rows.len(), 2, "a head and an end: {rows:#?}");
+        assert!(rows
+            .iter()
+            .all(|r| r["slot"] == slot && r["connection"] == "qa"));
     }
-
-    let qa = journal_api(&h, "connection=qa").await;
-    assert_eq!(qa.len(), 4, "a head and an end in each slot: {qa:#?}");
-    assert!(qa.iter().all(|r| r["connection"] == "qa"));
-    let grafana_qa = journal_api(&h, "slot=grafana&connection=qa").await;
-    assert_eq!(grafana_qa.len(), 2, "{grafana_qa:#?}");
-    assert!(grafana_qa.iter().all(|r| r["slot"] == "grafana"));
-
-    let default = journal_api(&h, "connection=default").await;
-    let ids: Vec<&str> = default
-        .iter()
-        .map(|r| r["request_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["legacy"], "{default:#?}");
-    assert_eq!(default[0]["connection"], "default");
-    assert_eq!(default[0]["slot"], "argocd");
+    assert!(journal_api(&h, "slot=argocd&connection=default")
+        .await
+        .is_empty());
+    for query in ["connection=qa", "slot=argocd"] {
+        let (status, body) = admin(
+            &h.public,
+            "GET",
+            &format!("/v1/orgs/acme/plugins/argo/broker-journal?{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert!(body.contains("give both or neither"), "{query}: {body}");
+    }
 
     let (status, body) = admin(
         &h.public,
@@ -455,13 +448,9 @@ async fn the_journal_filters_by_slot_and_connection_and_a_null_row_is_default() 
             .unwrap()["last_call_at"]
             .clone()
     };
-    assert_eq!(last_call("argocd", "default"), json!(500));
-    assert!(last_call("argocd", "qa")
-        .as_i64()
-        .is_some_and(|at| at > 500));
-    assert!(last_call("grafana", "qa")
-        .as_i64()
-        .is_some_and(|at| at > 500));
+    assert!(last_call("argocd", "qa").as_i64().is_some());
+    assert!(last_call("grafana", "qa").as_i64().is_some());
+    assert_eq!(last_call("argocd", "default"), Value::Null);
     assert_eq!(last_call("grafana", "staging"), Value::Null);
     h.finish().await;
 }
@@ -506,13 +495,13 @@ async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
             == 2
     })
     .await;
-    let refused: Vec<(&str, Option<&str>, Option<&str>)> = entries
+    let refused: Vec<(&str, &str, Option<&str>)> = entries
         .iter()
         .filter(|r| r.phase == BrokerJournalPhase::Refused)
         .map(|r| {
             (
                 r.slot.as_str(),
-                r.connection.as_deref(),
+                r.connection.as_str(),
                 r.denied_reason.as_deref(),
             )
         })
@@ -521,8 +510,8 @@ async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
     assert_eq!(
         refused,
         [
-            ("sessions", Some("default"), Some("concurrency")),
-            ("argocd", Some("qa"), Some("concurrency")),
+            ("sessions", "default", Some("concurrency")),
+            ("argocd", "qa", Some("concurrency")),
         ]
     );
     drop(open);

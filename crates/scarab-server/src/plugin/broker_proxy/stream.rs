@@ -13,8 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::plugin::broker_proxy::upstream::contains;
 use crate::plugin::broker_proxy::{
-    BrokerProxy, Recheck, CREDENTIAL_IN_BODY, KILL_RECHECK_INTERVAL, KILL_RECHECK_TIMEOUT,
-    KILL_RECHECK_UNREADABLE_TO_CUT,
+    BrokerProxy, Recheck, CREDENTIAL_IN_BODY, KILL_RECHECK_TIMEOUT, KILL_RECHECK_UNREADABLE_TO_CUT,
 };
 
 /// What the Plugin reads: the pumped chunks, then — if the stream was cut
@@ -66,10 +65,8 @@ impl Pump {
         tx: mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> (u64, Option<&'static str>) {
         let mut body = upstream.bytes_stream();
-        let mut recheck = tokio::time::interval_at(
-            tokio::time::Instant::now() + KILL_RECHECK_INTERVAL,
-            KILL_RECHECK_INTERVAL,
-        );
+        let every = self.proxy.recheck_interval;
+        let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut bytes = 0u64;
         // The tail of what arrived that could be the start of the

@@ -1117,7 +1117,7 @@ pub(crate) async fn delete_plugin_storage(
     summary = "A plugin's broker journal, newest first",
     responses(
         (status = 200, body = BrokerJournalPage),
-        (status = 400, description = "an unreadable query parameter"),
+        (status = 400, description = "an unreadable query parameter, or only one of `slot` and `connection`"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such installation, or plugins not configured")
     )
@@ -1135,6 +1135,13 @@ pub(crate) async fn plugin_broker_journal(
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
+    // A connection's name is only unique within its slot, so the two are
+    // given together or not at all.
+    if q.slot.is_some() != q.connection.is_some() {
+        return Err(ApiError::BadRequest(
+            "`slot` and `connection` filter the journal together: give both or neither".into(),
+        ));
+    }
     let limit = q
         .limit
         .unwrap_or(BROKER_JOURNAL_DEFAULT_LIMIT)

@@ -585,10 +585,16 @@ fn matched_name(m: &SecretMatch) -> serde_json::Value {
             slot,
             connection_name,
             ..
-        } => serde_json::json!({
-            "connection": connection, "id": id, "name": name, "slot": slot,
-            "connection_name": connection_name,
-        }),
+        } => {
+            let mut record = serde_json::json!({
+                "connection": connection, "id": id, "name": name, "slot": slot,
+            });
+            // A plugin connection's name in its slot; a forge connection has none.
+            if let Some(connection_name) = connection_name {
+                record["connection_name"] = serde_json::json!(connection_name);
+            }
+            record
+        }
     }
 }
 

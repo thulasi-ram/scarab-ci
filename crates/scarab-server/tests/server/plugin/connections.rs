@@ -75,14 +75,15 @@ fn multi_without_argocd_multiple() -> String {
 }
 
 /// The broker tests' harness, with the multi-connection manifest served at
-/// [`multi_at`]`('1')`, and the upgrades of it at `'2'` (no `grafana`) and
-/// `'3'` (no `multiple` on `argocd`).
+/// [`multi_at`]`('1')`, and the upgrades of it at `'2'` (no `grafana`),
+/// `'3'` (no `multiple` on `argocd`) and `'4'` (the same file again).
 pub(super) async fn multi_harness() -> Option<Harness> {
     harness_with(|st| {
         let fetcher = argocd_fetcher();
         fetcher.serve(&multi_at('1'), &multi_manifest());
         fetcher.serve(&multi_at('2'), &multi_without_grafana());
         fetcher.serve(&multi_at('3'), &multi_without_argocd_multiple());
+        fetcher.serve(&multi_at('4'), &multi_manifest());
         st.with_library_fetcher(Arc::new(fetcher))
     })
     .await
@@ -225,6 +226,12 @@ async fn a_name_is_a_label_the_body_is_strict_and_other_names_need_multiple() {
     for name in ["Qa", "a_b", "-x"] {
         let (status, body) = bind_named(&h, "argocd", name, "https://argo.test", "t").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        assert!(
+            body.contains(&format!(
+                "connection name `{name}` must be a DNS-1123 label"
+            )),
+            "{name}: {body}"
+        );
     }
     let (status, body) = admin(
         &h.public,
@@ -234,6 +241,7 @@ async fn a_name_is_a_label_the_body_is_strict_and_other_names_need_multiple() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("unknown field `name`"), "{body}");
     assert!(names_in(&list(&h).await, "argocd").is_empty());
     assert!(h
         .secrets
@@ -467,6 +475,43 @@ async fn an_upgrade_or_an_uninstall_takes_every_named_credential_with_it() {
         .await
         .unwrap()
         .is_empty());
+    h.finish().await;
+}
+
+/// The review lists a connection whose auth scheme its slot no longer
+/// takes, as the store deletes it: here `argocd/default` bound as
+/// passthrough (`none`, as a slot that was passthrough would have left it)
+/// on a slot that takes only `bearer`. Kills: a review that lists dropped
+/// slots only, and so shows less than the upgrade deletes.
+#[tokio::test]
+async fn an_upgrade_review_lists_a_connection_its_slot_no_longer_takes() {
+    let Some(h) = multi_harness().await else {
+        return;
+    };
+    let (id, _) = install_multi(&h).await;
+    for name in ["default", "qa"] {
+        let (status, body) = bind_named(&h, "argocd", name, "https://argo.test", "t").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    sqlx::query(
+        "UPDATE plugin_slot_connections SET auth_scheme = 'none'
+          WHERE installation_id = $1 AND slot = 'argocd' AND name = 'default'",
+    )
+    .bind(&id)
+    .execute(&h.tdb.pool)
+    .await
+    .unwrap();
+
+    let (status, body) = admin(
+        &h.public,
+        "POST",
+        "/v1/orgs/acme/plugins/argo/upgrade-fetch",
+        Some(json!({ "commit": "4".repeat(40) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let review: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(review["deleted_connections"], json!(["argocd/default"]));
     h.finish().await;
 }
 

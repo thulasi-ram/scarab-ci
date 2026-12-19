@@ -250,6 +250,9 @@ pub struct BrokerProxy {
     credentials: Mutex<IdleCache<Arc<Vec<u8>>>>,
     /// Whether upstream connections may go to loopback (tests only).
     loopback_allowed: bool,
+    /// How often an open stream re-checks the kill switch and its binding
+    /// ([`KILL_RECHECK_INTERVAL`] but in tests).
+    recheck_interval: Duration,
     /// The clock the journal and the kill-switch recheck read.
     clock: Arc<dyn Clock>,
     /// Where bound connections' credentials are read. `None`: every
@@ -266,7 +269,8 @@ impl BrokerProxy {
     /// writes the queued journal at shutdown. Without a runtime there is no
     /// writer (and no handle), and the proxy refuses every request (503): it
     /// never forwards what it cannot journal. `loopback_allowed` lets
-    /// upstream connections go to loopback, for a test's fake upstream.
+    /// upstream connections go to loopback, for a test's fake upstream;
+    /// `recheck_interval` is how often an open stream re-checks.
     pub(crate) fn spawn_with_drain(
         store: Arc<dyn PluginStore>,
         clock: Arc<dyn Clock>,
@@ -274,6 +278,7 @@ impl BrokerProxy {
         exchanges: Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
         journal_queue: usize,
         loopback_allowed: bool,
+        recheck_interval: Duration,
     ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
         let mut drain = None;
         let journal = tokio::runtime::Handle::try_current().ok().map(|rt| {
@@ -297,6 +302,7 @@ impl BrokerProxy {
             clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
             credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
             loopback_allowed,
+            recheck_interval,
             clock,
             secrets,
             exchanges,

@@ -17,9 +17,9 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_plugin::{
-    validate_connection_name, ConnectionSlot, PluginConnection, PluginConnectionAuthScheme,
-    PluginInstallation, PluginManifest, DEFAULT_CONNECTION, MAX_CONNECTION_BASE_URL_CHARS,
-    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+    connections_an_upgrade_deletes, validate_connection_name, ConnectionSlot, PluginConnection,
+    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, DEFAULT_CONNECTION,
+    MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
 use crate::base::error::{ApiError, StrictJson};
@@ -221,12 +221,13 @@ async fn connection_views(
         .collect())
 }
 
-/// What an upgrade of `installation_id` to `manifest` does to its
-/// connections (ADR 0097 §8, §10): the connections it deletes, as
-/// `slot/name` — every connection of a slot the manifest drops — or 409
-/// when the manifest drops `multiple` from a slot that holds a name other
-/// than `default`. The store refuses that again under the installation's
-/// lock; this answers it in the review, before any step-up.
+/// The connections an upgrade of `installation_id` to `manifest` deletes,
+/// as `slot/name` ([`connections_an_upgrade_deletes`]: every connection of
+/// a slot the manifest drops, and each whose auth scheme its slot no longer
+/// lists), or 409 when the manifest drops `multiple` from a slot that holds
+/// a name other than `default`. The store decides again with the same
+/// function under the installation's lock; this answers it in the review,
+/// before any step-up.
 pub(super) async fn upgrade_connection_changes(
     st: &PluginState,
     installation_id: &str,
@@ -236,31 +237,11 @@ pub(super) async fn upgrade_connection_changes(
         .connections(installation_id)
         .await
         .map_err(plugin_store_api_error)?;
-    let mut deleted = Vec::new();
-    let mut held: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-    for c in &bound {
-        match manifest.connections.iter().find(|s| s.name == c.slot) {
-            None => deleted.push(format!("{}/{}", c.slot, c.name)),
-            Some(s) if !s.multiple && c.name != DEFAULT_CONNECTION => {
-                held.entry(&c.slot).or_default().push(&c.name)
-            }
-            Some(_) => {}
-        }
-    }
-    if !held.is_empty() {
-        let slots: Vec<String> = held
-            .iter()
-            .map(|(slot, names)| {
-                let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-                format!("connection slot `{slot}` holds {}", names.join(", "))
-            })
-            .collect();
-        return Err(ApiError::Conflict(format!(
-            "{}: remove them before an upgrade that drops `multiple`",
-            slots.join("; ")
-        )));
-    }
-    Ok(deleted)
+    let deleted = connections_an_upgrade_deletes(manifest, &bound).map_err(ApiError::Conflict)?;
+    Ok(deleted
+        .into_iter()
+        .map(|(slot, name)| format!("{slot}/{name}"))
+        .collect())
 }
 
 /// An installation's connection slots and what is bound to each, in
@@ -438,7 +419,8 @@ async fn bind_connection(
         (status = 200, body = PluginConnectionDto),
         (status = 400, description = "unknown slot, or a malformed base URL, credential or CA"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, or plugins or the secret store not configured")
+        (status = 404, description = "no such installation, or plugins or the secret store not configured"),
+        (status = 409, description = "the slot already holds the most connections it may")
     )
 )]
 pub(crate) async fn put_plugin_connection(

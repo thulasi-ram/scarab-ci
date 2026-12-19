@@ -77,7 +77,7 @@ pub fn router(state: AppState) -> Router {
 /// at shutdown (`None` when the proxy is off).
 pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::BrokerJournalDrain>) {
     let mut drain = None;
-    let reads = Router::new()
+    let mut reads = Router::new()
         .route(&format!("{BROKER_PREFIX}/whoami"), get(whoami))
         // A plugin that serves `certificate` cloud identities has its CSR
         // signed for an exchange core started (ADR-0090).
@@ -106,6 +106,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
                 state.step_credential_exchanges.clone(),
                 state.broker_journal_queue,
                 state.broker_upstream_loopback_allowed,
+                state.broker_recheck_interval,
             );
             drain = journal;
             proxy
@@ -190,6 +191,8 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
             },
         ));
     if let Some(proxy) = shared_proxy {
+        // `whoami` reads the store, so it spends the same budget.
+        reads = reads.layer(Extension(proxy.clone()));
         plugin_api = plugin_api.layer(Extension(proxy));
     }
     let router = Router::new()
@@ -476,12 +479,24 @@ struct WhoAmI {
 }
 
 /// Who the broker thinks the caller is — what a plugin checks at start —
-/// and the connections each of its slots holds. It reads the store, so a
-/// store that cannot answer is a 503, as for the broker's other reads.
+/// and the connections each of its slots holds. It reads the store, so it
+/// takes one of the installation's broker permits first (429 without one),
+/// and a store that cannot answer is a 503, as for the broker's other reads.
 async fn whoami(
     State(st): State<AppState>,
     Extension(PluginCaller(i)): Extension<PluginCaller>,
+    proxy: Option<Extension<Arc<broker_proxy::BrokerProxy>>>,
 ) -> Result<Json<WhoAmI>, BrokerError> {
+    let _permit = match proxy {
+        Some(Extension(proxy)) => Some(proxy.try_plugin_api_permit(&i.id).ok_or_else(|| {
+            ApiError::TooManyRequests(
+                "this plugin installation has as many broker requests in flight, or in the \
+                 last minute, as it may"
+                    .into(),
+            )
+        })?),
+        None => None,
+    };
     let store = broker_store(&st).ok_or(BrokerError::Busy)?;
     let bound = store.connections(&i.id).await.map_err(|e| {
         tracing::warn!(error = %e, "broker: whoami could not read the connections");

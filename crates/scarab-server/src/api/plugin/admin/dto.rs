@@ -737,7 +737,8 @@ pub struct FetchedPluginUpgradeDto {
     pub diff: ManifestDiffDto,
     /// The connections the upgrade deletes with their credentials, as
     /// `<slot>/<name>`: every connection bound in a slot the new manifest
-    /// does not declare.
+    /// does not declare, and each whose auth scheme its slot no longer
+    /// lists.
     pub deleted_connections: Vec<String>,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
     /// manifest asks for that the installed one did not, and a new image
@@ -838,19 +839,19 @@ pub struct PluginSlotConnectionDto {
     pub updated_by: String,
     /// Unix-ms.
     pub updated_at: i64,
-    /// When the plugin last called through it, from the broker journal's
-    /// last 14 days (Unix-ms); absent when it has not.
+    /// When the plugin's last request through it was forwarded, from the
+    /// broker journal's last 14 days (Unix-ms); absent when none was.
     pub last_call_at: Option<i64>,
 }
 
 /// A slot as the list shows it, from every binding of the installation
-/// (`bound`) and each connection's newest call (`last_calls`: slot, name,
-/// Unix-ms).
+/// (`bound`) and each connection's newest call (`last_calls`, Unix-ms by
+/// slot and name).
 pub(super) fn connection_dto(
     slot: &ConnectionSlot,
     bound: &[PluginConnection],
     credential_keys: &std::collections::BTreeSet<String>,
-    last_calls: &[(String, String, i64)],
+    last_calls: &BTreeMap<(String, String), i64>,
 ) -> PluginConnectionDto {
     let mut in_slot: Vec<&PluginConnection> =
         bound.iter().filter(|c| c.slot == slot.name).collect();
@@ -882,11 +883,11 @@ pub(super) fn connection_dto(
 }
 
 /// One binding as the API shows it, with its newest call from `last_calls`
-/// (slot, name, Unix-ms).
+/// (Unix-ms by slot and name).
 pub(super) fn slot_connection_dto(
     c: &PluginConnection,
     credential_keys: &std::collections::BTreeSet<String>,
-    last_calls: &[(String, String, i64)],
+    last_calls: &BTreeMap<(String, String), i64>,
 ) -> PluginSlotConnectionDto {
     PluginSlotConnectionDto {
         name: c.name.clone(),
@@ -897,10 +898,7 @@ pub(super) fn slot_connection_dto(
         insecure_http: c.base_url.starts_with("http://"),
         updated_by: c.updated_by.clone(),
         updated_at: c.updated_at,
-        last_call_at: last_calls
-            .iter()
-            .find(|(slot, name, _)| *slot == c.slot && *name == c.name)
-            .map(|(_, _, at)| *at),
+        last_call_at: last_calls.get(&(c.slot.clone(), c.name.clone())).copied(),
     }
 }
 
@@ -1020,11 +1018,11 @@ pub struct BrokerJournalQuery {
     /// `true`: only rows with a `denied_reason` (refusals and streams that
     /// ended short).
     pub denied: Option<bool>,
-    /// Only rows that named this connection slot.
+    /// Only rows that named this connection slot. Given with `connection`:
+    /// a name may be bound in two slots.
     pub slot: Option<String>,
-    /// Only rows that named this connection; `default` includes rows from
-    /// before named connections. With `slot`, that slot's connection only
-    /// (a name may be bound in two slots).
+    /// Only rows that named this connection in `slot`; given with `slot`.
+    /// Rows from before named connections read as `default`.
     pub connection: Option<String>,
 }
 
@@ -1051,10 +1049,7 @@ pub(super) fn broker_journal_dto(record: BrokerJournalRecord) -> BrokerJournalEn
         request_id: e.request_id,
         phase: e.phase.into(),
         slot: e.slot,
-        // NULL only on rows written before the column: `default` then.
-        connection: e
-            .connection
-            .unwrap_or_else(|| DEFAULT_CONNECTION.to_string()),
+        connection: e.connection,
         method: e.method,
         path: e.path,
         upstream_path: e.upstream_path,
