@@ -4,7 +4,7 @@
 //! and a Run stored before then, which keeps the reading it was compiled
 //! with.
 
-use super::super::{compile, errors, errors_with, libs, step_by_id};
+use super::super::{compile, compile_with, errors, errors_with, libs, step_by_id};
 use super::conditions::{decide, decide_skip};
 use crate::ir::{PipelineIr, IR_VERSION_MATRIX_LISTS};
 use crate::render::condition::SkipDecision;
@@ -171,6 +171,11 @@ fn an_approve_when_over_a_matrix_need_decides_in_the_pipeline_file() {
     );
 }
 
+/// How an `approve_when` is told it used what `map` or `filter` over
+/// `run.steps.plan` returns in a form that names legs by their place.
+const DERIVED_RUN_STEPS: &str =
+    "uses what `map` or `filter` over the list `run.steps.plan` returns in another form";
+
 /// `run.steps.<id>` of a matrix Step is the list of its legs, each
 /// `{matrix, status}`. An `approve_when` reads it only as it reads an
 /// `outputs` list, with no index; a field of the list, a Result of an
@@ -185,6 +190,8 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
     };
     for ok in [
         "run.steps.plan.all(i, i.status == 'succeeded')",
+        "run.steps.plan.map(i, i.status).all(s, s == 'succeeded')",
+        "size(run.steps.plan.map(i, i.status).filter(s, s == 'failed')) == 0",
         "run.steps.plan.exists(i, i.matrix.phase == 'app' && i.status == 'failed')",
         "size(run.steps.plan) == 2",
         "run.steps.plan.filter(i, i.matrix.phase == 'base').all(j, j.status == 'succeeded')",
@@ -206,13 +213,38 @@ fn run_steps_of_a_matrix_step_is_the_list_of_its_legs() {
              is a list of its legs, each `{matrix, status}`; read \
              `run.steps.plan.map(i, i.status)`",
         ),
+        // What `map` or `filter` returns is read only as the list is.
         (
             "run.steps.plan.map(i, i.status)[0] == 'succeeded'",
-            "indexes or reads a field of what a macro over the list `run.steps.plan` returns",
+            DERIVED_RUN_STEPS,
         ),
         (
             "outputs.plan.map(i, i.status)[0] == 'succeeded'",
-            "indexes or reads a field of what a macro over the list `outputs.plan` returns",
+            "uses what `map` or `filter` over the list `outputs.plan` returns in another form",
+        ),
+        (
+            "run.steps.plan.map(i, i.status).filter(s, true)[0] == 'succeeded'",
+            DERIVED_RUN_STEPS,
+        ),
+        (
+            "(run.steps.plan.map(i, i.status) + [])[0] == 'succeeded'",
+            DERIVED_RUN_STEPS,
+        ),
+        (
+            "[run.steps.plan.map(i, i.status)][0][0] == 'succeeded'",
+            DERIVED_RUN_STEPS,
+        ),
+        (
+            "(true ? run.steps.plan.map(i, i.status) : [])[0] == 'succeeded'",
+            DERIVED_RUN_STEPS,
+        ),
+        (
+            "run.steps.plan.map(i, i.status).join(',') == 'succeeded,succeeded'",
+            DERIVED_RUN_STEPS,
+        ),
+        (
+            "run.steps.plan.map(i, i.status) == ['succeeded', 'succeeded']",
+            DERIVED_RUN_STEPS,
         ),
         (
             "run.steps.plan.all(i, i.status == 'succeeded') && \
@@ -302,43 +334,88 @@ fn a_matrix_step_read_whole_must_be_needed_whole() {
     compile(&skip("[plan]", all_zero));
 }
 
-/// A string a condition compares a leg's coordinate with names a value
-/// some leg has: a `filter` on a mistyped value keeps nothing, and `all`
-/// over nothing is true. In `approve_when`, `skip_when` and templates.
+/// A `filter` over a matrix Step's legs whose condition reads only their
+/// coordinates is decided when the Pipeline compiles: one that keeps no leg
+/// is refused, since `all` over no leg is true. However the condition is
+/// written, in `approve_when`, `skip_when` and templates. A coordinate is
+/// text, so a comparison with a number is refused too. A filter that reads
+/// a Result or a status is left to the Run.
 #[test]
-fn a_coordinate_is_compared_only_with_a_value_a_leg_has() {
-    let filter = |value: &str| {
-        format!(
-            "run.steps.plan.filter(i, i.matrix.phase == '{value}').all(i, i.status == 'succeeded')"
-        )
+fn a_filter_on_coordinates_must_keep_a_leg() {
+    let gate = |condition: &str| {
+        plan_then(&format!(
+            "{{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}"
+        ))
     };
-    let why = "compares `i.matrix.phase` of `run.steps.plan` with `hed`, which no leg of step \
-               `plan` has (its values of `phase`: [base, app])";
-    for step in [
-        format!(
-            "{{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{}\" }} }}",
-            filter("hed")
-        ),
-        format!(
-            "{{ id: s, needs: [plan], image: busybox, skip_when: \"{}\" }}",
-            filter("hed")
-        ),
+    let over = |filter: &str| {
+        format!("run.steps.plan.filter(i, {filter}).all(i, i.status == 'succeeded')")
+    };
+    let keeps_none = "a `filter` over `run.steps.plan` keeps no leg of `plan` (legs: \
+                      phase=base, phase=app)";
+    for filter in [
+        "i.matrix.phase == 'hed'",
+        "string(i.matrix.phase) == 'hed'",
+        "i.matrix.phase.startsWith('hed')",
+        "i.matrix.phase.matches('^hed$')",
+        "i.matrix.phase == 'base' && i.matrix.phase == 'app'",
+        "i.matrix.phase in ['hed', 'head']",
     ] {
-        let e = errors(&plan_then(&step));
-        assert!(e.iter().any(|d| d.contains(why)), "{step}: {e:?}");
+        let e = errors(&gate(&over(filter)));
+        assert!(e.iter().any(|d| d.contains(keeps_none)), "{filter}: {e:?}");
     }
-    let e = errors(&plan_then(
-        r#"{ id: s, needs: [plan], image: busybox, env: [[A, "${{ outputs.plan.exists(i, i.matrix.phase in ['base', 'hed']) }}"]] }"#,
-    ));
+    // A coordinate compared with a number is never equal.
+    let e = errors(&gate(&over("i.matrix.phase == 18")));
     assert!(
-        e.iter()
-            .any(|d| d.contains("with `hed`, which no leg of step `plan` has")),
+        e.iter().any(|d| d.contains(
+            "compares `i.matrix.phase` of `run.steps.plan` with a number; matrix coordinates \
+             are text"
+        )),
         "{e:?}"
     );
-    compile(&plan_then(&format!(
-        "{{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{}\" }} }}",
-        filter("app")
-    )));
+    // In a `skip_when` and in a template.
+    for step in [
+        format!(
+            "{{ id: s, needs: [plan], image: busybox, skip_when: \"{}\" }}",
+            over("i.matrix.phase == 'hed'")
+        ),
+        r#"{ id: s, needs: [plan], image: busybox, env: [[A, "${{ size(outputs.plan.filter(i, i.matrix.phase == 'hed')) }}"]] }"#
+            .to_string(),
+    ] {
+        let e = errors(&plan_then(&step));
+        assert!(
+            e.iter().any(|d| d.contains("keeps no leg of `plan`")),
+            "{step}: {e:?}"
+        );
+    }
+    // A combination `exclude` removed, and `!=` on a dimension of one value.
+    for (matrix, filter, legs) in [
+        (
+            "{ dimensions: { phase: [base, app], env: [dev, prod] }, exclude: [\"phase == 'app' && env == 'prod'\"] }",
+            "i.matrix.phase == 'app' && i.matrix.env == 'prod'",
+            "env=dev,phase=base, env=dev,phase=app, env=prod,phase=base",
+        ),
+        ("{ dimensions: { phase: [base] } }", "i.matrix.phase != 'base'", "phase=base"),
+    ] {
+        let e = errors(&format!(
+            "steps:\n  - {{ id: plan, image: busybox, matrix: {matrix} }}\n  - {{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{}\" }} }}\n",
+            over(filter)
+        ));
+        let want = format!("keeps no leg of `plan` (legs: {legs})");
+        assert!(e.iter().any(|d| d.contains(&want)), "{filter}: {e:?}");
+    }
+    // A filter that keeps a leg, or reads a Result or a status, compiles.
+    compile(&gate(&over("i.matrix.phase == 'base'")));
+    compile(&gate(
+        "size(outputs.plan.filter(i, i.status == 'succeeded' && i.results.changes > 0)) == 0",
+    ));
+    // A library's legs depend on its caller: it is not decided there.
+    compile_with(
+        "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml }\n",
+        &libs(&[(
+            ".scarab/lib/q.yaml",
+            "steps:\n  - { id: build, image: busybox, matrix: { dimensions: { arch: [linux/amd64] } } }\n  - { id: approve, needs: [build], gate: { kind: manual, approve_when: \"size(outputs.build.filter(i, i.matrix.arch == 'linux/arm64')) == 0\" } }\n",
+        )]),
+    );
 }
 
 /// A `with:` template reads a matrix need as the list of its legs too, so a

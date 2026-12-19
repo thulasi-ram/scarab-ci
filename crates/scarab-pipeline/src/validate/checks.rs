@@ -552,6 +552,11 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 };
                 if let Some(scope) = scope {
                     loop_read_problems(expr, scope, &declared, reader, diagnostics);
+                    // A library's legs depend on its caller's `with:`: only
+                    // the Pipeline file's are known for every Run.
+                    if scope.inputs == ScopeInputs::Run {
+                        empty_filter_problems(expr, scope, reader, diagnostics);
+                    }
                 }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
                     // A read with a computed name is checked where it is
@@ -649,15 +654,56 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
     }
 }
 
+/// Each `filter` of `expr` over a matrix Step's legs in `scope` that keeps
+/// none of them, decided from the legs' coordinates when its condition
+/// reads only those ([`cel::empty_filters`]): `all` over no leg is true, so
+/// a mistyped value (`i.matrix.phase == 'hed'`, a combination `exclude`
+/// removed) would approve or skip with nothing read.
+fn empty_filter_problems(expr: &str, scope: &Scope, reader: &str, diagnostics: &mut Vec<String>) {
+    fn coordinates(list: &[crate::scope::InstanceSource]) -> Vec<cel::Coordinate> {
+        list.iter().map(|i| i.matrix.clone()).collect()
+    }
+    let mut legs: BTreeMap<String, Vec<cel::Coordinate>> = BTreeMap::new();
+    for (name, source) in &scope.outputs {
+        if let OutputSource::Instances(list) = source {
+            legs.insert(format!("outputs.{name}"), coordinates(list));
+        }
+    }
+    for (name, list) in &scope.run_lists {
+        legs.insert(format!("run.steps.{name}"), coordinates(list));
+    }
+    for list in cel::empty_filters(expr, &legs).unwrap_or_default() {
+        let path = list.path();
+        let shown: Vec<String> = legs
+            .get(&path)
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                c.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect();
+        let d = format!(
+            "step `{reader}`: a `filter` over `{path}` keeps no leg of `{}` (legs: {}); `all` \
+             over no leg is true and `exists` false, whatever the legs did",
+            list.name,
+            shown.join(", ")
+        );
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
+        }
+    }
+}
+
 /// Each `i.results.<name>` of `expr` (ADR-0095 §4), where a macro binds `i`
 /// to the legs of a matrix Step in `scope` (`outputs.<id>`), names a
 /// Result that Step declares, as `outputs.<id>.<name>` of a plain need
 /// must; a Step that declares nothing keeps the open map. Each
 /// `i.matrix.<name>` names one of its dimensions, through `outputs` or
-/// `run.steps` (ADR-0095 §1), and a string it is compared with (`==`,
-/// `!=`, `in [...]`) is a value some leg has, so a `filter` on a mistyped
-/// value does not keep nothing. An entry of `run.steps.<id>` has no
-/// `results`.
+/// `run.steps` (ADR-0095 §1), and is compared only with text. An entry of
+/// `run.steps.<id>` has no `results`.
 fn loop_read_problems(
     expr: &str,
     scope: &Scope,
@@ -677,13 +723,7 @@ fn loop_read_problems(
         let Some(first) = legs.and_then(|l| l.first()) else {
             continue;
         };
-        let legs = legs.map(Vec::as_slice).unwrap_or_default();
         let (var, part, name, path) = (&r.var, r.part, &r.name, r.list.path());
-        // The values the legs have for a dimension a condition compares.
-        let missing = r
-            .values
-            .iter()
-            .find(|v| !legs.iter().any(|leg| leg.matrix.get(name) == Some(*v)));
         let d = match part {
             // Every leg has the matrix Step's dimensions.
             "matrix" if !first.matrix.contains_key(name) => format!(
@@ -691,23 +731,14 @@ fn loop_read_problems(
                  `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
                 first.matrix.keys().cloned().collect::<Vec<_>>().join(", ")
             ),
-            // A value no leg has: a `filter` on it keeps nothing, and `all`
-            // over nothing is true.
-            "matrix" => match missing {
-                Some(value) => {
-                    let mut have: Vec<&str> = Vec::new();
-                    for v in legs.iter().filter_map(|leg| leg.matrix.get(name)) {
-                        if !have.contains(&v.as_str()) {
-                            have.push(v);
-                        }
-                    }
-                    format!(
-                        "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with \
-                         `{value}`, which no leg of step `{list_name}` has (its values of \
-                         `{name}`: [{}])",
-                        have.join(", ")
-                    )
-                }
+            // A coordinate is text: compared with a number or a bool it is
+            // never equal.
+            "matrix" => match r.not_text {
+                Some(kind) => format!(
+                    "step `{reader}`: compares `{var}.matrix.{name}` of `{path}` with {kind}; \
+                     matrix coordinates are text, so they are never equal: quote the value, \
+                     such as `'18'`"
+                ),
                 None => continue,
             },
             // An entry of `run.steps` holds a leg's coordinate and status.
