@@ -600,7 +600,8 @@ pub fn resolve_params(
 
 /// The hint a file input's refusal names: how a caller gives a Run a file.
 pub const FILE_INPUT_HINT: &str = "upload the file with `POST /v1/repos/{org}/{repo}/uploads`, \
-     then pass `{\"upload\": \"<id>\"}`";
+     then pass `{\"upload\": \"<id>\"}`, or reuse a Run's file with \
+     `{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`";
 
 /// Resolve a `type: file` input (ADR 0096 §1). The value a caller supplies is
 /// an object naming the file (`{"upload": "<id>"}`); its shape is the
