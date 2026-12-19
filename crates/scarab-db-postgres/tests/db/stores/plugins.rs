@@ -572,6 +572,7 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
             ca_pem: None,
             updated_by: "amy".into(),
             updated_at: 2_000,
+            suspended: None,
         })
         .await
         .unwrap();
@@ -1199,6 +1200,7 @@ fn linked_installation(org: &str, name: &str, id: &str) -> PluginInstallation {
         scarab_plugin::LinkSlot {
             description: "The rollout".into(),
             prefill_from_connection: None,
+            per_connection_of: None,
         },
     );
     linked
@@ -1208,6 +1210,7 @@ fn link_binding(installation_id: &str, slot: &str, base_url: &str) -> PluginLink
     PluginLinkBinding {
         installation_id: installation_id.into(),
         slot: slot.into(),
+        connection: "default".into(),
         base_url: base_url.into(),
         updated_by: "ada".into(),
         updated_at: 1,
@@ -1286,18 +1289,19 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
 
     // A row whose slot is no longer declared is still cleared.
     sqlx::query(
-        "INSERT INTO plugin_link_bindings (installation_id, slot, base_url, updated_by, updated_at)
-         VALUES ($1, 'logs', 'https://logs.example', 'ada', 1)",
+        "INSERT INTO plugin_link_bindings
+             (installation_id, slot, connection, base_url, updated_by, updated_at)
+         VALUES ($1, 'logs', 'default', 'https://logs.example', 'ada', 1)",
     )
     .bind(id)
     .execute(&tdb.pool)
     .await
     .unwrap();
     assert_eq!(
-        db.delete_link_binding(id, "logs").await.unwrap(),
+        db.delete_link_binding(id, "logs", "default").await.unwrap(),
         Some(link_binding(id, "logs", "https://logs.example"))
     );
-    assert_eq!(db.delete_link_binding(id, "logs").await.unwrap(), None);
+    assert_eq!(db.delete_link_binding(id, "logs", "default").await.unwrap(), None);
     tdb.cleanup().await;
 }
 
@@ -1324,7 +1328,7 @@ async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
         db.link_slot_states(id)
             .await
             .unwrap()
-            .remove("dashboard")
+            .remove(&("dashboard".to_string(), "default".to_string()))
             .unwrap_or(LinkSlotState::NeverSet)
     };
     assert_eq!(state().await, LinkSlotState::NeverSet);
@@ -1359,7 +1363,7 @@ async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
 
     // A clear keeps the last base URL: the slot stands as cleared.
     assert_eq!(
-        db.delete_link_binding(id, "dashboard").await.unwrap(),
+        db.delete_link_binding(id, "dashboard", "default").await.unwrap(),
         Some(b.clone())
     );
     assert_eq!(db.link_bindings(id).await.unwrap(), vec![]);
@@ -1377,7 +1381,7 @@ async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
     assert_eq!(state().await, set(&a));
 
     // An uninstall takes the last base URLs with it.
-    db.delete_link_binding(id, "dashboard").await.unwrap();
+    db.delete_link_binding(id, "dashboard", "default").await.unwrap();
     assert!(db
         .uninstall("acme", "rollouts", "ada", 2)
         .await
@@ -1552,3 +1556,113 @@ async fn migration_0123_remembers_the_links_bound_before_it_and_its_revert_runs_
 const REVERT_0122: &str = include_str!("../../../rollback/0122_revert.sql");
 const REVERT_0123: &str = include_str!("../../../rollback/0123_revert.sql");
 const REVERT_0124: &str = include_str!("../../../rollback/0124_revert.sql");
+
+/// `linked_installation` with `argocd` holding several connections and the
+/// link slot `dashboard` bound once per connection of it (ADR 0097 §11).
+fn per_connection_installation(org: &str, name: &str, id: &str) -> PluginInstallation {
+    let mut i = linked_installation(org, name, id);
+    i.manifest.connections[0].multiple = true;
+    i.manifest
+        .links
+        .get_mut("dashboard")
+        .unwrap()
+        .per_connection_of = Some("argocd".into());
+    i
+}
+
+/// ADR 0097 §11: a link per connection is bound only for a connection that
+/// is; removing the connection clears its link and keeps it as the last
+/// base URL; an upgrade that takes `per_connection_of` away is refused
+/// while a link of a name other than `default` is bound. Kills: a link
+/// binding outliving its connection, and the upgrade guard missing.
+#[tokio::test]
+async fn removing_a_connection_clears_its_links_and_an_upgrade_cannot_strand_them() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let argo = per_connection_installation("acme", "argocd", "0000000001");
+    db.install(&argo).await.unwrap();
+    let id = "0000000001";
+    let for_connection = |connection: &str, url: &str| PluginLinkBinding {
+        connection: connection.into(),
+        ..link_binding(id, "dashboard", url)
+    };
+    let bind = |connection: &str| PluginConnection {
+        installation_id: id.into(),
+        slot: "argocd".into(),
+        name: connection.into(),
+        base_url: format!("https://{connection}.argo.internal"),
+        auth_scheme: PluginConnectionAuthScheme::Bearer,
+        credential_ref: format!("pc-{connection}"),
+        ca_pem: None,
+        updated_by: "amy".into(),
+        updated_at: 1,
+        suspended: None,
+    };
+
+    // No connection `zz`: no link for it.
+    let got = db
+        .put_link_binding(
+            &for_connection("zz", "https://zz.example"),
+            &LinkSlotState::NeverSet,
+        )
+        .await;
+    assert!(matches!(got, Err(PluginStoreError::NotFound)), "{got:?}");
+
+    db.put_connection(&bind("qa")).await.unwrap();
+    let qa = for_connection("qa", "https://qa.example");
+    db.put_link_binding(&qa, &LinkSlotState::NeverSet)
+        .await
+        .unwrap();
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![qa.clone()]);
+
+    // Taking `per_connection_of` away strands `qa`'s link: refused.
+    let mut plain = argo.manifest.clone();
+    plain
+        .links
+        .get_mut("dashboard")
+        .unwrap()
+        .per_connection_of = None;
+    let upgrade = PluginUpgrade {
+        image: argo.image.clone(),
+        manifest: plain,
+        manifest_sha256: "1".repeat(64),
+        source: format!("github.com/acme/argocd//manifest.json@{}", "2".repeat(40)),
+        source_connection: None,
+        approved_by: "bob".into(),
+        approved_at: 9_000,
+        step_up_ref: None,
+    };
+    let got = db
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &upgrade)
+        .await;
+    assert!(
+        matches!(&got, Err(PluginStoreError::Conflict(m)) if m.contains("`qa`")),
+        "{got:?}"
+    );
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![qa.clone()]);
+
+    // Removing `qa` clears its link, kept as the last base URL.
+    assert!(db
+        .delete_connection(id, "argocd", "qa")
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![]);
+    assert_eq!(
+        db.link_slot_states(id)
+            .await
+            .unwrap()
+            .remove(&("dashboard".to_string(), "qa".to_string())),
+        Some(LinkSlotState::Cleared {
+            last_base_url: "https://qa.example".into()
+        })
+    );
+    // With no link of another name left, the upgrade goes through.
+    assert!(db
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &upgrade)
+        .await
+        .unwrap()
+        .is_some());
+    tdb.cleanup().await;
+}

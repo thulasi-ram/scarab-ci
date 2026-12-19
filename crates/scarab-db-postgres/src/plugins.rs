@@ -10,19 +10,24 @@
 //! `FOR UPDATE` before the connection row, and stores nothing for a slot the
 //! manifest it reads there does not declare, a name other than `default` on
 //! a slot without `multiple`, or a slot's 33rd connection; an upgrade that
-//! drops `multiple` checks the slot's names under the same lock. Uninstall
-//! takes the installation row before deleting the connections (returning
-//! their credential keys, which live in the SecretProvider). The broker's
-//! journal is append-only and keyed by nothing it locks.
+//! drops `multiple` checks the slot's names under the same lock. A remove
+//! takes the installation row too, and clears the link bindings made for
+//! the connection. Migration 0150 adds a connection's suspension, written
+//! by one row update. Uninstall takes the installation row before deleting
+//! the connections (returning their credential keys, which live in the
+//! SecretProvider). The broker's journal is append-only and keyed by
+//! nothing it locks.
 //!
 //! [`PluginFrameSessionStore`] (migration 0121): one row per frame session,
 //! keyed by the SHA-256 of its token.
 //!
-//! **Link bindings** (migration 0122): one base URL per (installation, link
-//! slot). A bind takes the installation row `FOR UPDATE` first, as a
-//! connection bind does, and stores nothing for a slot the manifest it reads
-//! there does not declare; the rows go with the installation (CASCADE), and
-//! an upgrade deletes those of slots its manifest no longer declares.
+//! **Link bindings** (migration 0122; keyed by connection since 0152, ADR
+//! 0097 §11): one base URL per (installation, link slot, connection). A bind
+//! takes the installation row `FOR UPDATE` first, as a connection bind does,
+//! and stores nothing for a slot the manifest it reads there does not
+//! declare, nor for a connection that is not bound in a slot bound per
+//! connection; the rows go with the installation (CASCADE), and an upgrade
+//! deletes those of slots its manifest no longer declares.
 
 use std::collections::BTreeMap;
 
@@ -31,10 +36,11 @@ use serde_json::Value;
 use sqlx::Row;
 
 use scarab_plugin::{
-    connections_an_upgrade_deletes, validate_connection_name, BrokerJournalEntry,
-    BrokerJournalFilter, BrokerJournalPhase, BrokerJournalRecord, DelegatedCallJournalEntry,
-    DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle, InstallationState,
-    LinkSlotState, PluginConnection, PluginConnectionAuthScheme, PluginFrameSession,
+    connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, link_bindings_of_connections,
+    validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
+    BrokerJournalRecord, ConnectionSuspension, DelegatedCallJournalEntry, DelegatedCallSpend,
+    DelegatedCallStore, DelegatedCallerHandle, InstallationState, LinkKey, LinkSlotState,
+    PluginConnection, PluginConnectionAuthScheme, PluginFrameSession,
     PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion, PluginLinkBinding,
     PluginManifest, PluginStorage, PluginStorageState, PluginStore, PluginStoreError,
     PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus, UiExtensionPoint, UpgradeBase,
@@ -146,41 +152,78 @@ fn installation_from_row(
     })
 }
 
-const LINK_BINDING_COLUMNS: &str = "installation_id, slot, base_url, updated_by, updated_at";
+const LINK_BINDING_COLUMNS: &str =
+    "installation_id, slot, connection, base_url, updated_by, updated_at";
 
 /// After a `gone` CTE of deleted link bindings: keep each one's base URL as
-/// its slot's last (`plugin_link_last_base_urls`), so the slot stands as
-/// cleared. The caller holds the installation row's lock (the module's lock
-/// order): the foreign key check takes a share of it.
+/// its last (`plugin_link_last_base_urls`), so it stands as cleared. The
+/// caller holds the installation row's lock (the module's lock order): the
+/// foreign key check takes a share of it.
 const REMEMBER_GONE_LINKS: &str =
-    "INSERT INTO plugin_link_last_base_urls (installation_id, slot, base_url)
-     SELECT installation_id, slot, base_url FROM gone
-     ON CONFLICT (installation_id, slot) DO UPDATE SET base_url = EXCLUDED.base_url";
+    "INSERT INTO plugin_link_last_base_urls (installation_id, slot, connection, base_url)
+     SELECT installation_id, slot, connection, base_url FROM gone
+     ON CONFLICT (installation_id, slot, connection) DO UPDATE SET base_url = EXCLUDED.base_url";
+
+/// Clear the link bindings `(slot, connection)` of `$1` in `$2`/`$3` and keep
+/// each as its last base URL: the links made for connections that are gone
+/// (ADR 0097 §11). Under the installation row's lock.
+const CLEAR_LINKS_OF_GONE_CONNECTIONS: &str = "WITH gone AS (
+         DELETE FROM plugin_link_bindings b
+          USING unnest($2::text[], $3::text[]) AS k(slot, connection)
+          WHERE b.installation_id = $1 AND b.slot = k.slot AND b.connection = k.connection
+         RETURNING b.installation_id, b.slot, b.connection, b.base_url
+     )";
+
+/// [`CLEAR_LINKS_OF_GONE_CONNECTIONS`] for `keys` (link slot, connection).
+async fn clear_links_of_gone_connections(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    installation_id: &str,
+    keys: Vec<LinkKey>,
+) -> Result<(), PluginStoreError> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let (slots, connections): (Vec<String>, Vec<String>) = keys.into_iter().unzip();
+    sqlx::query(&format!(
+        "{CLEAR_LINKS_OF_GONE_CONNECTIONS} {REMEMBER_GONE_LINKS}"
+    ))
+    .bind(installation_id)
+    .bind(&slots)
+    .bind(&connections)
+    .execute(&mut **tx)
+    .await
+    .map_err(plugin_store_err)?;
+    Ok(())
+}
 
 /// One `plugin_link_bindings` row back into the domain.
 fn link_binding_from_row(r: &sqlx::postgres::PgRow) -> PluginLinkBinding {
     PluginLinkBinding {
         installation_id: r.get("installation_id"),
         slot: r.get("slot"),
+        connection: r.get("connection"),
         base_url: r.get("base_url"),
         updated_by: r.get("updated_by"),
         updated_at: r.get("updated_at"),
     }
 }
 
-/// Where one link slot stands, its rows locked to the end of `tx`.
+/// Where one link slot stands for one connection, its rows locked to the
+/// end of `tx`.
 async fn link_slot_state(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     installation_id: &str,
     slot: &str,
+    connection: &str,
 ) -> Result<LinkSlotState, PluginStoreError> {
     let sql = format!(
         "SELECT {LINK_BINDING_COLUMNS} FROM plugin_link_bindings
-          WHERE installation_id = $1 AND slot = $2 FOR UPDATE"
+          WHERE installation_id = $1 AND slot = $2 AND connection = $3 FOR UPDATE"
     );
     let binding = sqlx::query(&sql)
         .bind(installation_id)
         .bind(slot)
+        .bind(connection)
         .fetch_optional(&mut **tx)
         .await
         .map_err(plugin_store_err)?
@@ -188,10 +231,11 @@ async fn link_slot_state(
         .map(link_binding_from_row);
     let last: Option<String> = sqlx::query_scalar(
         "SELECT base_url FROM plugin_link_last_base_urls
-          WHERE installation_id = $1 AND slot = $2 FOR UPDATE",
+          WHERE installation_id = $1 AND slot = $2 AND connection = $3 FOR UPDATE",
     )
     .bind(installation_id)
     .bind(slot)
+    .bind(connection)
     .fetch_optional(&mut **tx)
     .await
     .map_err(plugin_store_err)?;
@@ -245,7 +289,7 @@ async fn storage_state(
 }
 
 const CONNECTION_COLUMNS: &str = "installation_id, slot, name, base_url, auth_scheme, \
-     credential_ref, ca_pem, updated_by, updated_at";
+     credential_ref, ca_pem, updated_by, updated_at, suspended_at, suspended_by";
 
 /// One `plugin_slot_connections` row back into the domain. An auth scheme this
 /// binary does not know is reported, never defaulted: injecting a credential
@@ -267,7 +311,39 @@ fn connection_from_row(r: &sqlx::postgres::PgRow) -> Result<PluginConnection, Pl
         ca_pem: r.get("ca_pem"),
         updated_by: r.get("updated_by"),
         updated_at: r.get("updated_at"),
+        // Both or neither (the table's CHECK).
+        suspended: match (
+            r.get::<Option<String>, _>("suspended_by"),
+            r.get::<Option<i64>, _>("suspended_at"),
+        ) {
+            (Some(by), Some(at)) => Some(ConnectionSuspension { by, at }),
+            _ => None,
+        },
     })
+}
+
+/// The manifest of installation `id`, its row locked to the end of `tx`
+/// (the module's lock order: the installation row first). `None` if it is
+/// gone.
+async fn locked_manifest(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+) -> Result<Option<PluginManifest>, PluginStoreError> {
+    let manifest: Option<Value> =
+        sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(plugin_store_err)?;
+    manifest
+        .map(|m| {
+            serde_json::from_value(m).map_err(|e| {
+                PluginStoreError::Store(format!(
+                    "plugin installation {id}: unreadable manifest: {e}"
+                ))
+            })
+        })
+        .transpose()
 }
 
 #[async_trait]
@@ -596,11 +672,28 @@ impl PluginStore for PostgresDb {
             .iter()
             .map(connection_from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let (gone_slots, gone_names): (Vec<String>, Vec<String>) =
-            connections_an_upgrade_deletes(&upgrade.manifest, &bound)
-                .map_err(PluginStoreError::Conflict)?
-                .into_iter()
-                .unzip();
+        let gone = connections_an_upgrade_deletes(&upgrade.manifest, &bound)
+            .map_err(PluginStoreError::Conflict)?;
+        // Refused, writing nothing, while a link slot kept bound per
+        // connection of another slot, or of none, holds a link for a name
+        // other than `default` (ADR 0097 §11), from the rows read under the
+        // same lock.
+        let sql = format!(
+            "SELECT {LINK_BINDING_COLUMNS} FROM plugin_link_bindings
+              WHERE installation_id = $1 ORDER BY slot, connection FOR UPDATE"
+        );
+        let links: Vec<PluginLinkBinding> = sqlx::query(&sql)
+            .bind(&current.id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(plugin_store_err)?
+            .iter()
+            .map(link_binding_from_row)
+            .collect();
+        link_bindings_an_upgrade_blocks(&current.manifest, &upgrade.manifest, &links)
+            .map_err(PluginStoreError::Conflict)?;
+        let gone_links = link_bindings_of_connections(&upgrade.manifest, &gone);
+        let (gone_slots, gone_names): (Vec<String>, Vec<String>) = gone.into_iter().unzip();
 
         let manifest = |m: &PluginManifest| {
             serde_json::to_value(m).map_err(|e| PluginStoreError::Store(e.to_string()))
@@ -642,6 +735,8 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
         connection_credential_refs.sort();
+        // Their links go with them, each kept as its last base URL.
+        clear_links_of_gone_connections(&mut tx, &current.id, gone_links).await?;
         // A dropped link slot keeps its last base URL, as a clear does: a
         // later manifest that declares it again finds it cleared, not never
         // set, so setting it to another URL still needs a step-up.
@@ -650,7 +745,7 @@ impl PluginStore for PostgresDb {
             "WITH gone AS (
                  DELETE FROM plugin_link_bindings
                   WHERE installation_id = $1 AND NOT (slot = ANY($2))
-                 RETURNING installation_id, slot, base_url
+                 RETURNING installation_id, slot, connection, base_url
              )
              {REMEMBER_GONE_LINKS}"
         ))
@@ -891,22 +986,9 @@ impl PluginStore for PostgresDb {
         // manifest under that lock, as a link bind checks: a bind that raced
         // an upgrade dropping the slot or its `multiple` stores nothing, and
         // two binds of new names count the slot's connections one at a time.
-        let manifest: Option<Value> = sqlx::query_scalar(
-            "SELECT manifest FROM plugin_installations WHERE id = $1 FOR UPDATE",
-        )
-        .bind(&c.installation_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(plugin_store_err)?;
-        let Some(manifest) = manifest else {
+        let Some(manifest) = locked_manifest(&mut tx, &c.installation_id).await? else {
             return Err(PluginStoreError::NotFound);
         };
-        let manifest: PluginManifest = serde_json::from_value(manifest).map_err(|e| {
-            PluginStoreError::Store(format!(
-                "plugin installation {}: unreadable manifest: {e}",
-                c.installation_id
-            ))
-        })?;
         let Some(slot) = manifest.connections.iter().find(|s| s.name == c.slot) else {
             return Err(PluginStoreError::NotFound);
         };
@@ -1022,8 +1104,58 @@ impl PluginStore for PostgresDb {
         slot: &str,
         name: &str,
     ) -> Result<Option<PluginConnection>, PluginStoreError> {
+        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
+        // The installation row first (the module's lock order), as a link
+        // bind takes it: no link can be bound for this connection between
+        // its delete and the clear of its links below.
+        let Some(manifest) = locked_manifest(&mut tx, installation_id).await? else {
+            return Ok(None);
+        };
         let sql = format!(
             "DELETE FROM plugin_slot_connections
+              WHERE installation_id = $1 AND slot = $2 AND name = $3
+             RETURNING {CONNECTION_COLUMNS}"
+        );
+        let Some(removed) = sqlx::query(&sql)
+            .bind(installation_id)
+            .bind(slot)
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(plugin_store_err)?
+            .as_ref()
+            .map(connection_from_row)
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        let gone = [(slot.to_string(), name.to_string())];
+        clear_links_of_gone_connections(
+            &mut tx,
+            installation_id,
+            link_bindings_of_connections(&manifest, &gone),
+        )
+        .await?;
+        tx.commit().await.map_err(plugin_store_err)?;
+        Ok(Some(removed))
+    }
+
+    async fn set_connection_suspended(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        name: &str,
+        suspended: Option<&ConnectionSuspension>,
+    ) -> Result<Option<PluginConnection>, PluginStoreError> {
+        // A second suspend keeps the first who and when; a resume clears
+        // both. Nothing else on the row changes, so a re-bind racing it
+        // keeps whichever lands last of the two writes' own columns.
+        let sql = format!(
+            "UPDATE plugin_slot_connections SET
+                 suspended_at = CASE WHEN $4::bigint IS NULL THEN NULL
+                                     ELSE COALESCE(suspended_at, $4) END,
+                 suspended_by = CASE WHEN $4::bigint IS NULL THEN NULL
+                                     ELSE COALESCE(suspended_by, $5) END
               WHERE installation_id = $1 AND slot = $2 AND name = $3
              RETURNING {CONNECTION_COLUMNS}"
         );
@@ -1031,6 +1163,8 @@ impl PluginStore for PostgresDb {
             .bind(installation_id)
             .bind(slot)
             .bind(name)
+            .bind(suspended.map(|s| s.at))
+            .bind(suspended.map(|s| s.by.as_str()))
             .fetch_optional(self.pool())
             .await
             .map_err(plugin_store_err)?
@@ -1081,42 +1215,67 @@ impl PluginStore for PostgresDb {
                 "a plugin link binding needs a slot and an http(s) base URL".into(),
             ));
         }
+        validate_connection_name(&b.connection)
+            .map_err(|e| PluginStoreError::Invalid(e.to_string()))?;
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
-        // The installation row first (the module's lock order): an uninstall
-        // or upgrade that holds it wins, and this reads the manifest it left.
-        // The slot must be declared in that manifest, so a bind that raced an
-        // upgrade dropping its slot stores nothing.
-        let declared: Option<bool> = sqlx::query_scalar(
-            "SELECT COALESCE(manifest->'links' ? $2, false)
-               FROM plugin_installations WHERE id = $1 FOR UPDATE",
-        )
-        .bind(&b.installation_id)
-        .bind(&b.slot)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(plugin_store_err)?;
-        if declared != Some(true) {
+        // The installation row first (the module's lock order): an uninstall,
+        // an upgrade or a connection remove that holds it wins, and this
+        // reads what it left. The slot must be declared in that manifest, so
+        // a bind that raced an upgrade dropping its slot stores nothing; and
+        // a slot bound per connection is bound only for a connection that
+        // is, so no link outlives its connection (ADR 0097 §11).
+        let Some(manifest) = locked_manifest(&mut tx, &b.installation_id).await? else {
             return Err(PluginStoreError::NotFound);
+        };
+        let Some(slot) = manifest.links.get(&b.slot) else {
+            return Err(PluginStoreError::NotFound);
+        };
+        match &slot.per_connection_of {
+            None if b.connection != DEFAULT_CONNECTION => {
+                return Err(PluginStoreError::Invalid(format!(
+                    "link slot `{}` is bound for `{DEFAULT_CONNECTION}` only: its manifest names \
+                     no `per_connection_of`",
+                    b.slot
+                )))
+            }
+            None => {}
+            Some(of) => {
+                let bound: Option<i32> = sqlx::query_scalar(
+                    "SELECT 1 FROM plugin_slot_connections
+                      WHERE installation_id = $1 AND slot = $2 AND name = $3",
+                )
+                .bind(&b.installation_id)
+                .bind(of)
+                .bind(&b.connection)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(plugin_store_err)?;
+                if bound.is_none() {
+                    return Err(PluginStoreError::NotFound);
+                }
+            }
         }
-        // Conditional on where the slot stood when the caller judged the
+        // Conditional on where the binding stood when the caller judged the
         // change: whether it needed a step-up was decided from that. Read
         // under the installation's lock, which a clear and an upgrade take
         // too, so nothing moves it before the commit.
-        let current = link_slot_state(&mut tx, &b.installation_id, &b.slot).await?;
+        let current =
+            link_slot_state(&mut tx, &b.installation_id, &b.slot, &b.connection).await?;
         if !current.same_as(expected) {
             return Err(PluginStoreError::Changed(b.installation_id.clone()));
         }
         sqlx::query(
             "INSERT INTO plugin_link_bindings
-                 (installation_id, slot, base_url, updated_by, updated_at)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (installation_id, slot) DO UPDATE SET
+                 (installation_id, slot, connection, base_url, updated_by, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (installation_id, slot, connection) DO UPDATE SET
                  base_url = EXCLUDED.base_url,
                  updated_by = EXCLUDED.updated_by,
                  updated_at = EXCLUDED.updated_at",
         )
         .bind(&b.installation_id)
         .bind(&b.slot)
+        .bind(&b.connection)
         .bind(&b.base_url)
         .bind(&b.updated_by)
         .bind(b.updated_at)
@@ -1124,12 +1283,14 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
         sqlx::query(
-            "INSERT INTO plugin_link_last_base_urls (installation_id, slot, base_url)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (installation_id, slot) DO UPDATE SET base_url = EXCLUDED.base_url",
+            "INSERT INTO plugin_link_last_base_urls (installation_id, slot, connection, base_url)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (installation_id, slot, connection)
+             DO UPDATE SET base_url = EXCLUDED.base_url",
         )
         .bind(&b.installation_id)
         .bind(&b.slot)
+        .bind(&b.connection)
         .bind(&b.base_url)
         .execute(&mut *tx)
         .await
@@ -1140,16 +1301,17 @@ impl PluginStore for PostgresDb {
     async fn link_slot_states(
         &self,
         installation_id: &str,
-    ) -> Result<BTreeMap<String, LinkSlotState>, PluginStoreError> {
-        // Every slot with a binding, a last base URL, or both. The binding is
-        // read first, so a slot a server before 0123 set (it writes no last
-        // base URL) stands as set.
+    ) -> Result<BTreeMap<LinkKey, LinkSlotState>, PluginStoreError> {
+        // Every (slot, connection) with a binding, a last base URL, or both.
+        // The binding is read first, so a slot a server before 0123 set (it
+        // writes no last base URL) stands as set.
         let rows = sqlx::query(
-            "SELECT COALESCE(b.slot, l.slot) AS slot, b.base_url, b.updated_by, b.updated_at,
-                    l.base_url AS last_base_url
+            "SELECT COALESCE(b.slot, l.slot) AS slot,
+                    COALESCE(b.connection, l.connection) AS connection,
+                    b.base_url, b.updated_by, b.updated_at, l.base_url AS last_base_url
                FROM (SELECT * FROM plugin_link_bindings WHERE installation_id = $1) b
                FULL JOIN (SELECT * FROM plugin_link_last_base_urls WHERE installation_id = $1) l
-                 ON b.slot = l.slot",
+                 ON b.slot = l.slot AND b.connection = l.connection",
         )
         .bind(installation_id)
         .fetch_all(self.pool())
@@ -1159,15 +1321,20 @@ impl PluginStore for PostgresDb {
             .iter()
             .map(|r| {
                 let slot: String = r.get("slot");
+                let connection: String = r.get("connection");
                 let base_url: Option<String> = r.get("base_url");
                 let binding = base_url.map(|base_url| PluginLinkBinding {
                     installation_id: installation_id.to_string(),
                     slot: slot.clone(),
+                    connection: connection.clone(),
                     base_url,
                     updated_by: r.get("updated_by"),
                     updated_at: r.get("updated_at"),
                 });
-                (slot, LinkSlotState::of(binding, r.get("last_base_url")))
+                (
+                    (slot, connection),
+                    LinkSlotState::of(binding, r.get("last_base_url")),
+                )
             })
             .collect())
     }
@@ -1178,7 +1345,7 @@ impl PluginStore for PostgresDb {
     ) -> Result<Vec<PluginLinkBinding>, PluginStoreError> {
         let sql = format!(
             "SELECT {LINK_BINDING_COLUMNS} FROM plugin_link_bindings
-              WHERE installation_id = $1 ORDER BY slot"
+              WHERE installation_id = $1 ORDER BY slot, connection"
         );
         Ok(sqlx::query(&sql)
             .bind(installation_id)
@@ -1194,6 +1361,7 @@ impl PluginStore for PostgresDb {
         &self,
         installation_id: &str,
         slot: &str,
+        connection: &str,
     ) -> Result<Option<PluginLinkBinding>, PluginStoreError> {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         // The installation row first (the module's lock order), as a bind
@@ -1209,7 +1377,8 @@ impl PluginStore for PostgresDb {
         }
         let sql = format!(
             "WITH gone AS (
-                 DELETE FROM plugin_link_bindings WHERE installation_id = $1 AND slot = $2
+                 DELETE FROM plugin_link_bindings
+                  WHERE installation_id = $1 AND slot = $2 AND connection = $3
                  RETURNING {LINK_BINDING_COLUMNS}
              ),
              kept AS ({REMEMBER_GONE_LINKS})
@@ -1218,6 +1387,7 @@ impl PluginStore for PostgresDb {
         let removed = sqlx::query(&sql)
             .bind(installation_id)
             .bind(slot)
+            .bind(connection)
             .fetch_optional(&mut *tx)
             .await
             .map_err(plugin_store_err)?

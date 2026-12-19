@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
-    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, ConnectionSlot, InstallationState,
+    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, ConnectionSlot,
+    ConnectionSuspension, InstallationState,
     PluginCapability, PluginConnection, PluginConnectionAuthScheme, PluginInstallation,
     PluginManifest, PluginStore, PluginStoreError, RequestRule, RuntimeStatus, DEFAULT_CONNECTION,
     MAX_CONNECTIONS_PER_SLOT,
@@ -89,6 +90,7 @@ fn binding(installation_id: &str, base_url: &str, credential_ref: &str) -> Plugi
         ca_pem: None,
         updated_by: "amy".into(),
         updated_at: 2_000,
+        suspended: None,
     }
 }
 
@@ -949,5 +951,76 @@ async fn last_calls_count_forwarded_calls_and_the_journal_reads_one_connection()
             "{half:?}"
         );
     }
+    tdb.cleanup().await;
+}
+
+/// ADR 0097 §7: a second suspend keeps who suspended the connection first,
+/// and when; a re-bind (a CJ-A step-up, not a resume) keeps it suspended; a
+/// resume clears it; a name nobody bound is `None`. Kills: an upsert that
+/// names the suspension columns, so a re-bind silently resumes.
+#[tokio::test]
+async fn suspend_keeps_the_first_and_a_rebind_does_not_resume() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&several("acme", "argocd", "0000000001"))
+        .await
+        .unwrap();
+    db.put_connection(&named("0000000001", "qa")).await.unwrap();
+    db.put_connection(&named("0000000001", "staging"))
+        .await
+        .unwrap();
+    let first = ConnectionSuspension {
+        by: "amy".into(),
+        at: 10,
+    };
+    let suspend = |by: &str, at: i64| ConnectionSuspension { by: by.into(), at };
+    let got = db
+        .set_connection_suspended("0000000001", "argocd", "qa", Some(&first))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.suspended, Some(first.clone()));
+    let again = db
+        .set_connection_suspended("0000000001", "argocd", "qa", Some(&suspend("bob", 20)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.suspended, Some(first.clone()), "the first is kept");
+
+    let rebind = PluginConnection {
+        credential_ref: "pc-qa-again".into(),
+        ..named("0000000001", "qa")
+    };
+    db.put_connection(&rebind).await.unwrap();
+    let read = db
+        .connection("0000000001", "argocd", "qa")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.credential_ref, "pc-qa-again");
+    assert_eq!(read.suspended, Some(first), "a re-bind keeps the suspension");
+    assert_eq!(
+        db.connection("0000000001", "argocd", "staging")
+            .await
+            .unwrap()
+            .unwrap()
+            .suspended,
+        None,
+        "another connection of the slot is not suspended"
+    );
+
+    let resumed = db
+        .set_connection_suspended("0000000001", "argocd", "qa", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.suspended, None);
+    assert_eq!(
+        db.set_connection_suspended("0000000001", "argocd", "zz", Some(&suspend("amy", 30)))
+            .await
+            .unwrap(),
+        None
+    );
     tdb.cleanup().await;
 }
