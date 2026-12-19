@@ -40,10 +40,10 @@ use scarab_server::{broker, router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeSecrets, InMemoryDb, InMemoryObjectStore};
 
 const CLOCK_START_MS: i64 = 1_000_000;
-const REPO: &str = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
+pub(super) const REPO: &str = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
 const NAMESPACE: &str = "scarab-plugins";
 /// What the admin binds. It must reach the upstream, and nothing else.
-const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
+pub(super) const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
 
 // ---------------------------------------------------------------------------
 // The fake upstream: a real HTTP server that records what reaches it.
@@ -51,21 +51,21 @@ const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
 
 /// One request as the upstream received it.
 #[derive(Debug, Clone)]
-struct Seen {
-    path_and_query: String,
-    headers: HeaderMap,
+pub(super) struct Seen {
+    pub(super) path_and_query: String,
+    pub(super) headers: HeaderMap,
 }
 
 #[derive(Clone, Default)]
-struct Upstream {
+pub(super) struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// Set when the watch stream's body is dropped — the upstream side of a
     /// cut stream.
-    stream_dropped: Arc<AtomicBool>,
+    pub(super) stream_dropped: Arc<AtomicBool>,
 }
 
 impl Upstream {
-    fn seen(&self) -> Vec<Seen> {
+    pub(super) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -146,7 +146,7 @@ async fn upstream_handler(State(up): State<Upstream>, req: AxumRequest) -> Respo
 }
 
 /// Serve the fake upstream on an ephemeral 127.0.0.1 port.
-async fn spawn_upstream() -> (Upstream, String) {
+pub(super) async fn spawn_upstream() -> (Upstream, String) {
     let up = Upstream::default();
     let app = axum::Router::new()
         .fallback(upstream_handler)
@@ -180,21 +180,21 @@ impl PluginTokenVerifier for FakeTokenReview {
     }
 }
 
-struct Harness {
-    tdb: crate::common::TestDb,
-    pg: Arc<PostgresDb>,
-    secrets: Arc<FakeSecrets>,
-    public: axum::Router,
-    broker: axum::Router,
-    journal: Option<scarab_server::plugin::broker_proxy::BrokerJournalDrain>,
+pub(super) struct Harness {
+    pub(super) tdb: crate::common::TestDb,
+    pub(super) pg: Arc<PostgresDb>,
+    pub(super) secrets: Arc<FakeSecrets>,
+    pub(super) public: axum::Router,
+    pub(super) broker: axum::Router,
+    pub(super) journal: Option<scarab_server::plugin::broker_proxy::BrokerJournalDrain>,
 }
 
-async fn harness() -> Option<Harness> {
+pub(super) async fn harness() -> Option<Harness> {
     harness_with(|st| st).await
 }
 
 /// [`harness`], with the state adjusted before the routers are built.
-async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harness> {
+pub(super) async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harness> {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
@@ -236,13 +236,16 @@ async fn harness_with(adjust: impl FnOnce(AppState) -> AppState) -> Option<Harne
 }
 
 impl Harness {
-    async fn finish(self) {
+    pub(super) async fn finish(self) {
         self.tdb.cleanup().await;
     }
 }
 
 /// A request through `app`, read to the end.
-async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+pub(super) async fn send(
+    app: &axum::Router,
+    req: Request<Body>,
+) -> (StatusCode, HeaderMap, String) {
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
@@ -256,7 +259,7 @@ async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap,
     )
 }
 
-async fn admin(
+pub(super) async fn admin(
     app: &axum::Router,
     method: &str,
     uri: &str,
@@ -276,7 +279,7 @@ async fn admin(
 
 /// Install the Argo CD plugin as `argo` in `acme`, from its manifest's
 /// source like any plugin; returns (id, token).
-async fn install(h: &Harness) -> (String, String) {
+pub(super) async fn install(h: &Harness) -> (String, String) {
     let (status, body) = admin(
         &h.public,
         "POST",
@@ -322,7 +325,7 @@ async fn journal(pg: &PostgresDb, installation_id: &str, n: usize) -> Vec<Broker
 }
 
 /// Wait until the installation's journal (newest first) satisfies `done`.
-async fn journal_until(
+pub(super) async fn journal_until(
     pg: &PostgresDb,
     installation_id: &str,
     done: impl Fn(&[BrokerJournalEntry]) -> bool,
@@ -342,7 +345,11 @@ async fn journal_until(
 }
 
 /// The installation's newest `limit` journal entries, newest first.
-async fn newest(pg: &PostgresDb, installation_id: &str, limit: usize) -> Vec<BrokerJournalEntry> {
+pub(super) async fn newest(
+    pg: &PostgresDb,
+    installation_id: &str,
+    limit: usize,
+) -> Vec<BrokerJournalEntry> {
     pg.broker_journal(installation_id, &BrokerJournalFilter::newest(limit))
         .await
         .unwrap()
@@ -358,7 +365,7 @@ fn rows(entries: &[BrokerJournalEntry], phase: BrokerJournalPhase) -> Vec<&Broke
 
 /// Read a response body until it ends; `true` if it ended in an error.
 /// Panics if it is still open at `deadline`.
-async fn ends_in_error(
+pub(super) async fn ends_in_error(
     body: &mut (impl futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin),
     deadline: tokio::time::Instant,
 ) -> bool {
@@ -394,7 +401,7 @@ async fn open_stream(
     body
 }
 
-fn plugin_scope() -> SecretScope {
+pub(super) fn plugin_scope() -> SecretScope {
     SecretScope::Org {
         org: PLUGIN_CONNECTION_CREDENTIALS_ORG.into(),
     }
