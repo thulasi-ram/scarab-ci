@@ -149,6 +149,27 @@ impl<'de> Deserialize<'de> for OutputSpec {
 /// takes the same files on every server.
 pub const FILE_PARAM_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
+/// Whether `c` is a character a person cannot see in a name or a path, or
+/// that changes how the text around it reads: a control character, a bidi
+/// control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069), a
+/// zero-width character (U+200B-U+200D, U+2060, U+FEFF) or a line or
+/// paragraph separator (U+2028, U+2029). A file input's path refuses them,
+/// and an uploaded file's name drops them.
+pub fn is_hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+}
+
 /// The declared type of a launch parameter (ADR-0043) — a **closed vocabulary**
 /// so a supplied value can be coerced to a known shape and validated
 /// fail-closed. Serialized lowercase (`string`, `boolean`, `number`, `choice`,

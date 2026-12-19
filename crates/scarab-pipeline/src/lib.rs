@@ -75,7 +75,9 @@ pub use ir::{
     RETIRED_DEPLOYMENTS, SCARAB_SET_ENV, SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR,
     UPSTREAM_STATUSES,
 };
-pub use params::{Interface, OutputSpec, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES};
+pub use params::{
+    is_hidden_char, Interface, OutputSpec, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES,
+};
 pub use scope::ValueSource;
 pub use step::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,

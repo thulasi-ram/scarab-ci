@@ -4,7 +4,7 @@
 //! the file.
 
 use crate::ir::PipelineIr;
-use crate::params::{ParamSpec, ParamType, FILE_PARAM_MAX_BYTES};
+use crate::params::{is_hidden_char, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES};
 use crate::validate::checks::paths_overlap;
 
 /// The trigger kinds that may start a Pipeline with a file input: a person
@@ -140,8 +140,8 @@ pub(crate) fn file_path_problem(path: &str) -> Option<&'static str> {
     if path.starts_with('/') {
         return Some("must be relative to the Workspace root (no leading `/`)");
     }
-    if path.chars().any(char::is_control) {
-        return Some("must not contain a control character");
+    if path.chars().any(is_hidden_char) {
+        return Some("must not contain a control, bidi or zero-width character");
     }
     if path.contains('*') {
         return Some("must not contain `*`");
