@@ -224,6 +224,23 @@ pub(crate) async fn create_run(
     // No `run.create` Policy is consulted (ADR-0075): an inline Run names no org or Project.
     refuse_nul_reason(req.reason.as_deref())?;
 
+    // An inline pipeline skips the compile checks, so nothing has checked a
+    // file input's `path:` or its triggers: refuse it outright, whatever
+    // `ir_version` the caller wrote.
+    if let Some(p) = req
+        .pipeline
+        .interface
+        .inputs
+        .iter()
+        .find(|p| p.r#type == scarab_pipeline::ParamType::File)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "invalid launch parameters: `{}`: an inline run cannot declare a `type: file` \
+             input; a file input needs a pipeline file",
+            p.name
+        )));
+    }
+
     // Resolve launch parameters against the declared interface BEFORE creating
     // the run (ADR-0043): coerce to declared types, apply defaults, validate
     // fail-closed, reject unknown/missing. A bad supply is a 400 with a
