@@ -194,6 +194,7 @@ impl World {
                     path: PATH.into(),
                     root: root.0,
                     upload_id: Some("up-1".into()),
+                    from_run: None,
                 }],
                 Timestamp(1),
             )

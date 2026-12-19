@@ -668,6 +668,7 @@ fn file_input(size: u64) -> FileInput {
         size,
         sha256: "ab".repeat(32),
         uploader: "p_wes".to_string(),
+        from_run: None,
     }
 }
 
@@ -706,6 +707,46 @@ fn an_input_recorded_before_file_inputs_still_evaluates() {
     let mut old = serde_json::to_value(base()).unwrap();
     old.as_object_mut().unwrap().remove("file_inputs");
     assert!(old.get("file_inputs").is_none());
+    let ctx = MatchContext {
+        project: "payments-api".to_string(),
+        environment: Some("production".to_string()),
+        trigger_kind: TriggerKind::Push,
+    };
+    let d = evaluate(
+        Checkpoint::RunCreate,
+        scarab_policy::run_create::SCHEMA_VERSION,
+        &old,
+        &ctx,
+        std::slice::from_ref(&rule.ir),
+    );
+    assert_eq!(d.results[0].outcome, PolicyOutcome::Passed, "{d:?}");
+}
+
+/// A rule refuses a reused file with `has(f.from_run)`. An input recorded
+/// before reuse existed has no `from_run` key on its file; it still decides,
+/// as a file uploaded for the Run does.
+/// Kills: a required `from_run` field (every stored decision with a file
+/// from before it would fail to bind); a `from_run` the rule cannot read.
+#[test]
+fn a_stored_file_input_without_from_run_decodes() {
+    let s = schema();
+    let when = "file_inputs.exists(f, has(f.from_run))";
+    let with = |files: Vec<FileInput>| RunCreateInput {
+        file_inputs: EmptyIfAbsent(cap(files)),
+        ..base()
+    };
+    let reused = FileInput {
+        from_run: Some("run-1".to_string()),
+        ..file_input(10)
+    };
+    assert!(applies(&s, when, &with(vec![reused])));
+    assert!(!applies(&s, when, &with(vec![file_input(10)])));
+
+    let rule = compile_rule(&s, when, "denied").expect("checks");
+    let mut old = serde_json::to_value(with(vec![file_input(10)])).unwrap();
+    for f in old["file_inputs"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("from_run");
+    }
     let ctx = MatchContext {
         project: "payments-api".to_string(),
         environment: Some("production".to_string()),

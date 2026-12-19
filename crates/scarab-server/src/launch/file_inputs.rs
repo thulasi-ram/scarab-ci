@@ -456,6 +456,7 @@ impl CheckedFiles<'_> {
                 path: e.path.clone(),
                 root: root.0,
                 upload_id: Some(e.upload.id.clone()),
+                from_run: None,
             });
         }
         db.insert_run_file_roots(run, &rows, now).await?;
