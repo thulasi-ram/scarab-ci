@@ -2059,17 +2059,24 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .runrow.ok .rr-l2 { color: var(--muted-sage); }
 
 /* Runs a newer one replaced: a strip under the replacer, `▸ 3 replaced
-   Runs #148 #146 #144` and when they started, on the row's grid. Open, the
-   replaced Runs follow as rows on a faint tint. A rail joins them: from the
-   replacer's mark down the mark column to the strip (an elbow when closed)
-   and on through the open rows to the last one's mark. */
+   Runs #148 #146 #144` and when they started, on the row's grid, starting
+   under the replacer's #N. The replacer and its strip are one unit: the
+   replacer drops its bottom padding to the strip, and a hover on either
+   bands both. Open, the replaced Runs follow as rows on a faint tint. A rail
+   joins them: from the replacer's mark down the mark column to the strip (an
+   elbow into its chevron when closed) and on through the open rows to the
+   last one's mark. */
+.runrow.rr-host { padding-bottom: 8px; }
 .rr-strip {
   position: relative;
   display: grid; grid-template-columns: 22px 52px minmax(0, 1fr) 180px; gap: 0 12px; align-items: baseline;
-  padding: 0 24px 12px; margin-top: -6px;
+  padding: 0 24px 12px;
 }
+.runrow.rr-host:hover + .rr-strip,
+.runrow.rr-host:has(+ .rr-strip:hover),
+.rr-strip:hover { background: color-mix(in srgb, var(--emerald) 8%, transparent); }
 .rr-disc {
-  grid-column: 3; justify-self: start;
+  grid-column: 2 / 4; justify-self: start;
   display: inline-flex; align-items: baseline; gap: 5px;
   border: 0; background: none; padding: 0; cursor: pointer; text-align: left;
   font: var(--t-body); color: var(--muted-sage);
@@ -2088,7 +2095,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .rr-strip::before { top: 0; height: 11px; }
 .rr-strip.open::before { height: auto; bottom: 0; }
 .rr-strip::after {
-  content: ""; position: absolute; left: 32px; top: 9px; width: 12px;
+  content: ""; position: absolute; left: 32px; top: 9px; width: 20px;
   border-top: 2px solid var(--border); border-bottom-left-radius: 4px;
 }
 .rr-strip.open::after { display: none; }
@@ -2148,7 +2155,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
      rail follows the mark, which sits 20px lower on a phone. */
   .rr-strip { grid-template-columns: 22px minmax(0, 1fr); padding: 0 16px 12px; }
   .rr-disc { grid-column: 2; }
-  .rr-strip-span, .rr-strip-gap { display: none; }
+  .rr-strip-span { display: none; }
   .runrow.rr-host::after, .rr-strip::before, .rr-strip::after, .runrow.rr-kid::before { left: 24px; }
   .runrow.rr-host::after { top: 55px; }
   .runrow.rr-kid.last::before { height: 43px; }
