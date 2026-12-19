@@ -340,6 +340,18 @@ impl BrokerProxy {
         self.try_permit(installation_id).ok()
     }
 
+    /// Spend one request of `installation_id`'s per-minute budget, holding
+    /// no in-flight permit: for the broker's `whoami`, a short store read
+    /// that must answer while the installation's streams hold every permit.
+    /// `false` once the minute's budget is spent.
+    pub(crate) fn try_spend_rate(&self, installation_id: &str) -> bool {
+        self.permits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_spend(installation_id, Instant::now())
+            .is_ok()
+    }
+
     fn cached_credential(&self, credential_ref: &str) -> Option<Arc<Vec<u8>>> {
         self.credentials
             .lock()

@@ -85,19 +85,7 @@ impl InstallationPermits {
         installation_id: &str,
         now: Instant,
     ) -> Result<OwnedSemaphorePermit, Limit> {
-        self.by_installation.retain(|id, gate| {
-            gate.budget.refill(now);
-            id == installation_id
-                || gate.in_flight.available_permits() < PROXY_CONCURRENCY_PER_INSTALLATION
-                || gate.budget.tokens < RequestBudget::SIZE
-        });
-        let gate = self
-            .by_installation
-            .entry(installation_id.to_string())
-            .or_insert_with(|| InstallationGate {
-                in_flight: Arc::new(Semaphore::new(PROXY_CONCURRENCY_PER_INSTALLATION)),
-                budget: RequestBudget::full(now),
-            });
+        let gate = self.gate(installation_id, now);
         if !gate.budget.has_one(now) {
             return Err(Limit::Rate);
         }
@@ -108,6 +96,37 @@ impl InstallationPermits {
             .map_err(|_| Limit::Concurrency)?;
         gate.budget.spend_one();
         Ok(permit)
+    }
+
+    /// Spend one request of `installation_id`'s per-minute budget without
+    /// an in-flight permit: for a short read that holds nothing open (the
+    /// broker's `whoami`), which must answer while the installation's
+    /// streams hold every permit — a plugin's start check, say, while its
+    /// last replica's streams are still being torn down.
+    pub(super) fn try_spend(&mut self, installation_id: &str, now: Instant) -> Result<(), Limit> {
+        let gate = self.gate(installation_id, now);
+        if !gate.budget.has_one(now) {
+            return Err(Limit::Rate);
+        }
+        gate.budget.spend_one();
+        Ok(())
+    }
+
+    /// `installation_id`'s gate, made when it has none; every other
+    /// installation with nothing in flight and a full budget is dropped.
+    fn gate(&mut self, installation_id: &str, now: Instant) -> &mut InstallationGate {
+        self.by_installation.retain(|id, gate| {
+            gate.budget.refill(now);
+            id == installation_id
+                || gate.in_flight.available_permits() < PROXY_CONCURRENCY_PER_INSTALLATION
+                || gate.budget.tokens < RequestBudget::SIZE
+        });
+        self.by_installation
+            .entry(installation_id.to_string())
+            .or_insert_with(|| InstallationGate {
+                in_flight: Arc::new(Semaphore::new(PROXY_CONCURRENCY_PER_INSTALLATION)),
+                budget: RequestBudget::full(now),
+            })
     }
 
     #[cfg(test)]
@@ -281,6 +300,29 @@ mod tests {
             "c's last request was not spent"
         );
         assert_eq!(permits.try_take("c", t1).err(), Some(Limit::Rate));
+    }
+
+    /// A rate-only spend (`whoami`) needs no in-flight permit, so it is
+    /// answered while streams hold every one; it does spend the per-minute
+    /// budget, and is refused once that is spent.
+    #[test]
+    fn a_rate_only_spend_needs_no_in_flight_permit_but_spends_the_budget() {
+        let t0 = Instant::now();
+        let mut permits = InstallationPermits::default();
+        let held: Vec<_> = (0..PROXY_CONCURRENCY_PER_INSTALLATION)
+            .map(|_| permits.try_take("a", t0).expect("within a's limit"))
+            .collect();
+        assert_eq!(permits.try_take("a", t0).err(), Some(Limit::Concurrency));
+        let left = PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION as usize
+            - PROXY_CONCURRENCY_PER_INSTALLATION;
+        for n in 0..left {
+            permits
+                .try_spend("a", t0)
+                .unwrap_or_else(|l| panic!("spend {n}: {l:?}"));
+        }
+        assert_eq!(permits.try_spend("a", t0).err(), Some(Limit::Rate));
+        drop(held);
+        assert_eq!(permits.try_take("a", t0).err(), Some(Limit::Rate));
     }
 
     /// git-bug 4711823 (6): a cached value unused for its idle time goes

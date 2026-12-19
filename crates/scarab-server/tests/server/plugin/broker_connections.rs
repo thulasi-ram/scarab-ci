@@ -457,7 +457,8 @@ async fn the_journal_filters_by_slot_and_connection_together() {
 
 /// A request turned away at the door (429, before any read) is journaled
 /// with the slot and the name it named; one on the exchange route with
-/// `default`, the only connection a passthrough slot holds.
+/// `default`, the only connection a passthrough slot holds. `whoami`, which
+/// holds no in-flight permit, is still answered.
 #[tokio::test]
 async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
     let Some(h) = multi_harness().await else {
@@ -487,6 +488,15 @@ async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
     let (status, _, _) = send(&h.broker, exchange).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(up.seen().len(), PROXY_CONCURRENCY_PER_INSTALLATION);
+    // `whoami` holds no in-flight permit: a plugin whose streams hold every
+    // one still passes its start check.
+    let whoami = Request::builder()
+        .uri("/_scarab/plugin/v1/whoami")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(&h.broker, whoami).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     let entries = journal_until(&h.pg, &id, |e| {
         e.iter()

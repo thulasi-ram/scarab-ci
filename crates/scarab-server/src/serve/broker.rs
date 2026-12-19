@@ -191,7 +191,8 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
             },
         ));
     if let Some(proxy) = shared_proxy {
-        // `whoami` reads the store, so it spends the same budget.
+        // `whoami` reads the store, so it spends the same per-minute budget
+        // (but holds no in-flight permit).
         reads = reads.layer(Extension(proxy.clone()));
         plugin_api = plugin_api.layer(Extension(proxy));
     }
@@ -480,23 +481,26 @@ struct WhoAmI {
 
 /// Who the broker thinks the caller is — what a plugin checks at start —
 /// and the connections each of its slots holds. It reads the store, so it
-/// takes one of the installation's broker permits first (429 without one),
-/// and a store that cannot answer is a 503, as for the broker's other reads.
+/// spends one request of the installation's per-minute broker budget (429
+/// once that is spent) — but holds no in-flight permit, so a plugin whose
+/// streams hold all of them (a restart racing their teardown) still passes
+/// its start check. A store that cannot answer is a 503, as for the
+/// broker's other reads.
 async fn whoami(
     State(st): State<AppState>,
     Extension(PluginCaller(i)): Extension<PluginCaller>,
     proxy: Option<Extension<Arc<broker_proxy::BrokerProxy>>>,
 ) -> Result<Json<WhoAmI>, BrokerError> {
-    let _permit = match proxy {
-        Some(Extension(proxy)) => Some(proxy.try_plugin_api_permit(&i.id).ok_or_else(|| {
-            ApiError::TooManyRequests(
-                "this plugin installation has as many broker requests in flight, or in the \
-                 last minute, as it may"
+    if let Some(Extension(proxy)) = proxy {
+        if !proxy.try_spend_rate(&i.id) {
+            return Err(ApiError::TooManyRequests(
+                "this plugin installation has made as many broker requests in the last minute \
+                 as it may"
                     .into(),
             )
-        })?),
-        None => None,
-    };
+            .into());
+        }
+    }
     let store = broker_store(&st).ok_or(BrokerError::Busy)?;
     let bound = store.connections(&i.id).await.map_err(|e| {
         tracing::warn!(error = %e, "broker: whoami could not read the connections");
