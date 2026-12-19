@@ -1001,3 +1001,58 @@ async fn a_plugin_notes_why_its_own_gate_waits_and_the_run_shows_it() {
     assert_eq!(status, StatusCode::CONFLICT);
     w.tdb.cleanup().await;
 }
+
+/// ADR 0097 §2 (s4): until Run creation decides connection names, a Run
+/// whose plugin gate names a connection is refused `plugin_connection` and
+/// kept as a refused Run naming the Step; the same Pipeline naming none is
+/// created as before. Real admission against a real installation, whose
+/// manifest declares the slot `argocd`.
+#[tokio::test]
+async fn a_run_whose_plugin_gate_names_a_connection_is_refused_until_names_are_decided() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let clock = Arc::new(FakeClock::new(CLOCK_START_MS));
+    let public = router(state(pg.clone(), clock.clone()));
+    install(&public, "acme", "argocd-prod").await;
+
+    let pipeline = |invoke: &str| {
+        format!(
+            "on: {{ push: {{}} }}\nsteps:\n  - id: live\n    invoke: {invoke}\n    with: {{ app: \
+             web, image: x }}\n    gate: {{ expires_after: 600 }}\n"
+        )
+    };
+    let forge = FakeForge::new()
+        .with_file(
+            ".scarab/named.yaml",
+            &pipeline("{ plugin: argocd-prod/wait-live, connections: { argocd: qa } }"),
+        )
+        .with_file(
+            ".scarab/plain.yaml",
+            &pipeline("{ plugin: argocd-prod/wait-live }"),
+        )
+        .with_commit("refs/heads/main", SHA);
+    let ports = AdmissionPorts {
+        plugins: Some(pg.as_ref()),
+        ..Default::default()
+    };
+    let out = trigger_runs_from_event(&forge, pg.as_ref(), clock.as_ref(), ports, &push())
+        .await
+        .unwrap();
+
+    // The Pipeline naming none is created as before.
+    assert_eq!(out.runs.len(), 1, "{out:?}");
+    assert_eq!(out.refused.len(), 1, "{out:?}");
+    let want = "step `live`: plugin connections are not supported yet";
+    assert_eq!(out.refused[0].pipeline, ".scarab/named.yaml", "{out:?}");
+    assert_eq!(out.refused[0].messages, [want], "{out:?}");
+    let kept = pg.refused_runs_for_tenant("acme", "web", 10).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].pipeline, ".scarab/named.yaml");
+    assert_eq!(kept[0].reason_kind, "plugin_connection");
+    assert_eq!(kept[0].errors[0]["message"], want, "{:?}", kept[0].errors);
+    tdb.cleanup().await;
+}
