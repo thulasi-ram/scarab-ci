@@ -1,6 +1,6 @@
 # 0097. A plugin connection slot may hold several named connections; the installation stays the isolation boundary
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0072](0072-plugins-a-governed-extension-point.md) §5 (PluginConnection, the
