@@ -100,14 +100,17 @@ pub fn workspace_inputs(
 }
 
 /// A Run-level root one Step receives (ADR 0096 §4): the tree that holds one
-/// of the Run's file inputs at its declared `path`. The scheduler fills
+/// of the Run's file inputs at `path`. The scheduler fills
 /// [`StepSpec::run_file_roots`](crate::StepSpec::run_file_roots) with these
-/// at launch, for a Step written in the Pipeline file only, and the executor
-/// fetches them after the Step's [`workspace_inputs`], so they win over
-/// upstream snapshots and leave the root indices of those inputs unchanged.
+/// at launch: for a Step written in the Pipeline file, each file input at
+/// the path the Pipeline declares; for a Library Step, each file its own
+/// `with:` binds, at the Library's path. The executor fetches them after
+/// the Step's [`workspace_inputs`], so they win over upstream snapshots and
+/// leave the root indices of those inputs unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileInputRoot {
-    /// The file input's workspace path, as the Pipeline declares it.
+    /// Where the file lands in the workspace: the `path:` of the file input
+    /// the Pipeline declares, or of the Library input bound to it.
     pub path: String,
     /// The tree root that holds the file at `path`.
     pub root: String,
