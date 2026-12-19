@@ -935,19 +935,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .rd-widened { color: var(--warn); padding: 6px 16px; border-bottom: 1px solid var(--border-soft); }
 
-/* The Cancel run CONFIRM popover: portalled + fixed, the SearchSelect
-   machinery, sized for a sentence and two buttons. */
-.rc-pop {
-  position: fixed; z-index: 1000;
-  width: 360px; max-width: calc(100vw - 16px);
-  padding: 12px 14px;
-  background: var(--emerald-elevated); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-  font: var(--t-body);
-}
-.rc-headline { margin: 0 0 8px; font: var(--t-label); }
-.rc-pop .rc-sentence { margin: 0 0 10px; }
-
 /* The rerun/retry CONFIRM dialog body (a Modal; the body scrolls a long
    list and keeps the footer in view). */
 .rc-warning, .rc-gate {
@@ -970,7 +957,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr);
   gap: 6px 16px; margin: 0; padding: 0 0 0 8px; list-style: none;
 }
-.rc-row { display: contents; }
+.rc-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .rc-step { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
 .rc-note { min-width: 0; font: var(--t-body); line-height: 1.45; color: var(--muted-sage); }
 @media (max-width: 560px) {
@@ -978,7 +965,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .rc-note { margin-bottom: 6px; }
 }
 .rc-foot { margin: 0; font: var(--t-body); line-height: 1.45; color: var(--muted-sage); }
-.rc-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* The TOCTOU disclosure toast (git-bug 4afaa3e): the executed plan was wider
    than the previewed one. Fixed, dismissible, auto-fades via timer in JS. */

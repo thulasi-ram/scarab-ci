@@ -905,12 +905,10 @@ export default function RunDetail() {
   };
 
   // Cancel run asks first, like Rerun and Retry.
-  const [confirmingCancel, setConfirmingCancel] = createSignal<{ top: number; left: number } | null>(
-    null,
-  );
-  // The popover stays open, its button busy, until the request and the
-  // refresh after it end. A refusal shows in the popover, or as a toast when
-  // the popover has closed (a run that finished meanwhile closes it).
+  const [confirmingCancel, setConfirmingCancel] = createSignal(false);
+  // The dialog stays open, its button busy, until the request and the
+  // refresh after it end. A refusal shows in the dialog, or as a toast when
+  // the dialog has closed (a run that finished meanwhile closes it).
   const cancelAct = useAction(async () => {
     try {
       await cancelRun(id());
@@ -919,7 +917,7 @@ export default function RunDetail() {
       // finished.
       await refresh().catch(() => undefined);
     }
-    setConfirmingCancel(null);
+    setConfirmingCancel(false);
   });
   const [cancelError, setCancelError] = createSignal<string | null>(null);
   async function onCancel() {
@@ -933,7 +931,7 @@ export default function RunDetail() {
   // A run that finished while the confirm was open has nothing to cancel.
   createEffect(() => {
     const r = run();
-    if (r && isTerminal(r.status)) setConfirmingCancel(null);
+    if (r && isTerminal(r.status)) setConfirmingCancel(false);
   });
 
   // Run provenance lives in the event log's trigger event (a `Raw` payload).
@@ -1210,10 +1208,9 @@ export default function RunDetail() {
                 >
                   <BusyButton
                     class="btn btn-danger btn-sm"
-                    onClick={(e) => {
-                      const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                    onClick={() => {
                       setCancelError(null);
-                      setConfirmingCancel({ top: b.bottom + 6, left: b.left });
+                      setConfirmingCancel(true);
                     }}
                     busy={cancelAct.busy() && !confirmingCancel()}
                     busyLabel="Cancelling run…"
@@ -1738,15 +1735,12 @@ export default function RunDetail() {
               )}
             </Show>
             <Show when={confirmingCancel()}>
-              {(anchor) => (
-                <CancelRunConfirm
-                  anchor={anchor()}
-                  busy={cancelAct.busy()}
-                  error={cancelError()}
-                  onCancel={() => setConfirmingCancel(null)}
-                  onConfirm={() => void onCancel()}
-                />
-              )}
+              <CancelRunConfirm
+                busy={cancelAct.busy()}
+                error={cancelError()}
+                onCancel={() => setConfirmingCancel(false)}
+                onConfirm={() => void onCancel()}
+              />
             </Show>
             {/* The executed plan was wider than the previewed one. */}
             <Show when={toast()}>

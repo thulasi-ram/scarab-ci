@@ -700,7 +700,7 @@ test("Cancel run from the keyboard: the confirm opens on Keep running", async ({
   const trigger = page.locator(".rh-actions").getByRole("button", { name: "Cancel run" });
   await trigger.focus();
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "confirm cancel run" });
+  const dialog = page.getByRole("dialog", { name: "Cancel this run?" });
   await expect(dialog.getByRole("button", { name: "Keep running" })).toBeFocused();
   // Escape closes it and gives focus back to the button.
   await page.keyboard.press("Escape");
