@@ -431,9 +431,8 @@ async fn downloads_never_use_up_upload_slots() {
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     let max = w.h.browser_session(scoped("max")).await;
-    let (status, reply) = w
-        .h
-        .send(super::upload_req(
+    let (status, reply) =
+        w.h.send(super::upload_req(
             &super::uri("notes.md", ""),
             super::Auth::Cookie(&max),
             Body::from("from max"),
@@ -452,8 +451,9 @@ async fn downloads_never_use_up_upload_slots() {
 async fn a_store_error_is_503_without_the_depot_address() {
     let w = world().await;
     let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
-    w.cold
-        .go_down("http://scarab-workspace-0.scarab-workspace.ns.svc:8080/v1/trees: connection refused");
+    w.cold.go_down(
+        "http://scarab-workspace-0.scarab-workspace.ns.svc:8080/v1/trees: connection refused",
+    );
 
     let resp = w.get("wes", &run, "notes").await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);

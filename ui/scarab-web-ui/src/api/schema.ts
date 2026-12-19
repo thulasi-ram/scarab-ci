@@ -17583,7 +17583,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller has as many files in progress on this server as allowed; try again later */
+            /** @description the caller has as many file downloads in progress on this server as allowed; try again later */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -17597,7 +17597,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description this server has no Data Depot to read the file from, could not read it now, or holds as many files in memory as it allows */
+            /** @description this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take */
             503: {
                 headers: {
                     [name: string]: unknown;
