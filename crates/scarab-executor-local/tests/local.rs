@@ -331,6 +331,27 @@ async fn a_forge_token_step_is_rejected() {
     );
 }
 
+/// ADR 0096 §4: a Run's file input reaches a Step only through the k8s
+/// executor's Workspace fetch. A host process has none, so a Step that
+/// receives one is refused rather than run without its file.
+#[tokio::test]
+async fn a_step_receiving_a_file_input_is_rejected() {
+    let exec = LocalExecutor::new();
+    let s = step("r1", "read");
+    let mut sp = spec(&["sh", "-c", "exit 0"]);
+    sp.run_file_roots = vec![scarab_engine::FileInputRoot {
+        path: "notes/release.md".into(),
+        root: "tree-file".into(),
+    }];
+
+    let err = exec
+        .launch(&s, &sp)
+        .await
+        .expect_err("a Step with a file input must not launch on the local backend");
+    let msg = err.to_string();
+    assert!(msg.contains("need the k8s executor"), "{msg}");
+}
+
 /// ADR-0018 (amendment of 2026-11-12): the build sandbox is a Pod shape and
 /// the registry credential a file mounted into one container, so a Step
 /// with either does not launch on the local backend.

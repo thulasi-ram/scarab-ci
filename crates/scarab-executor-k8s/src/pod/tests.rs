@@ -1,7 +1,9 @@
 use super::{build_pod, ResultsEgress, WorkspaceFetch};
 use crate::executor::debug::build_debug_pod;
+use crate::executor::exec::drain_argv;
+use crate::executor::workspace::inherited_paths;
 use crate::names::{
-    ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
+    ANNOTATION_FILE_INPUTS, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
     SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
 };
 use crate::pod::secrets::{
@@ -645,6 +647,7 @@ fn every_container_scarab_adds_sets_requests_and_a_memory_limit() {
             "scarab-debug-x",
             &fetch,
             &["tree-a".to_string()],
+            None,
             &[],
             None,
             &ws_mount,
@@ -1612,4 +1615,194 @@ fn build_pod_sets_the_step_deadline() {
         pod.spec.as_ref().unwrap().active_deadline_seconds,
         Some(i64::from(120 + scarab_engine::PROVISIONING_DEADLINE_SECS))
     );
+}
+
+/// The env value `key` of the init container `container`, if set.
+fn init_env(pod: &k8s_openapi::api::core::v1::Pod, container: &str, key: &str) -> Option<String> {
+    pod.spec
+        .as_ref()?
+        .init_containers
+        .as_ref()?
+        .iter()
+        .find(|c| c.name == container)?
+        .env
+        .as_ref()?
+        .iter()
+        .find(|e| e.name == key)?
+        .value
+        .clone()
+}
+
+fn receiving_the_file(workspace_inputs: &[&str]) -> StepSpec {
+    let mut spec = busybox();
+    spec.workspace_inputs = workspace_inputs.iter().map(|r| r.to_string()).collect();
+    spec.run_file_roots = vec![scarab_engine::FileInputRoot {
+        path: "notes/release.md".into(),
+        root: "tree-file".into(),
+    }];
+    spec
+}
+
+/// ADR 0096 §4: a Step that receives a Run's file input fetches the
+/// Run-level root LAST (after its upstream inputs, whose indices stay put),
+/// marks it for the fetcher and for the drain on the egress container,
+/// claims it in the token's required roots, and records it on the Pod; the
+/// drain argv built from that annotation alone (as for an adopted Pod)
+/// carries `--inherited-path`, and the drain's own rule then counts only
+/// the upstream root as inherited.
+///
+/// Mutations killed: prepend the file root (index 0, shifting the inputs);
+/// leave either env off the egress container (the drain fails closed and
+/// the Step fails); keep the file root out of the token (the fetch is
+/// refused); drop the `--inherited-path` push.
+#[test]
+fn a_step_receiving_a_file_input_fetches_marks_claims_and_drains_it() {
+    let step = step_with_attempt("run-1", "read", "a1");
+    let spec = receiving_the_file(&["tree-up"]);
+    let fetch = sample_fetch();
+    let pod = build_pod(
+        "scarab-x",
+        "ns",
+        &step,
+        &spec,
+        None,
+        DEFAULT_STEP_TIMEOUT_SECS,
+        true,
+        Some(&fetch),
+    );
+    let roots_env = scarab_workspace_client::SNAPSHOT_ROOTS_ENV;
+    let marks_env = scarab_workspace_client::RUN_LEVEL_ROOTS_ENV;
+    for container in [WORKSPACE_INIT_CONTAINER, WORKSPACE_EGRESS_CONTAINER] {
+        assert_eq!(
+            init_env(&pod, container, roots_env).as_deref(),
+            Some("tree-up,tree-file"),
+            "{container}"
+        );
+        let marks = init_env(&pod, container, marks_env).expect(container);
+        assert_eq!(
+            scarab_workspace_client::parse_run_level_roots(&marks, 2).unwrap(),
+            vec![scarab_workspace_client::RunLevelRoot {
+                index: 1,
+                path: "notes/release.md".into(),
+            }],
+            "{container}"
+        );
+    }
+    let annotations = pod.metadata.annotations.clone().unwrap();
+    assert_eq!(
+        annotations.get(ANNOTATION_WS_INPUTS).map(String::as_str),
+        Some("tree-up"),
+        "the file root stays out of the inputs"
+    );
+    assert_eq!(
+        annotations.get(ANNOTATION_FILE_INPUTS).map(String::as_str),
+        Some(r#"[{"path":"notes/release.md","root":"tree-file"}]"#)
+    );
+    assert_eq!(
+        step_token_claims(&step, &spec, "a1".into(), 10).roots,
+        vec!["tree-file".to_string(), "tree-up".to_string()]
+    );
+
+    let paths = inherited_paths(&annotations).unwrap();
+    assert_eq!(paths, vec!["notes/release.md".to_string()]);
+    let argv = drain_argv(&[], &[], &paths);
+    assert!(
+        argv.windows(2)
+            .any(|w| w[0] == scarab_workspace_client::INHERITED_PATH_FLAG
+                && w[1] == "notes/release.md"),
+        "{argv:?}"
+    );
+    let egress = |key| init_env(&pod, WORKSPACE_EGRESS_CONTAINER, key);
+    assert_eq!(
+        scarab_workspace_client::inherited_upstream(
+            egress(roots_env).as_deref(),
+            egress(marks_env).as_deref(),
+            &paths,
+        )
+        .unwrap(),
+        vec![scarab_storage::TreeHash("tree-up".into())],
+        "only the upstream root counts as inherited"
+    );
+}
+
+/// A Step with no upstream input still gets the fetch container when it
+/// receives a file (the condition used to be `workspace_inputs` alone), with
+/// the file root at index 0.
+#[test]
+fn a_file_input_alone_gets_a_fetch_container() {
+    let step = step_with_attempt("run-1", "read", "a1");
+    let spec = receiving_the_file(&[]);
+    let fetch = sample_fetch();
+    let pod = build_pod(
+        "scarab-x",
+        "ns",
+        &step,
+        &spec,
+        None,
+        DEFAULT_STEP_TIMEOUT_SECS,
+        true,
+        Some(&fetch),
+    );
+    assert_eq!(
+        init_env(
+            &pod,
+            WORKSPACE_INIT_CONTAINER,
+            scarab_workspace_client::SNAPSHOT_ROOTS_ENV
+        )
+        .as_deref(),
+        Some("tree-file")
+    );
+    let marks = init_env(
+        &pod,
+        WORKSPACE_INIT_CONTAINER,
+        scarab_workspace_client::RUN_LEVEL_ROOTS_ENV,
+    )
+    .expect("marks");
+    assert_eq!(
+        scarab_workspace_client::parse_run_level_roots(&marks, 1).unwrap()[0].index,
+        0
+    );
+    assert!(pod
+        .metadata
+        .annotations
+        .unwrap()
+        .get(ANNOTATION_WS_INPUTS)
+        .is_none());
+}
+
+/// A Step that receives no file is as it was: no marks on either
+/// container, no roots env on the egress container, no annotation, and a
+/// drain with no `--inherited-path`. An annotation that does not parse is
+/// skew, and an error rather than a drain without the flag.
+#[test]
+fn a_step_without_a_file_input_is_unchanged_and_a_bad_annotation_is_refused() {
+    let step = step_with_attempt("run-1", "build", "a1");
+    let mut spec = busybox();
+    spec.workspace_inputs = vec!["tree-up".into()];
+    let fetch = sample_fetch();
+    let pod = build_pod(
+        "scarab-x",
+        "ns",
+        &step,
+        &spec,
+        None,
+        DEFAULT_STEP_TIMEOUT_SECS,
+        true,
+        Some(&fetch),
+    );
+    let marks_env = scarab_workspace_client::RUN_LEVEL_ROOTS_ENV;
+    assert!(init_env(&pod, WORKSPACE_INIT_CONTAINER, marks_env).is_none());
+    assert!(init_env(&pod, WORKSPACE_EGRESS_CONTAINER, marks_env).is_none());
+    assert!(init_env(
+        &pod,
+        WORKSPACE_EGRESS_CONTAINER,
+        scarab_workspace_client::SNAPSHOT_ROOTS_ENV
+    )
+    .is_none());
+    let mut annotations = pod.metadata.annotations.unwrap();
+    assert!(!annotations.contains_key(ANNOTATION_FILE_INPUTS));
+    assert!(inherited_paths(&annotations).unwrap().is_empty());
+
+    annotations.insert(ANNOTATION_FILE_INPUTS.to_string(), "notes/release.md".into());
+    assert!(inherited_paths(&annotations).is_err());
 }

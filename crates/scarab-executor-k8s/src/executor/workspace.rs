@@ -126,23 +126,8 @@ impl K8sExecutor {
                     // publishes what the Step inherited, never the file. A
                     // value that does not parse is skew; draining without the
                     // flags would publish the file, so fail closed.
-                    let inherited_paths: Vec<String> =
-                        match annotations.get(ANNOTATION_FILE_INPUTS) {
-                            None => Vec::new(),
-                            Some(json) => {
-                                match serde_json::from_str::<Vec<FileInputRoot>>(json) {
-                                    Ok(roots) => roots.into_iter().map(|f| f.path).collect(),
-                                    Err(e) => {
-                                        return Err(DriveErr::OutputContract(format!(
-                                            "the Pod's {ANNOTATION_FILE_INPUTS} annotation \
-                                             does not parse ({e}) — probable \
-                                             control-plane/pod skew; draining without it \
-                                             would publish the Run's file input"
-                                        )));
-                                    }
-                                }
-                            }
-                        };
+                    let inherited_paths =
+                        inherited_paths(&annotations).map_err(DriveErr::OutputContract)?;
                     // ADR-0061 s3-drain: the Depot is the drain's rendezvous —
                     // the helper ingests to it and posts its record there, and
                     // this side reads the record back. No Depot handle means
@@ -751,4 +736,25 @@ fn content_type_of(name: &str) -> &'static str {
 pub(crate) fn unpack_dir(bytes: &[u8], dir: &std::path::Path) -> Result<(), String> {
     let mut archive = tar::Archive::new(bytes);
     archive.unpack(dir).map_err(|e| format!("tar unpack: {e}"))
+}
+
+/// The drain's `--inherited-path` values (ADR 0096 §4): the paths of the
+/// Run's file inputs, read from the Pod's [`ANNOTATION_FILE_INPUTS`], so an
+/// adopted Pod drains the same way. No annotation: none. A value that does
+/// not parse is control-plane/Pod skew and an error: draining without the
+/// flags would publish the file into the Step's snapshot.
+pub(crate) fn inherited_paths(
+    annotations: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let Some(json) = annotations.get(ANNOTATION_FILE_INPUTS) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<Vec<FileInputRoot>>(json)
+        .map(|roots| roots.into_iter().map(|f| f.path).collect())
+        .map_err(|e| {
+            format!(
+                "the Pod's {ANNOTATION_FILE_INPUTS} annotation does not parse ({e}) — probable \
+                 control-plane/pod skew; draining without it would publish the Run's file input"
+            )
+        })
 }

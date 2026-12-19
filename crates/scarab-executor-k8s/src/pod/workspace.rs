@@ -1103,6 +1103,27 @@ mod tests {
         assert!(workspace_feed_is_satisfiable(&spec, false, None).is_ok());
     }
 
+    /// ADR 0096 §4: a Run's file input reaches a Step only through the
+    /// fetch, so a Step that receives one is refused without the workspace
+    /// flow or without a fetch, where a Step with no file still launches
+    /// with the flow off. With both, it launches.
+    #[test]
+    fn a_step_receiving_a_file_input_needs_the_workspace_and_the_fetch() {
+        let mut spec = busybox();
+        spec.run_file_roots = vec![scarab_engine::FileInputRoot {
+            path: "notes/release.md".into(),
+            root: "tree-file".into(),
+        }];
+        for (workspace, why) in [(false, "the workspace flow is off"), (true, "no fetch")] {
+            let err = workspace_feed_is_satisfiable(&spec, workspace, None)
+                .expect_err(why);
+            assert!(err.contains("file input"), "{why}: {err}");
+        }
+        assert!(workspace_feed_is_satisfiable(&busybox(), false, None).is_ok());
+        let fetch = sample_fetch();
+        assert!(workspace_feed_is_satisfiable(&spec, true, Some(&fetch)).is_ok());
+    }
+
     // git-bug b04697f (dogfood): "clone, then build IN the workspace" — the single
     // most common CI shape — must be able to WRITE the CAS-restored `/workspace`.
     //

@@ -191,31 +191,7 @@ impl K8sExecutor {
         // No read timeout: the command can run quietly for minutes.
         let pods = &self.stream_pods_or(pods);
         use tokio::io::AsyncReadExt as _;
-        let mut cmd: Vec<String> = vec![
-            "scarab-wsfetch".to_string(),
-            "drain".to_string(),
-            "--workspace".to_string(),
-            WORKSPACE_MOUNT_PATH.to_string(),
-        ];
-        for glob in output_globs {
-            cmd.push("--outputs".to_string());
-            cmd.push(glob.clone());
-        }
-        // Cache dirs (ADR-0065 s1): excluded from the published root and
-        // reported as saves. Sourced from the Pod annotation, like the
-        // outputs — the argv is only the transport of that truth.
-        for dir in cache_dirs {
-            cmd.push("--cache-dirs".to_string());
-            cmd.push(dir.clone());
-        }
-        // The Run's file input paths (ADR 0096 §4), from the Pod annotation:
-        // at each one the drain publishes what the Step inherited, never the
-        // file. An image from before the flag exits 10 on it, so a skewed Pod
-        // fails instead of publishing the file.
-        for path in inherited_paths {
-            cmd.push(scarab_workspace_client::INHERITED_PATH_FLAG.to_string());
-            cmd.push(path.clone());
-        }
+        let cmd = drain_argv(output_globs, cache_dirs, inherited_paths);
         let params = AttachParams::default()
             .container(WORKSPACE_EGRESS_CONTAINER)
             .stdout(true)
@@ -369,6 +345,43 @@ fn strip_stream_sentinel(mut out: Vec<u8>, sentinel: &str) -> Result<Vec<u8>, St
     }
     out.truncate(out.len() - marker.len());
     Ok(out)
+}
+
+/// The argv of `scarab-wsfetch drain` in the egress helper (ADR-0061
+/// s3-drain): the authored `outputs:` globs, the cache dirs and the Run's
+/// file input paths, each sourced from its Pod annotation by the caller.
+/// Argv, not `sh -c`: a glob or a path is data.
+pub(crate) fn drain_argv(
+    output_globs: &[String],
+    cache_dirs: &[String],
+    inherited_paths: &[String],
+) -> Vec<String> {
+    let mut cmd: Vec<String> = vec![
+        "scarab-wsfetch".to_string(),
+        "drain".to_string(),
+        "--workspace".to_string(),
+        WORKSPACE_MOUNT_PATH.to_string(),
+    ];
+    for glob in output_globs {
+        cmd.push("--outputs".to_string());
+        cmd.push(glob.clone());
+    }
+    // Cache dirs (ADR-0065 s1): excluded from the published root and
+    // reported as saves. Sourced from the Pod annotation, like the
+    // outputs — the argv is only the transport of that truth.
+    for dir in cache_dirs {
+        cmd.push("--cache-dirs".to_string());
+        cmd.push(dir.clone());
+    }
+    // The Run's file input paths (ADR 0096 §4), from the Pod annotation:
+    // at each one the drain publishes what the Step inherited, never the
+    // file. An image from before the flag exits 10 on it, so a skewed Pod
+    // fails instead of publishing the file.
+    for path in inherited_paths {
+        cmd.push(scarab_workspace_client::INHERITED_PATH_FLAG.to_string());
+        cmd.push(path.clone());
+    }
+    cmd
 }
 
 #[cfg(test)]
