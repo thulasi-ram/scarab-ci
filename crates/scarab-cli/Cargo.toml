@@ -17,6 +17,8 @@ scarab-pipeline = { workspace = true }
 # server's own definition.
 scarab-policy = { workspace = true }
 serde_json = { workspace = true }
+# `run --file` checks the server's sha256 of an upload against the bytes sent.
+sha2 = { workspace = true }
 
 [dev-dependencies]
 # ADR-0073 C8: `tests/security.rs` drives the real `scarab` binary against

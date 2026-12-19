@@ -263,8 +263,9 @@ pub fn print_failure(what: &str, server: &str, status: u16, body: &str) {
     }
 }
 
-/// The human-facing text for a `403 step_up_required` or
-/// `403 fresh_login_required` body; `None` for any other answer.
+/// The human-facing text for a `403 step_up_required`,
+/// `403 fresh_login_required` or `403 operation_not_granted` body; `None`
+/// for any other answer.
 pub fn refusal_guidance(server: &str, status: u16, body: &str) -> Option<String> {
     if status != 403 {
         return None;
@@ -314,6 +315,10 @@ pub fn refusal_guidance(server: &str, status: u16, body: &str) -> Option<String>
             }
             Some(out)
         }
+        // A token limited to a list of operations: the message names the
+        // operation it lacks (`scarab run --file` needs `repo.read`,
+        // `repo.upload` and `repo.dispatch`).
+        "operation_not_granted" => Some(message.to_string()),
         _ => None,
     }
 }

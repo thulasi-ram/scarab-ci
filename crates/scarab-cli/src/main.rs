@@ -4,7 +4,8 @@
 //! **same** dispatch API the UI does (invariant #5, one validator) — it sends
 //! each `--param k=v` as a raw string and lets the server's
 //! `resolve_params`/`coerce` do the typing, so there is no second, client-side
-//! validator to drift. `lint` and `validate` are offline compile/semantic
+//! validator to drift. `--file n=path` uploads a file input's file first, and
+//! `--file n=run:<id>` reuses a Run's file (`files`). `lint` and `validate` are offline compile/semantic
 //! checks over a pipeline file; `validate --server` also dry-runs the
 //! `run.create` Policies through the policy test API (ADR-0075 §2); `logs` replays + tails a run's logs over SSE;
 //! `rerun` reruns a step and its dependents, `retry` tries a failed step
@@ -14,6 +15,7 @@
 //! `api` calls any endpoint. Every command reports a `403 step_up_required` as the
 //! one-time browser link its human confirms the operation at.
 
+mod files;
 mod identity;
 mod security;
 mod sse;
@@ -114,7 +116,7 @@ struct RerunArgs {
     token: Option<String>,
 }
 
-/// `scarab run <org>/<repo> <pipeline> [--ref] [--sha] [--param k=v]... [--reason] [--api] [--describe]`.
+/// `scarab run <org>/<repo> <pipeline> [--ref] [--sha] [--param k=v]... [--file n=path]... [--reason] [--api] [--describe]`.
 #[derive(Debug, Args)]
 struct RunArgs {
     /// The repository, `org/repo` (e.g. `acme/web`).
@@ -141,6 +143,12 @@ struct RunArgs {
     /// place). A value may itself contain `=` (only the first `=` splits).
     #[arg(long = "param", value_name = "KEY=VALUE", value_parser = parse_param)]
     param: Vec<(String, String)>,
+    /// A file input, `name=path` or `name=run:<run id>`. Repeatable. A path
+    /// is uploaded before the dispatch; `run:<id>` reuses that Run's file for
+    /// the same input. A value that does not start with `run:` is a path, so
+    /// a file named `run:x` is `./run:x`.
+    #[arg(long = "file", value_name = "NAME=PATH|NAME=run:ID", value_parser = files::parse_file_arg)]
+    file: Vec<(String, files::FileSource)>,
     /// Dispatch the `api` trigger instead of `manual`.
     #[arg(long)]
     api: bool,
@@ -174,22 +182,6 @@ fn parse_param(s: &str) -> Result<(String, String), String> {
     }
 }
 
-/// Minimal percent-encoding for a query-string **value** — enough for a git ref
-/// (which may contain `/`, and rarely reserved chars). Unreserved chars and `/`
-/// pass through; everything else is `%XX`-encoded so the ref survives transit.
-fn encode_query(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 /// Split `org/repo` into its two parts.
 fn parse_repo(repo: &str) -> Result<(&str, &str), String> {
     match repo.split_once('/') {
@@ -202,13 +194,20 @@ fn parse_repo(repo: &str) -> Result<(&str, &str), String> {
 
 /// Build the dispatch request body (ADR-0043). Params are carried as raw JSON
 /// **strings**; the server's `coerce`/`validate` turns them into the declared
-/// types — the CLI never types them itself (invariant #5). `sha` and a
-/// non-blank `reason` are sent when given.
-fn build_dispatch_body(args: &RunArgs) -> serde_json::Value {
+/// types — the CLI never types them itself (invariant #5). `files` are the
+/// file inputs' values (`{upload}` or `{from_run, param}`). `sha` is
+/// `--sha`, else `checked_sha`, the commit whose interface the CLI read;
+/// a non-blank `reason` is sent when given.
+fn build_dispatch_body(
+    args: &RunArgs,
+    files: Vec<(String, serde_json::Value)>,
+    checked_sha: Option<&str>,
+) -> serde_json::Value {
     let params: serde_json::Map<String, serde_json::Value> = args
         .param
         .iter()
         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+        .chain(files)
         .collect();
     let mut body = serde_json::json!({
         "ref": args.r#ref,
@@ -216,7 +215,7 @@ fn build_dispatch_body(args: &RunArgs) -> serde_json::Value {
         "params": params,
         "kind": if args.api { "api" } else { "manual" },
     });
-    if let Some(sha) = &args.sha {
+    if let Some(sha) = args.sha.as_deref().or(checked_sha) {
         body["sha"] = serde_json::json!(sha.trim());
     }
     if let Some(reason) = args
@@ -437,11 +436,40 @@ async fn run(args: RunArgs) -> i32 {
     let base = args.server.trim_end_matches('/');
     let client = reqwest::Client::new();
 
+    let at = args.sha.as_deref().map(str::trim).unwrap_or(&args.r#ref);
+    let target = files::Repo::new(&client, base, org, repo, &args.token);
     if args.describe {
-        return describe(&client, base, org, repo, &args).await;
+        return match target.interface(&args.pipeline, at, "describe").await {
+            Ok(doc) => describe(&doc, &args),
+            Err(code) => code,
+        };
     }
 
-    let body = build_dispatch_body(&args);
+    // With parameters, read the interface first: a file input given through
+    // `--param`, a `--file` that is not a file input, or a local file that
+    // cannot be sent is refused before any upload or dispatch. The dispatch
+    // then pins the commit whose interface was checked.
+    let (file_values, checked_sha) = if args.param.is_empty() && args.file.is_empty() {
+        (Vec::new(), None)
+    } else {
+        let iface = match target.interface(&args.pipeline, at, "interface").await {
+            Ok(doc) => doc,
+            Err(code) => return code,
+        };
+        let ready = match files::prepare(&iface, &args.param, &args.file) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        };
+        match target.send(ready).await {
+            Ok(values) => (values, iface["sha"].as_str().map(str::to_string)),
+            Err(code) => return code,
+        }
+    };
+
+    let body = build_dispatch_body(&args, file_values, checked_sha.as_deref());
     let url = format!("{base}/v1/repos/{org}/{repo}/dispatch");
     let req = with_auth(client.post(&url).json(&body), &args.token);
 
@@ -472,42 +500,9 @@ async fn run(args: RunArgs) -> i32 {
     }
 }
 
-/// Print the pipeline's typed parameter schema via the interface describe
-/// endpoint (ADR-0043 §4) — the CLI reads the exact schema the UI form renders.
-async fn describe(
-    client: &reqwest::Client,
-    base: &str,
-    org: &str,
-    repo: &str,
-    args: &RunArgs,
-) -> i32 {
-    // One path segment: a `.scarab/` path's `/` is encoded.
-    let url = format!(
-        "{base}/v1/repos/{org}/{repo}/pipelines/{}/interface?ref={}",
-        scarab_pipeline::url_path_segment(&args.pipeline),
-        encode_query(&args.r#ref),
-    );
-    let req = with_auth(client.get(&url), &args.token);
-    let resp = match req.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: request to {url} failed: {e}");
-            return 1;
-        }
-    };
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        security::print_failure("describe", base, status.as_u16(), &text);
-        return 1;
-    }
-    let doc: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("error: could not parse interface response: {e}");
-            return 1;
-        }
-    };
+/// Print the pipeline's typed parameter schema, read from the interface
+/// describe endpoint (ADR-0043 §4) — the exact schema the UI form renders.
+fn describe(doc: &serde_json::Value, args: &RunArgs) -> i32 {
     println!("{} @ {}", args.pipeline, doc["sha"].as_str().unwrap_or("?"));
     println!("  manual: {}  api: {}", doc["manual"], doc["api"]);
     match doc["inputs"].as_array() {
@@ -532,7 +527,7 @@ async fn describe(
                     print!(" path={path}");
                 }
                 if let Some(max) = p["max_size"].as_u64() {
-                    print!(" max_size={}", byte_size_text(max));
+                    print!(" max_size={}", files::byte_size_text(max));
                 }
                 if let Some(desc) = p["description"].as_str() {
                     print!(" — {desc}");
@@ -543,20 +538,6 @@ async fn describe(
         _ => println!("parameters: (none)"),
     }
     0
-}
-
-/// A byte count as a file input's `max_size` is written: whole MiB or KiB
-/// when it is one, bytes otherwise (`5 MiB`, `512 KiB`, `1000 B`).
-fn byte_size_text(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * KIB;
-    if bytes >= MIB && bytes % MIB == 0 {
-        format!("{} MiB", bytes / MIB)
-    } else if bytes >= KIB && bytes % KIB == 0 {
-        format!("{} KiB", bytes / KIB)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 /// `scarab api`: one raw API call. The answer's body goes to stdout (pretty
@@ -729,17 +710,21 @@ mod tests {
 
     #[test]
     fn build_dispatch_body_sends_string_params_and_kind() {
-        let body = build_dispatch_body(&run_args(&[
-            "run",
-            "acme/web",
-            "deploy",
-            "--ref",
-            "refs/heads/main",
-            "--param",
-            "region=eu-west-1",
-            "--param",
-            "replicas=5",
-        ]));
+        let body = build_dispatch_body(
+            &run_args(&[
+                "run",
+                "acme/web",
+                "deploy",
+                "--ref",
+                "refs/heads/main",
+                "--param",
+                "region=eu-west-1",
+                "--param",
+                "replicas=5",
+            ]),
+            Vec::new(),
+            None,
+        );
         assert_eq!(body["ref"], "refs/heads/main");
         assert_eq!(body["pipeline"], "deploy");
         assert_eq!(body["kind"], "manual");
@@ -778,12 +763,62 @@ mod tests {
                 .map(|a| a.as_str().unwrap())
                 .collect();
             assert_eq!(
-                build_dispatch_body(&run_args(&argv)),
+                build_dispatch_body(&run_args(&argv), Vec::new(), None),
                 case["body"],
                 "{}",
                 case["name"]
             );
         }
+    }
+
+    /// A file input's value is the upload id or the Run to reuse it from,
+    /// under the input's own name; the commit whose interface was checked is
+    /// pinned unless `--sha` names one.
+    #[test]
+    fn build_dispatch_body_sends_file_values_and_pins_the_checked_commit() {
+        const CHECKED: &str = "1234567890abcdef1234567890abcdef12345678";
+        let args = run_args(&[
+            "run",
+            "acme/web",
+            "release",
+            "--param",
+            "version=1.2",
+            "--file",
+            "notes=./notes.md",
+            "--file",
+            "data=run:r-41",
+        ]);
+        assert_eq!(
+            args.file,
+            vec![
+                ("notes".into(), files::FileSource::Path("./notes.md".into())),
+                ("data".into(), files::FileSource::Run("r-41".into())),
+            ]
+        );
+        let values = vec![
+            ("notes".to_string(), serde_json::json!({"upload": "u-1"})),
+            (
+                "data".to_string(),
+                serde_json::json!({"from_run": "r-41", "param": "data"}),
+            ),
+        ];
+        let body = build_dispatch_body(&args, values.clone(), Some(CHECKED));
+        assert_eq!(
+            body["params"],
+            serde_json::json!({
+                "version": "1.2",
+                "notes": {"upload": "u-1"},
+                "data": {"from_run": "r-41", "param": "data"},
+            })
+        );
+        assert_eq!(body["sha"], CHECKED);
+        // A given `--sha` is kept.
+        let given = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
+        let pinned = run_args(&["run", "acme/web", "release", "--sha", given]);
+        assert_eq!(
+            build_dispatch_body(&pinned, values, Some(CHECKED))["sha"],
+            given
+        );
     }
 
     #[test]

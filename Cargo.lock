@@ -2843,6 +2843,7 @@ dependencies = [
  "scarab-testkit",
  "scarab-webauthn",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
 ]
