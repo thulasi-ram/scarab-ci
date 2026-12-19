@@ -44,7 +44,7 @@ pub mod stores {
     pub use crate::logstore::LogStore;
     pub use crate::ports::{
         AdmissionStore, CacheStore, Db, EvidenceStore, GateStore, JournalStore, RetentionStore,
-        RunFactStore, RunStore, StepStore,
+        RunFactStore, RunStore, StepStore, UploadStore,
     };
 }
 

@@ -1,8 +1,10 @@
 //! `impl RunCreationStore for InMemoryDb`: Run creation, delivery outcomes
-//! and refused Runs.
+//! and refused Runs; and `impl UploadStore`, the files a Run's creation
+//! claims for its file inputs.
 
 use async_trait::async_trait;
-use scarab_engine::stores::RunCreationStore;
+use scarab_engine::ports::{Upload, UploadTotals};
+use scarab_engine::stores::{RunCreationStore, UploadStore};
 use scarab_engine::{DbError, RunId, RunStatus, Timestamp};
 
 use super::{InMemoryDb, InMemoryState};
@@ -375,5 +377,62 @@ impl InMemoryState {
         self.creating.contains(run)
             && self.runs.get(run).is_some_and(|s| *s != RunStatus::Pending)
             && !self.run_replaced_by.contains_key(run)
+    }
+}
+
+#[async_trait]
+impl UploadStore for InMemoryDb {
+    async fn insert_upload(&self, upload: &Upload) -> Result<(), DbError> {
+        let mut state = self.state();
+        if state.uploads.contains_key(&upload.id) {
+            return Err(DbError::Conflict);
+        }
+        state.uploads.insert(upload.id.clone(), upload.clone());
+        Ok(())
+    }
+
+    async fn upload(&self, id: &str) -> Result<Option<Upload>, DbError> {
+        Ok(self.state().uploads.get(id).cloned())
+    }
+
+    async fn unclaimed_uploads_of(
+        &self,
+        uploader: &str,
+        now: Timestamp,
+    ) -> Result<UploadTotals, DbError> {
+        let state = self.state();
+        let mut totals = UploadTotals::default();
+        for u in state.uploads.values() {
+            if u.uploader == uploader && u.claimed_by_run.is_none() && u.expires_at.0 > now.0 {
+                totals.count += 1;
+                totals.bytes += u.size;
+            }
+        }
+        Ok(totals)
+    }
+
+    async fn take_expired_unclaimed_uploads(
+        &self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<Upload>, DbError> {
+        // One lock: the pick and the delete, as the Postgres statement is
+        // atomic per row.
+        let mut state = self.state();
+        let mut doomed: Vec<&Upload> = state
+            .uploads
+            .values()
+            .filter(|u| u.claimed_by_run.is_none() && u.expires_at.0 < before.0)
+            .collect();
+        doomed.sort_by_key(|u| u.expires_at.0);
+        let ids: Vec<String> = doomed
+            .into_iter()
+            .take(limit as usize)
+            .map(|u| u.id.clone())
+            .collect();
+        Ok(ids
+            .iter()
+            .filter_map(|id| state.uploads.remove(id))
+            .collect())
     }
 }

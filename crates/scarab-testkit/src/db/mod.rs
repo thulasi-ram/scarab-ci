@@ -406,6 +406,9 @@ struct InMemoryState {
     ///
     /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
     gate_resolve_race: Option<(StepId, Timestamp)>,
+    /// The `uploads` rows, by id (implemented beside Run creation, which
+    /// will claim them).
+    uploads: std::collections::BTreeMap<String, scarab_engine::ports::Upload>,
 }
 
 /// An in-memory [`Db`] for tests: an append-only event log, run/step state
