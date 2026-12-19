@@ -15,6 +15,7 @@
 //! The bytes are read once into memory (at most 10 MiB): the sha256 the CLI
 //! checks the server's answer against is of the same buffer it sends.
 
+use std::io::Read;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -166,8 +167,9 @@ pub fn prepare(
     Ok(ready)
 }
 
-/// Read `path` for the input `name`, refusing a file larger than `max_size`
-/// before reading it, and again after (a file that grew in between).
+/// Read `path` for the input `name`: only a regular file, refused when it is
+/// larger than `max_size` before reading it, and never read past one byte
+/// more than `max_size` (a file that grew in between).
 fn read_local(name: &str, path: &std::path::Path, max_size: u64) -> Result<LocalFile, String> {
     let shown = path.display();
     let cannot = |e: std::io::Error| format!("`{name}`: cannot read `{shown}`: {e}");
@@ -179,10 +181,16 @@ fn read_local(name: &str, path: &std::path::Path, max_size: u64) -> Result<Local
         )
     };
     let meta = std::fs::metadata(path).map_err(cannot)?;
-    if meta.is_file() && meta.len() > max_size {
+    if !meta.is_file() {
+        return Err(format!("`{name}`: `{shown}` is not a regular file"));
+    }
+    if meta.len() > max_size {
         return Err(too_large(meta.len()));
     }
-    let bytes = std::fs::read(path).map_err(cannot)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(max_size + 1).read_to_end(&mut bytes))
+        .map_err(cannot)?;
     if bytes.len() as u64 > max_size {
         return Err(too_large(bytes.len() as u64));
     }
@@ -197,6 +205,12 @@ fn read_local(name: &str, path: &std::path::Path, max_size: u64) -> Result<Local
         sha256,
         max_size,
     })
+}
+
+/// Whether a 403 body is `operation_not_granted`: a token limited to a list
+/// of operations that lacks the route's.
+fn not_granted(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|v| v["code"] == "operation_not_granted")
 }
 
 /// The repository a `scarab run` talks to.
@@ -236,6 +250,32 @@ impl<'a> Repo<'a> {
     /// typed inputs and the commit they were read at. A failure is printed
     /// as `what` and answers the exit code.
     pub async fn interface(&self, pipeline: &str, at: &str, what: &str) -> Result<Value, i32> {
+        // Not tolerated, a refusal is always an error: never `Ok(None)`.
+        self.read_interface(pipeline, at, what, false)
+            .await?
+            .ok_or(1)
+    }
+
+    /// [`Repo::interface`], answering `Ok(None)` (and printing nothing) when
+    /// the token may not read it (403 `operation_not_granted`): a token
+    /// limited to `repo.dispatch` still dispatches text parameters, and the
+    /// server refuses a file input given as text.
+    pub async fn interface_if_granted(
+        &self,
+        pipeline: &str,
+        at: &str,
+        what: &str,
+    ) -> Result<Option<Value>, i32> {
+        self.read_interface(pipeline, at, what, true).await
+    }
+
+    async fn read_interface(
+        &self,
+        pipeline: &str,
+        at: &str,
+        what: &str,
+        tolerate_not_granted: bool,
+    ) -> Result<Option<Value>, i32> {
         // One path segment: a `.scarab/` path's `/` is encoded.
         let url = format!(
             "{}/v1/repos/{}/{}/pipelines/{}/interface?ref={}",
@@ -254,11 +294,14 @@ impl<'a> Repo<'a> {
         };
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        if tolerate_not_granted && status.as_u16() == 403 && not_granted(&text) {
+            return Ok(None);
+        }
         if !status.is_success() {
             security::print_failure(what, self.base, status.as_u16(), &text);
             return Err(1);
         }
-        serde_json::from_str(&text).map_err(|e| {
+        serde_json::from_str(&text).map(Some).map_err(|e| {
             eprintln!("error: could not parse interface response: {e}");
             1
         })

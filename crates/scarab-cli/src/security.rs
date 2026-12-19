@@ -684,4 +684,18 @@ mod tests {
         assert!(refusal_guidance("http://s", 400, r#"{"code":"step_up_required"}"#).is_none());
         assert!(refusal_guidance("http://s", 403, r#"{"code":"other"}"#).is_none());
     }
+
+    /// A token limited to a list of operations: the server's message, which
+    /// names the operation the token lacks.
+    #[test]
+    fn a_missing_operation_is_named() {
+        let body = r#"{"code":"operation_not_granted","message":"this API token may not use the operation `repo.upload` (Upload a file); it may use: repo.dispatch"}"#;
+        assert_eq!(
+            refusal_guidance("http://s", 403, body).as_deref(),
+            Some(
+                "this API token may not use the operation `repo.upload` (Upload a file); \
+                 it may use: repo.dispatch"
+            )
+        );
+    }
 }

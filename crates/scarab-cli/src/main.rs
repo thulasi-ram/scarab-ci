@@ -448,23 +448,34 @@ async fn run(args: RunArgs) -> i32 {
     // With parameters, read the interface first: a file input given through
     // `--param`, a `--file` that is not a file input, or a local file that
     // cannot be sent is refused before any upload or dispatch. The dispatch
-    // then pins the commit whose interface was checked.
+    // then pins the commit whose interface was checked. A token that may not
+    // read the interface (`repo.read`) and gives no `--file` dispatches as
+    // before, unchecked and unpinned: the server refuses a file input given
+    // as text before any Run row. With `--file` the read is required, since
+    // an upload needs it too.
     let (file_values, checked_sha) = if args.param.is_empty() && args.file.is_empty() {
         (Vec::new(), None)
     } else {
-        let iface = match target.interface(&args.pipeline, at, "interface").await {
-            Ok(doc) => doc,
-            Err(code) => return code,
+        let read = if args.file.is_empty() {
+            target.interface_if_granted(&args.pipeline, at, "interface").await
+        } else {
+            target.interface(&args.pipeline, at, "interface").await.map(Some)
         };
-        let ready = match files::prepare(&iface, &args.param, &args.file) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return 2;
+        match read {
+            Ok(Some(iface)) => {
+                let ready = match files::prepare(&iface, &args.param, &args.file) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                };
+                match target.send(ready).await {
+                    Ok(values) => (values, iface["sha"].as_str().map(str::to_string)),
+                    Err(code) => return code,
+                }
             }
-        };
-        match target.send(ready).await {
-            Ok(values) => (values, iface["sha"].as_str().map(str::to_string)),
+            Ok(None) => (Vec::new(), None),
             Err(code) => return code,
         }
     };

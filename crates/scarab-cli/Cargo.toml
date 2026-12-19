@@ -27,6 +27,8 @@ sha2 = { workspace = true }
 # composition root), hence the path, as in scarab-workspace-client.
 scarab-server = { path = "../scarab-server" }
 scarab-testkit = { workspace = true }
+# `tests/file_flag.rs` reads the staged upload's bytes back.
+scarab-storage = { workspace = true }
 # `tests/logs.rs` seeds a Run, its attempts and their log index directly.
 scarab-engine = { workspace = true }
 scarab-identity = { workspace = true }
