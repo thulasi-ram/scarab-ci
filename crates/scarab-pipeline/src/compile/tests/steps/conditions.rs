@@ -1317,7 +1317,7 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
             (
                 declared,
                 "outputs.plan.all(i, [i].all(j, has(j.results.changes)))",
-                "uses the entry `i` of `outputs.plan` whole",
+                "ranges a macro over something other than a matrix list",
             ),
             (
                 declared,
