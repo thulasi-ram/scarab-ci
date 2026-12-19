@@ -566,7 +566,7 @@ fn bind_caller_input(ir: &mut PipelineIr, step: &str, template: &str) {
 /// gate's caller scope. A choice it cannot decide is left as written, for
 /// Run creation to refuse: no value, a value that is not a connection name
 /// (one of them would read back as another input once stored), and a
-/// caller binding that reads `secrets`, `env` or `event`.
+/// caller binding that reads `secrets`, `env`, `event` or `outputs`.
 /// Kills: deciding in the gate's own scope (it binds the plugin's `with:`,
 /// so nothing is decided); dropping the name check (`${{ inputs.x }}` is
 /// stored and read back as an input); a secret or the server's environment
@@ -615,7 +615,12 @@ fn a_choice_that_cannot_be_decided_is_left_as_written() {
         plugin_gate(&ir, "d/live").connections["argocd"],
         ConnectionChoice::Name("qa".into())
     );
-    for template in ["${{ secrets.tok }}", "${{ env.HOME }}", "${{ event.ref }}"] {
+    for template in [
+        "${{ secrets.tok }}",
+        "${{ env.HOME }}",
+        "${{ event.ref }}",
+        "${{ outputs.build.tag }}",
+    ] {
         let mut ir = lib.clone();
         bind_caller_input(&mut ir, "d/live", template);
         assert!(
