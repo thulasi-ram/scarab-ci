@@ -312,6 +312,7 @@ async fn with_a_server_names_resolved_connections_and_denies_an_unknown_one() {
     );
     assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
     assert!(stdout.contains("outcome: deny"), "{stdout}");
+    assert!(!stdout.contains("chooses connection `qq`"), "{stdout}");
     assert!(
         stdout.contains(
             "step `live-qa`: plugin `argo` has no connection `qq` in slot `argocd`; the slot \

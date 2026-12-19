@@ -170,7 +170,8 @@ release.yml uses that version's section as the GitHub Release text. See
   step credential exchanges with 403 `suspended`, journaled, and cuts its open streams within
   about 5 seconds; the binding and its open waits stay, and carry on after a resume. Each
   connection has its own broker budget of 16 requests in flight and 600 a minute per server
-  replica; `whoami` and requests that name no bound connection use the installation's. See
+  replica; `whoami`, requests that name no bound connection, and a connection's first request
+  after a minute unused use the installation's (600 a minute, 16 in flight). See
   [Suspend a connection](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#suspend-a-connection).
 - **A plugin's link slot can be set once per connection.** A link slot that declares
   `per_connection_of: <slot>` (a slot with `multiple`) takes one base URL per connection, set with

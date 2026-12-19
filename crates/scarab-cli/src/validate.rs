@@ -591,8 +591,13 @@ fn offline_connection_line(id: &str, g: &scarab_pipeline::PluginGateSpec) -> Str
 /// local compile; a gate only the server inlined (from a `lib:` library)
 /// prints without it. A gate the input does not resolve (an older server,
 /// an input over a cap) gets its offline line, when the local compile has
-/// the gate.
+/// the gate. A Run that Run creation would refuse prints none.
 fn print_resolved_connections(answer: &Value, ir: &scarab_pipeline::PipelineIr) {
+    // Run creation would refuse the Run: nothing was decided, and the deny
+    // that follows says why.
+    if answer.get("refusal").is_some_and(|r| !r.is_null()) {
+        return;
+    }
     let s = crate::security::sanitize;
     let local = |id: &str| {
         ir.steps
