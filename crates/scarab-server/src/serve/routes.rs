@@ -227,8 +227,8 @@ fn route_list(routes: Routes) -> Routes {
     };
     use crate::api::runs::attach::{attach_step, debug_pod_step};
     use crate::api::runs::browse::{
-        download_artifact, get_attempt_consumed, get_step_results, get_workspace_file,
-        list_artifacts, list_workspace,
+        download_artifact, download_file_input, get_attempt_consumed, get_step_results,
+        get_workspace_file, list_artifacts, list_workspace,
     };
     use crate::api::runs::catalog::{list_pipelines, list_refs, pipeline_interface};
     use crate::api::runs::create::{create_run, dispatch};
@@ -588,6 +588,11 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/runs/{id}/artifacts/{*name}",
             &ops::RUN_ARTIFACTS_READ,
             download_artifact,
+        )
+        .get(
+            "/v1/runs/{id}/params/{name}/file",
+            &ops::RUN_READ,
+            download_file_input,
         )
         .get(
             "/v1/runs/{id}/steps/{step}/logs",

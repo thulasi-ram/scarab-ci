@@ -614,6 +614,7 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::rerun::cancel_run,
         api::runs::browse::list_artifacts,
         api::runs::browse::download_artifact,
+        api::runs::browse::download_file_input,
         api::runs::browse::get_step_results,
         api::runs::browse::get_attempt_consumed,
         api::runs::browse::list_workspace,
