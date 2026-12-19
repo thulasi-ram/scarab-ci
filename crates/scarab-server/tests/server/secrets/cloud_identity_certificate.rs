@@ -345,6 +345,7 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
         ca_pem: None,
         updated_by: "amy".into(),
         updated_at: 1,
+        suspended: None,
     })
     .await
     .unwrap();
@@ -637,6 +638,7 @@ async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthro
         ca_pem: None,
         updated_by: "amy".into(),
         updated_at: 1,
+        suspended: None,
     };
 
     assert!(trigger().await.is_empty());

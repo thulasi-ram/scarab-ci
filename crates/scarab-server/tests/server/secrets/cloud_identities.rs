@@ -484,6 +484,7 @@ async fn the_plugins_read_says_when_the_exchange_connection_is_not_passthrough()
         ca_pem: None,
         updated_by: "ada".into(),
         updated_at: 1,
+        suspended: None,
     };
 
     assert_eq!(
