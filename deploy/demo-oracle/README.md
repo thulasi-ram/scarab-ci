@@ -65,6 +65,10 @@ way `deploy.sh` can diagnose for you.
    graceful shutdown, but a *crashed* replica cannot, and an S3-compatible store
    gives a server no way to list uploads it does not know about, so the leaked
    parts are billed forever (git-bug ad79c90). MinIO did this natively; R2 does not.
+   **Add a second rule** (*Delete uploaded objects*, prefix `uploads/`, after
+   2 days). Files sent for a Run's file input are stored there; the server
+   deletes an unclaimed one a day after upload, and the rule removes what a
+   crash left and the files Runs took.
 4. **GitHub credentials**, which are two separate things:
    * a **GitHub App** (clones, commit statuses). Webhook URL
      `https://demo-scarab.<domain>/webhooks/github`, secret =

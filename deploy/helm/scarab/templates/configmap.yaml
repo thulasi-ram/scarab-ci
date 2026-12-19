@@ -121,6 +121,11 @@ data:
   {{- with .Values.scarab.projectRunCap }}
   SCARAB_PROJECT_RUN_CAP: {{ . | quote }}
   {{- end }}
+  {{- if ne (toString .Values.scarab.fileParams.maxBytes) "" }}
+  {{- /* int64: Helm reads a large YAML number as a float, which would
+         render as 5.24288e+06. */}}
+  SCARAB_FILE_PARAM_MAX_BYTES: {{ .Values.scarab.fileParams.maxBytes | int64 | quote }}
+  {{- end }}
   {{- with .Values.scarab.casConcurrency }}
   {{- /* ADR-0061 s2. Read by BOTH workloads that touch the CAS: the server's
          ingest/materialize legs and the workspace StatefulSet sharing this

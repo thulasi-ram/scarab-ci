@@ -73,7 +73,7 @@ spec:
     - { name: s3, port: 9000, targetPort: 9000 }
     - { name: console, port: 9001, targetPort: 9001 }
 ---
-# One-shot: create the buckets, then exit. Self-waits for MinIO via the `mc alias set` retry
+# One-shot: create the buckets and their lifecycle rule, then exit. Self-waits for MinIO via the `mc alias set` retry
 # loop, so apply order doesn't matter. Idempotent (`--ignore-existing`); the
 # bucket persists in the PVC, so a completed Job need not re-run.
 apiVersion: batch/v1
@@ -99,6 +99,17 @@ spec:
               mc mb --ignore-existing local/scarab-dogfood
               mc mb --ignore-existing local/scarab-e2e
               mc mb --ignore-existing local/scarab-chaos
+              # Uploads (files sent for a Run's file input) under `uploads/`
+              # expire after 2 days: the server deletes unclaimed ones after
+              # a day, and this removes what a crash left and the ones Runs
+              # took. `ilm import` replaces the bucket's whole lifecycle
+              # config, so a second run changes nothing; the recipe recreates
+              # this Job on every `just stack up`, so a cluster made before
+              # the rule gets it then.
+              for b in scarab-logs scarab-dogfood scarab-e2e scarab-chaos; do
+                echo '{"Rules":[{"ID":"expire-uploads","Status":"Enabled","Filter":{"Prefix":"uploads/"},"Expiration":{"Days":2}}]}' \
+                  | mc ilm import "local/$b"
+              done
               # Incomplete-multipart hygiene (git-bug ad79c90): nothing to
               # configure HERE — MinIO expires stale multipart uploads
               # natively (api: stale_uploads_expiry=24h, swept every
@@ -108,4 +119,4 @@ spec:
               # lists none). On real S3 the equivalent is a REQUIRED bucket
               # lifecycle rule — see the scarab.s3 comment in
               # deploy/helm/scarab/values.yaml.
-              echo 'buckets scarab-logs, scarab-dogfood, scarab-e2e and scarab-chaos ready'
+              echo 'buckets scarab-logs, scarab-dogfood, scarab-e2e and scarab-chaos ready, uploads/ expiring after 2 days'

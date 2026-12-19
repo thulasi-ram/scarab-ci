@@ -168,6 +168,14 @@ scarab:
   # rest wait Pending and start in priority order as Runs finish (ADR-0011).
   # A Run waiting on a gate is not counted. Empty or 0 => no cap (default).
   projectRunCap: ""
+  # Files sent for a Run's `type: file` input (Uploads).
+  fileParams:
+    # The most bytes one Upload may hold (SCARAB_FILE_PARAM_MAX_BYTES). Empty
+    # => the server default and ceiling, 10485760 (10 MiB): only a lower value
+    # is accepted, and a higher one refuses the boot. The server holds up to
+    # 4 bodies in memory at once, so count 4 times this, twice, in its memory
+    # limit.
+    maxBytes: ""
   # In-flight object-store round-trips per workspace-CAS leg (ADR-0061 s2).
   # Empty => server default (32). The legs are latency-bound, so 32 is a FLOOR
   # for remote object storage — raise it the further away the bucket is. Lower it
@@ -369,6 +377,20 @@ scarab:
   #
   # One day is safe by construction: no live upload outlives its drain (the
   # control plane's drain clock is minutes, the fence token's ceiling ~24h).
+  #
+  # DEPLOYMENT REQUIREMENT: the bucket MUST also expire objects under
+  # `uploads/` after 2 days. A file sent for a Run's file input is stored
+  # there; the server deletes an unclaimed one a day after upload, and the
+  # rule removes what a crash left behind and the files Runs took, once
+  # each Run has its own copy:
+  #
+  #     - ID: expire-uploads
+  #       Status: Enabled
+  #       Filter: { Prefix: uploads/ }
+  #       Expiration: { Days: 2 }
+  #
+  # On MinIO: `mc ilm import <alias>/<bucket>` with that rule
+  # (deploy/kind/minio.yaml does it for the kind stack).
   # MinIO needs nothing — it expires stale multipart uploads natively
   # (`mc admin config get <alias> api` → stale_uploads_expiry=24h, swept
   # every stale_uploads_cleanup_interval=6h by default), and its mc ships no
