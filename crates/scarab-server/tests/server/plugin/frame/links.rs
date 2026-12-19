@@ -57,14 +57,18 @@ async fn link_slots_are_bound_by_an_org_admin_and_a_mint_hands_out_the_bound_one
                 "description": "The Application in Argo CD",
                 "prefill_from_connection": "argocd",
                 "binding": null,
-                "last_base_url": null
+                "last_base_url": null,
+                "per_connection_of": null,
+                "connections": []
             },
             {
                 "slot": "docs",
                 "description": "The runbook",
                 "prefill_from_connection": null,
                 "binding": null,
-                "last_base_url": null
+                "last_base_url": null,
+                "per_connection_of": null,
+                "connections": []
             }
         ])
     );
@@ -271,7 +275,9 @@ async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
             "old_description": "The Application in Argo CD",
             "new_description": "The Application's tree in Argo CD",
             "old_prefill_from_connection": "argocd",
-            "new_prefill_from_connection": null
+            "new_prefill_from_connection": null,
+            "old_per_connection_of": null,
+            "new_per_connection_of": null
         }])
     );
     // Dropping a slot asks for nothing, nor does another commit of the
@@ -403,7 +409,7 @@ impl Enforced {
             .await
             .unwrap()
             .into_iter()
-            .find(|b| b.slot == slot)
+            .find(|b| b.slot == slot && b.connection == "default")
             .map(|b| b.base_url)
     }
 }
@@ -856,12 +862,13 @@ async fn a_requested_link_change_runs_only_over_the_base_url_its_human_saw() {
         e.pg.link_slot_states(&linked_installation().id)
             .await
             .unwrap()
-            .remove("dashboard")
+            .remove(&("dashboard".to_string(), "default".to_string()))
             .unwrap();
     e.pg.put_link_binding(
         &scarab_plugin::PluginLinkBinding {
             installation_id: linked_installation().id,
             slot: "dashboard".into(),
+            connection: "default".into(),
             base_url: "https://c.example".into(),
             updated_by: "bob".into(),
             updated_at: 2,

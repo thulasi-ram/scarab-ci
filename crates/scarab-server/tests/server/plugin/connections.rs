@@ -516,7 +516,8 @@ async fn an_upgrade_review_lists_a_connection_its_slot_no_longer_takes() {
 }
 
 /// `whoami` lists every declared slot with its connection names — `[]` for
-/// a slot with nothing bound — and never a destination or a credential.
+/// a slot with nothing bound — and whether each is suspended (ADR 0097 §7),
+/// and never a destination, a credential or who suspended it.
 #[tokio::test]
 async fn whoami_lists_each_slot_s_names_and_nothing_else() {
     let Some(h) = multi_harness().await else {
@@ -533,13 +534,30 @@ async fn whoami_lists_each_slot_s_names_and_nothing_else() {
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
         .unwrap();
+    let (status, body) = admin(
+        &h.public,
+        "POST",
+        "/v1/orgs/acme/plugins/argo/slots/argocd/connections/qa/suspend",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let suspended: Value = serde_json::from_str(&body).unwrap();
+    assert!(suspended["suspended_at"].is_i64(), "{body}");
     let (status, _, body) = send(&h.broker, req).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let me: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         me["connections"],
-        json!({ "argocd": ["default", "qa"], "grafana": [] })
+        json!({
+            "argocd": [
+                { "name": "default", "suspended": false },
+                { "name": "qa", "suspended": true }
+            ],
+            "grafana": []
+        })
     );
+    assert!(!body.contains("suspended_by"), "{body}");
     assert!(!body.contains("argo.whoami.test"), "{body}");
     assert!(!body.contains(ARGO_TOKEN), "{body}");
     assert!(!body.contains("pc-"), "{body}");

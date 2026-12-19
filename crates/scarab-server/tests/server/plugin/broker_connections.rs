@@ -19,7 +19,9 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use scarab_plugin::{BrokerJournalEntry, BrokerJournalPhase, PLUGIN_BROKER_TOKEN_HEADER};
-use scarab_server::plugin::broker_proxy::{CONNECTION_HEADER, PROXY_CONCURRENCY_PER_INSTALLATION};
+use scarab_server::plugin::broker_proxy::{
+    CONNECTION_HEADER, PROXY_CONCURRENCY_PER_CONNECTION, PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION,
+};
 
 use super::broker_proxy::{
     admin, ends_in_error, harness, install, journal_until, send, spawn_upstream, Harness,
@@ -455,30 +457,43 @@ async fn the_journal_filters_by_slot_and_connection_together() {
     h.finish().await;
 }
 
-/// A request turned away at the door (429, before any read) is journaled
-/// with the slot and the name it named; one on the exchange route with
-/// `default`, the only connection a passthrough slot holds. `whoami`, which
-/// holds no in-flight permit, is still answered.
+/// ADR 0097 §7: one connection at its 16 in flight does not block another
+/// connection of the installation, nor the exchange route, nor whoami; its
+/// 17th is refused (429, "per connection") and journaled with its slot and
+/// name. A name spelled `%71a` is not `qa`. The 16 streams open one after
+/// another, so `qa` has its permits before the 17th (audit 13). Kills: one
+/// gate per installation or per slot; a door keyed by the decoded name.
 #[tokio::test]
-async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
+async fn a_connection_at_its_limit_leaves_the_others_free() {
     let Some(h) = multi_harness().await else {
         return;
     };
     let (id, token) = install_multi(&h).await;
     let (up, base) = spawn_upstream().await;
-    let (status, body) = bind_named(&h, "argocd", "qa", &base, ARGO_TOKEN).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    for name in ["default", "qa"] {
+        let (status, body) = bind_named(&h, "argocd", name, &base, ARGO_TOKEN).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
 
     let mut open = Vec::new();
-    for _ in 0..PROXY_CONCURRENCY_PER_INSTALLATION {
+    for _ in 0..PROXY_CONCURRENCY_PER_CONNECTION {
         open.push(open_stream_at(&h, &token, "/slots/argocd/connections/qa").await);
     }
-    let (status, _, _) = send(
+    let (status, _, body) = send(
         &h.broker,
         get(&token, "/slots/argocd/connections/qa/api/version"),
     )
     .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(body.contains("per connection"), "{body}");
+    let (status, _, _) = send(
+        &h.broker,
+        get(&token, "/slots/argocd/connections/%71a/api/version"),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "`%71a` is not `qa`");
+    let (status, _, body) = send(&h.broker, get(&token, "/connections/argocd/api/version")).await;
+    assert_eq!(status, StatusCode::OK, "default is not held by qa: {body}");
     let exchange = Request::builder()
         .method("POST")
         .uri("/_scarab/plugin/v1/step-credential/connections/sessions/sessions")
@@ -486,10 +501,7 @@ async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
         .body(Body::empty())
         .unwrap();
     let (status, _, _) = send(&h.broker, exchange).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(up.seen().len(), PROXY_CONCURRENCY_PER_INSTALLATION);
-    // `whoami` holds no in-flight permit: a plugin whose streams hold every
-    // one still passes its start check.
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
     let whoami = Request::builder()
         .uri("/_scarab/plugin/v1/whoami")
         .header("authorization", format!("Bearer {token}"))
@@ -497,33 +509,151 @@ async fn a_refusal_at_the_door_journals_the_slot_and_the_name() {
         .unwrap();
     let (status, _, body) = send(&h.broker, whoami).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(up.seen().len(), PROXY_CONCURRENCY_PER_CONNECTION + 1);
 
     let entries = journal_until(&h.pg, &id, |e| {
-        e.iter()
-            .filter(|r| r.phase == BrokerJournalPhase::Refused)
-            .count()
-            == 2
+        e.iter().any(|r| {
+            r.phase == BrokerJournalPhase::Refused
+                && r.denied_reason.as_deref() == Some("concurrency")
+        })
     })
     .await;
-    let refused: Vec<(&str, &str, Option<&str>)> = entries
+    let refused: Vec<(&str, &str)> = entries
         .iter()
-        .filter(|r| r.phase == BrokerJournalPhase::Refused)
-        .map(|r| {
-            (
-                r.slot.as_str(),
-                r.connection.as_str(),
-                r.denied_reason.as_deref(),
-            )
+        .filter(|r| {
+            r.phase == BrokerJournalPhase::Refused
+                && r.denied_reason.as_deref() == Some("concurrency")
         })
+        .map(|r| (r.slot.as_str(), r.connection.as_str()))
         .collect();
-    // Newest first.
-    assert_eq!(
-        refused,
-        [
-            ("sessions", "default", Some("concurrency")),
-            ("argocd", "qa", Some("concurrency")),
-        ]
-    );
+    assert_eq!(refused, [("argocd", "qa")]);
     drop(open);
+    h.finish().await;
+}
+
+/// ADR 0097 §7: a name nobody bound never gets its own budget. A flood of
+/// made-up names is answered 404 and reaches no upstream, and is refused
+/// (429, "per installation") once the installation's minute is spent,
+/// while `default`, whose permits the store confirmed, still answers. More
+/// made-up requests than one minute's budget plus what refills while they
+/// run, so the refusal must come. Kills: the door or the admit making a
+/// connection's permits before the store returned its row (each made-up
+/// name would then get 600 of its own).
+#[tokio::test]
+async fn made_up_names_spend_the_installation_s_budget() {
+    let Some(h) = multi_harness().await else {
+        return;
+    };
+    let (_, token) = install_multi(&h).await;
+    let (up, base) = spawn_upstream().await;
+    let (status, body) = bind_named(&h, "argocd", "default", &base, ARGO_TOKEN).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = send(&h.broker, get(&token, "/connections/argocd/api/version")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let started = std::time::Instant::now();
+    let tries = PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION as usize + 200;
+    let mut refused = None;
+    for n in 0..tries {
+        let (status, _, body) = send(
+            &h.broker,
+            get(&token, &format!("/slots/argocd/connections/zz{n}/api/version")),
+        )
+        .await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            refused = Some((n, body));
+            break;
+        }
+        assert_eq!(status, StatusCode::NOT_FOUND, "zz{n}: {body}");
+    }
+    let (n, body) = refused.unwrap_or_else(|| {
+        panic!(
+            "{tries} made-up names in {:?} were never refused",
+            started.elapsed()
+        )
+    });
+    assert!(body.contains("per installation"), "{body}");
+    // The minute's budget, plus at most what refilled while they ran.
+    let refilled = started.elapsed().as_secs_f64()
+        * f64::from(PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION)
+        / 60.0;
+    assert!(
+        (n as f64) <= f64::from(PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION) + refilled + 1.0,
+        "{n} made-up names passed the door"
+    );
+    assert_eq!(up.seen().len(), 1, "no made-up name reached an upstream");
+    let (status, _, body) = send(&h.broker, get(&token, "/connections/argocd/api/version")).await;
+    assert_eq!(status, StatusCode::OK, "default has its own budget: {body}");
+    h.finish().await;
+}
+
+/// POST `…/slots/argocd/connections/{name}/{action}` (`suspend`, `resume`).
+async fn suspension(h: &Harness, name: &str, action: &str) {
+    let (status, body) = admin(
+        &h.public,
+        "POST",
+        &format!("/v1/orgs/acme/plugins/argo/slots/argocd/connections/{name}/{action}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{action} {name}: {body}");
+}
+
+/// ADR 0097 §7: a suspended connection's calls are refused (403, journaled
+/// `suspended`) on the short route and the named one, and its open stream
+/// is cut within the recheck; another connection streams on. A resume
+/// serves it again with the binding it had. Kills: the check on one route
+/// only; a recheck that ignores the suspension; a resume that drops the
+/// binding.
+#[tokio::test]
+async fn a_suspended_connection_is_refused_on_every_route_and_its_streams_cut() {
+    let Some(h) = multi_harness().await else {
+        return;
+    };
+    let (id, token) = install_multi(&h).await;
+    let (up, base) = spawn_upstream().await;
+    for name in ["default", "qa"] {
+        let (status, body) = bind_named(&h, "argocd", name, &base, ARGO_TOKEN).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let mut default = open_stream_at(&h, &token, "/connections/argocd").await;
+    let mut qa = open_stream_at(&h, &token, "/slots/argocd/connections/qa").await;
+
+    suspension(&h, "default", "suspend").await;
+    let deadline = tokio::time::Instant::now() + RECHECK + Duration::from_secs(3);
+    assert!(ends_in_error(&mut default, deadline).await, "suspended");
+    still_streaming(&mut qa, "argocd/qa after default was suspended").await;
+    for path in [
+        "/connections/argocd/api/version",
+        "/slots/argocd/connections/default/api/version",
+    ] {
+        let (status, _, body) = send(&h.broker, get(&token, path)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+        assert!(body.contains("suspended"), "{body}");
+    }
+    let entries = journal_until(&h.pg, &id, |e| {
+        e.iter()
+            .filter(|r| r.denied_reason.as_deref() == Some("suspended"))
+            .count()
+            == 2
+            && e.iter().any(|r| r.phase == BrokerJournalPhase::End)
+    })
+    .await;
+    let end = entries
+        .iter()
+        .find(|r| r.phase == BrokerJournalPhase::End)
+        .unwrap();
+    assert_eq!(
+        (end.connection.as_str(), end.denied_reason.as_deref()),
+        ("default", Some("cut: the connection was suspended"))
+    );
+
+    let seen = up.seen().len();
+    suspension(&h, "default", "resume").await;
+    let (status, _, body) = send(&h.broker, get(&token, "/connections/argocd/api/version")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(up.seen().len(), seen + 1);
+    assert_eq!(bearer_seen(&up, seen), format!("Bearer {ARGO_TOKEN}"));
+    drop(qa);
     h.finish().await;
 }

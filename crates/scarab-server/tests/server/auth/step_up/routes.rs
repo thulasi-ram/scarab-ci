@@ -755,6 +755,24 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "EX",
     ),
     (
+        "POST",
+        "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/suspend",
+        "plugin_connection.suspend",
+        "EX",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume",
+        "plugin_connection.resume",
+        "CJ-W",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/plugins/{name}/open-waits",
+        "settings.read",
+        "READ",
+    ),
+    (
         "GET",
         "/v1/orgs/{org}/plugins/{name}/links",
         "settings.read",
@@ -769,6 +787,18 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     (
         "DELETE",
         "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+        "plugin_link.delete",
+        "EX",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}",
+        "plugin_link.put",
+        "COND-A",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}",
         "plugin_link.delete",
         "EX",
     ),
