@@ -202,7 +202,7 @@ impl From<DispatchError> for ApiError {
                     axum::http::StatusCode::SERVICE_UNAVAILABLE
                 },
                 code: if claim_lost {
-                    DISPATCH_UPLOAD_CLAIMED
+                    DISPATCH_UPLOAD_NOT_CLAIMED
                 } else {
                     DISPATCH_FILE_NOT_STORED
                 },
@@ -274,10 +274,11 @@ fn ref_not_allowed(sym: &str) -> String {
 /// caller read the form ([`DispatchError::RefMoved`]).
 pub const DISPATCH_REF_MOVED: &str = "dispatch_ref_moved";
 
-/// The `code` of the 409 a dispatch answers when another Run took an Upload
-/// it names after its Run's first row was written: that Run is Failed
+/// The `code` of the 409 a dispatch answers when its Run, once created,
+/// could not claim an Upload it names: another Run took it, it expired, or
+/// the Run's creation ended. That Run is Failed
 /// ([`DispatchError::FileNotStored`]).
-pub const DISPATCH_UPLOAD_CLAIMED: &str = "upload_claimed";
+pub const DISPATCH_UPLOAD_NOT_CLAIMED: &str = "upload_not_claimed";
 
 /// The `code` of the 503 a dispatch answers when the Data Depot did not
 /// store its file: the Run is Failed ([`DispatchError::FileNotStored`]).
@@ -863,5 +864,8 @@ pub async fn dispatch_run_via(
         }
         AdmissionRefusal::CloudIdentity { messages } => DispatchError::CloudIdentity(messages),
         AdmissionRefusal::ApprovalGate { messages } => DispatchError::ApprovalGate(messages),
+        AdmissionRefusal::FileInput { messages } => {
+            DispatchError::File(FileRefusal::Invalid(messages.join("; ")))
+        }
     })
 }

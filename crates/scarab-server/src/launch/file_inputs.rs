@@ -30,11 +30,27 @@ use crate::launch::origin::TriggerError;
 /// server with either missing refuses a dispatch that names an Upload.
 #[derive(Clone, Copy)]
 pub struct FileStorage<'a> {
-    pub(crate) staging: &'a dyn scarab_storage::ObjectStore,
-    pub(crate) depot: &'a RunFileDepot,
+    staging: &'a dyn scarab_storage::ObjectStore,
+    depot: &'a RunFileDepot,
     /// The server's cap on one file, in bytes: an input with no `max_size`
     /// takes at most this, and one with a larger `max_size` too.
-    pub(crate) max_bytes: u64,
+    max_bytes: u64,
+}
+
+impl<'a> FileStorage<'a> {
+    /// Files staged in `staging`, stored through `depot`, each at most
+    /// `max_bytes`.
+    pub(crate) fn new(
+        staging: &'a dyn scarab_storage::ObjectStore,
+        depot: &'a RunFileDepot,
+        max_bytes: u64,
+    ) -> Self {
+        Self {
+            staging,
+            depot,
+            max_bytes,
+        }
+    }
 }
 
 /// Who names the Uploads in a dispatch, from the request's caller.
@@ -89,12 +105,13 @@ pub enum FileRefusal {
     Db(DbError),
 }
 
-/// One file input, checked: its Upload and the bytes read back.
+/// One file input, checked: its Upload. Its bytes are read again when
+/// the file is stored, not held from the check (a dispatch holds one file
+/// in memory at a time).
 struct CheckedFile {
     param: String,
     path: String,
     upload: Upload,
-    bytes: Vec<u8>,
 }
 
 /// The file inputs of a dispatch, checked before the Run's first row
@@ -125,8 +142,8 @@ fn not_yours(id: &str) -> FileRefusal {
 /// - no Run claimed it (409, naming the Run);
 /// - it fits the input's `max_size` and the server's cap;
 /// - its staged bytes are there and match its size and sha256; else 400,
-///   upload it again. Staged objects are written once, so the bytes the
-///   Run stores are the ones checked here.
+///   upload it again. The store reads them again and checks them again
+///   ([`CheckedFiles::store`]).
 #[allow(clippy::too_many_arguments)] // the dispatch's facts, one each
 pub(crate) async fn check<'a>(
     db: &dyn Db,
@@ -201,7 +218,19 @@ pub(crate) async fn check<'a>(
                 spec.name, upload.size
             )));
         }
-        let bytes = staged_bytes(storage, &upload).await?;
+        match staged_bytes(storage, &upload).await {
+            Ok(_) => {}
+            Err(Staged::Mismatch) => {
+                return Err(FileRefusal::Invalid(format!(
+                    "upload `{id}`: the uploaded file does not match its record; upload it again"
+                )))
+            }
+            Err(Staged::Unread) => {
+                return Err(FileRefusal::Unavailable(format!(
+                    "could not read upload `{id}` from object storage"
+                )))
+            }
+        }
         let path = scarab_pipeline::file_input_text(spec)
             .ok_or_else(|| {
                 FileRefusal::Invalid(format!(
@@ -214,7 +243,6 @@ pub(crate) async fn check<'a>(
             param: spec.name.clone(),
             path,
             upload,
-            bytes,
         });
     }
     Ok(Some(CheckedFiles {
@@ -305,27 +333,27 @@ fn registry_err(e: impl std::fmt::Display) -> FileRefusal {
     FileRefusal::Db(DbError::Other(format!("forge registry: {e}")))
 }
 
+/// Why an Upload's staged bytes cannot be used.
+enum Staged {
+    /// Missing, or another size or sha256 than its row records.
+    Mismatch,
+    /// Object storage did not answer (logged).
+    Unread,
+}
+
 /// The Upload's staged bytes, read back and checked against its row.
-async fn staged_bytes(storage: FileStorage<'_>, upload: &Upload) -> Result<Vec<u8>, FileRefusal> {
-    let mismatch = || {
-        FileRefusal::Invalid(format!(
-            "upload `{}`: the uploaded file does not match its record; upload it again",
-            upload.id
-        ))
-    };
+async fn staged_bytes(storage: FileStorage<'_>, upload: &Upload) -> Result<Vec<u8>, Staged> {
     let bytes = match storage.staging.get(&upload.object_key).await {
         Ok(bytes) => bytes,
-        Err(scarab_storage::StorageError::NotFound) => return Err(mismatch()),
+        Err(scarab_storage::StorageError::NotFound) => return Err(Staged::Mismatch),
         Err(e) => {
-            return Err(FileRefusal::Unavailable(format!(
-                "could not read upload `{}` from object storage: {e}",
-                upload.id
-            )))
+            tracing::warn!(upload = %upload.id, error = %e, "run file: could not read a staged upload");
+            return Err(Staged::Unread);
         }
     };
     if bytes.len() as u64 != upload.size || format!("{:x}", Sha256::digest(&bytes)) != upload.sha256
     {
-        return Err(mismatch());
+        return Err(Staged::Mismatch);
     }
     Ok(bytes)
 }
@@ -395,7 +423,8 @@ impl CheckedFiles<'_> {
             return Err(not_stored(
                 run,
                 format!(
-                    "another Run took upload `{}`, or it expired, before this Run could claim it",
+                    "could not claim upload `{}`: another Run took it, it expired, or this Run's \
+                     creation ended",
                     ids.join("`, `")
                 ),
                 true,
@@ -403,13 +432,26 @@ impl CheckedFiles<'_> {
         }
         let mut rows = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
+            let id = &e.upload.id;
+            let bytes = staged_bytes(self.storage, &e.upload)
+                .await
+                .map_err(|why| {
+                    let why = match why {
+                        Staged::Mismatch => format!("upload `{id}` no longer matches its record"),
+                        Staged::Unread => format!("could not read upload `{id}` from object storage"),
+                    };
+                    not_stored(run, why, false)
+                })?;
             let root = self
                 .storage
                 .depot
-                .store(&run.0, &e.param, &e.path, &e.bytes)
+                .store(&run.0, &e.param, &e.path, &bytes)
                 .await
                 .map_err(|err| {
-                    not_stored(run, format!("the Data Depot did not answer: {err}"), false)
+                    // The error names the Depot's address: logged, never in
+                    // the answer or the Run's reason.
+                    tracing::warn!(run = %run.0, param = %e.param, error = %err, "run file: the Data Depot did not store the file");
+                    not_stored(run, "the Data Depot did not store the file".into(), false)
                 })?;
             rows.push(RunFileRoot {
                 param: e.param.clone(),

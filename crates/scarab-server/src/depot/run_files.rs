@@ -1,6 +1,5 @@
-//! This process's clients of the Data Depot: the Browse client every read
-//! goes through, and [`RunFileDepot`], which stores a Run's file inputs
-//! (ADR 0096 §3) before the Run starts.
+//! [`RunFileDepot`]: this process's client that stores a Run's file inputs
+//! in the Data Depot (ADR 0096 §3) before the Run starts.
 //!
 //! A file input's bytes are stored as a normal drain under the Run's own
 //! fence `(run, "param:<name>@<path>", "")`
@@ -9,7 +8,6 @@
 //! From then on the Depot's retention treats it as any other drain of the
 //! Run: it expires with the Run's other fences.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
@@ -18,18 +16,6 @@ use scarab_workspace_client::{
     run_file_fence_step, DrainPostOutcome, DrainRecord, HttpTuning, WorkspaceClient,
     RUN_FILE_FENCE_ATTEMPT,
 };
-
-use crate::base::config::WorkspaceServiceConfig;
-
-/// Lifetime of the `browse`-scope workspace token this process mints for itself.
-///
-/// Short, because it is minted per request and never stored: the only thing the
-/// window has to cover is one HTTP round trip to the workspace service plus clock
-/// skew between the two Pods. Five minutes is generous for both and still means a
-/// token captured off the wire is worthless almost immediately — unlike the
-/// results token, which never expires at all (ADR-0061 D1.4 names that as one of
-/// the three reasons this is a separate credential).
-const BROWSE_TOKEN_TTL_SECS: i64 = 300;
 
 /// Lifetime of the fence token [`RunFileDepot::store`] mints for one file:
 /// longer than the store may take ([`STORE_BUDGET`]) plus clock skew.
@@ -46,7 +32,7 @@ const FILE_MODE: u32 = 0o644;
 /// Fail FAST (ticket e140121): this process's Depot calls sit in front of a
 /// cold-tier fallback (Browse) or a caller waiting on an HTTP answer (a
 /// dispatch). The in-Pod helpers keep the patient lib defaults.
-fn fail_fast() -> HttpTuning {
+pub(super) fn fail_fast() -> HttpTuning {
     HttpTuning {
         connect: Duration::from_secs(2),
         read_idle: Duration::from_secs(10),
@@ -54,49 +40,11 @@ fn fail_fast() -> HttpTuning {
 }
 
 /// Unix seconds now, as a token's `exp` counts.
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-/// The Depot clients this process holds, from the workspace service config
-/// (both `None` without one):
-///
-/// - the Browse client (ADR-0061/0067): ONE client, two jobs. Its
-///   `cache_only_cas` twin is the warm tier of the tiered READ handle;
-///   held concretely it is also the executor's drain-rendezvous handle,
-///   because reading a fence's drain record back (`drain_record`) is a
-///   client capability, not a `Cas` port method. Its token is minted **per
-///   request**, in `browse` scope, for this process's own use
-///   (`workspace_token::browse_claims`): a token has an `exp`, so one minted
-///   at boot would start 401-ing a day later from nothing anyone changed,
-///   and one with no meaningful expiry would rebuild the results token's
-///   wart that ADR-0061 D1.4 refused to inherit;
-/// - the [`RunFileDepot`] that stores a Run's file inputs.
-pub fn depot_clients(
-    ws: Option<&WorkspaceServiceConfig>,
-) -> (Option<Arc<WorkspaceClient>>, Option<RunFileDepot>) {
-    let Some(ws) = ws else {
-        return (None, None);
-    };
-    let secret = ws.token_secret.clone();
-    let browse = WorkspaceClient::with_minted_token_tuned(
-        ws.url.clone(),
-        move || {
-            workspace_token::mint(
-                &secret,
-                &workspace_token::browse_claims(unix_now() + BROWSE_TOKEN_TTL_SECS),
-            )
-        },
-        fail_fast(),
-    );
-    let files = RunFileDepot {
-        url: ws.url.clone(),
-        token_secret: ws.token_secret.clone(),
-    };
-    (Some(Arc::new(browse)), Some(files))
 }
 
 /// Stores a Run's file inputs in the Data Depot (ADR 0096 §3). It holds the

@@ -670,10 +670,10 @@ impl AppState {
     pub(crate) fn take_upload_slot(&self, person: &str) -> Result<UploadSlot, ApiError> {
         self.uploads.try_take(person).map_err(|no| match no {
             NoSlot::Person(n) => ApiError::TooManyRequests(format!(
-                "you have {n} uploads in progress on this server; wait for one to finish"
+                "you have {n} files in progress on this server; wait for one to finish"
             )),
             NoSlot::Replica => ApiError::Unavailable(
-                "this server is reading as many uploads as it allows; try again shortly".into(),
+                "this server is handling as many files as it allows; try again shortly".into(),
             ),
         })
     }
@@ -682,11 +682,11 @@ impl AppState {
     /// store Uploads are staged in and the Data Depot. `None` unless both
     /// are wired.
     fn file_storage(&self) -> Option<FileStorage<'_>> {
-        Some(FileStorage {
-            staging: self.artifact_store.as_deref()?,
-            depot: self.run_file_depot.as_deref()?,
-            max_bytes: self.uploads.limits.max_bytes,
-        })
+        Some(FileStorage::new(
+            self.artifact_store.as_deref()?,
+            self.run_file_depot.as_deref()?,
+            self.uploads.limits.max_bytes,
+        ))
     }
 
     /// What a launch driver that runs on its own reads ([`LaunchPorts`]):

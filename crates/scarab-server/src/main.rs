@@ -408,7 +408,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // which is also the executor's drain-rendezvous handle, and the store of
     // a Run's file inputs. See `depot::run_files`.
     let (depot_client, run_file_depot) =
-        scarab_server::run_files::depot_clients(config.workspace.as_ref());
+        scarab_server::depot::depot_clients(config.workspace.as_ref());
 
     // The workspace `Cas` this process hands to Browse, the GC mark walk, the
     // rerun-widening oracle and the debug pod (ADR-0061 D1.6) — and the READ

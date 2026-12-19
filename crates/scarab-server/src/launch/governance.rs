@@ -238,6 +238,10 @@ pub(crate) enum AdmissionRefusal {
     /// a gate (missing-gate mode `refuse`, ADR-0078 §3); or an Environment
     /// approval gate has a `gate.approve_when` (ADR-0091 §2).
     ApprovalGate { messages: Vec<String> },
+    /// The Pipeline declares a file input and the Run was started with no
+    /// file for it (ADR 0096 §3): a cron tick, a webhook or an upstream Run
+    /// has none to give. Only a dispatch that names an Upload may start it.
+    FileInput { messages: Vec<String> },
 }
 
 /// What admission fixed for a Run besides its governance (ADR-0076 §9),
@@ -557,7 +561,9 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::CloudIdentity { messages } => {
             Refusal::CloudIdentity(messages).to_string()
         }
-        AdmissionRefusal::ApprovalGate { messages } => messages.join("; "),
+        AdmissionRefusal::ApprovalGate { messages } | AdmissionRefusal::FileInput { messages } => {
+            messages.join("; ")
+        }
     }
 }
 

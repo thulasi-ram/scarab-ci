@@ -392,6 +392,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::RegistryCredential { messages } => ("registry_credential", messages),
         AdmissionRefusal::CloudIdentity { messages } => ("cloud_identity", messages),
         AdmissionRefusal::ApprovalGate { messages } => ("approval_gate", messages),
+        AdmissionRefusal::FileInput { messages } => ("file_input", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
     let errors: Vec<CompileErrorDto> = if messages.is_empty() {
@@ -512,7 +513,8 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::Sandbox { .. }
         | AdmissionRefusal::RegistryCredential { .. }
         | AdmissionRefusal::CloudIdentity { .. }
-        | AdmissionRefusal::ApprovalGate { .. } => Some((
+        | AdmissionRefusal::ApprovalGate { .. }
+        | AdmissionRefusal::FileInput { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
         )),
@@ -536,7 +538,11 @@ async fn admit_unrecorded(
 ) -> Result<Admission, TriggerError> {
     // `files` (ADR 0096 §3): a dispatch's file inputs, checked before this
     // is called; the Policies read them, and persisting claims and stores
-    // them once the Run's first row exists.
+    // them once the Run's first row exists. A Pipeline with a file input
+    // started without them is refused first.
+    if let Some(refusal) = file_input_refusal(ir, files.is_some()) {
+        return Ok(Admission::Refused(refusal));
+    }
     //
     // `guarded_off` (ADR 0093): the Steps the Run leaves out by their
     // `when:`, decided once by the caller and passed to every check below.
@@ -1321,6 +1327,60 @@ async fn consult_run_create(
         }));
     }
     Ok(Ok(RunRow::NotWritten))
+}
+
+/// The refusal of a Run of `ir` started without its files (`has_files`
+/// false) when `ir` declares a file input (ADR 0096 §3): one message per
+/// input. A cron tick, a webhook or an upstream Run has no file to give;
+/// the compiler keeps such triggers off a Pipeline with a file input, and
+/// this holds whatever stored or future path reaches admission.
+pub(crate) fn file_input_refusal(
+    ir: &scarab_pipeline::PipelineIr,
+    has_files: bool,
+) -> Option<AdmissionRefusal> {
+    if has_files {
+        return None;
+    }
+    let messages: Vec<String> = ir
+        .interface
+        .inputs
+        .iter()
+        .filter(|p| p.r#type == scarab_pipeline::ParamType::File)
+        .map(|p| {
+            format!(
+                "`{}` is a file input: a Run of this Pipeline takes its file only from a \
+                 dispatch that names an Upload",
+                p.name
+            )
+        })
+        .collect();
+    (!messages.is_empty()).then_some(AdmissionRefusal::FileInput { messages })
+}
+
+#[cfg(test)]
+mod file_input_tests {
+    use super::{file_input_refusal, AdmissionRefusal};
+
+    /// Kills: a Run of a Pipeline with a file input admitted with no file
+    /// (a cron or webhook path), and a refusal of a Pipeline with none.
+    #[test]
+    fn a_file_input_without_its_file_is_refused() {
+        let with = scarab_pipeline::compile_yaml(
+            "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: a, image: busybox }]\n",
+        )
+        .unwrap();
+        let Some(AdmissionRefusal::FileInput { messages }) = file_input_refusal(&with, false)
+        else {
+            panic!("a Pipeline with a file input and no file must be refused");
+        };
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].starts_with("`notes` is a file input"), "{messages:?}");
+        assert!(file_input_refusal(&with, true).is_none());
+
+        let without =
+            scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
+        assert!(file_input_refusal(&without, false).is_none());
+    }
 }
 
 #[cfg(test)]
