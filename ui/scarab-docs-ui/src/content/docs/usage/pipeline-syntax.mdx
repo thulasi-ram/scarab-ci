@@ -1879,13 +1879,6 @@ The map form of `invoke:` chooses one per slot with `connections:`:
   gate: { expires_after: 1800 }
 ```
 
-:::note[Not usable yet]
-In this release a Run cannot choose a connection. A Pipeline whose `invoke:` names one compiles,
-and each of its Runs is refused with "plugin connections are not supported yet" (refusal kind
-`plugin_connection`; a manual or API dispatch answers 403). A step that names no connection uses
-the slot's `default`, as before.
-:::
-
 The rules for `connections:`:
 
 - It is allowed only beside `plugin:`, and each key must be a slot the plugin declares. `with:`
@@ -1905,6 +1898,46 @@ The rules for `connections:`:
 
 A Pipeline whose plugin invoke names a connection compiles at IR version 9. Upgrade every server
 replica before you commit one.
+
+The connection is decided when the Run is created, once, for every slot the plugin declares:
+
+- A slot the step names a connection for gets that name. A name read from an input takes the
+  input's value: the caller's `with:` for a library, the launch parameter for a Pipeline file
+  (its default when the trigger gives none).
+- A slot the step names none for gets `default`. That holds when the slot holds `default`, and
+  when nothing is bound in it (the plugin's calls then fail as they do today).
+- The Run is refused, before any Policy is consulted, when a name is one the slot does not hold,
+  when a slot holds connections but none named `default` and the step names none, and when an
+  input holds no connection name. Each message names the step and lists the names the slot holds:
+
+  ```text
+  step `live-qa`: plugin `argocd-nonprod` has no connection `qq` in slot `argocd`; the slot holds `default`, `qa`, `staging`
+  ```
+
+  The refusal kind is `plugin_connection`; a manual or API dispatch answers 403. The policy test
+  and `scarab validate --server` give the same refusal.
+- A step that a `when:` leaves out of the Run is not refused for its connection.
+- A rerun or retry keeps the Run's choice, even after the file changes or the connection is
+  removed. The plugin reads it on each wait; Scarab does not check which connection the plugin
+  calls.
+
+Policies can refuse a Run by what it chose
+([Rules over chosen connections](/scarab-ci/usage/policies/#rules-over-chosen-connections)).
+
+The Run page shows the chosen connection beside the installation, in the gate bar and on the
+gate's **Gate** tab, and `GET /v1/runs/{id}` returns it in the step's `plugin_gate.connections`.
+`scarab validate` prints it for each plugin gate. Offline it does not know the plugin's slots, so
+it prints what the Pipeline names:
+
+```text
+gate `live`: `plugin:argocd-prod/wait-live` chooses connection `default` in every slot
+gate `live-qa`: `plugin:argocd-nonprod/wait-live` chooses connection `qa` in slot `argocd`; `default` in any other slot
+gate `live-pick`: `plugin:argocd-nonprod/wait-live` chooses the connection in slot `argocd` from input `argo`, decided when the Run is created; `default` in any other slot
+```
+
+With `--server`, each line gives every slot as the server decided it
+(``chooses connection `qa` in slot `argocd`, connection `default` in slot `grafana` ``), and a
+name the slot does not hold is a deny with the message above, exit 1.
 
 ## Deploys: `deploy: true`
 

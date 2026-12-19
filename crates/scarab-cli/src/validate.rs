@@ -16,7 +16,13 @@
 //! refuse before its Policies (a yanked library version, a forge credential,
 //! the build sandbox) is a deny with that reason. A rule that reads the trigger,
 //! the Principal or the time is labelled with the trigger it was decided
-//! for.
+//! for. Each plugin gate's chosen connection is printed as the server
+//! resolved it; a name the slot does not hold is a deny that lists the
+//! names it has.
+//!
+//! Offline, each plugin gate's chosen connection in each slot is printed as
+//! the Pipeline names it: a name, `default` for a slot it names none for,
+//! or an input Run creation decides (ADR 0097).
 //!
 //! `--server` has no default and no environment variable: a `SCARAB_SERVER`
 //! in the environment never turns an offline check into a network call.
@@ -312,6 +318,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
                 println!("ok: {} step(s), ir v{}", ir.steps.len(), ir.ir_version);
                 let refused = print_approval_gates(&ir);
                 print_skip_conditions(&ir);
+                print_gate_connections(&ir);
                 print_warnings(&ir);
                 i32::from(refused)
             }
@@ -416,6 +423,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
         Err(code) => return code,
     };
     print_compiled(&answer, &ir, &sources, &org);
+    print_resolved_connections(&answer, &ir);
     let code = print_answer(&answer, &args.event, &git_ref);
     if refused {
         code.max(1)
@@ -519,6 +527,130 @@ fn print_skip_conditions(ir: &scarab_pipeline::PipelineIr) {
             s(id),
             s(expr)
         );
+    }
+}
+
+/// The id a matrix's copies of one Step share: `live[1]` is `live`.
+fn matrix_base(id: &str) -> &str {
+    id.split('[').next().unwrap_or(id)
+}
+
+/// Offline: which connection each plugin gate chooses in each slot (ADR
+/// 0097 §2, §9), as the Pipeline names it. The installation's slots are
+/// unknown here, so the slots a gate names none for read "every slot" or
+/// "any other slot". A matrix's copies of one gate print once. A gate of a
+/// `lib:` library is not compiled offline and prints nothing.
+fn print_gate_connections(ir: &scarab_pipeline::PipelineIr) {
+    let mut seen = BTreeSet::new();
+    for step in &ir.steps {
+        let Some(g) = &step.plugin_gate else {
+            continue;
+        };
+        let id = matrix_base(&step.id);
+        if seen.insert(id) {
+            println!("{}", offline_connection_line(id, g));
+        }
+    }
+}
+
+/// [`print_gate_connections`]'s line for gate `id`.
+fn offline_connection_line(id: &str, g: &scarab_pipeline::PluginGateSpec) -> String {
+    let s = crate::security::sanitize;
+    let head = format!(
+        "gate `{}`: `plugin:{}/{}` chooses",
+        s(id),
+        s(&g.installation),
+        s(&g.gate)
+    );
+    if g.connections.is_empty() {
+        return format!("{head} connection `default` in every slot");
+    }
+    let named: Vec<String> = g
+        .connections
+        .iter()
+        .map(|(slot, choice)| match choice.input_name() {
+            Some(input) => format!(
+                "the connection in slot `{}` from input `{}`, decided when the Run is created",
+                s(slot),
+                s(&input)
+            ),
+            None => format!("connection `{}` in slot `{}`", s(choice.as_str()), s(slot)),
+        })
+        .collect();
+    format!("{head} {}; `default` in any other slot", named.join(", "))
+}
+
+/// With `--server`: each plugin gate's chosen connections as the server
+/// resolved them, read from the `run.create` input the answer carries
+/// (`decision.input.gates[].connections`, a list of `{slot, connection}`).
+/// The input names the installation only, so the gate's name comes from the
+/// local compile; a gate only the server inlined (from a `lib:` library)
+/// prints without it. A gate the input does not resolve (an older server,
+/// an input over a cap) gets its offline line, when the local compile has
+/// the gate. A Run that Run creation would refuse prints none.
+fn print_resolved_connections(answer: &Value, ir: &scarab_pipeline::PipelineIr) {
+    // Run creation would refuse the Run: nothing was decided, and the deny
+    // that follows says why.
+    if answer.get("refusal").is_some_and(|r| !r.is_null()) {
+        return;
+    }
+    let s = crate::security::sanitize;
+    let local = |id: &str| {
+        ir.steps
+            .iter()
+            .find(|st| st.id == id)
+            .and_then(|st| st.plugin_gate.as_ref())
+    };
+    let mut seen = BTreeSet::new();
+    for gate in answer["decision"]["input"]["gates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = gate["id"].as_str() else {
+            continue;
+        };
+        let Some(installation) = gate["origin"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["kind"] == "plugin")
+            .and_then(|o| o["name"].as_str())
+        else {
+            continue;
+        };
+        let base = matrix_base(id);
+        let line = match gate["connections"].as_array() {
+            Some(list) if list.is_empty() => continue,
+            Some(list) => {
+                let target = match local(id) {
+                    Some(g) => format!("plugin:{}/{}", s(installation), s(&g.gate)),
+                    None => format!("plugin:{}", s(installation)),
+                };
+                let chosen: Vec<String> = list
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "connection `{}` in slot `{}`",
+                            s(c["connection"].as_str().unwrap_or("?")),
+                            s(c["slot"].as_str().unwrap_or("?"))
+                        )
+                    })
+                    .collect();
+                format!(
+                    "gate `{}`: `{target}` chooses {}",
+                    s(base),
+                    chosen.join(", ")
+                )
+            }
+            None => match local(id) {
+                Some(g) => offline_connection_line(base, g),
+                None => continue,
+            },
+        };
+        if seen.insert((base.to_string(), line.clone())) {
+            println!("{line}");
+        }
     }
 }
 

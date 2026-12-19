@@ -24,8 +24,9 @@
 //! - the broker reads and writes through its own small pool
 //!   ([`AppState::broker_plugins`]); exhausted, it answers 503 + Retry-After
 //!   and the API, the engine and the kill switch never notice;
-//! - the read proxy takes a per-installation permit before it reads anything
-//!   ([`broker_proxy::take_permit`]).
+//! - the read proxy takes a permit before it reads anything
+//!   ([`broker_proxy::take_permit`]): its connection's, or for a connection
+//!   it has none of yet, one request of the installation's budget.
 //!
 //! A plugin is an untrusted caller, so a 500 never carries internal error
 //! text to it: [`scrub_internal_errors`] logs the detail under the request
@@ -464,6 +465,15 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
+/// One connection of a slot, as whoami lists it: its name, and whether an
+/// org admin has it suspended (ADR 0097 §7). Never its URL, its credential
+/// or who suspended it.
+#[derive(Debug, Serialize)]
+struct WhoAmIConnection {
+    name: String,
+    suspended: bool,
+}
+
 #[derive(Debug, Serialize)]
 struct WhoAmI {
     installation_id: String,
@@ -473,14 +483,15 @@ struct WhoAmI {
     /// `plugin:<name>`.
     principal: String,
     capabilities: Vec<PluginCapability>,
-    /// Each declared connection slot's connection names, sorted (ADR 0097
-    /// §4); a slot with nothing bound lists none. Never a URL or a
-    /// credential.
-    connections: std::collections::BTreeMap<String, Vec<String>>,
+    /// Each declared connection slot's connections by name, sorted, each
+    /// with whether it is suspended (ADR 0097 §7, §8); a slot with nothing
+    /// bound lists none. Never a URL or a credential.
+    connections: std::collections::BTreeMap<String, Vec<WhoAmIConnection>>,
 }
 
 /// Who the broker thinks the caller is — what a plugin checks at start —
-/// and the connections each of its slots holds. It reads the store, so it
+/// and the connections each of its slots holds, suspended or not, so a
+/// plugin re-reading it on its standby check stops calling a suspended one. It reads the store, so it
 /// spends one request of the installation's per-minute broker budget (429
 /// once that is spent) — but holds no in-flight permit, so a plugin whose
 /// streams hold all of them (a restart racing their teardown) still passes
@@ -506,7 +517,7 @@ async fn whoami(
         tracing::warn!(error = %e, "broker: whoami could not read the connections");
         BrokerError::Busy
     })?;
-    let mut connections: std::collections::BTreeMap<String, Vec<String>> = i
+    let mut connections: std::collections::BTreeMap<String, Vec<WhoAmIConnection>> = i
         .manifest
         .connections
         .iter()
@@ -516,11 +527,14 @@ async fn whoami(
         // A binding on a slot the manifest no longer declares is not the
         // plugin's to use: not listed.
         if let Some(names) = connections.get_mut(&c.slot) {
-            names.push(c.name);
+            names.push(WhoAmIConnection {
+                suspended: c.suspended.is_some(),
+                name: c.name,
+            });
         }
     }
     for names in connections.values_mut() {
-        names.sort();
+        names.sort_by(|a, b| a.name.cmp(&b.name));
     }
     Ok(Json(WhoAmI {
         principal: i.principal().subject().to_string(),

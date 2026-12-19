@@ -778,7 +778,8 @@ async fn storage_is_set_at_install_changed_and_cleared() {
     tdb.cleanup().await;
 }
 
-/// Fetching, installing, listing and killing need Administer on the Org.
+/// Fetching, installing, listing, killing, suspending a connection and
+/// listing open waits need Administer on the Org.
 #[tokio::test]
 async fn a_member_cannot_fetch_install_list_or_kill() {
     let Some((tdb, pg)) = migrated().await else {
@@ -877,5 +878,22 @@ async fn a_member_cannot_fetch_install_list_or_kill() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a member reads one by id");
+    // Suspending needs no step-up, so Administer is its only gate; the
+    // open waits name Runs (ADR 0097 §7, §10).
+    for (method, path, what) in [
+        (
+            "POST",
+            "/v1/orgs/acme/plugins/argocd/slots/argocd/connections/default/suspend",
+            "a member suspends a connection",
+        ),
+        (
+            "GET",
+            "/v1/orgs/acme/plugins/argocd/open-waits",
+            "a member lists open waits",
+        ),
+    ] {
+        let (status, _) = call(&app, method, path, Some(&mel), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+    }
     tdb.cleanup().await;
 }

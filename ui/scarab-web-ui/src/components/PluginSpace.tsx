@@ -18,10 +18,10 @@ import {
   contextMessage,
   frameContext,
   frameKey,
-  linkBase,
   linkTarget,
   mayOpenLink,
   mintRefusal,
+  openLinkBase,
   refusedRemintDelay,
   remintDelay,
   remintRetryDelay,
@@ -206,7 +206,7 @@ export default function PluginSpace(props: {
           run: props.run,
           step: props.step,
           theme: { mode: theme(), palette: palette(), tokens: tokens() },
-          session: { token: s.token, expires_at: s.expires_at, links: s.links },
+          session: { token: s.token, expires_at: s.expires_at, links: s.links, connection_links: s.connection_links },
         }),
       ),
     );
@@ -293,7 +293,8 @@ export default function PluginSpace(props: {
       if (h != null) setHeight(h);
     } else if (m.type === "scarab:open-link") {
       // Only right after a click in this frame, at most once a second, only
-      // a slot an admin bound, and only under its base URL.
+      // a slot an admin bound (for the named connection, when the frame
+      // names one), and only under its base URL.
       const now = Date.now();
       const may = mayOpenLink({
         ready: phase() === "ready",
@@ -304,7 +305,7 @@ export default function PluginSpace(props: {
         now,
       });
       if (!may) return;
-      const base = linkBase(session()?.links, m.link);
+      const base = openLinkBase(session(), m);
       const target = base == null ? null : linkTarget(base, m.path);
       if (!target) return;
       linkOpenedAt = now;

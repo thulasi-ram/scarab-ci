@@ -1231,16 +1231,30 @@ pub trait GateStore: Send + Sync {
     async fn gate_timer_seconds(&self, run: &RunId, step: &StepId) -> Result<Option<i64>, DbError>;
 
     /// Name the Principal that may release gate `step` (ADR-0076 §7): for a
-    /// `plugin` gate, `plugin:<installation>`. Written at Run creation, once.
+    /// `plugin` gate, `plugin:<installation>`, with the connection it chose in
+    /// each slot (ADR 0097 §3), `{slot: name}`; `None` when Run creation
+    /// decided none. Written at Run creation, once.
     async fn set_gate_releaser(
         &self,
         run: &RunId,
         step: &StepId,
         releaser: &str,
+        connections: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<(), DbError>;
 
     /// The Principal that may release gate `step`, if one is named.
     async fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// The connection plugin gate `step` chose in each slot, as Run creation
+    /// stored it; `None` for a gate created before choices were stored, one
+    /// whose choice was not decided, or another step. A slot it does not hold
+    /// reads as `default` (`scarab_plugin::chosen_connections`). A stored
+    /// value that is not a map of names is an error, never `default`.
+    async fn gate_connections(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>, DbError>;
 
     /// Store `inputs` on gate `step`'s wait `attempt` (ADR-0076 §7: a plugin
     /// gate's inputs, rendered when it is reached). Only while `attempt` is

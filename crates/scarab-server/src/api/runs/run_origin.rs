@@ -4,8 +4,9 @@
 //!   mark on every library version yanked in the Run's org since;
 //! - the Run's **yanked libraries**, so the page can say why a Rerun is
 //!   refused before anyone clicks it;
-//! - a plugin gate's **view**: who releases it, when it expires, the inputs
-//!   rendered when it was reached, and its typed outputs;
+//! - a plugin gate's **view**: who releases it, the connection it chose in
+//!   each slot, when it expires, the inputs rendered when it was reached,
+//!   and its typed outputs;
 //! - `GET /v1/runs/{id}/steps/{step}/origin`: the chain, the inputs bound in
 //!   the Step's invocation, and the Step's image, command and env rendered as
 //!   its launch renders them.
@@ -227,6 +228,12 @@ pub struct PluginGateViewDto {
     pub installation: String,
     /// The gate's name in the plugin's manifest.
     pub gate: String,
+    /// The chosen connection in each connection slot of the installation,
+    /// decided when the Run was created: the name the step gave, or
+    /// `default` for a slot it named none for. A gate of a Run created
+    /// before Runs chose connections shows `default` in each slot. When the
+    /// installation is gone, what Run creation stored, if anything.
+    pub connections: BTreeMap<String, String>,
     /// `enabled` or `killed`; absent when the installation is gone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_state: Option<String>,
@@ -516,10 +523,18 @@ async fn plugin_gate_view(
         (Some(p), Some((org, _))) => p.installation(&org, &g.installation).await.ok().flatten(),
         _ => None,
     };
+    // Read from the gate's row, not the IR: the IR holds only the names a
+    // step gave, never `default`.
+    let stored = st.db.gate_connections(run, &step_id).await?;
+    let connections = match &installation {
+        Some(i) => scarab_plugin::chosen_connections(&i.manifest, stored.as_ref()),
+        None => stored.unwrap_or_default(),
+    };
     Ok(PluginGateViewDto {
         releaser: format!("plugin:{}", g.installation),
         installation: g.installation.clone(),
         gate: g.gate.clone(),
+        connections,
         plugin_state: installation.as_ref().map(|i| i.state.as_str().to_string()),
         killed_by: installation.as_ref().and_then(|i| i.killed_by.clone()),
         killed_at: installation.as_ref().and_then(|i| i.killed_at),

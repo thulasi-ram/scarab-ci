@@ -18,6 +18,12 @@ const VERSION: i64 = 146;
 const REVERT: &str = include_str!("../../../../rollback/0146_revert.sql");
 const REVERT_JOURNAL_COLUMN: &str = include_str!("../../../../rollback/0147_revert.sql");
 const REVERT_JOURNAL_INDEX: &str = include_str!("../../../../rollback/0148_revert.sql");
+/// The migrations after 0146's own, newest first: their reverts run first.
+const REVERT_LATER: [&str; 3] = [
+    include_str!("../../../../rollback/0152_revert.sql"),
+    include_str!("../../../../rollback/0151_revert.sql"),
+    include_str!("../../../../rollback/0150_revert.sql"),
+];
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
@@ -103,6 +109,7 @@ fn connection(installation_id: &str, slot: &str, name: &str, scheme: &str) -> Pl
         ca_pem: None,
         updated_by: "amy".into(),
         updated_at: 7,
+        suspended: None,
     }
 }
 
@@ -280,6 +287,9 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
         assert!(refused.is_err(), "name {bad:?} was stored");
     }
 
+    for revert in REVERT_LATER {
+        sqlx::raw_sql(revert).execute(&pool).await.unwrap();
+    }
     sqlx::raw_sql(REVERT_JOURNAL_INDEX)
         .execute(&pool)
         .await

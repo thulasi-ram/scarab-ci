@@ -70,6 +70,25 @@ export function pluginGateState(s: PluginGateLike): PluginGateState {
   }
 }
 
+/** A plugin gate's chosen connections, as the Run page words them: one
+ *  slot reads "connection qa"; several read "connections argocd: qa,
+ *  vault: default", by slot. `default` shows like any name. */
+export type GateConnections = { label: "connection" | "connections"; items: { slot: string | null; name: string }[] };
+
+/** The chosen connections of a plugin gate (its `plugin_gate.connections`,
+ *  slot to name); null when the installation has no connection slot, or
+ *  the server sent none. */
+export function gateConnections(c: Readonly<Record<string, string>> | null | undefined): GateConnections | null {
+  const entries = Object.entries(c ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (entries.length === 0) return null;
+  if (entries.length === 1) return { label: "connection", items: [{ slot: null, name: entries[0]![1] }] };
+  return { label: "connections", items: entries.map(([slot, name]) => ({ slot, name })) };
+}
+
+/** The hover text beside a gate's chosen connection. */
+export const GATE_CONNECTION_TITLE =
+  "The connection the Run chose when it was created: the one the step names, or default. The plugin reads it on the wait.";
+
 /** `m:ss`, or `h:mm:ss` from an hour, of a duration in ms (never negative). */
 export function clock(ms: number): string {
   const t = Math.max(0, Math.floor(ms / 1000));

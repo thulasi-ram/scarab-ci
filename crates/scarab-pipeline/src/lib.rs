@@ -47,8 +47,8 @@ pub use render::condition::{
     decide_condition, decide_skip_when, skip_when_scope, ConditionDecision, SkipDecision,
 };
 pub use render::{
-    decide_registry_auth, preview_image, render, render_inputs, Facts, Rendered, Results,
-    StepStatuses, Templates,
+    decide_plugin_connections, decide_registry_auth, preview_image, render, render_inputs, Facts,
+    Rendered, Results, StepStatuses, Templates,
 };
 pub use scope::{
     file_placements, reads_run_inputs, Binding, BoundValue, FilePlacement, Guard, InstanceSource,

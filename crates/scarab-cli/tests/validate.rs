@@ -439,3 +439,49 @@ steps:
         "{stdout}"
     );
 }
+
+/// ADR 0097 §2, §9: offline validate prints each plugin gate's chosen
+/// connection in the three forms a Pipeline names it: none (`default`), a
+/// name, and an input Run creation decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_validate_names_each_plugin_gates_connection() {
+    let dir = repo();
+    std::fs::write(
+        dir.join(".scarab/deploy.yaml"),
+        r#"
+on:
+  push: {}
+interface: { inputs: [{ name: argo, type: string }] }
+steps:
+  - { id: bump, image: busybox, command: ["true"] }
+  - id: live
+    needs: [bump]
+    invoke: plugin:argocd-prod/wait-live
+    with: { app: web }
+    gate: { expires_after: 600 }
+  - id: live-qa
+    needs: [bump]
+    invoke: { plugin: argocd-nonprod/wait-live, connections: { argocd: qa } }
+    with: { app: web }
+    gate: { expires_after: 600 }
+  - id: live-pick
+    needs: [bump]
+    invoke: { plugin: argocd-nonprod/wait-live, connections: { argocd: "${{ inputs.argo }}" } }
+    with: { app: web }
+    gate: { expires_after: 600 }
+"#,
+    )
+    .unwrap();
+    let out = output(scarab(&dir, &["validate", ".scarab/deploy.yaml"])).await;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    for line in [
+        "gate `live`: `plugin:argocd-prod/wait-live` chooses connection `default` in every slot",
+        "gate `live-qa`: `plugin:argocd-nonprod/wait-live` chooses connection `qa` in slot \
+         `argocd`; `default` in any other slot",
+        "gate `live-pick`: `plugin:argocd-nonprod/wait-live` chooses the connection in slot \
+         `argocd` from input `argo`, decided when the Run is created; `default` in any other slot",
+    ] {
+        assert_eq!(stdout.matches(line).count(), 1, "{line}\n{stdout}");
+    }
+}

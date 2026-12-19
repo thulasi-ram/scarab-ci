@@ -3,6 +3,7 @@ import {
   clock,
   clockLow,
   expiryPercent,
+  gateConnections,
   isYankRefusal,
   originParts,
   pluginGateState,
@@ -93,5 +94,26 @@ describe("yanked versions on the Run page", () => {
     expect(yankNote([], steps, String)).toBeNull();
     expect(isYankRefusal("step `charts/git` uses … which an org admin yanked")).toBe(true);
     expect(isYankRefusal("exit 1")).toBe(false);
+  });
+});
+
+describe("plugin gate connection", () => {
+  it("names one slot's connection without the slot, default included", () => {
+    expect(gateConnections({ argocd: "qa" })).toEqual({ label: "connection", items: [{ slot: null, name: "qa" }] });
+    expect(gateConnections({ argocd: "default" })).toEqual({ label: "connection", items: [{ slot: null, name: "default" }] });
+  });
+  it("names several by slot, in slot order", () => {
+    expect(gateConnections({ vault: "default", argocd: "qa" })).toEqual({
+      label: "connections",
+      items: [
+        { slot: "argocd", name: "qa" },
+        { slot: "vault", name: "default" },
+      ],
+    });
+  });
+  it("shows nothing for an installation with no connection slot", () => {
+    expect(gateConnections({})).toBeNull();
+    expect(gateConnections(null)).toBeNull();
+    expect(gateConnections(undefined)).toBeNull();
   });
 });

@@ -63,7 +63,21 @@ async fn migration_0144_checks_signed_in_via_and_its_revert_runs_twice() {
     let refused = insert_via(&pool, "bad", "cookie").await;
     assert!(refused.is_err(), "a signed_in_via the CHECK does not name");
 
-    // The newer migrations first: 0145 adds indexes to `uploads`.
+    // The newer migrations first (the link connections, the gate
+    // connections, the connection suspend, the named plugin connections):
+    // 0145 adds indexes to `uploads`.
+    sqlx::raw_sql(include_str!("../../../../rollback/0152_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0151_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0150_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0148_revert.sql"))
         .execute(&pool)
         .await

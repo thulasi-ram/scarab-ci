@@ -118,6 +118,12 @@ pub struct PendingGateDto {
     /// The gate's inputs, rendered when it was reached.
     #[schema(value_type = Object)]
     pub inputs: serde_json::Value,
+    /// The connection the gate chose in each slot of the plugin's manifest:
+    /// the name its Step named, or `default`. A plugin whose
+    /// slot declares `multiple` calls `/slots/{slot}/connections/{name}/…`
+    /// for the wait.
+    #[serde(default)]
+    pub connections: std::collections::BTreeMap<String, String>,
 }
 
 /// A page of open waits.
@@ -235,6 +241,10 @@ pub(crate) async fn list_pending_gates(
             waiting_since: w.started_at.0,
             expires_at,
             inputs: w.inputs,
+            connections: scarab_plugin::chosen_connections(
+                &installation.manifest,
+                w.connections.as_ref(),
+            ),
         });
     }
     Ok(Json(PendingGatesPage { gates, next }))

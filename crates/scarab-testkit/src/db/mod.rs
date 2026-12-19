@@ -111,6 +111,9 @@ struct StepRec {
     gate_timer_seconds: Option<i64>,
     /// For a `plugin` gate, the Principal that releases it (ADR-0076 §7).
     gate_releaser: Option<String>,
+    /// For a `plugin` gate, the connection it chose in each slot (ADR 0097
+    /// §3), as Run creation stored it.
+    gate_connections: Option<std::collections::BTreeMap<String, String>>,
     /// Explicit input workspaces (subset of `needs`), or `None` = all needs.
     explicit_inputs: Option<Vec<StepId>>,
     /// Which attempt produced the denormalized `output`/`results` above —
@@ -761,6 +764,7 @@ impl InMemoryState {
                 explicit_inputs: None,
                 evidence_attempt: None,
                 gate_releaser: None,
+                gate_connections: None,
                 status_changed: next_status_change(),
             },
         );
@@ -790,6 +794,7 @@ impl InMemoryState {
                     explicit_inputs: None,
                     evidence_attempt: None,
                     gate_releaser: None,
+                    gate_connections: None,
                     status_changed: next_status_change(),
                 },
             );

@@ -81,9 +81,19 @@ release.yml uses that version's section as the GitHub Release text. See
   then `0146_revert.sql`. `0146_revert.sql` refuses while any installation, or a version an
   upgrade replaced, declares `multiple`, and deletes every connection not named `default`.
 - Upgrade every server replica before a Pipeline compiles at IR version 9. A Pipeline compiles at
-  IR version 9 when an `invoke: { plugin: …, connections: … }` names a connection. Until a later
-  release, Runs of such a Pipeline are refused (`plugin_connection`; a manual or API dispatch
-  answers 403).
+  IR version 9 when an `invoke: { plugin: …, connections: … }` names a connection. A server before
+  this one refuses to advance such a Run: its gates wait.
+- This release adds migrations 0150 (a plugin connection can be suspended), 0151 (each plugin
+  gate's chosen connections, `step_runs.gate_connections`) and 0152 (link bindings keyed by
+  connection). 0152 moves the link bindings' key, so an older server still running fails every
+  link bind, link clear and plugin upgrade until it is replaced; the chart's default `Recreate`
+  has no such window. To roll back, scale the servers to zero and run `rollback/0152_revert.sql`,
+  `0151_revert.sql` and `0150_revert.sql`, then the 0148 chain above. `0152_revert.sql` refuses
+  while a manifest names `per_connection_of`, and deletes link base URLs of connections other
+  than `default`. `0151_revert.sql` refuses while a plugin gate of a Run that has not ended chose
+  a connection other than `default`; after it, do not rerun an ended Run whose plugin gate chose
+  one, since its plugin would then call `default`. `0150_revert.sql` refuses while a connection
+  is suspended.
 - The plugin broker's `whoami` reads the database now. Each call spends one request of the
   installation's per-minute broker budget (429 once it is spent), and it answers 503 when the
   database does not answer.
@@ -125,15 +135,55 @@ release.yml uses that version's section as the GitHub Release text. See
   `/_scarab/plugin/v1/slots/{slot}/connections/{name}/…` reaches that connection and no other (an
   unknown name is a 404 that names the slot); `/_scarab/plugin/v1/connections/{slot}/…` still
   reaches `default`. Each forwarded response carries `x-scarab-connection`. `whoami` returns
-  `connections`, the names bound in each slot. Each broker journal row has `connection`, and the
-  journal filters by `slot` and `connection` given together. See
+  `connections`: each slot's bound connections, as `{name, suspended}`. Each broker journal row
+  has `connection`, and the journal filters by `slot` and `connection` given together. See
   [What a plugin sees of its connections](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-a-plugin-sees-of-its-connections).
 - **`invoke:` can be a map, and a plugin invoke can name its connections.** `invoke: { plugin: …,
   connections: { argocd: qa } }` names one connection per slot: a name, or exactly
   `${{ inputs.<name> }}` of a `string` input or a `choice` of names, passed down through
-  libraries unchanged. Built text and reads of `event`, `matrix` or `outputs` do not compile. A
-  Run of such a Pipeline is refused until a later release. See
+  libraries unchanged. Built text and reads of `event`, `matrix` or `outputs` do not compile. See
   [Choosing a connection](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#choosing-a-connection).
+- **A Run decides each plugin gate's connection when it is created.** A slot the step names a
+  connection for gets that name, an input's value included (a library's `with:`, or a launch
+  parameter), and a slot it names none for gets `default`. Run creation refuses, before any
+  Policy, a name the slot does not hold, a step that names none when the slot holds connections
+  but no `default`, and an input that holds no connection name, and the message lists the names
+  the slot holds (`plugin_connection`). A rerun keeps the Run's choice. Each wait the plugin's
+  pending-gates list returns, and the frame context of its UI, carry `connections`, slot to name.
+  See [Choosing a connection](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#choosing-a-connection) and
+  [What a plugin sees of its connections](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-a-plugin-sees-of-its-connections).
+- **The Run page and `scarab validate` show each plugin gate's chosen connection.** The gate bar
+  and the gate's Gate tab show it beside the installation, and `GET /v1/runs/{id}` returns it in
+  `plugin_gate.connections` (`default` on Runs from before). Offline, `scarab validate` prints
+  each gate's connection per slot as the Pipeline names it; with `--server`, as the server
+  decided it, and a name the slot does not hold is a deny (exit 1). See
+  [Choosing a connection](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#choosing-a-connection).
+- **`run.create` Policies see each plugin gate's chosen connection.** Each plugin gate in `gates`
+  has `connections`, a list of `{slot, connection}` with `default` for a slot the step named none
+  for; it is absent from decisions recorded before it. A rule over it is a choice rule: it limits
+  what a Pipeline chooses, and the plugin lists still name installations only. See
+  [Rules over chosen connections](https://thulasi-ram.github.io/scarab-ci/usage/policies/#rules-over-chosen-connections).
+- **Removing a connection an open wait chose is refused, and an installation's open waits can be
+  listed.** Removing a connection answers 409 while an open wait of the installation's gates chose
+  it, naming the Runs and steps. `GET /v1/orgs/{org}/plugins/{name}/open-waits` lists the open
+  waits, for the confirmation before an uninstall, which still does not refuse them. The upgrade
+  review lists, in `open_waits_on_deleted_connections`, the open waits whose chosen connection the
+  upgrade deletes. See
+  [Moving to fewer installations](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#moving-to-fewer-installations).
+- **An org admin can suspend one plugin connection.** `POST …/plugins/{name}/slots/{slot}/connections/{connection}/suspend`
+  (no passkey) and `…/resume` (passkey). The broker refuses a suspended connection's requests and
+  step credential exchanges with 403 `suspended`, journaled, and cuts its open streams within
+  about 5 seconds; the binding and its open waits stay, and carry on after a resume. Each
+  connection has its own broker budget of 16 requests in flight and 600 a minute per server
+  replica; `whoami`, requests that name no bound connection, and a connection's first request
+  after a minute unused use the installation's (600 a minute, 16 in flight). See
+  [Suspend a connection](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#suspend-a-connection).
+- **A plugin's link slot can be set once per connection.** A link slot that declares
+  `per_connection_of: <slot>` (a slot with `multiple`) takes one base URL per connection, set with
+  `PUT` and `DELETE /v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}`. A step
+  panel opens the link of its gate's chosen connection; a run panel names the connection in
+  `scarab:open-link`. Base URLs set before are the slot's `default`. See
+  [A link per connection](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/#a-link-per-connection).
 - **A Run takes a file.** An input of `type: file` names the `path` the file lands at in the
   Workspace and a `max_size` (1 byte to 10 MiB, `5MiB` or a number of bytes). Give the file in the
   Run form, with `scarab run --file`, or through the API: upload it, then dispatch with
@@ -236,6 +286,17 @@ release.yml uses that version's section as the GitHub Release text. See
   when a step needs both. Before, that step was never Skipped and the Run stayed Suspended on
   the waiting gate. Now the step is Skipped, the waiting gate is
   settled as no longer needed and the Run ends Failed.
+
+### Documentation
+
+- [Deploying with Argo CD](https://thulasi-ram.github.io/scarab-ci/usage/deploying-with-argo-cd/#several-argo-cd-instances)
+  groups Argo CDs into installations by trust, says that the connections of one installation are
+  not isolated from each other, shows how a Pipeline chooses its Argo CD, and lists the steps from
+  one installation per Argo CD to a few. Named connections need plugin-argocd 0.3.0 or later. The
+  plugin author's part of
+  [What a plugin sees of its connections](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-a-plugin-sees-of-its-connections)
+  adds `multiple` in the manifest, what to do with a suspended or removed connection, and link
+  slots set per connection.
 
 ## [0.23.3] - 2026-12-18
 

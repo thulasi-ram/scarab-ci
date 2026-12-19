@@ -17,7 +17,7 @@
 //! one Run, one place and one installation, and hands its token to the
 //! frame in a message.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -30,8 +30,8 @@ use utoipa::ToSchema;
 
 use scarab_engine::{Db, DbError, EventKind, RunId, StepId, StepRun};
 use scarab_plugin::{
-    PluginFrameSession, PluginFrameSessionStore, PluginStore, PluginStoreError, UiExtensionPoint,
-    FRAME_SESSION_IDLE_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
+    PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginStore, PluginStoreError,
+    UiExtensionPoint, FRAME_SESSION_IDLE_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
 use crate::plugin::endpoint::{EndpointAdmission, PluginEndpointLimits, RequestLimit};
@@ -611,13 +611,23 @@ pub(crate) fn passable_content_type(content_type: &str, data: bool) -> bool {
 // Where a frame shows
 // ---------------------------------------------------------------------------
 
-/// The gates of kind `plugin` of one Run, each with the releaser it names.
+/// The gates of kind `plugin` of one Run, each with the releaser it names
+/// and the connections it chose (ADR 0097 §3).
 pub(crate) struct RunPluginGates<'a> {
-    gates: Vec<(&'a StepRun, String)>,
+    gates: Vec<RunPluginGate<'a>>,
+}
+
+struct RunPluginGate<'a> {
+    step: &'a StepRun,
+    releaser: String,
+    /// The stored choice: `None` for a gate created before choices were
+    /// stored.
+    connections: Option<BTreeMap<String, String>>,
 }
 
 impl<'a> RunPluginGates<'a> {
-    /// Read the releaser of every plugin gate of `steps`, one Run's steps.
+    /// Read the releaser and the stored connection choice of every plugin
+    /// gate of `steps`, one Run's steps.
     pub(crate) async fn read(
         db: &dyn Db,
         run: &RunId,
@@ -629,7 +639,12 @@ impl<'a> RunPluginGates<'a> {
             .filter(|s| s.gate_kind.as_deref() == Some("plugin"))
         {
             if let Some(releaser) = db.gate_releaser(run, &step.step).await? {
-                gates.push((step, releaser));
+                let connections = db.gate_connections(run, &step.step).await?;
+                gates.push(RunPluginGate {
+                    step,
+                    releaser,
+                    connections,
+                });
             }
         }
         Ok(Self { gates })
@@ -640,9 +655,20 @@ impl<'a> RunPluginGates<'a> {
         let releaser = scarab_plugin::PluginPrincipal::of(installation_name);
         self.gates
             .iter()
-            .filter(|(_, r)| r == releaser.subject())
-            .map(|(s, _)| *s)
+            .filter(|g| g.releaser == releaser.subject())
+            .map(|g| g.step)
             .collect()
+    }
+
+    /// The connection gate `step` chose in each slot, as Run creation
+    /// stored it; `None` when it stored none. Read it through
+    /// [`scarab_plugin::chosen_connections`], which reads a slot the choice
+    /// does not hold as `default`.
+    pub(crate) fn chosen(&self, step: &StepId) -> Option<&BTreeMap<String, String>> {
+        self.gates
+            .iter()
+            .find(|g| &g.step.step == step)
+            .and_then(|g| g.connections.as_ref())
     }
 }
 
@@ -758,6 +784,9 @@ struct GateContext {
     /// [`MAX_FRAME_CONTEXT_BYTES`]. Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     inputs_omitted: bool,
+    /// The connection it chose in each slot of the plugin's manifest
+    /// (ADR 0097 §3): the name its Step named, or `default`.
+    connections: BTreeMap<String, String>,
 }
 
 impl GateContext {
@@ -825,6 +854,7 @@ async fn gate_context(
     gate: &StepRun,
     steps: &[StepRun],
     events: &[EventKind],
+    connections: BTreeMap<String, String>,
 ) -> Result<(Option<String>, GateContext), DbError> {
     let wait = scarab_engine::current_gate_wait(gate, steps, events);
     let inputs = match &wait.attempt {
@@ -838,6 +868,7 @@ async fn gate_context(
             resolved_at: wait.resolved_at.map(|t| t.0),
             inputs,
             inputs_omitted: false,
+            connections,
         },
     ))
 }
@@ -860,21 +891,25 @@ impl From<DbError> for FrameContextError {
 
 /// The `x-scarab-frame-context` value of a data call of `session`: the
 /// base64url of the context JSON, at most [`MAX_FRAME_CONTEXT_BYTES`]. A
-/// `step_panel` session's gate, or every gate of the Run its installation
-/// (named `installation_name`) releases for a `run_panel` one. When the
-/// context with inputs is too large, it is sent without them, each gate
-/// that had some marked `inputs_omitted: true`.
+/// `step_panel` session's gate, or every gate of the Run `installation`
+/// releases for a `run_panel` one, each with the connection it chose in
+/// every slot of the installation's manifest. When the context with inputs
+/// is too large, it is sent without them, each gate that had some marked
+/// `inputs_omitted: true`.
 pub(crate) async fn frame_context(
     db: &dyn Db,
     session: &PluginFrameSession,
-    installation_name: &str,
+    installation: &PluginInstallation,
 ) -> Result<String, FrameContextError> {
     let run = RunId(session.run_id.clone());
     let (_, project) = db.run_tenant(&run).await?.ok_or(FrameContextError::Gone)?;
     let steps = db.steps_of_run(&run).await?;
     let events = db.events(&run).await?;
     let gates = RunPluginGates::read(db, &run, &steps).await?;
-    let released = gates.released_by(installation_name);
+    let released = gates.released_by(&installation.name);
+    let chosen = |g: &StepRun| {
+        scarab_plugin::chosen_connections(&installation.manifest, gates.chosen(&g.step))
+    };
     let mut place = match session.point {
         UiExtensionPoint::StepPanel => {
             let step = session.step.as_deref().ok_or(FrameContextError::Gone)?;
@@ -882,7 +917,8 @@ pub(crate) async fn frame_context(
                 .iter()
                 .find(|g| g.step.0 == step)
                 .ok_or(FrameContextError::Gone)?;
-            let (attempt, gate) = gate_context(db, &run, gate, &steps, &events).await?;
+            let (attempt, gate) =
+                gate_context(db, &run, gate, &steps, &events, chosen(gate)).await?;
             PlaceContext::Step {
                 step: step.to_string(),
                 attempt,
@@ -892,7 +928,7 @@ pub(crate) async fn frame_context(
         UiExtensionPoint::RunPanel => {
             let mut out = Vec::with_capacity(released.len());
             for g in &released {
-                let (attempt, gate) = gate_context(db, &run, g, &steps, &events).await?;
+                let (attempt, gate) = gate_context(db, &run, g, &steps, &events, chosen(g)).await?;
                 out.push(RunGateContext {
                     step: g.step.0.clone(),
                     attempt,

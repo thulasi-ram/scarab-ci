@@ -331,6 +331,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
             ca_pem: None,
             updated_by: "amy".into(),
             updated_at: 2_000,
+            suspended: None,
         },
     )
     .await

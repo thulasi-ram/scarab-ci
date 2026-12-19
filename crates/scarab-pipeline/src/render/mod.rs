@@ -11,6 +11,9 @@
 //! ([`Facts::Preview`]). With the same values, both produce the same text.
 
 pub(crate) mod condition;
+mod connections;
+
+pub use connections::decide_plugin_connections;
 
 use std::collections::{BTreeMap, BTreeSet};
 

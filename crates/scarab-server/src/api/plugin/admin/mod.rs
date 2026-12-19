@@ -35,14 +35,22 @@
 //! image of another repository is refused.
 //!
 //! **Link slots** (`links` in the manifest, [`links`]): an admin binds each
-//! to the base URL a plugin's page on the Run page may link under. An
+//! to the base URL a plugin's page on the Run page may link under, once per
+//! connection for a slot that names `per_connection_of` (ADR 0097 §11). An
 //! upgrade that drops a slot deletes its binding.
+//!
+//! **Open waits** ([`waits`]): what the uninstall confirm and the upgrade
+//! review list, and why a connection an open wait chose is not removed.
 
 pub(crate) mod connections;
 mod dto;
 pub(crate) mod links;
+pub(crate) mod waits;
 
-pub use links::{PluginLinkBindingDto, PluginLinkDto, PutPluginLinkRequest};
+pub use links::{
+    PluginLinkBindingDto, PluginLinkConnectionDto, PluginLinkDto, PutPluginLinkRequest,
+};
+pub use waits::{PluginOpenWaitDto, PluginOpenWaitsDto};
 
 pub use dto::{
     BrokerJournalEntryDto, BrokerJournalPage, BrokerJournalPhaseDto, BrokerJournalQuery,
@@ -669,7 +677,18 @@ pub(crate) async fn fetch_plugin_upgrade(
     let sha = manifest_sha256(&manifest);
     // Refused here when it drops `multiple` from a slot holding other names,
     // so the review shows it before any step-up.
-    let deleted_connections = upgrade_connection_changes(&st, &current.id, &manifest).await?;
+    let deleted = upgrade_connection_changes(&st, &current, &manifest).await?;
+    // Not refused: the review names the waits left on a connection it
+    // deletes (ADR 0097 §10).
+    let (open_waits, _) = waits::open_waits(&st, &current, waits::MAX_OPEN_WAITS_LISTED, |w| {
+        deleted.iter().any(|(slot, name)| w.chose(slot, name))
+    })
+    .await?;
+    let open_waits_on_deleted_connections = open_waits.iter().map(|w| w.dto(&current)).collect();
+    let deleted_connections = deleted
+        .into_iter()
+        .map(|(slot, name)| format!("{slot}/{name}"))
+        .collect();
     let (diff, reasons) = upgrade_step_up(
         &current,
         &manifest,
@@ -679,6 +698,7 @@ pub(crate) async fn fetch_plugin_upgrade(
     );
     Ok(Json(FetchedPluginUpgradeDto {
         deleted_connections,
+        open_waits_on_deleted_connections,
         source: src.to_string(),
         connection,
         content,
@@ -797,7 +817,7 @@ pub(crate) async fn upgrade_plugin(
     // Before any step-up: an upgrade that drops `multiple` from a slot that
     // holds other names is refused (the store refuses it again under the
     // installation's lock).
-    upgrade_connection_changes(&st, &current.id, &manifest).await?;
+    upgrade_connection_changes(&st, &current, &manifest).await?;
     let source = src.to_string();
     let (_, reasons) = upgrade_step_up(&current, &manifest, Some(&body.image), &source, connection);
     if !reasons.is_empty() {

@@ -4,12 +4,17 @@
 //! `<slot>` + a path, never a whole URL, so it can only link under a base an
 //! admin chose. Nothing is bound until an admin saves: `prefill_from_connection`
 //! only fills the bind form's field.
+//!
+//! A slot that names `per_connection_of` (ADR 0097 §11) is bound once per
+//! connection of that connection slot, and a gate's panel opens the binding
+//! of the connection its gate chose. Every other slot is bound once, as the
+//! connection [`DEFAULT_CONNECTION`].
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{is_dns1123_label, PluginError};
+use crate::{chosen_connection, is_dns1123_label, ConnectionSlot, PluginError, DEFAULT_CONNECTION};
 
 /// The most link slots a manifest may declare.
 pub const MAX_LINK_SLOTS: usize = 8;
@@ -28,7 +33,32 @@ pub struct LinkSlot {
     /// nothing from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefill_from_connection: Option<String>,
+    /// A connection slot of the same manifest that declares `multiple`: the
+    /// link is then bound once per connection of that slot, and a gate's
+    /// panel opens the binding of the connection the gate chose (ADR 0097
+    /// §11). Absent otherwise, so the hash of a manifest approved before it
+    /// does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_connection_of: Option<String>,
 }
+
+impl LinkSlot {
+    /// The connection whose binding of this slot a gate that chose
+    /// `chosen` (its stored choice, `step_runs.gate_connections`) opens:
+    /// the gate's chosen connection of the `per_connection_of` slot, else
+    /// [`DEFAULT_CONNECTION`].
+    pub fn connection_for<'a>(&self, chosen: Option<&'a BTreeMap<String, String>>) -> &'a str {
+        match &self.per_connection_of {
+            Some(slot) => chosen_connection(chosen, slot),
+            None => DEFAULT_CONNECTION,
+        }
+    }
+}
+
+/// A link binding's key in an installation: the link slot, and the
+/// connection it is bound for ([`DEFAULT_CONNECTION`] on a slot without
+/// `per_connection_of`).
+pub type LinkKey = (String, String);
 
 /// An org admin's binding of a link slot to a base URL
 /// (`http(s)://host[:port][/prefix]`, no trailing `/`).
@@ -36,6 +66,9 @@ pub struct LinkSlot {
 pub struct PluginLinkBinding {
     pub installation_id: String,
     pub slot: String,
+    /// The connection of the slot's `per_connection_of` connection slot it
+    /// is bound for; [`DEFAULT_CONNECTION`] on a slot without one.
+    pub connection: String,
     pub base_url: String,
     /// The Principal subject that bound it, and when (Unix ms).
     pub updated_by: String,
@@ -87,13 +120,14 @@ impl LinkSlotState {
 
 /// A manifest's `links`: each name a DNS-1123 label, at most
 /// [`MAX_LINK_SLOTS`], each description one line of 1 to
-/// [`MAX_LINK_DESCRIPTION_CHARS`] characters, and a `prefill_from_connection`
-/// that names one of `connection_slots`, the manifest's connection slots.
+/// [`MAX_LINK_DESCRIPTION_CHARS`] characters, a `prefill_from_connection`
+/// that names one of `connection_slots`, the manifest's connection slots,
+/// and a `per_connection_of` that names one of them declaring `multiple`.
 /// A description holds no [`unseen_in_description`] character. That links
 /// come only with `contribute_ui` is the manifest's check.
 pub(crate) fn validate_links(
     links: &BTreeMap<String, LinkSlot>,
-    connection_slots: &[&str],
+    connection_slots: &[ConnectionSlot],
 ) -> Result<(), PluginError> {
     let invalid = |m: String| Err(PluginError::InvalidManifest(m));
     if links.len() > MAX_LINK_SLOTS {
@@ -116,12 +150,30 @@ pub(crate) fn validate_links(
                  {MAX_LINK_DESCRIPTION_CHARS} characters, with no control or format character"
             ));
         }
+        let declared = |c: &str| connection_slots.iter().find(|s| s.name == c);
         if let Some(connection) = &slot.prefill_from_connection {
-            if !connection_slots.contains(&connection.as_str()) {
+            if declared(connection).is_none() {
                 return invalid(format!(
                     "link slot `{name}`: `prefill_from_connection` names `{connection}`, which \
                      is not one of its connection slots"
                 ));
+            }
+        }
+        if let Some(connection) = &slot.per_connection_of {
+            match declared(connection) {
+                None => {
+                    return invalid(format!(
+                        "link slot `{name}`: `per_connection_of` names `{connection}`, which is \
+                         not one of its connection slots"
+                    ))
+                }
+                Some(s) if !s.multiple => {
+                    return invalid(format!(
+                        "link slot `{name}`: `per_connection_of` names `{connection}`, which \
+                         does not declare `multiple`"
+                    ))
+                }
+                Some(_) => {}
             }
         }
     }
@@ -292,6 +344,42 @@ mod tests {
                 "{d}"
             );
         }
+    }
+
+    /// ADR 0097 §11: `per_connection_of` is absent unless set, so a
+    /// manifest approved before it writes the bytes it wrote before (its
+    /// SHA-256 is over them).
+    #[test]
+    fn a_link_slot_without_per_connection_of_writes_the_bytes_it_wrote_before() {
+        // As serde writes a manifest from before (defaults included), so the
+        // round trip compares bytes for bytes.
+        let json = r#"{"plugin":"argocd","capabilities":["use_connection","contribute_ui"],"connections":[{"name":"argocd","auth_schemes":["bearer"],"read_rules":[]}],"config_keys":[],"ui":[{"point":"step_panel","tier":"framed","entry":"step.html","height":300}],"links":{"dashboard":{"description":"The app","prefill_from_connection":"argocd"},"docs":{"description":"Runbook"}}}"#;
+        let m: PluginManifest = serde_json::from_str(json).unwrap();
+        assert_eq!(m.links["dashboard"].per_connection_of, None);
+        assert_eq!(serde_json::to_string(&m).unwrap(), json);
+    }
+
+    /// `per_connection_of` names a connection slot of the same manifest
+    /// that declares `multiple`; naming one without it, or none, is refused.
+    #[test]
+    fn per_connection_of_must_name_a_multiple_slot() {
+        let link = json!({ "dashboard": { "description": "x", "per_connection_of": "argocd" } });
+        let got = check(with_links(link.clone()));
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.contains("`argocd`, which does not declare `multiple`")),
+            "{got:?}"
+        );
+        let mut v = with_links(link);
+        v["connections"][0]["multiple"] = json!(true);
+        assert_eq!(check(v.clone()), Ok(()));
+        v["links"]["dashboard"]["per_connection_of"] = json!("argo");
+        let got = check(v);
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.contains("`argo`, which is not one of its connection slots")),
+            "{got:?}"
+        );
     }
 
     #[test]

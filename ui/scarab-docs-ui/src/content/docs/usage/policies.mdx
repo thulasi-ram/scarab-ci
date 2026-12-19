@@ -263,6 +263,45 @@ A refused approval by condition does not fail the gate: it waits for a person, a
 shows the Policy's message as the reason. A rule can also name one gate (`gate.id == 'approve'`)
 or read a value (`condition.values.exists(v, v.read == 'outputs.coverage.percent')`).
 
+### Rules over chosen connections
+
+A plugin gate's step can choose one of several connections of its installation
+([Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)). At
+`run.create`, each plugin gate in `gates` has `connections`: a list of `{slot, connection}`, one per
+connection slot the plugin declares, by slot, with `default` for a slot the step named none for.
+This Policy keeps staging Runs on the staging and dev Argo CDs:
+
+```yaml
+kind: policy
+name: staging-chooses-staging-argo
+checkpoint: run.create
+mode: enforce
+match:
+  environments: ["staging"]
+rules:
+  - when: >-
+      gates.exists(g, has(g.connections) && g.connections.exists(c,
+        c.slot == 'argocd' && !(c.connection in ['staging', 'dev'])))
+    effect: deny
+    message: "A staging Run chooses the staging or dev Argo CD."
+```
+
+- List the connections that may be chosen, as this rule does, rather than the ones that may not.
+  A rule that names `qa` to refuse lets a connection bound later, under any other name, through
+  until someone edits the rule. A rule that lists what may be chosen refuses it.
+- It is a rule about what the Pipeline chose, not about what the plugin calls. The plugin's Pod
+  can call every connection of its installation; the broker journal shows which one it called.
+  What keeps prod apart from staging is separate installations.
+- It is not a grant. The [plugin lists](#library-and-plugin-policies) still name installations
+  only, so binding a new connection needs no Policy edit.
+- It is checked once, when the Run is created. A rule tightened later does not reach waits
+  already open, or reruns of the Run, which keep its choice.
+- A name the slot does not hold is refused before any Policy is consulted.
+- `connections` is absent on a gate that is not a plugin gate, on a plugin gate a `when:` leaves
+  out of the Run whose choice could not be decided, on the decision Run creation records when an
+  Environment refuses the Run, and on decisions recorded before it existed. Read it with
+  `has(g.connections)`.
+
 ## The list
 
 **Organization settings › Policies** lists the org's CEL Policies. Each row shows the Policy's
@@ -432,7 +471,9 @@ Three rules have a form instead of CEL. Each is a list:
 A source is exact, or a prefix ending in `*` (`github.com/acme/*`); an installation is named
 exactly. An org list can be limited to some projects. A new library list starts in audit mode. No
 plugin's gates run until an enforced org list names the installation, so a plugin list starts
-enforced, and one in audit mode allows nothing.
+enforced, and one in audit mode allows nothing. A plugin list names installations, never
+connections; to limit which connection a gate chooses, write a
+[rule over chosen connections](#rules-over-chosen-connections).
 
 A project admin keeps the project's own lists on the repository's **Settings** tab, under
 Library policies and Plugin policies. A project's

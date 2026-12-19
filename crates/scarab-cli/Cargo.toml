@@ -40,3 +40,7 @@ axum = { workspace = true }
 # pure computation over a lazy pool that never connects.
 scarab-secrets-postgres = { workspace = true }
 sqlx = { workspace = true }
+# `tests/validate_plugin_connections.rs` installs a plugin and binds its
+# connections in a real Postgres plugin store (ADR 0097 s8).
+scarab-db-postgres = { workspace = true }
+scarab-plugin = { workspace = true }

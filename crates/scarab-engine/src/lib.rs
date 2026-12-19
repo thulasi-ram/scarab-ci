@@ -681,6 +681,10 @@ pub struct PendingGateWait {
     pub attempt: AttemptId,
     pub started_at: Timestamp,
     pub inputs: serde_json::Value,
+    /// The gate's stored choice of connection per slot (ADR 0097 §3); `None`
+    /// for a gate created before choices were stored.
+    #[serde(default)]
+    pub connections: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl PendingGateWait {

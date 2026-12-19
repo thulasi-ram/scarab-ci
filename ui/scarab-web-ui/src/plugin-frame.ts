@@ -7,7 +7,7 @@
 //
 //   frame → page   {type:"scarab:ready", v:1}
 //                  {type:"scarab:resize", v:1, height}
-//                  {type:"scarab:open-link", v:1, link, path}
+//                  {type:"scarab:open-link", v:1, link, path, connection?}
 //                  {type:"scarab:token-refused", v:1}
 //   page → frame   {type:"scarab:context", v:1, context}
 //
@@ -22,6 +22,10 @@
 // path under it, never a whole URL. An org admin binds each slot to a base
 // URL; the mint hands the page the bound ones, and the context tells the
 // frame their names (never the URLs). A slot that is not bound is ignored.
+// A run panel's Run can have gates that chose different connections, so a
+// link slot bound once per connection is opened by naming the connection
+// too; the mint hands the page those bindings, for the connections the
+// installation's gates in the Run chose, apart from the plain ones.
 import type { PluginFramePoint } from "./api/pluginFrames";
 
 /** The bridge version every message carries. A message with another
@@ -47,7 +51,7 @@ export function clampHeight(point: string, height: unknown): number | null {
 export type FrameMessage =
   | { type: "scarab:ready" }
   | { type: "scarab:resize"; height: number }
-  | { type: "scarab:open-link"; link: string; path: string }
+  | { type: "scarab:open-link"; link: string; path: string; connection?: string }
   | { type: "scarab:token-refused" };
 
 /** `data` as a bridge message, or `null` for anything else: another
@@ -64,8 +68,10 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
         ? { type: "scarab:resize", height: m.height }
         : null;
     case "scarab:open-link":
-      return typeof m.link === "string" && typeof m.path === "string"
-        ? { type: "scarab:open-link", link: m.link, path: m.path }
+      if (typeof m.link !== "string" || typeof m.path !== "string") return null;
+      if (m.connection === undefined) return { type: "scarab:open-link", link: m.link, path: m.path };
+      return typeof m.connection === "string"
+        ? { type: "scarab:open-link", link: m.link, path: m.path, connection: m.connection }
         : null;
     case "scarab:token-refused":
       return { type: "scarab:token-refused" };
@@ -96,6 +102,33 @@ export function linkBase(links: Readonly<Record<string, string>> | null | undefi
   if (!links || !Object.hasOwn(links, slot)) return null;
   const base = links[slot];
   return typeof base === "string" ? base : null;
+}
+
+/** The base URL bound to link slot `slot` for connection `connection` in
+ *  `connectionLinks` (the mint's, slot to connection to base URL), or
+ *  `null` when that connection has none. Only the maps' own keys count. */
+export function connectionLinkBase(
+  connectionLinks: Readonly<Record<string, Readonly<Record<string, string>>>> | null | undefined,
+  slot: string,
+  connection: string,
+): string | null {
+  if (!connectionLinks || !Object.hasOwn(connectionLinks, slot)) return null;
+  return linkBase(connectionLinks[slot], connection);
+}
+
+/** The base URL a frame's `scarab:open-link` names: with a `connection`,
+ *  that connection's binding of the slot, else the slot's plain binding.
+ *  The two never stand in for each other. */
+export function openLinkBase(
+  session: {
+    links?: Readonly<Record<string, string>> | null;
+    connection_links?: Readonly<Record<string, Readonly<Record<string, string>>>> | null;
+  } | null | undefined,
+  m: { link: string; connection?: string },
+): string | null {
+  return m.connection === undefined
+    ? linkBase(session?.links, m.link)
+    : connectionLinkBase(session?.connection_links, m.link, m.connection);
 }
 
 /** The URL to open for a frame's `scarab:open-link` with `path` under
@@ -234,7 +267,11 @@ export type FrameStepLike = {
   key?: string | null;
   status: string;
   gate_state?: string | null;
-  plugin_gate?: { releaser?: string; plugin_state?: string | null } | null;
+  plugin_gate?: {
+    releaser?: string;
+    plugin_state?: string | null;
+    connections?: Readonly<Record<string, string>> | null;
+  } | null;
 };
 
 /** The server's word for where gate step `s` stands. */
@@ -242,8 +279,14 @@ export function frameGateState(s: FrameStepLike): FrameGateState {
   return s.gate_state ?? null;
 }
 
-/** One step as a frame is told about it. */
-export type FrameStepContext = { id: string; status: string; gate_state: FrameGateState };
+/** One step as a frame is told about it. `connections`: a plugin gate's
+ *  chosen connection in each slot, when it has any. */
+export type FrameStepContext = {
+  id: string;
+  status: string;
+  gate_state: FrameGateState;
+  connections?: Record<string, string>;
+};
 
 /** What the page tells a frame. */
 export type FrameContext = {
@@ -260,6 +303,10 @@ export type FrameContext = {
   /** The names of the link slots an admin bound, which the frame may name
    *  in `scarab:open-link`. Never their URLs. */
   links: string[];
+  /** A run panel's link slots bound per connection: each slot, with the
+   *  connections the frame may name beside it in `scarab:open-link`.
+   *  Never their URLs. Absent when there are none. */
+  connection_links?: Record<string, string[]>;
 };
 
 /** The gate steps of `steps` whose releaser is installation `name`. */
@@ -274,9 +321,19 @@ export function frameContext(args: {
   run: { id: string; status: string; steps: readonly FrameStepLike[] };
   step: FrameStepLike | null;
   theme: FrameContext["theme"];
-  session: { token: string; expires_at: number; links?: Readonly<Record<string, string>> | null };
+  session: {
+    token: string;
+    expires_at: number;
+    links?: Readonly<Record<string, string>> | null;
+    connection_links?: Readonly<Record<string, Readonly<Record<string, string>>>> | null;
+  };
 }): FrameContext {
-  const one = (s: FrameStepLike): FrameStepContext => ({ id: s.id, status: s.status, gate_state: frameGateState(s) });
+  const one = (s: FrameStepLike): FrameStepContext => {
+    const c: FrameStepContext = { id: s.id, status: s.status, gate_state: frameGateState(s) };
+    const chosen = s.plugin_gate?.connections;
+    if (chosen && Object.keys(chosen).length > 0) c.connections = { ...chosen };
+    return c;
+  };
   const ctx: FrameContext = {
     point: args.point,
     run: { id: args.run.id, status: args.run.status },
@@ -285,6 +342,11 @@ export function frameContext(args: {
     token_expires_at: args.session.expires_at,
     links: Object.keys(args.session.links ?? {}).sort(),
   };
+  const byConnection = Object.entries(args.session.connection_links ?? {})
+    .map(([slot, names]) => [slot, Object.keys(names).sort()] as const)
+    .filter(([, names]) => names.length > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (byConnection.length > 0) ctx.connection_links = Object.fromEntries(byConnection);
   if (args.point === "step_panel" && args.step) ctx.step = one(args.step);
   if (args.point === "run_panel") ctx.gates = gatesOf(args.run.steps, args.name).map(one);
   return ctx;

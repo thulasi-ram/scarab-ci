@@ -133,6 +133,9 @@ pub struct LinkSlotDto {
     /// A connection slot of the same manifest whose base URL the bind form
     /// offers as the value. Nothing is bound from it.
     pub prefill_from_connection: Option<String>,
+    /// The connection slot it is bound once per connection of: a gate's panel opens the binding of the connection the gate
+    /// chose. `null` on a slot bound once.
+    pub per_connection_of: Option<String>,
 }
 
 impl LinkSlotDto {
@@ -141,6 +144,7 @@ impl LinkSlotDto {
             name: name.to_string(),
             description: slot.description.clone(),
             prefill_from_connection: slot.prefill_from_connection.clone(),
+            per_connection_of: slot.per_connection_of.clone(),
         }
     }
 }
@@ -655,8 +659,8 @@ impl From<&ItemChange> for ManifestItemChangeDto {
     }
 }
 
-/// A link slot both manifests declare, whose description or
-/// `prefill_from_connection` changed.
+/// A link slot both manifests declare, whose description,
+/// `prefill_from_connection` or `per_connection_of` changed.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct LinkSlotChangeDto {
     pub name: String,
@@ -669,6 +673,11 @@ pub struct LinkSlotChangeDto {
     pub old_prefill_from_connection: Option<String>,
     /// The same, in the new manifest.
     pub new_prefill_from_connection: Option<String>,
+    /// The connection slot it is bound once per connection of, in the
+    /// installed manifest.
+    pub old_per_connection_of: Option<String>,
+    /// The same, in the new manifest.
+    pub new_per_connection_of: Option<String>,
 }
 
 impl From<&LinkSlotChange> for LinkSlotChangeDto {
@@ -679,6 +688,8 @@ impl From<&LinkSlotChange> for LinkSlotChangeDto {
             new_description: c.new.description.clone(),
             old_prefill_from_connection: c.old.prefill_from_connection.clone(),
             new_prefill_from_connection: c.new.prefill_from_connection.clone(),
+            old_per_connection_of: c.old.per_connection_of.clone(),
+            new_per_connection_of: c.new.per_connection_of.clone(),
         }
     }
 }
@@ -740,6 +751,10 @@ pub struct FetchedPluginUpgradeDto {
     /// does not declare, and each whose auth scheme its slot no longer
     /// lists.
     pub deleted_connections: Vec<String>,
+    /// The open waits whose chosen connection is one of
+    /// `deleted_connections`, at most 100: their plugin can
+    /// no longer call it. The upgrade does not refuse them.
+    pub open_waits_on_deleted_connections: Vec<super::waits::PluginOpenWaitDto>,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
     /// manifest asks for that the installed one did not, and a new image
     /// (any digest other than the installed one is new code); else a source
@@ -817,7 +832,7 @@ pub struct PluginConnectionDto {
     pub connections: Vec<PluginSlotConnectionDto>,
 }
 
-/// One named connection bound in a slot (ADR 0097 §5). Never carries the
+/// One named connection bound in a slot. Never carries the
 /// credential, nor its secret key.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PluginSlotConnectionDto {
@@ -842,6 +857,11 @@ pub struct PluginSlotConnectionDto {
     /// When the plugin's last request through it was forwarded, from the
     /// broker journal's last 14 days (Unix-ms); absent when none was.
     pub last_call_at: Option<i64>,
+    /// Who suspended it, while it is suspended: the broker
+    /// refuses the plugin's calls on it until it is resumed.
+    pub suspended_by: Option<String>,
+    /// When it was suspended (Unix-ms), while it is.
+    pub suspended_at: Option<i64>,
 }
 
 /// A slot as the list shows it, from every binding of the installation
@@ -899,6 +919,8 @@ pub(super) fn slot_connection_dto(
         updated_by: c.updated_by.clone(),
         updated_at: c.updated_at,
         last_call_at: last_calls.get(&(c.slot.clone(), c.name.clone())).copied(),
+        suspended_by: c.suspended.as_ref().map(|s| s.by.clone()),
+        suspended_at: c.suspended.as_ref().map(|s| s.at),
     }
 }
 
@@ -1084,10 +1106,15 @@ impl crate::base::people::ShowsPeople for PluginConnectionDto {
 
 impl crate::base::people::ShowsPeople for PluginSlotConnectionDto {
     fn refs(&self) -> Vec<&str> {
-        vec![self.updated_by.as_str()]
+        let mut refs = vec![self.updated_by.as_str()];
+        refs.extend(self.suspended_by.as_deref());
+        refs
     }
     fn show(&mut self, people: &crate::base::people::People) {
         people.show_one(&mut self.updated_by);
+        if let Some(by) = &mut self.suspended_by {
+            people.show_one(by);
+        }
     }
 }
 
