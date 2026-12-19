@@ -64,25 +64,27 @@ export default function RerunConfirm(props: {
       onClose={() => props.onCancel()}
       footer={
         <>
-          <Show when={props.error && !props.fileExpired}>{(msg) => <ModalMessage>{msg()}</ModalMessage>}</Show>
+          <Show when={!props.fileExpired && props.error}>{(msg) => <ModalMessage>{msg()}</ModalMessage>}</Show>
           <button type="button" class="btn btn-ghost" disabled={props.busy} onClick={() => props.onCancel()}>
             Cancel
           </button>
-          <Show when={props.fileExpired}>
+          <Show
+            when={props.fileExpired}
+            fallback={
+              <BusyButton
+                type="button"
+                class="btn btn-primary"
+                busy={props.busy}
+                busyLabel={props.kind === "retry" ? "Retrying…" : props.kind === "ask_anyway" ? "Asking…" : "Rerunning…"}
+                onClick={() => props.onConfirm()}
+              >
+                {confirmLabel(shown(), props.kind)}
+              </BusyButton>
+            }
+          >
             <button type="button" class="btn btn-primary" onClick={() => props.onNewRun?.()}>
               <Icon icon="play" size={14} /> New run
             </button>
-          </Show>
-          <Show when={!props.fileExpired}>
-          <BusyButton
-            type="button"
-            class="btn btn-primary"
-            busy={props.busy}
-            busyLabel={props.kind === "retry" ? "Retrying…" : props.kind === "ask_anyway" ? "Asking…" : "Rerunning…"}
-            onClick={() => props.onConfirm()}
-          >
-            {confirmLabel(shown(), props.kind)}
-          </BusyButton>
           </Show>
         </>
       }
