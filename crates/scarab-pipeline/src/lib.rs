@@ -50,7 +50,9 @@ pub use render::{
     decide_registry_auth, preview_image, render, render_inputs, Facts, Rendered, Results,
     StepStatuses, Templates,
 };
-pub use scope::{Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs};
+pub use scope::{
+    reads_run_inputs, Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs,
+};
 
 pub use compile::limits::{
     MAX_COMPILED_IR_BYTES, MAX_COMPILED_STEPS, MAX_INVOKE_DEPTH, MAX_MATRIX_COMBINATIONS,
@@ -76,7 +78,8 @@ pub use ir::{
     UPSTREAM_STATUSES,
 };
 pub use params::{
-    is_hidden_char, Interface, OutputSpec, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES,
+    file_input_text, is_hidden_char, text_view, Interface, OutputSpec, ParamSpec, ParamType,
+    FILE_INPUT_HINT, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
 };
 pub use scope::ValueSource;
 pub use step::{

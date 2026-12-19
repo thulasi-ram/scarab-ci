@@ -659,18 +659,24 @@ fn a_library_or_a_plugin_gate_takes_no_file() {
 }
 
 #[test]
-fn a_launch_refuses_a_file_input_until_a_run_can_take_one() {
+fn a_file_input_resolves_to_its_declared_path_and_takes_no_text() {
     let ir = compile(&with_inputs(MANUAL, NOTES, STEP));
-    for supplied in [json!({}), json!({ "notes": "release.md" })] {
+    for (supplied, want) in [
+        (json!({}), "`notes`: required parameter not supplied"),
+        (
+            json!({ "notes": "release.md" }),
+            "`notes`: a file input takes an uploaded file, not text",
+        ),
+    ] {
         let supplied: BTreeMap<String, serde_json::Value> =
             serde_json::from_value(supplied).unwrap();
         let err = crate::params::resolve_params(&ir.interface, &supplied).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("`notes`: file inputs are not supported yet"),
-            "{err}"
-        );
+        assert!(err.to_string().contains(want), "{err}");
     }
+    let supplied: BTreeMap<String, serde_json::Value> =
+        serde_json::from_value(json!({ "notes": { "upload": "u1" } })).unwrap();
+    let resolved = crate::params::resolve_params(&ir.interface, &supplied).unwrap();
+    assert_eq!(resolved["notes"], json!("notes/release.md"));
 }
 
 #[test]

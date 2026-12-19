@@ -80,6 +80,16 @@ pub struct Scope {
     pub run_lists: BTreeMap<String, Vec<InstanceSource>>,
 }
 
+/// Whether a Step with this scope reads the Run's launch parameters: a Step
+/// written in the Pipeline file (no scope, or a scope whose `inputs` are the
+/// Run's). Only such a Step gets a file input's file (ADR 0096); a library
+/// Step never does, even one with no `with:` binding. Never test
+/// `scope.is_none()` alone: a Pipeline-file Step that reads a matrix list
+/// has a scope too.
+pub fn reads_run_inputs(scope: Option<&Scope>) -> bool {
+    scope.is_none_or(|s| s.inputs == ScopeInputs::Run)
+}
+
 /// What `inputs` means in a [`Scope`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

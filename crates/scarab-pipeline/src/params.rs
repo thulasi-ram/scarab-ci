@@ -149,6 +149,10 @@ impl<'de> Deserialize<'de> for OutputSpec {
 /// takes the same files on every server.
 pub const FILE_PARAM_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
+/// The most `type: file` inputs one Pipeline may declare. A `run.create`
+/// Policy reads them as a list capped at this length (`file_inputs`).
+pub const MAX_FILE_INPUTS: usize = 8;
+
 /// Whether `c` is a character a person cannot see in a name or a path, or
 /// that changes how the text around it reads: a control character, a bidi
 /// control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069), a
@@ -479,10 +483,8 @@ pub fn resolve_params(
     }
 
     for p in &iface.inputs {
-        // A Run cannot take a file yet: refused here, whether or not a value
-        // was supplied, so every launch path that resolves parameters refuses.
         if p.r#type == ParamType::File {
-            errors.push(format!("`{}`: file inputs are not supported yet", p.name));
+            resolve_file_input(p, supplied.get(&p.name), &mut resolved, &mut errors);
             continue;
         }
         match supplied.get(&p.name) {
@@ -516,6 +518,65 @@ pub fn resolve_params(
     } else {
         Err(PipelineError::Validation(errors))
     }
+}
+
+/// The hint a file input's refusal names: how a caller gives a Run a file.
+pub const FILE_INPUT_HINT: &str = "upload the file with `POST /v1/repos/{org}/{repo}/uploads`, \
+     then pass `{\"upload\": \"<id>\"}`";
+
+/// Resolve a `type: file` input (ADR 0096 §1). The value a caller supplies is
+/// an object naming the file (`{"upload": "<id>"}`); its shape is the
+/// server's to check, since only the server can read an Upload. The input
+/// resolves to its **text view**, the declared path ([`file_input_text`]),
+/// so every reader of the resolved map (`when:`, the concurrency key,
+/// render) sees the path and never the object.
+fn resolve_file_input(
+    p: &ParamSpec,
+    raw: Option<&serde_json::Value>,
+    resolved: &mut BTreeMap<String, serde_json::Value>,
+    errors: &mut Vec<String>,
+) {
+    match raw {
+        None => errors.push(format!("`{}`: required parameter not supplied", p.name)),
+        Some(serde_json::Value::Object(_)) => match file_input_text(p) {
+            Some(path) => {
+                resolved.insert(p.name.clone(), serde_json::Value::String(path.to_owned()));
+            }
+            // A compiled file input always has a path (validate/file_inputs.rs).
+            None => errors.push(format!("`{}`: the file input declares no `path:`", p.name)),
+        },
+        Some(_) => errors.push(format!(
+            "`{}`: a file input takes an uploaded file, not text: {FILE_INPUT_HINT}",
+            p.name
+        )),
+    }
+}
+
+/// A file input's text: its declared path (ADR 0096 §1). `SCARAB_PARAM_<NAME>`,
+/// `${{ inputs.<name> }}`, `when:` and the concurrency key all read this,
+/// never the stored filename. `None` for an input that is not `type: file`.
+pub fn file_input_text(spec: &ParamSpec) -> Option<&str> {
+    if spec.r#type != ParamType::File {
+        return None;
+    }
+    spec.path.as_deref()
+}
+
+/// `params` with each declared file input's value replaced by its path
+/// ([`file_input_text`]). A Run stores a file input as the pinned object
+/// `{filename, size, sha256}`; this is the map render and every
+/// expression read. Other values pass through unchanged.
+pub fn text_view(
+    declared: &[ParamSpec],
+    params: &BTreeMap<String, serde_json::Value>,
+) -> BTreeMap<String, serde_json::Value> {
+    let mut out = params.clone();
+    for spec in declared {
+        if let (Some(path), Some(v)) = (file_input_text(spec), out.get_mut(&spec.name)) {
+            *v = serde_json::Value::String(path.to_owned());
+        }
+    }
+    out
 }
 
 /// The launch parameters of a Run started with no values supplied: each
