@@ -243,15 +243,46 @@ pub(crate) struct UpstreamResponse;
 /// One of the broker's [`PROXY_CONCURRENCY_TOTAL`] permits, and one of the
 /// connection's (or, for PluginApi, the installation's) when the door gave
 /// one; taken in authentication and held until the response stream ends.
-/// A proxied request that has none yet takes its connection's once the
-/// store has returned the row ([`BrokerProxy::admit`]).
+/// A proxied request whose connection has no permits yet holds one of its
+/// installation's instead, until it takes its connection's once the store
+/// has returned the row ([`BrokerProxy::admit`]).
 #[derive(Clone)]
-pub(crate) struct ProxyPermit(Arc<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>)>);
+pub(crate) struct ProxyPermit(Arc<PermitParts>);
+
+struct PermitParts {
+    /// Held, never read: dropping it frees the broker-wide permit.
+    _total: OwnedSemaphorePermit,
+    own: Option<OwnedSemaphorePermit>,
+    /// The installation's permit of an unconfirmed door, let go at admit.
+    unconfirmed: Mutex<Option<OwnedSemaphorePermit>>,
+}
 
 impl ProxyPermit {
+    fn new(
+        total: OwnedSemaphorePermit,
+        own: Option<OwnedSemaphorePermit>,
+        unconfirmed: Option<OwnedSemaphorePermit>,
+    ) -> Self {
+        Self(Arc::new(PermitParts {
+            _total: total,
+            own,
+            unconfirmed: Mutex::new(unconfirmed),
+        }))
+    }
+
     /// Whether it holds the connection's permit already.
     fn holds_own(&self) -> bool {
-        self.0 .1.is_some()
+        self.0.own.is_some()
+    }
+
+    /// Let the installation's permit of an unconfirmed door go: the request
+    /// now holds its connection's.
+    fn release_unconfirmed(&self) {
+        self.0
+            .unconfirmed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
     }
 }
 
@@ -353,16 +384,17 @@ impl BrokerProxy {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Limit::Total)?;
-        let own = match self.permits().at_the_door(key, Instant::now())? {
-            Door::Connection(permit) => Some(permit),
-            Door::Unconfirmed => None,
-        };
-        Ok(ProxyPermit(Arc::new((total, own))))
+        Ok(match self.permits().at_the_door(key, Instant::now())? {
+            Door::Connection(permit) => ProxyPermit::new(total, Some(permit), None),
+            Door::Unconfirmed(installation) => ProxyPermit::new(total, None, Some(installation)),
+        })
     }
 
     /// The connection's in-flight permit for a request whose door gave
     /// none ([`Door::Unconfirmed`]), now that the store has returned the
-    /// connection's row; `None` when the door gave one already.
+    /// connection's row; `None` when the door gave one already. Once taken,
+    /// the installation's permit the door held is let go, so a long stream
+    /// holds only its connection's; refused, it goes with the request.
     fn admit(
         &self,
         permit: &ProxyPermit,
@@ -373,10 +405,12 @@ impl BrokerProxy {
             return Ok(None);
         }
         let key = ConnectionKey::new(installation_id, &connection.slot, &connection.name);
-        self.permits()
+        let own = self
+            .permits()
             .admit(&key, Instant::now())
-            .map(Some)
-            .map_err(limit_refusal)
+            .map_err(limit_refusal)?;
+        permit.release_unconfirmed();
+        Ok(Some(own))
     }
 
     /// One of `installation_id`'s permits and one of the broker's, for a
@@ -390,7 +424,7 @@ impl BrokerProxy {
             .permits()
             .try_take_installation(installation_id, Instant::now())
             .ok()?;
-        Some(ProxyPermit(Arc::new((total, Some(own)))))
+        Some(ProxyPermit::new(total, Some(own), None))
     }
 
     /// Spend one request of `installation_id`'s per-minute budget, holding

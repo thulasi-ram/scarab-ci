@@ -29,7 +29,8 @@ pub(super) enum Limit {
     Concurrency,
     /// The connection's per-minute limit.
     Rate,
-    /// The installation's in-flight limit (PluginApi only).
+    /// The installation's in-flight limit: PluginApi, and a request whose
+    /// connection has no gate here yet.
     InstallationConcurrency,
     /// The installation's per-minute limit: whoami, PluginApi, and a
     /// request to a connection with no gate in this process yet.
@@ -63,9 +64,12 @@ pub(super) enum Door {
     /// The connection has a gate: one of its permits, from its own budget.
     Connection(OwnedSemaphorePermit),
     /// No gate yet: one request of the installation's budget is spent and
-    /// no in-flight permit is held. [`BrokerPermits::admit`] takes the
-    /// connection's once the store has returned its row.
-    Unconfirmed,
+    /// one of its in-flight permits is held, so one installation's
+    /// unconfirmed requests hold at most
+    /// [`PROXY_CONCURRENCY_PER_INSTALLATION`] of the broker's permits.
+    /// [`BrokerPermits::admit`] takes the connection's once the store has
+    /// returned its row, and the caller then lets this one go.
+    Unconfirmed(OwnedSemaphorePermit),
 }
 
 /// The broker's admission limits (ADR 0097 §7). Each bound connection has
@@ -225,7 +229,7 @@ fn take(
 impl BrokerPermits {
     /// The door of a proxied or exchange request, before any store read:
     /// one of the connection's permits from its own budget when it has a
-    /// gate; otherwise one request of the installation's budget, and the
+    /// gate; otherwise one of the installation's, from its budget, and the
     /// connection's permit is taken by [`Self::admit`] once the store has
     /// returned its row.
     pub(super) fn at_the_door(
@@ -239,8 +243,8 @@ impl BrokerPermits {
         {
             return take(gate, now, (Limit::Rate, Limit::Concurrency)).map(Door::Connection);
         }
-        self.try_spend_installation(&key.installation_id, now)?;
-        Ok(Door::Unconfirmed)
+        self.try_take_installation(&key.installation_id, now)
+            .map(Door::Unconfirmed)
     }
 
     /// One of the connection's in-flight permits, its gate made if it has
@@ -261,7 +265,7 @@ impl BrokerPermits {
     }
 
     /// One of `installation_id`'s permits, from its budget: a PluginApi
-    /// call.
+    /// call, or the door of a request whose connection has no gate yet.
     pub(super) fn try_take_installation(
         &mut self,
         installation_id: &str,
@@ -554,7 +558,7 @@ mod tests {
         for n in 0..PROXY_REQUESTS_PER_MINUTE_PER_CONNECTION {
             match permits.at_the_door(&key("qa"), t1) {
                 Ok(Door::Connection(p)) => drop(p),
-                Ok(Door::Unconfirmed) => panic!("request {n}: qa has its gate"),
+                Ok(Door::Unconfirmed(_)) => panic!("request {n}: qa has its gate"),
                 Err(l) => panic!("request {n}: {l:?}"),
             }
         }
@@ -586,7 +590,7 @@ mod tests {
             assert!(
                 matches!(
                     permits.at_the_door(&key(&format!("zz{n}")), t0),
-                    Ok(Door::Unconfirmed)
+                    Ok(Door::Unconfirmed(_))
                 ),
                 "door {n}"
             );
@@ -618,7 +622,7 @@ mod tests {
         drop(permits.admit(&key("qa"), t0).expect("qa admitted"));
         assert!(matches!(
             permits.at_the_door(&key("staging"), t0),
-            Ok(Door::Unconfirmed)
+            Ok(Door::Unconfirmed(_))
         ));
         let spent_before = permits.installations.by_key["a"].budget.tokens;
         match permits.at_the_door(&key("qa"), t0) {
@@ -636,6 +640,38 @@ mod tests {
             !permits.connections.by_key.contains_key(&key("qa")),
             "qa unused for 61 s: its gate is gone"
         );
+    }
+
+    /// Review A1: a request whose connection has no gate yet holds one of
+    /// its installation's 16 in-flight permits until it is admitted, so
+    /// made-up names cannot take the broker's 256; the 17th is refused,
+    /// one let go lets the next through, and another installation is not
+    /// held. Kills: an unconfirmed door that holds nothing.
+    #[test]
+    fn an_unconfirmed_door_holds_one_of_the_installation_s_permits() {
+        let t0 = Instant::now();
+        let mut permits = BrokerPermits::default();
+        let mut held: Vec<_> = std::iter::once("qa".to_string())
+            .chain((1..PROXY_CONCURRENCY_PER_INSTALLATION).map(|n| format!("x{n}")))
+            .map(|name| match permits.at_the_door(&key(&name), t0) {
+                Ok(Door::Unconfirmed(p)) => p,
+                _ => panic!("{name}: unconfirmed"),
+            })
+            .collect();
+        assert!(matches!(
+            permits.at_the_door(&key("x16"), t0),
+            Err(Limit::InstallationConcurrency)
+        ));
+        drop(held.pop());
+        assert!(matches!(
+            permits.at_the_door(&key("x16"), t0),
+            Ok(Door::Unconfirmed(_))
+        ));
+        assert!(matches!(
+            permits.at_the_door(&ConnectionKey::new("b", "argocd", "qa"), t0),
+            Ok(Door::Unconfirmed(_))
+        ));
+        drop(held);
     }
 
     /// git-bug 4711823 (6): a cached value unused for its idle time goes

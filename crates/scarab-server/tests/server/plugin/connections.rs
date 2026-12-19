@@ -57,7 +57,7 @@ pub(super) fn multi_manifest() -> String {
 }
 
 /// [`multi_manifest`] without its `grafana` slot.
-fn multi_without_grafana() -> String {
+pub(super) fn multi_without_grafana() -> String {
     manifest_with(|m| {
         m["connections"][0]["multiple"] = json!(true);
     })
