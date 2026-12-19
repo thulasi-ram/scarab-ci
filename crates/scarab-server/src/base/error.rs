@@ -11,6 +11,10 @@ use axum::Json;
 use scarab_engine::DbError;
 use serde::Serialize;
 
+/// The seconds a client waits before it asks again for a file slot
+/// ([`ApiError::SlotBusy`]): long enough for a small file to finish.
+pub const SLOT_RETRY_AFTER_SECS: u64 = 2;
+
 pub enum ApiError {
     NotFound,
     /// A 404 whose text tells the caller what to change (e.g. the valid
@@ -64,6 +68,12 @@ pub enum ApiError {
     /// Too many of something pending (429) — a requester's live
     /// StepUpConfirmationRequests (ADR-0073 §6). The text says what.
     TooManyRequests(String),
+    /// This server holds as many files in memory as it allows, for the
+    /// person (429) or for the replica (503): an upload, a download or a
+    /// dispatch's files. It clears as the others finish, so the answer
+    /// carries `Retry-After` ([`SLOT_RETRY_AFTER_SECS`]); a refusal that
+    /// waiting does not clear never does.
+    SlotBusy { status: StatusCode, message: String },
     /// A dependency that must work for the request to be safe is down (503):
     /// a crown jewel whose authorisation cannot be recorded does not run.
     Unavailable(String),
@@ -177,6 +187,15 @@ impl IntoResponse for ApiError {
             ApiError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m).into_response(),
             ApiError::Compile(body) => (StatusCode::BAD_REQUEST, body).into_response(),
             ApiError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m).into_response(),
+            ApiError::SlotBusy { status, message } => (
+                status,
+                [(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(SLOT_RETRY_AFTER_SECS),
+                )],
+                message,
+            )
+                .into_response(),
         }
     }
 }

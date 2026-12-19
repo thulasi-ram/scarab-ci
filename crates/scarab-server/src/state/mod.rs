@@ -674,15 +674,20 @@ impl AppState {
     /// A slot on this replica for one file `person` holds in memory: an
     /// upload being read, or a dispatch whose file inputs are being stored.
     /// 429 when the person holds as many as allowed, 503 when the replica
-    /// does.
+    /// does, each with `Retry-After`.
     pub(crate) fn take_upload_slot(&self, person: &str) -> Result<UploadSlot, ApiError> {
         self.uploads.try_take(person).map_err(|no| match no {
-            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
-                "you have {n} files in progress on this server; wait for one to finish"
-            )),
-            NoSlot::Replica => ApiError::Unavailable(
-                "this server is handling as many files as it allows; try again shortly".into(),
-            ),
+            NoSlot::Person(n) => ApiError::SlotBusy {
+                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                message: format!(
+                    "you have {n} files in progress on this server; wait for one to finish"
+                ),
+            },
+            NoSlot::Replica => ApiError::SlotBusy {
+                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                message: "this server is handling as many files as it allows; try again shortly"
+                    .into(),
+            },
         })
     }
 
@@ -692,12 +697,18 @@ impl AppState {
     /// so downloads never use up uploads' slots.
     pub(crate) fn take_download_slot(&self, person: &str) -> Result<DownloadSlot, ApiError> {
         self.downloads.try_take(person).map_err(|no| match no {
-            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
-                "you have {n} file downloads in progress on this server; wait for one to finish"
-            )),
-            NoSlot::Replica => ApiError::Unavailable(
-                "this server is sending as many files as it allows; try again shortly".into(),
-            ),
+            NoSlot::Person(n) => ApiError::SlotBusy {
+                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                message: format!(
+                    "you have {n} file downloads in progress on this server; wait for one to \
+                     finish"
+                ),
+            },
+            NoSlot::Replica => ApiError::SlotBusy {
+                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                message: "this server is sending as many files as it allows; try again shortly"
+                    .into(),
+            },
         })
     }
 

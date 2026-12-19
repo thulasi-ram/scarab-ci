@@ -165,9 +165,9 @@ pub(crate) async fn download_artifact(
         (status = 403, description = "the caller may not read the Run"),
         (status = 404, description = "no such Run, or the Run has no file input `name`"),
         (status = 410, description = "the file has expired; it is kept 14 days after the Run ends"),
-        (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again later"),
+        (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After`"),
         (status = 500, description = "the stored file does not match the SHA-256 or size the Run recorded"),
-        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take")
+        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows (with `Retry-After`). A download's own slots: downloads never use up the slots uploads and dispatches take")
     )
 )]
 pub(crate) async fn download_file_input(
