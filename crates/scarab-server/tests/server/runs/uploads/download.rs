@@ -21,6 +21,7 @@ use scarab_engine::ports::RunFileRoot;
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, Timestamp};
 use scarab_identity::{Role, Scope};
+use scarab_server::state::UploadLimits;
 use scarab_storage::tiered::{TieredCas, WarmReadErrors};
 use scarab_storage::{
     BlobHash, Cas, ObjectStore, Snapshot, StorageError, TreeEntry, TreeHash, TreeTarget,
@@ -93,10 +94,16 @@ struct World {
     cold: Arc<MemTier>,
 }
 
+/// [`world_with`] the default limits.
+async fn world() -> World {
+    world_with(UploadLimits::default()).await
+}
+
 /// wes reads `acme`; eve is signed in and reads nothing. The Workspace CAS
 /// is warm over cold; the staging store holds a decoy under the Upload's
 /// key, so a handler that read the staging object would serve other bytes.
-async fn world() -> World {
+/// Downloads take the file slots `limits` allows.
+async fn world_with(limits: UploadLimits) -> World {
     let warm = Arc::new(MemTier::default());
     let cold = Arc::new(MemTier::default());
     let staging = Arc::new(InMemoryObjectStore::new());
@@ -109,7 +116,11 @@ async fn world() -> World {
         cold.clone(),
         WarmReadErrors::FallThrough,
     ));
-    let h = harness_with(move |st| st.with_workspace_cas(cas).with_artifact_store(staging));
+    let h = harness_with(move |st| {
+        st.with_workspace_cas(cas)
+            .with_artifact_store(staging)
+            .with_upload_limits(limits)
+    });
     h.grant("wes", Scope::Org("acme".into()), Role::Member)
         .await;
     World { h, warm, cold }
@@ -266,12 +277,28 @@ async fn a_name_with_no_stored_file_is_not_found() {
         let resp = w.get("wes", run, param).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{} {param}", run.0);
     }
+    // An unknown Run has no tenant, and wes reads only `acme`.
     let resp = w.get("wes", &RunId("ghost".into()), "notes").await;
-    assert!(
-        matches!(resp.status(), StatusCode::NOT_FOUND | StatusCode::FORBIDDEN),
-        "{}",
-        resp.status()
-    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+/// A download reads the whole file into memory, so it takes a file slot
+/// like an upload: with none free for the reader it is refused with 429
+/// before any of the file is read.
+/// Kills: a download that skips the per-person slot, so many parallel
+/// downloads of a 10 MiB file hold unbounded memory.
+#[tokio::test]
+async fn a_download_without_a_free_slot_is_refused() {
+    let w = world_with(UploadLimits {
+        per_person: 0,
+        ..UploadLimits::default()
+    })
+    .await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+
+    let resp = w.get("wes", &run, "notes").await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(!body(resp).await.windows(BYTES.len()).any(|b| b == BYTES));
 }
 
 /// Once the file is gone from both tiers (the Run's fences expired), the

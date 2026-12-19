@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
-use crate::auth::authorize_scoped;
+use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -171,8 +171,9 @@ struct StoredFileParam {
         (status = 403, description = "the caller may not read the Run"),
         (status = 404, description = "no such Run, or the Run has no file input `name`"),
         (status = 410, description = "the file has expired; it is kept 14 days after the Run ends"),
+        (status = 429, description = "the caller has as many files in progress on this server as allowed; try again later"),
         (status = 500, description = "the stored file does not match the SHA-256 or size the Run recorded"),
-        (status = 503, description = "this server has no Data Depot to read the file from, or could not read it now")
+        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or holds as many files in memory as it allows")
     )
 )]
 pub(crate) async fn download_file_input(
@@ -182,7 +183,11 @@ pub(crate) async fn download_file_input(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
+    // The file is read whole into memory: a download takes the same
+    // per-person and per-replica slot an upload or a dispatch with a file
+    // does, before any read.
+    let _slot = st.take_upload_slot(&caller.principal.subject)?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
     }
