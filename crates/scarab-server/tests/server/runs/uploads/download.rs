@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
 use tower::ServiceExt;
@@ -21,7 +22,7 @@ use scarab_engine::ports::RunFileRoot;
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, Timestamp};
 use scarab_identity::{Role, Scope};
-use scarab_server::state::UploadLimits;
+use scarab_server::state::DownloadLimits;
 use scarab_storage::tiered::{TieredCas, WarmReadErrors};
 use scarab_storage::{
     BlobHash, Cas, ObjectStore, Snapshot, StorageError, TreeEntry, TreeHash, TreeTarget,
@@ -30,11 +31,13 @@ use scarab_testkit::InMemoryObjectStore;
 
 use crate::step_up_harness::*;
 
-/// One CAS tier: blobs and trees in memory, and a way to lose them all.
+/// One CAS tier: blobs and trees in memory, a way to lose them all, and a
+/// way to make every read fail as a store that does not answer.
 #[derive(Default)]
 struct MemTier {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
     trees: Mutex<HashMap<String, Vec<TreeEntry>>>,
+    down: Mutex<Option<String>>,
 }
 
 impl MemTier {
@@ -43,6 +46,18 @@ impl MemTier {
     fn forget_all(&self) {
         self.blobs.lock().unwrap().clear();
         self.trees.lock().unwrap().clear();
+    }
+
+    /// Fail every read from now on with `why`.
+    fn go_down(&self, why: &str) {
+        *self.down.lock().unwrap() = Some(why.into());
+    }
+
+    fn up(&self) -> Result<(), StorageError> {
+        match self.down.lock().unwrap().clone() {
+            Some(why) => Err(StorageError::Backend(why)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -54,6 +69,7 @@ impl Cas for MemTier {
         Ok(BlobHash(k))
     }
     async fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>, StorageError> {
+        self.up()?;
         self.blobs
             .lock()
             .unwrap()
@@ -67,6 +83,7 @@ impl Cas for MemTier {
         Ok(TreeHash(k))
     }
     async fn tree_entries(&self, hash: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {
+        self.up()?;
         self.trees
             .lock()
             .unwrap()
@@ -96,14 +113,16 @@ struct World {
 
 /// [`world_with`] the default limits.
 async fn world() -> World {
-    world_with(UploadLimits::default()).await
+    world_with(DownloadLimits::default()).await
 }
 
 /// wes reads `acme`; eve is signed in and reads nothing. The Workspace CAS
 /// is warm over cold; the staging store holds a decoy under the Upload's
 /// key, so a handler that read the staging object would serve other bytes.
-/// Downloads take the file slots `limits` allows.
-async fn world_with(limits: UploadLimits) -> World {
+/// Downloads take the slots `limits` allows; uploads keep the default
+/// limits, and `acme/Web` is bound so wes and max can upload to it.
+async fn world_with(limits: DownloadLimits) -> World {
+    let registry = super::registry().await;
     let warm = Arc::new(MemTier::default());
     let cold = Arc::new(MemTier::default());
     let staging = Arc::new(InMemoryObjectStore::new());
@@ -119,10 +138,12 @@ async fn world_with(limits: UploadLimits) -> World {
     let h = harness_with(move |st| {
         st.with_workspace_cas(cas)
             .with_artifact_store(staging)
-            .with_upload_limits(limits)
+            .with_forge_connections(registry)
+            .with_download_limits(limits)
     });
-    h.grant("wes", Scope::Org("acme".into()), Role::Member)
-        .await;
+    for who in ["wes", "max"] {
+        h.grant(who, Scope::Org("acme".into()), Role::Member).await;
+    }
     World { h, warm, cold }
 }
 
@@ -282,16 +303,16 @@ async fn a_name_with_no_stored_file_is_not_found() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-/// A download reads the whole file into memory, so it takes a file slot
-/// like an upload: with none free for the reader it is refused with 429
-/// before any of the file is read.
+/// A download reads the whole file into memory, so it takes a download
+/// slot: with none free for the reader it is refused with 429 before any
+/// of the file is read.
 /// Kills: a download that skips the per-person slot, so many parallel
 /// downloads of a 10 MiB file hold unbounded memory.
 #[tokio::test]
 async fn a_download_without_a_free_slot_is_refused() {
-    let w = world_with(UploadLimits {
+    let w = world_with(DownloadLimits {
         per_person: 0,
-        ..UploadLimits::default()
+        ..DownloadLimits::default()
     })
     .await;
     let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
@@ -331,4 +352,113 @@ async fn bytes_that_differ_from_the_record_are_refused() {
     let resp = w.get("wes", &run, "notes").await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!body(resp).await.windows(BYTES.len()).any(|b| b == BYTES));
+}
+
+/// The slot lives in the response body: while the first download's body
+/// is unread, the reader's next download is refused; once it is read, the
+/// next one is served.
+/// Kills: a slot dropped when the handler returns, before the client reads
+/// the bytes, so stalled readers hold memory no slot counts.
+#[tokio::test]
+async fn the_body_holds_the_slot_until_it_is_read() {
+    let w = world_with(DownloadLimits {
+        per_person: 1,
+        ..DownloadLimits::default()
+    })
+    .await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+
+    let first = w.get("wes", &run, "notes").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(header(&first, "content-length"), BYTES.len().to_string());
+    let held = w.get("wes", &run, "notes").await;
+    assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    assert_eq!(body(first).await, BYTES);
+    let next = w.get("wes", &run, "notes").await;
+    assert_eq!(next.status(), StatusCode::OK);
+    assert_eq!(body(next).await, BYTES);
+}
+
+/// A body nobody reads lets go of its slot and bytes when the send
+/// timeout passes, and then ends with an error instead of the file.
+/// Kills: a stalled reader that keeps its slot (and 10 MiB) for as long as
+/// its connection stays open.
+#[tokio::test(start_paused = true)]
+async fn an_unread_body_lets_go_after_the_send_timeout() {
+    let timeout = std::time::Duration::from_secs(60);
+    let w = world_with(DownloadLimits {
+        per_person: 1,
+        send_timeout: timeout,
+        ..DownloadLimits::default()
+    })
+    .await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+
+    let stalled = w.get("wes", &run, "notes").await;
+    assert_eq!(stalled.status(), StatusCode::OK);
+    tokio::time::advance(timeout + std::time::Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+
+    let next = w.get("wes", &run, "notes").await;
+    assert_eq!(next.status(), StatusCode::OK, "the stalled body let go");
+    assert!(
+        axum::body::to_bytes(stalled.into_body(), usize::MAX)
+            .await
+            .is_err(),
+        "a timed-out body ends with an error, never the file"
+    );
+}
+
+/// Downloads have their own slots: with every download slot of the
+/// replica held, another person's download is refused with 503, and the
+/// same person's upload is still stored.
+/// Kills: downloads sharing the upload slots, so a few people who may only
+/// read can make every upload and file dispatch answer 503.
+#[tokio::test]
+async fn downloads_never_use_up_upload_slots() {
+    let w = world_with(DownloadLimits {
+        per_person: 1,
+        replica: 1,
+        ..DownloadLimits::default()
+    })
+    .await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+
+    let held = w.get("wes", &run, "notes").await;
+    assert_eq!(held.status(), StatusCode::OK);
+    let refused = w.get("max", &run, "notes").await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let max = w.h.browser_session(scoped("max")).await;
+    let (status, reply) = w
+        .h
+        .send(super::upload_req(
+            &super::uri("notes.md", ""),
+            super::Auth::Cookie(&max),
+            Body::from("from max"),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+
+    assert_eq!(body(held).await, BYTES);
+    assert_eq!(w.get("max", &run, "notes").await.status(), StatusCode::OK);
+}
+
+/// A store that does not answer is 503 with a fixed text: the error, which
+/// names the Data Depot's address, is logged, never sent.
+/// Kills: `StorageError` text in the response body.
+#[tokio::test]
+async fn a_store_error_is_503_without_the_depot_address() {
+    let w = world().await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+    w.cold
+        .go_down("http://scarab-workspace-0.scarab-workspace.ns.svc:8080/v1/trees: connection refused");
+
+    let resp = w.get("wes", &run, "notes").await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let text = String::from_utf8(body(resp).await).unwrap();
+    for leak in ["scarab-workspace", "8080", "connection refused"] {
+        assert!(!text.contains(leak), "{leak} in {text:?}");
+    }
 }

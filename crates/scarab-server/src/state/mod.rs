@@ -42,8 +42,8 @@ pub use delivery_turns::{
 };
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 use org_visits::OrgVisits;
-pub use upload_slots::UploadLimits;
-pub(crate) use upload_slots::{NoSlot, UploadSlot, UploadSlots};
+pub use upload_slots::{DownloadLimits, UploadLimits};
+pub(crate) use upload_slots::{DownloadSlot, DownloadSlots, NoSlot, UploadSlot, UploadSlots};
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -350,6 +350,9 @@ pub struct AppState {
     /// The upload endpoint's limits and the slots in use on this replica.
     /// Set with [`with_upload_limits`](AppState::with_upload_limits).
     pub(crate) uploads: Arc<UploadSlots>,
+    /// File downloads' own slots on this replica. Set with
+    /// [`with_download_limits`](AppState::with_download_limits).
+    pub(crate) downloads: Arc<DownloadSlots>,
     /// Stores a dispatch's file inputs in the Data Depot (ADR 0096 §3).
     /// `None`: a dispatch naming an Upload is 503.
     pub(crate) run_file_depot: Option<Arc<RunFileDepot>>,
@@ -439,6 +442,7 @@ impl AppState {
             app_hook_secrets: Default::default(),
             org_visits: Arc::default(),
             uploads: Arc::default(),
+            downloads: Arc::default(),
             run_file_depot: None,
         }
     }
@@ -674,6 +678,21 @@ impl AppState {
             )),
             NoSlot::Replica => ApiError::Unavailable(
                 "this server is handling as many files as it allows; try again shortly".into(),
+            ),
+        })
+    }
+
+    /// A slot on this replica for one file download `person` reads: 429
+    /// when the person has as many in progress as allowed, 503 when the
+    /// replica does. Apart from [`take_upload_slot`](Self::take_upload_slot),
+    /// so downloads never use up uploads' slots.
+    pub(crate) fn take_download_slot(&self, person: &str) -> Result<DownloadSlot, ApiError> {
+        self.downloads.try_take(person).map_err(|no| match no {
+            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
+                "you have {n} file downloads in progress on this server; wait for one to finish"
+            )),
+            NoSlot::Replica => ApiError::Unavailable(
+                "this server is sending as many files as it allows; try again shortly".into(),
             ),
         })
     }
@@ -973,6 +992,13 @@ impl AppState {
     /// endpoint answers 503.
     pub fn with_upload_limits(mut self, limits: UploadLimits) -> Self {
         self.uploads = Arc::new(UploadSlots::new(limits));
+        self
+    }
+
+    /// How many file downloads one person, and this replica, may have in
+    /// progress, and how long a client has to read one ([`DownloadLimits`]).
+    pub fn with_download_limits(mut self, limits: DownloadLimits) -> Self {
+        self.downloads = Arc::new(DownloadSlots::new(limits));
         self
     }
 

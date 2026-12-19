@@ -1,6 +1,7 @@
 //! Browsing what a Run produced: artifacts, Step results, what an attempt
 //! consumed, and the files of a Step's Workspace Snapshot.
 
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -171,9 +172,9 @@ struct StoredFileParam {
         (status = 403, description = "the caller may not read the Run"),
         (status = 404, description = "no such Run, or the Run has no file input `name`"),
         (status = 410, description = "the file has expired; it is kept 14 days after the Run ends"),
-        (status = 429, description = "the caller has as many files in progress on this server as allowed; try again later"),
+        (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again later"),
         (status = 500, description = "the stored file does not match the SHA-256 or size the Run recorded"),
-        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or holds as many files in memory as it allows")
+        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take")
     )
 )]
 pub(crate) async fn download_file_input(
@@ -184,10 +185,10 @@ pub(crate) async fn download_file_input(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
-    // The file is read whole into memory: a download takes the same
-    // per-person and per-replica slot an upload or a dispatch with a file
-    // does, before any read.
-    let _slot = st.take_upload_slot(&caller.principal.subject)?;
+    // The file is read whole into memory: a download takes a per-person
+    // and per-replica download slot before any read, and its body holds
+    // the slot until the client has the file.
+    let slot = st.take_download_slot(&caller.principal.subject)?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
     }
@@ -210,7 +211,14 @@ pub(crate) async fn download_file_input(
     let cas = st.workspace_cas.as_ref().ok_or_else(|| {
         ApiError::Unavailable("this server has no Data Depot to read the file from".into())
     })?;
-    let bytes = read_run_file(cas, scarab_storage::TreeHash(root), &path).await?;
+    let bytes = read_run_file(cas, scarab_storage::TreeHash(root), &path)
+        .await
+        .inspect_err(|e| {
+            if let ReadFailed::Store(e) = e {
+                tracing::warn!(run = %run.0, param = %name, error = %e, "file download: could not read the file");
+            }
+        })
+        .map_err(ApiError::from)?;
     let sha256 = {
         use sha2::Digest;
         format!("{:x}", sha2::Sha256::digest(&bytes))
@@ -220,7 +228,7 @@ pub(crate) async fn download_file_input(
             "the stored file does not match the SHA-256 and size the Run recorded".into(),
         ));
     }
-    attachment(bytes, &stored.filename)
+    attachment(slot.into_body(bytes), stored.size, &stored.filename)
 }
 
 /// The `path:` the Run's Pipeline declares for its `type: file` input
@@ -235,24 +243,46 @@ fn declared_file_path(ir: Option<serde_json::Value>, name: &str) -> Option<Strin
         .path
 }
 
-/// The blob at `path` under `root`: 410 when the tree or the blob is gone
-/// (the Run's fences expired), 503 when the store could not answer.
+/// Why [`read_run_file`] read no file.
+enum ReadFailed {
+    /// No entry at the path: 404.
+    NoEntry,
+    /// The tree or the blob is gone (the Run's fences expired): 410.
+    Expired,
+    /// The store did not answer. Its text may name the Data Depot's
+    /// address, so it is logged, never sent: 503 with a fixed text.
+    Store(scarab_storage::StorageError),
+}
+
+impl From<ReadFailed> for ApiError {
+    fn from(e: ReadFailed) -> Self {
+        match e {
+            ReadFailed::NoEntry => ApiError::NotFound,
+            ReadFailed::Expired => {
+                ApiError::Gone("the file has expired; it is kept 14 days after the Run ends".into())
+            }
+            ReadFailed::Store(_) => {
+                ApiError::Unavailable("the file could not be read now; try again later".into())
+            }
+        }
+    }
+}
+
+/// The blob at `path` under `root`.
 async fn read_run_file(
     cas: &Arc<dyn scarab_storage::Cas>,
     root: scarab_storage::TreeHash,
     path: &str,
-) -> Result<Vec<u8>, ApiError> {
+) -> Result<Vec<u8>, ReadFailed> {
     use scarab_storage::{StorageError, TreeTarget};
     let read_err = |e: StorageError| match e {
-        StorageError::NotFound => {
-            ApiError::Gone("the file has expired; it is kept 14 days after the Run ends".into())
-        }
-        other => ApiError::Unavailable(format!("the file could not be read: {other}")),
+        StorageError::NotFound => ReadFailed::Expired,
+        other => ReadFailed::Store(other),
     };
     let mut cursor = TreeTarget::Tree(root);
     for seg in path.split('/').filter(|s| !s.is_empty()) {
         let TreeTarget::Tree(tree) = cursor else {
-            return Err(ApiError::NotFound);
+            return Err(ReadFailed::NoEntry);
         };
         cursor = cas
             .tree_entries(&tree)
@@ -260,27 +290,28 @@ async fn read_run_file(
             .map_err(read_err)?
             .into_iter()
             .find(|e| e.name == seg)
-            .ok_or(ApiError::NotFound)?
+            .ok_or(ReadFailed::NoEntry)?
             .target;
     }
     match cursor {
         TreeTarget::Blob(blob) => cas.get_blob(&blob).await.map_err(read_err),
-        TreeTarget::Tree(_) => Err(ApiError::NotFound),
+        TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
     }
 }
 
-/// `bytes` as a download named `filename` that a browser never renders:
-/// octet-stream, `nosniff`, a sandboxing CSP, never cached.
-fn attachment(bytes: Vec<u8>, filename: &str) -> Result<Response, ApiError> {
+/// `body`, `size` bytes, as a download named `filename` that a browser
+/// never renders: octet-stream, `nosniff`, a sandboxing CSP, never cached.
+fn attachment(body: Body, size: u64, filename: &str) -> Result<Response, ApiError> {
     use axum::http::{header, HeaderValue};
     let disposition = HeaderValue::from_str(&content_disposition(filename))
         .map_err(|e| ApiError::Internal(format!("download filename: {e}")))?;
-    let mut resp = bytes.into_response();
+    let mut resp = body.into_response();
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
     );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
     h.insert(header::CONTENT_DISPOSITION, disposition);
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

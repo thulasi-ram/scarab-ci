@@ -12,11 +12,21 @@
 //! waits in a queue. A slot is released when its [`UploadSlot`] drops, so a
 //! client that goes away, a body that times out or a handler that returns
 //! early frees it.
+//!
+//! A file download reads the whole file into memory too, but takes its own
+//! slots ([`DownloadLimits`]), so people who may only read cannot use up the
+//! slots uploads and dispatches need. A download's slot lives in its
+//! response body ([`DownloadSlot::into_body`]): it is held until the client
+//! has read the last byte, goes away, or runs out of
+//! [`DownloadLimits::send_timeout`].
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::body::{Body, Bytes};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The upload endpoint's limits.
@@ -73,6 +83,13 @@ impl Default for UploadLimits {
 /// The limits and the slots in use on this replica.
 pub(crate) struct UploadSlots {
     pub(crate) limits: UploadLimits,
+    slots: Slots,
+}
+
+/// Per-person and per-replica counts of files held in memory, given out
+/// without waiting.
+struct Slots {
+    per_person: usize,
     replica: Arc<Semaphore>,
     people: Arc<Mutex<HashMap<String, usize>>>,
 }
@@ -90,17 +107,30 @@ impl UploadSlots {
     pub(crate) fn new(limits: UploadLimits) -> Self {
         Self {
             limits,
-            replica: Arc::new(Semaphore::new(limits.replica)),
-            people: Arc::default(),
+            slots: Slots::new(limits.per_person, limits.replica),
         }
     }
 
     /// A slot for `person`, or why there is none. Never waits.
     pub(crate) fn try_take(&self, person: &str) -> Result<UploadSlot, NoSlot> {
+        self.slots.try_take(person)
+    }
+}
+
+impl Slots {
+    fn new(per_person: usize, replica: usize) -> Self {
+        Self {
+            per_person,
+            replica: Arc::new(Semaphore::new(replica)),
+            people: Arc::default(),
+        }
+    }
+
+    fn try_take(&self, person: &str) -> Result<UploadSlot, NoSlot> {
         let mut people = self.people.lock().unwrap_or_else(|e| e.into_inner());
         let held = people.get(person).copied().unwrap_or(0);
-        if held >= self.limits.per_person {
-            return Err(NoSlot::Person(self.limits.per_person));
+        if held >= self.per_person {
+            return Err(NoSlot::Person(self.per_person));
         }
         let permit = Arc::clone(&self.replica)
             .try_acquire_owned()
@@ -137,5 +167,140 @@ impl Drop for UploadSlot {
                 people.remove(&self.person);
             }
         }
+    }
+}
+
+/// File downloads' limits, apart from uploads': a download holds the whole
+/// file in memory while the client reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadLimits {
+    /// Downloads one person may have in progress on this replica.
+    pub per_person: usize,
+    /// Downloads this replica sends at once, everyone's together.
+    pub replica: usize,
+    /// How long a client has to read a downloaded file. Past it the body
+    /// ends with an error, and its bytes and slot are released even when
+    /// the client reads nothing more.
+    pub send_timeout: Duration,
+}
+
+impl DownloadLimits {
+    pub const DEFAULT_PER_PERSON: usize = 2;
+    pub const DEFAULT_REPLICA: usize = 4;
+    pub const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+}
+
+impl Default for DownloadLimits {
+    fn default() -> Self {
+        Self {
+            per_person: Self::DEFAULT_PER_PERSON,
+            replica: Self::DEFAULT_REPLICA,
+            send_timeout: Self::DEFAULT_SEND_TIMEOUT,
+        }
+    }
+}
+
+/// The download slots in use on this replica.
+pub(crate) struct DownloadSlots {
+    send_timeout: Duration,
+    slots: Slots,
+}
+
+impl DownloadSlots {
+    pub(crate) fn new(limits: DownloadLimits) -> Self {
+        Self {
+            send_timeout: limits.send_timeout,
+            slots: Slots::new(limits.per_person, limits.replica),
+        }
+    }
+
+    /// A slot for `person`, or why there is none. Never waits.
+    pub(crate) fn try_take(&self, person: &str) -> Result<DownloadSlot, NoSlot> {
+        Ok(DownloadSlot {
+            slot: self.slots.try_take(person)?,
+            send_timeout: self.send_timeout,
+        })
+    }
+}
+
+impl Default for DownloadSlots {
+    fn default() -> Self {
+        Self::new(DownloadLimits::default())
+    }
+}
+
+/// One download in progress. It goes into the response body
+/// ([`into_body`](Self::into_body)); dropped before that, it is released.
+pub(crate) struct DownloadSlot {
+    slot: UploadSlot,
+    send_timeout: Duration,
+}
+
+/// The size of the pieces a download body hands to the connection: it is
+/// asked for the next one only as the client reads, so the slot is held
+/// until the client has the file.
+const DOWNLOAD_CHUNK: usize = 64 * 1024;
+
+impl DownloadSlot {
+    /// `bytes` as a response body that holds this slot until the
+    /// connection has taken the last piece, the client goes away (the body
+    /// is dropped), or the send timeout passes: then a timer drops the
+    /// bytes and the slot, and the body ends with an error.
+    pub(crate) fn into_body(self, bytes: Vec<u8>) -> Body {
+        let len = bytes.len();
+        let held = Arc::new(Mutex::new(Some(Held {
+            bytes: Bytes::from(bytes),
+            _slot: self.slot,
+        })));
+        let timer = Arc::downgrade(&held);
+        let timeout = self.send_timeout;
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            if let Some(held) = timer.upgrade() {
+                held.lock().unwrap_or_else(|e| e.into_inner()).take();
+            }
+        });
+        Body::from_stream(HeldBody { held, sent: 0, len })
+    }
+}
+
+/// What a download body holds until it is sent: the bytes and the slot.
+struct Held {
+    bytes: Bytes,
+    _slot: UploadSlot,
+}
+
+/// A download's body: the file in [`DOWNLOAD_CHUNK`] pieces. The last piece
+/// releases the bytes and the slot; a timed-out body ends with an error.
+struct HeldBody {
+    held: Arc<Mutex<Option<Held>>>,
+    sent: usize,
+    len: usize,
+}
+
+impl futures::Stream for HeldBody {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        if this.sent >= this.len {
+            this.held.lock().unwrap_or_else(|e| e.into_inner()).take();
+            return Poll::Ready(None);
+        }
+        let mut held = this.held.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = held.as_ref() else {
+            this.sent = this.len;
+            return Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the download was not read in time",
+            ))));
+        };
+        let end = (this.sent + DOWNLOAD_CHUNK).min(this.len);
+        let chunk = h.bytes.slice(this.sent..end);
+        this.sent = end;
+        if end == this.len {
+            held.take();
+        }
+        Poll::Ready(Some(Ok(chunk)))
     }
 }
