@@ -97,7 +97,9 @@ pub use ui::{
     UiPath, MAX_UI_CONTRIBUTIONS, MAX_UI_ENTRY_CHARS, UI_DATA_SEGMENT, UI_PATH_PREFIX,
 };
 
-pub use upgrade::{ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff};
+pub use upgrade::{
+    connections_an_upgrade_deletes, ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff,
+};
 
 /// The longest installation or plugin name: a DNS-1123 label. Both name
 /// Kubernetes objects in slice (d2).

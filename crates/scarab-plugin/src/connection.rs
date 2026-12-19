@@ -182,11 +182,10 @@ pub struct BrokerJournalEntry {
     /// The slot as the request named it (bounded; may name no real slot).
     pub slot: String,
     /// The connection as the request named it (bounded; may name none the
-    /// slot holds): [`DEFAULT_CONNECTION`] for a request on the short route.
-    /// `None` on a row whose path did not parse (its slot is empty), and on
-    /// rows written before the journal recorded it, which read as
-    /// [`DEFAULT_CONNECTION`].
-    pub connection: Option<String>,
+    /// slot holds): [`DEFAULT_CONNECTION`] for a request on the short route,
+    /// and on rows written before the journal recorded it. Empty on a row
+    /// whose path did not parse (its slot is empty too).
+    pub connection: String,
     pub method: String,
     /// The request path after the slot, as sent (bounded).
     pub path: String,
@@ -234,12 +233,12 @@ pub struct BrokerJournalFilter {
     /// Only rows with a `denied_reason`: refusals and streams that ended
     /// short.
     pub denied_only: bool,
-    /// Only rows whose request named this slot.
+    /// Only rows whose request named this slot and [`Self::connection`]:
+    /// one connection. Set both or neither (a name may exist in two slots);
+    /// the store refuses one alone as
+    /// [`PluginStoreError::Invalid`](crate::PluginStoreError::Invalid).
     pub slot: Option<String>,
-    /// Only rows whose request named this connection. [`DEFAULT_CONNECTION`]
-    /// also selects rows written before the journal recorded the connection
-    /// (but not a row whose path did not parse). A name may exist in two
-    /// slots: set [`Self::slot`] as well to read one connection.
+    /// The connection [`Self::slot`] names.
     pub connection: Option<String>,
 }
 

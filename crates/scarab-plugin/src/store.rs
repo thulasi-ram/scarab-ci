@@ -230,9 +230,10 @@ pub trait PluginStore: Send + Sync {
     /// transaction: the version it
     /// replaces is recorded ([`Self::installation_versions`]); config keys,
     /// connection slots and link bindings the new manifest does not declare
-    /// are dropped (every connection of a dropped slot), and so is a
-    /// connection binding whose auth scheme its slot no longer allows (a
-    /// bearer binding of a slot that is now passthrough), with its stored
+    /// are dropped, and so are the connections
+    /// [`connections_an_upgrade_deletes`](crate::connections_an_upgrade_deletes)
+    /// names (every connection of a dropped slot, and one whose auth scheme
+    /// its slot no longer allows), with their stored
     /// credential (a dropped link slot keeps its last base
     /// URL, as a clear does: [`LinkSlotState::Cleared`]);
     /// the state version is bumped and the runtime record reset to `pending`
@@ -332,14 +333,14 @@ pub trait PluginStore: Send + Sync {
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
     /// When each of the installation's bound connections was last called
-    /// through the broker: `(slot, name, started_at)` of its newest journal
-    /// row, Unix-ms. A row written before the journal recorded the connection
-    /// counts for [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION). A
-    /// connection with no journal row is absent.
+    /// through the broker, keyed by `(slot, name)`: the `started_at`
+    /// (Unix-ms) of its newest `head` journal row, a request forwarded to
+    /// it. A refused request does not count: it never reached the
+    /// connection. A connection never called is absent.
     async fn connection_last_calls(
         &self,
         installation_id: &str,
-    ) -> Result<Vec<(String, String, i64)>, PluginStoreError>;
+    ) -> Result<BTreeMap<(String, String), i64>, PluginStoreError>;
 
     /// Bind (or re-bind) a link slot to its base URL, replacing the slot's
     /// previous binding, and remember it as the slot's last base URL —
