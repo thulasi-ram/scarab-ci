@@ -899,7 +899,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* A gate verdict (slice b, crit. 5):
  * the step pane's status line and the DAG node's meta tint. */
 .gate-status {
-  padding: 2px 12px 8px;
+  padding: 2px 16px 8px;
   font: var(--t-mono);
   color: var(--muted-sage);
   overflow-wrap: anywhere;
@@ -933,7 +933,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   gap: 6px;
   margin: 0;
 }
-.rd-widened { color: var(--warn); padding: 6px 14px; border-bottom: 1px solid var(--border-soft); }
+.rd-widened { color: var(--warn); padding: 6px 16px; border-bottom: 1px solid var(--border-soft); }
 
 /* The Cancel run CONFIRM popover: portalled + fixed, the SearchSelect
    machinery, sized for a sentence and two buttons. */
@@ -3926,7 +3926,8 @@ a.lgtog { text-decoration: none; }
 .sp-status.warning { color: var(--warn); }
 .sp-reason { color: var(--muted-sage); flex: 0 1 auto; }
 .sp-aside { color: var(--muted-sage); flex: 0 2 auto; }
-.sp-times { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0; font: var(--t-body); }
+/* The try's times, inset as the tries band above it is. */
+.sp-times { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 6px 16px 4px; font: var(--t-body); }
 .sp-files { flex: none; margin-right: 16px; white-space: nowrap; }
 @media (max-width: 640px) {
   .sp-tries { flex-wrap: wrap; white-space: normal; }
