@@ -513,6 +513,14 @@ impl InMemoryDb {
         self.state().fail_next_delivery_refusal();
     }
 
+    /// Fail the next [`run_file_roots`] read with a store error (test seam):
+    /// what a reader that must fail closed sees when the database is down.
+    ///
+    /// [`run_file_roots`]: scarab_engine::stores::RunFileStore::run_file_roots
+    pub fn fail_next_run_file_roots(&self) {
+        self.state().fail_next_run_file_roots();
+    }
+
     /// The run that replaced `run`, if any (`runs.replaced_by`).
     pub fn replaced_by(&self, run: &RunId) -> Option<RunId> {
         self.state().replaced_by(run)
@@ -697,6 +705,16 @@ impl InMemoryState {
 
     fn fail_next_delivery_refusal(&mut self) {
         self.delivery_refusal_failure = true;
+    }
+
+    fn fail_next_run_file_roots(&mut self) {
+        self.run_file_roots_failure = true;
+    }
+
+    /// Whether a [`InMemoryDb::fail_next_run_file_roots`] is armed;
+    /// disarms it.
+    fn take_run_file_roots_failure(&mut self) -> bool {
+        std::mem::take(&mut self.run_file_roots_failure)
     }
 
     fn replaced_by(&self, run: &RunId) -> Option<RunId> {

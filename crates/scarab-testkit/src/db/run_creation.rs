@@ -461,7 +461,7 @@ impl InMemoryState {
         now: Timestamp,
     ) -> Claim {
         if ids.is_empty() {
-            return Claim::Claimed(Vec::new());
+            return Claim::Claimed;
         }
         let distinct: std::collections::BTreeSet<&String> = ids.iter().collect();
         let takes = |u: &Upload| {
@@ -477,17 +477,20 @@ impl InMemoryState {
         if !all {
             return Claim::Lost;
         }
-        let mut claimed = Vec::with_capacity(ids.len());
         for id in distinct {
             if let Some(u) = self.uploads.get_mut(id) {
                 u.claimed_by_run = Some(run.clone());
-                claimed.push(u.clone());
             }
         }
-        Claim::Claimed(claimed)
+        Claim::Claimed
     }
 
+    /// `run`'s claims, unless its creation finished: a Run that is running
+    /// keeps its Uploads.
     fn release_upload_claims(&mut self, run: &RunId) -> u32 {
+        if self.runs.contains_key(run) && !self.creating.contains(run) {
+            return 0;
+        }
         let mut n = 0;
         for u in self.uploads.values_mut() {
             if u.claimed_by_run.as_ref() == Some(run) {
@@ -541,22 +544,12 @@ impl InMemoryState {
 
     /// `run`'s rows by path then param, byte order as Postgres's `COLLATE "C"`.
     fn run_file_roots(&mut self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError> {
-        if std::mem::take(&mut self.run_file_roots_failure) {
+        if self.take_run_file_roots_failure() {
             return Err(DbError::Other("injected run_file_roots failure".into()));
         }
         let mut rows = self.run_file_roots.get(run).cloned().unwrap_or_default();
         rows.sort_by(|a, b| (&a.path, &a.param).cmp(&(&b.path, &b.param)));
         Ok(rows)
-    }
-}
-
-impl InMemoryDb {
-    /// Fail the next [`run_file_roots`] read with a store error (test seam):
-    /// what a reader that must fail closed sees when the database is down.
-    ///
-    /// [`run_file_roots`]: scarab_engine::stores::RunFileStore::run_file_roots
-    pub fn fail_next_run_file_roots(&self) {
-        self.state().run_file_roots_failure = true;
     }
 }
 

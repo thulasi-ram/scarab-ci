@@ -162,7 +162,7 @@ impl UploadStore for PostgresDb {
         now: Timestamp,
     ) -> Result<Claim, DbError> {
         if ids.is_empty() {
-            return Ok(Claim::Claimed(Vec::new()));
+            return Ok(Claim::Claimed);
         }
         // The CTE locks the rows in id order, so two claims naming the
         // same Uploads wait on each other instead of deadlocking; the
@@ -172,7 +172,7 @@ impl UploadStore for PostgresDb {
         // `now`, which this never locks. The org and Project compare
         // ignoring ASCII case (see `UploadOwner`).
         let mut tx = self.pool().begin().await.map_err(db_err)?;
-        let rows = sqlx::query(
+        let done = sqlx::query(
             r#"WITH want AS (
                  SELECT id FROM uploads
                  WHERE id = ANY($1) AND claimed_by_run IS NULL
@@ -187,8 +187,7 @@ impl UploadStore for PostgresDb {
              )
              UPDATE uploads u SET claimed_by_run = $2
              FROM want w
-             WHERE u.id = w.id AND u.claimed_by_run IS NULL
-             RETURNING u.*"#,
+             WHERE u.id = w.id AND u.claimed_by_run IS NULL"#,
         )
         .bind(ids)
         .bind(&run.0)
@@ -196,29 +195,30 @@ impl UploadStore for PostgresDb {
         .bind(&owner.org)
         .bind(&owner.project)
         .bind(now.0)
-        .fetch_all(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        if rows.len() != ids.len() {
+        if done.rows_affected() != ids.len() as u64 {
             tx.rollback().await.map_err(db_err)?;
             return Ok(Claim::Lost);
         }
-        let mut claimed = rows
-            .iter()
-            .map(upload_from_row)
-            .collect::<Result<Vec<_>, _>>()?;
         tx.commit().await.map_err(db_err)?;
-        claimed.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(Claim::Claimed(claimed))
+        Ok(Claim::Claimed)
     }
 
     async fn release_upload_claims(&self, run: &RunId) -> Result<u32, DbError> {
-        let done =
-            sqlx::query("UPDATE uploads SET claimed_by_run = NULL WHERE claimed_by_run = $1")
-                .bind(&run.0)
-                .execute(self.pool())
-                .await
-                .map_err(db_err)?;
+        // A Run whose creation finished keeps its Uploads: a late release
+        // from a creation that carried on after it was told it failed must
+        // not free a file a live Run took.
+        let done = sqlx::query(
+            "UPDATE uploads SET claimed_by_run = NULL
+             WHERE claimed_by_run = $1
+               AND NOT EXISTS (SELECT 1 FROM runs WHERE id = $1 AND NOT creating)",
+        )
+        .bind(&run.0)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
         Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
     }
 

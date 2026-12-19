@@ -7,7 +7,6 @@
 //! file in the Data Depot as a Run-level tree root ([`RunFileStore`]).
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 
 use crate::{DbError, RunId, Timestamp};
 
@@ -137,10 +136,10 @@ pub struct UploadOwner {
 
 /// What [`UploadStore::claim_uploads`] did. All or none: a claim never
 /// takes some of the Uploads it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Claim {
-    /// Every Upload named is now claimed by the Run, ordered by id.
-    Claimed(Vec<Upload>),
+    /// Every Upload named is now claimed by the Run.
+    Claimed,
     /// Nothing was claimed: one of the Uploads is gone, expired, claimed by
     /// another Run, not the owner's, or the Run is no longer being created.
     Lost,
@@ -192,7 +191,7 @@ pub trait UploadStore: Send + Sync {
     /// statement, never across the Run's creation: two Runs naming one
     /// Upload cannot both take it. The rows are locked in id order. `ids`
     /// are distinct; a repeated id reads as [`Claim::Lost`]. No ids claims
-    /// nothing and answers an empty [`Claim::Claimed`].
+    /// nothing and answers [`Claim::Claimed`].
     async fn claim_uploads(
         &self,
         ids: &[String],
@@ -203,7 +202,9 @@ pub trait UploadStore: Send + Sync {
 
     /// Release every Upload `run` claimed, and answer how many: a
     /// compare-and-set on `run`, so a claim `run` lost releases nothing of
-    /// the Run that won it. For a Run whose creation failed.
+    /// the Run that won it. For a Run whose creation failed: a Run whose
+    /// creation finished keeps its claims, and this releases nothing of
+    /// it.
     async fn release_upload_claims(&self, run: &RunId) -> Result<u32, DbError>;
 
     /// Release at most `limit` claims held by Runs that ended while being
@@ -222,7 +223,7 @@ pub trait UploadStore: Send + Sync {
 /// One file a Run took as a file input, stored in the Data Depot: the tree
 /// root drained under the fence `(run, "param:<param>@<path>", "")`, which
 /// holds the file at `path`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFileRoot {
     /// The file input's name.
     pub param: String,

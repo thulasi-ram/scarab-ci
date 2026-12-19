@@ -339,16 +339,16 @@ fn file_root(param: &str, path: &str, root: &str) -> RunFileRoot {
 /// A claim takes every Upload it names or none; it takes only the owner's
 /// unexpired, unclaimed Uploads of the Run's Project, while the Run is
 /// being created; the org and Project compare ignoring ASCII case. The
-/// release frees only the named Run's claims. A Run's file roots come back
-/// in path order, byte-wise, and a second row for one (param, path) is
-/// refused with the rows beside it.
+/// release frees only the named Run's claims, and none once its creation
+/// finished. A Run's file roots come back in path order, byte-wise, and a
+/// second row for one (param, path) is refused with the rows beside it.
 /// Kills: a claim that takes some and leaves the rest; one that skips the
 /// uploader, org, Project, expiry (or takes an Upload expiring exactly
 /// now), the `claimed_by_run IS NULL` compare-and-set, or the Run's state;
 /// a repeated id claimed once and answered as all; an exact org or Project
 /// compare that refuses a dispatch spelled `ACME`; a release that frees
-/// another Run's claim; roots in insertion or locale order; a partial
-/// insert.
+/// another Run's claim, or a finished creation's; roots in insertion or
+/// locale order; a partial insert.
 async fn claim_contract(db: &dyn Db) {
     let rows = [
         upload_in("u1", "amy", "acme", "Web", 200, None),
@@ -376,7 +376,7 @@ async fn claim_contract(db: &dyn Db) {
 
     assert_eq!(
         db.claim_uploads(&[], &r1, &owner, now).await.unwrap(),
-        Claim::Claimed(Vec::new())
+        Claim::Claimed
     );
     for (bad, why) in [
         ("bob", "another person's"),
@@ -407,23 +407,15 @@ async fn claim_contract(db: &dyn Db) {
     assert_eq!(claimed_by(db, "u3").await, None, "nothing was taken");
     assert_eq!(claimed_by(db, "taken").await, Some(RunId("r0".into())));
 
-    // Named out of id order; answered in id order, each claimed by r1.
-    let Claim::Claimed(got) = db
-        .claim_uploads(&ids(&["u2", "u1"]), &r1, &owner, now)
-        .await
-        .unwrap()
-    else {
-        panic!("amy's two Uploads, as ACME/web");
-    };
-    let got: Vec<(String, Option<RunId>)> =
-        got.into_iter().map(|u| (u.id, u.claimed_by_run)).collect();
+    // Named out of id order, as ACME/web: both claimed by r1.
     assert_eq!(
-        got,
-        vec![
-            ("u1".to_string(), Some(r1.clone())),
-            ("u2".to_string(), Some(r1.clone()))
-        ]
+        db.claim_uploads(&ids(&["u2", "u1"]), &r1, &owner, now)
+            .await
+            .unwrap(),
+        Claim::Claimed
     );
+    assert_eq!(claimed_by(db, "u1").await, Some(r1.clone()));
+    assert_eq!(claimed_by(db, "u2").await, Some(r1.clone()));
     assert_eq!(
         db.claim_uploads(&ids(&["u1"]), &r2, &owner, now)
             .await
@@ -431,12 +423,13 @@ async fn claim_contract(db: &dyn Db) {
         Claim::Lost,
         "a claimed Upload is never taken again"
     );
-    assert!(matches!(
+    assert_eq!(
         db.claim_uploads(&ids(&["u3"]), &r2, &owner, now)
             .await
             .unwrap(),
-        Claim::Claimed(ref u) if u.len() == 1
-    ));
+        Claim::Claimed
+    );
+    assert_eq!(claimed_by(db, "u3").await, Some(r2.clone()));
 
     // The release is r1's alone.
     assert_eq!(db.release_upload_claims(&r1).await.unwrap(), 2);
@@ -445,6 +438,25 @@ async fn claim_contract(db: &dyn Db) {
     assert_eq!(claimed_by(db, "u2").await, None);
     assert_eq!(claimed_by(db, "u3").await, Some(r2.clone()));
     assert_eq!(claimed_by(db, "taken").await, Some(RunId("r0".into())));
+
+    // A Run whose creation finished keeps its Uploads: a late release
+    // from its creation frees nothing.
+    assert!(db.finish_run_creation(&r2).await.unwrap());
+    assert_eq!(db.release_upload_claims(&r2).await.unwrap(), 0);
+    assert_eq!(claimed_by(db, "u3").await, Some(r2.clone()));
+    // One whose creation failed gives them back.
+    let rf = creating_run(db, "rf").await;
+    assert_eq!(
+        db.claim_uploads(&ids(&["u1"]), &rf, &owner, now)
+            .await
+            .unwrap(),
+        Claim::Claimed
+    );
+    scarab_engine::fail_run_creation(db, &rf, "stopped".into(), Timestamp(2))
+        .await
+        .unwrap();
+    assert_eq!(db.release_upload_claims(&rf).await.unwrap(), 1);
+    assert_eq!(claimed_by(db, "u1").await, None);
 
     // File roots.
     assert!(db.run_file_roots(&r1).await.unwrap().is_empty());
@@ -658,7 +670,7 @@ async fn one_wins(
     b: tokio::task::JoinHandle<Result<Claim, DbError>>,
 ) {
     let (a, b) = (a.await.unwrap(), b.await.unwrap());
-    let won = |c: &Result<Claim, DbError>| matches!(c, Ok(Claim::Claimed(_)));
+    let won = |c: &Result<Claim, DbError>| matches!(c, Ok(Claim::Claimed));
     let lost = |c: &Result<Claim, DbError>| matches!(c, Ok(Claim::Lost));
     assert!(
         (won(&a) && lost(&b)) || (lost(&a) && won(&b)),
