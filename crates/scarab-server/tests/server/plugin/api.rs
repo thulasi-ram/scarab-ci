@@ -1035,10 +1035,19 @@ async fn a_plugin_dispatch_cannot_name_an_upload() {
     let Some(w) = world().await else {
         return;
     };
+    // The installed manifest grants `repo.dispatch` to an endpoint
+    // operation, so the handle's grant is honoured and the request reaches
+    // the dispatch handler.
+    w.fetcher.serve(
+        &source('2'),
+        &endpoint_manifest(&["run.cancel", "repo.dispatch"]),
+    );
+    upgrade(&w, '2', &image('b')).await;
+    let mcp = w.installation("mcp").await;
     let token = oauth_token(
         "t-dispatch",
         Scope::Org("acme".into()),
-        &audience(&w.mcp, "mcp"),
+        &audience(&mcp, "mcp"),
         None,
     );
     put_token(&w.pg, &token).await;
@@ -1047,7 +1056,7 @@ async fn a_plugin_dispatch_cannot_name_an_upload() {
         &*w.pg,
         &DelegatedCallerHandle {
             id: "h-dispatch".into(),
-            installation_id: w.mcp.id.clone(),
+            installation_id: mcp.id.clone(),
             org: "acme".into(),
             token_id: "t-dispatch".into(),
             operations: vec!["repo.dispatch".into()],
@@ -1064,7 +1073,7 @@ async fn a_plugin_dispatch_cannot_name_an_upload() {
     let req = Request::builder()
         .method("POST")
         .uri("/v1/repos/acme/web/dispatch")
-        .header("authorization", format!("Bearer tok-{}", w.mcp.id))
+        .header("authorization", format!("Bearer tok-{}", mcp.id))
         .header(DELEGATED_CALLER_HANDLE_HEADER, value)
         .header("content-type", "application/json")
         .body(Body::from(

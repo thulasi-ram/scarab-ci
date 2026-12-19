@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
@@ -131,12 +132,14 @@ impl ObjectStore for Staging {
     }
 }
 
-/// The Data Depot on a real port, with a gate in front of its blob PUTs and
-/// a count of its `422` answers to drain records.
+/// The Data Depot on a real port, with a gate in front of its blob PUTs, a
+/// count of its `422` answers to drain records, and a switch that answers
+/// the next record with the Depot's own retryable 422.
 struct Depot {
     base: String,
     blob_gate: Arc<Gate>,
     incomplete: Arc<AtomicUsize>,
+    refuse_next_record: Arc<AtomicBool>,
     _warm: tempfile::TempDir,
     _cold: Arc<tempfile::TempDir>,
     pool: sqlx::PgPool,
@@ -176,10 +179,15 @@ impl Depot {
         .unwrap();
         let blob_gate = Arc::new(Gate::default());
         let incomplete = Arc::new(AtomicUsize::new(0));
-        let (gate, count) = (blob_gate.clone(), incomplete.clone());
+        let refuse_next_record = Arc::new(AtomicBool::new(false));
+        let (gate, count, refuse) = (
+            blob_gate.clone(),
+            incomplete.clone(),
+            refuse_next_record.clone(),
+        );
         let app = app.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
-                let (gate, count) = (gate.clone(), count.clone());
+                let (gate, count, refuse) = (gate.clone(), count.clone(), refuse.clone());
                 async move {
                     if req.method() == axum::http::Method::PUT
                         && req.uri().path().starts_with("/v1/cas/blobs/")
@@ -188,6 +196,19 @@ impl Depot {
                     }
                     let record = req.method() == axum::http::Method::POST
                         && req.uri().path() == "/v1/drains";
+                    if record && refuse.swap(false, Ordering::SeqCst) {
+                        // The Depot's own retryable answer: a published blob
+                        // not yet in the shared pack index.
+                        count.fetch_add(1, Ordering::SeqCst);
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            axum::Json(json!({
+                                "code": scarab_workspace_client::DRAIN_STATE_INCOMPLETE_CODE,
+                                "detail": "a member sits in another replica's open tail pack"
+                            })),
+                        )
+                            .into_response();
+                    }
                     let resp = next.run(req).await;
                     if record && resp.status() == StatusCode::UNPROCESSABLE_ENTITY {
                         count.fetch_add(1, Ordering::SeqCst);
@@ -205,6 +226,7 @@ impl Depot {
             base: format!("http://{addr}"),
             blob_gate,
             incomplete,
+            refuse_next_record,
             _warm: warm,
             _cold: cold,
             pool,
@@ -954,6 +976,9 @@ async fn a_store_is_idempotent_per_fence_and_works_across_replicas() {
         ),
     );
     writer.put_blob(b"shared bytes").await.unwrap();
+    // Replica b answers the first record as it does while a member is still
+    // in another replica's tail pack; the store retries and succeeds.
+    b.refuse_next_record.store(true, Ordering::SeqCst);
     let through_b = RunFileDepot::new(&b.base, SECRET.to_vec())
         .store("r3", "notes", "notes/release.md", b"shared bytes")
         .await
@@ -971,9 +996,9 @@ async fn a_store_is_idempotent_per_fence_and_works_across_replicas() {
     assert_eq!(record.root, through_b.0);
     assert!(
         b.incomplete.load(Ordering::SeqCst) >= 1,
-        "replica b answered the record with drain_state_incomplete while the bytes sat in \
-         the lingering replica's open tail pack, and the store retried"
+        "replica b answered drain_state_incomplete and the store retried"
     );
+    assert!(!b.refuse_next_record.load(Ordering::SeqCst));
     a.cleanup().await;
 }
 

@@ -1001,3 +1001,93 @@ async fn a_plugin_notes_why_its_own_gate_waits_and_the_run_shows_it() {
     assert_eq!(status, StatusCode::CONFLICT);
     w.tdb.cleanup().await;
 }
+
+/// A plugin gate's `with:` reads a file input as its declared path, as the
+/// Step that renders it would: the gate's inputs are rendered from the
+/// Run's text view, never from the stored `{filename, size, sha256}`.
+///
+/// The Run is started by a push with `notes` as a string input (a Pipeline
+/// with a file input cannot start on a push), then its stored IR and params
+/// are made what a dispatch of a file input leaves: `notes` a `type: file`
+/// input, pinned, with its root recorded.
+/// Kills: gate inputs rendered from the stored object.
+#[tokio::test]
+async fn a_gates_inputs_read_a_file_input_as_its_path() {
+    const FILE_PIPELINE: &str = r#"
+on: { push: {} }
+interface:
+  inputs:
+    - { name: notes, type: string, required: false, default: x }
+steps:
+  - { id: bump, image: alpine }
+  - id: live
+    needs: [bump]
+    invoke: plugin:argocd-prod/wait-live
+    with: { app: "${{ inputs.notes }}", image: x }
+    gate: { expires_after: 600 }
+"#;
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let clock = Arc::new(FakeClock::new(CLOCK_START_MS));
+    let st = state(pg.clone(), clock.clone());
+    let public = router(st.clone());
+    let broker = broker::router(st);
+    let prod = install(&public, "acme", "argocd-prod").await;
+
+    let forge = FakeForge::new()
+        .with_file(".scarab/ci.yaml", FILE_PIPELINE)
+        .with_commit("refs/heads/main", SHA);
+    let ports = AdmissionPorts {
+        plugins: Some(pg.as_ref()),
+        ..Default::default()
+    };
+    let out = trigger_runs_from_event(&forge, pg.as_ref(), clock.as_ref(), ports, &push())
+        .await
+        .unwrap();
+    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+    let run = out.runs[0].clone();
+
+    // What a dispatch of a file input stores.
+    let mut ir = pg.run_ir(&run).await.unwrap().expect("the Run's IR");
+    ir["interface"]["inputs"] =
+        json!([{ "name": "notes", "type": "file", "path": "notes/release.md" }]);
+    pg.store_run_ir(&run, &ir).await.unwrap();
+    pg.set_run_params(
+        &run,
+        &std::collections::BTreeMap::from([(
+            "notes".to_string(),
+            json!({ "filename": "x.md", "size": 5, "sha256": "ab".repeat(32) }),
+        )]),
+    )
+    .await
+    .unwrap();
+    pg.insert_run_file_roots(
+        &run,
+        &[scarab_engine::ports::RunFileRoot {
+            param: "notes".into(),
+            path: "notes/release.md".into(),
+            root: "cd".repeat(32),
+            upload_id: None,
+        }],
+        scarab_engine::Timestamp(CLOCK_START_MS),
+    )
+    .await
+    .unwrap();
+
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded);
+    let sched = Scheduler::new(pg.as_ref(), clock.as_ref() as &dyn Clock, &exec, "sched");
+    for _ in 0..4 {
+        sched.tick(&run).await.unwrap();
+    }
+    let (status, page) = pending(&broker, "acme", &prod, "").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let gates = page["gates"].as_array().unwrap();
+    assert_eq!(gates.len(), 1, "{page}");
+    assert_eq!(gates[0]["inputs"]["app"], "notes/release.md", "{page}");
+    tdb.cleanup().await;
+}
