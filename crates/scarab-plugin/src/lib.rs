@@ -43,8 +43,8 @@ pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage,
 pub use connection::{
     chosen_connection, chosen_connections, match_read_request, validate_connection_name,
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, BrokerJournalRecord,
-    PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch, ReadRequestRefusal,
-    BROKER_JOURNAL_RETENTION_MS, DEFAULT_CONNECTION, MAX_CONNECTIONS_PER_SLOT,
+    ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch,
+    ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, DEFAULT_CONNECTION, MAX_CONNECTIONS_PER_SLOT,
     MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
     MAX_PROXY_PATH_CHARS, MAX_PROXY_PATH_SEGMENTS, MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
 };
@@ -70,7 +70,8 @@ pub use frame::{
 };
 
 pub use link::{
-    LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS,
+    LinkKey, LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS,
+    MAX_LINK_SLOTS,
 };
 
 pub use step_credential::{
@@ -98,7 +99,8 @@ pub use ui::{
 };
 
 pub use upgrade::{
-    connections_an_upgrade_deletes, ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff,
+    connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, link_bindings_of_connections,
+    ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff,
 };
 
 /// The longest installation or plugin name: a DNS-1123 label. Both name
@@ -530,9 +532,7 @@ impl PluginManifest {
         if !self.links.is_empty() && !self.has(PluginCapability::ContributeUi) {
             return invalid("`links` need the `contribute_ui` capability".into());
         }
-        let connection_slots: Vec<&str> =
-            self.connections.iter().map(|c| c.name.as_str()).collect();
-        link::validate_links(&self.links, &connection_slots)?;
+        link::validate_links(&self.links, &self.connections)?;
         if self.gates.len() > MAX_GATE_DEFINITIONS {
             return invalid(format!(
                 "at most {MAX_GATE_DEFINITIONS} gate definitions, got {}",

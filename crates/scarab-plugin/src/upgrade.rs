@@ -26,8 +26,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    image_repository, LinkSlot, PluginCapability, PluginConnection, PluginInstallation,
-    PluginManifest, DEFAULT_CONNECTION,
+    image_repository, LinkKey, LinkSlot, PluginCapability, PluginConnection, PluginInstallation,
+    PluginLinkBinding, PluginManifest, DEFAULT_CONNECTION,
 };
 
 /// One group of a [`ManifestDiff`]: what only the new manifest has, what
@@ -92,9 +92,14 @@ pub struct ManifestDiff {
     /// set. `removed` does not: a slot in it loses its binding when the
     /// upgrade applies, and keeps its last base URL.
     pub links: SetDiff<String>,
-    /// Link slots in both manifests whose description or
-    /// `prefill_from_connection` changed: kept, with their binding.
+    /// Link slots in both manifests whose description,
+    /// `prefill_from_connection` or `per_connection_of` changed: kept, with
+    /// their binding.
     pub links_changed: Vec<LinkSlotChange>,
+    /// `(link slot, connection slot)` for each link slot the new manifest
+    /// binds once per connection (`per_connection_of`, ADR 0097 §11) where
+    /// the installed one did not, or did per another slot. Widens.
+    pub links_per_connection: Vec<(String, String)>,
     /// The `step_credential` registration's approval lines (ADR-0090): one
     /// per setting, exchange request and environment variable
     /// ([`crate::StepCredentialRegistration::describe`]). A line that
@@ -327,6 +332,15 @@ impl ManifestDiff {
                     })
                 })
                 .collect(),
+            links_per_connection: new
+                .links
+                .iter()
+                .filter_map(|(name, now)| {
+                    let of = now.per_connection_of.as_ref()?;
+                    let was = old.links.get(name).and_then(|w| w.per_connection_of.as_ref());
+                    (was != Some(of)).then(|| (name.clone(), of.clone()))
+                })
+                .collect(),
             new_endpoint_operations,
             endpoint_operations_changed,
             new_gates,
@@ -410,6 +424,14 @@ impl ManifestDiff {
         for s in &self.links.added {
             out.push(format!("adds link slot `{s}`"));
         }
+        // A link bound once per connection is a binding per connection the
+        // admin makes, each a destination every viewer follows (ADR 0097
+        // §11): named, like a new slot.
+        for (name, of) in &self.links_per_connection {
+            out.push(format!(
+                "binds link slot `{name}` once per connection of `{of}`"
+            ));
+        }
         // Naming no image, or another, loosens which code the manifest runs
         // with; naming one where there was none narrows it.
         for i in &self.image.removed {
@@ -477,6 +499,69 @@ pub fn connections_an_upgrade_deletes(
         "{}: remove them before an upgrade that drops `multiple`",
         slots.join("; ")
     ))
+}
+
+/// `Err` names the link bindings in the way when a link slot `manifest`
+/// keeps no longer binds per connection of the slot it did (its
+/// `per_connection_of` removed or changed, ADR 0097 §11) while it holds a
+/// binding for a connection other than [`DEFAULT_CONNECTION`]: the slot
+/// would then hold only `default`. A link slot the manifest drops loses its
+/// bindings, as before. The upgrade review and the store both decide from
+/// this.
+pub fn link_bindings_an_upgrade_blocks(
+    installed: &PluginManifest,
+    manifest: &PluginManifest,
+    bound: &[PluginLinkBinding],
+) -> Result<(), String> {
+    let mut in_the_way: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for b in bound.iter().filter(|b| b.connection != DEFAULT_CONNECTION) {
+        let Some(now) = manifest.links.get(&b.slot) else {
+            continue;
+        };
+        let was = installed
+            .links
+            .get(&b.slot)
+            .and_then(|w| w.per_connection_of.as_ref());
+        if now.per_connection_of.is_none() || now.per_connection_of.as_ref() != was {
+            in_the_way
+                .entry(b.slot.as_str())
+                .or_default()
+                .push(format!("`{}`", b.connection));
+        }
+    }
+    if in_the_way.is_empty() {
+        return Ok(());
+    }
+    let slots: Vec<String> = in_the_way
+        .into_iter()
+        .map(|(slot, mut names)| {
+            names.sort();
+            format!("link slot `{slot}` is bound for {}", names.join(", "))
+        })
+        .collect();
+    Err(format!(
+        "{}: clear them before an upgrade that changes the slot's `per_connection_of`",
+        slots.join("; ")
+    ))
+}
+
+/// The link bindings that go with connections `gone` (`(slot, name)`, each
+/// removed or deleted by an upgrade): `(link slot, connection)` for each
+/// link slot of `manifest` bound per connection of a slot in `gone`.
+pub fn link_bindings_of_connections(
+    manifest: &PluginManifest,
+    gone: &[(String, String)],
+) -> Vec<LinkKey> {
+    manifest
+        .links
+        .iter()
+        .filter_map(|(name, link)| Some((name, link.per_connection_of.as_ref()?)))
+        .flat_map(|(name, of)| {
+            gone.iter()
+                .filter(move |(slot, _)| slot == of)
+                .map(move |(_, connection)| (name.clone(), connection.clone()))
+        })
+        .collect()
 }
 
 /// What an endpoint operation lets a request do: `may: repo.dispatch,
@@ -709,6 +794,7 @@ mod tests {
             ca_pem: None,
             updated_by: "amy".into(),
             updated_at: 1,
+            suspended: None,
         }
     }
 
@@ -903,6 +989,7 @@ mod tests {
         let slot = |d: &str| crate::LinkSlot {
             description: d.into(),
             prefill_from_connection: None,
+            per_connection_of: None,
         };
         let mut old = manifest();
         old.links.insert("dashboard".into(), slot("The app"));

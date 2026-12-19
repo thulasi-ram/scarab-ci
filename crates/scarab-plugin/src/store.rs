@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 
 use crate::{
-    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, InstallationState, LinkSlotState,
-    PluginConnection, PluginInstallation, PluginLinkBinding, PluginManifest, PluginStorage,
-    PluginStorageState, RuntimeStatus,
+    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, ConnectionSuspension,
+    InstallationState, LinkKey, LinkSlotState, PluginConnection, PluginInstallation,
+    PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, RuntimeStatus,
 };
 
 /// A list read's page size when none is asked for, and the most one page
@@ -234,16 +234,20 @@ pub trait PluginStore: Send + Sync {
     /// [`connections_an_upgrade_deletes`](crate::connections_an_upgrade_deletes)
     /// names (every connection of a dropped slot, and one whose auth scheme
     /// its slot no longer allows), with their stored
-    /// credential (a dropped link slot keeps its last base
+    /// credential and the link bindings made for them (a dropped link slot,
+    /// and a link binding that goes with its connection, keeps its last base
     /// URL, as a clear does: [`LinkSlotState::Cleared`]);
     /// the state version is bumped and the runtime record reset to `pending`
     /// with no probe, so the runtime proves isolation again before the new
     /// image starts and a status decided for the old one never lands.
     /// [`PluginStoreError::Conflict`] when a slot the new manifest keeps
     /// without `multiple` holds a connection other than
-    /// [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION), checked under the
-    /// installation's lock (so a bind cannot slip in); nothing is written.
-    /// `None` if there is no such installation.
+    /// [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION), or a link slot it
+    /// keeps no longer binds per the same connection slot while it holds a
+    /// binding for another name
+    /// ([`link_bindings_an_upgrade_blocks`](crate::link_bindings_an_upgrade_blocks)),
+    /// checked under the installation's lock (so a bind cannot slip in);
+    /// nothing is written. `None` if there is no such installation.
     async fn upgrade_installation(
         &self,
         org: &str,
@@ -322,14 +326,31 @@ pub trait PluginStore: Send + Sync {
         name: &str,
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
-    /// Unbind one connection of a slot, the slot's other connections kept.
-    /// Returns the removed binding (its secret is the caller's to delete);
-    /// `None` if it was not bound.
+    /// Unbind one connection of a slot, the slot's other connections kept,
+    /// and clear the link bindings made for it
+    /// ([`link_bindings_of_connections`](crate::link_bindings_of_connections)),
+    /// each kept as its slot's last base URL ([`LinkSlotState::Cleared`]),
+    /// in one transaction under the installation's lock. Returns the removed
+    /// binding (its secret is the caller's to delete); `None` if it was not
+    /// bound.
     async fn delete_connection(
         &self,
         installation_id: &str,
         slot: &str,
         name: &str,
+    ) -> Result<Option<PluginConnection>, PluginStoreError>;
+
+    /// Suspend (`Some`) or resume (`None`) the connection `(slot, name)`
+    /// (ADR 0097 §7). Suspending one already suspended keeps who suspended
+    /// it first, and when. Returns the connection as it now stands; `None`
+    /// if it is not bound. One row in one statement: a bind, a remove or
+    /// another suspend of it waits for the row's lock.
+    async fn set_connection_suspended(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        name: &str,
+        suspended: Option<&ConnectionSuspension>,
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
     /// When each of the installation's bound connections was last called
@@ -342,44 +363,50 @@ pub trait PluginStore: Send + Sync {
         installation_id: &str,
     ) -> Result<BTreeMap<(String, String), i64>, PluginStoreError>;
 
-    /// Bind (or re-bind) a link slot to its base URL, replacing the slot's
-    /// previous binding, and remember it as the slot's last base URL —
-    /// **only if the slot still stands as `expected`**
+    /// Bind (or re-bind) a link slot, for one connection, to its base URL,
+    /// replacing that binding, and remember it as its last base URL —
+    /// **only if it still stands as `expected`**
     /// ([`LinkSlotState::same_as`]), what the caller read and judged the
     /// change against; [`PluginStoreError::Changed`] otherwise, read under
-    /// the same locks as the write. [`PluginStoreError::NotFound`] if the
-    /// installation is gone, or its manifest (read under the installation's
-    /// lock, so an upgrade that drops the slot is seen) does not declare the
-    /// slot. [`PluginStoreError::Invalid`] for an empty slot or a base URL
-    /// that is not `http(s)://`. Nothing is stored on an error.
+    /// the same locks as the write. Checked against the manifest read under
+    /// the installation's lock (so an upgrade that lands first is seen):
+    /// [`PluginStoreError::NotFound`] if the installation is gone, its
+    /// manifest does not declare the slot, or the slot is bound per
+    /// connection (`per_connection_of`) and that connection is not bound;
+    /// [`PluginStoreError::Invalid`] for an empty slot, a base URL that is
+    /// not `http(s)://`, a connection that is not a connection name, or one
+    /// other than [`DEFAULT_CONNECTION`](crate::DEFAULT_CONNECTION) on a
+    /// slot without `per_connection_of`. Nothing is stored on an error.
     async fn put_link_binding(
         &self,
         binding: &PluginLinkBinding,
         expected: &LinkSlotState,
     ) -> Result<(), PluginStoreError>;
 
-    /// The installation's link bindings, by slot.
+    /// The installation's link bindings, by slot, then by connection.
     async fn link_bindings(
         &self,
         installation_id: &str,
     ) -> Result<Vec<PluginLinkBinding>, PluginStoreError>;
 
-    /// Where each link slot of the installation stands that was ever set:
-    /// set, or cleared with its last base URL. A slot missing from the map
-    /// was never set. Slots the manifest no longer declares are included.
+    /// Where each link binding of the installation stands that was ever
+    /// set, by (link slot, connection): set, or cleared with its last base
+    /// URL. A key missing from the map was never set. Slots the manifest no
+    /// longer declares are included.
     async fn link_slot_states(
         &self,
         installation_id: &str,
-    ) -> Result<BTreeMap<String, LinkSlotState>, PluginStoreError>;
+    ) -> Result<BTreeMap<LinkKey, LinkSlotState>, PluginStoreError>;
 
-    /// Clear a link slot's binding, whether or not the manifest still
-    /// declares the slot; the slot keeps the removed base URL as its last
-    /// ([`LinkSlotState::Cleared`]). Returns the removed binding; `None` if
-    /// it was not bound.
+    /// Clear a link slot's binding for one connection, whether or not the
+    /// manifest still declares the slot; it keeps the removed base URL as
+    /// its last ([`LinkSlotState::Cleared`]). Returns the removed binding;
+    /// `None` if it was not bound.
     async fn delete_link_binding(
         &self,
         installation_id: &str,
         slot: &str,
+        connection: &str,
     ) -> Result<Option<PluginLinkBinding>, PluginStoreError>;
 
     /// Append broker journal entries (ADR-0072 §5), in order.

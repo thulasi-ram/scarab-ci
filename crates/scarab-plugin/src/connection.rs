@@ -167,6 +167,19 @@ pub struct PluginConnection {
     /// The Principal subject that last bound it, and when (Unix-ms).
     pub updated_by: String,
     pub updated_at: i64,
+    /// `Some` while an org admin has it suspended (ADR 0097 §7): the broker
+    /// refuses its calls and cuts its streams, and the binding stays.
+    /// Written only by
+    /// [`PluginStore::set_connection_suspended`](crate::PluginStore::set_connection_suspended);
+    /// a bind ignores it, so a re-bind keeps a connection suspended.
+    pub suspended: Option<ConnectionSuspension>,
+}
+
+/// Who suspended a connection, and when (Unix-ms) (ADR 0097 §7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionSuspension {
+    pub by: String,
+    pub at: i64,
 }
 
 /// Which of a request's journal rows an entry is. Rows are append-only: a
