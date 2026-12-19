@@ -3,9 +3,7 @@
 
 use std::sync::Arc;
 
-use scarab_engine::ports::{
-    SignedInVia, Upload, UploadStore, UploadTotals, UPLOAD_SWEEP_GRACE_MS,
-};
+use scarab_engine::ports::{SignedInVia, Upload, UploadStore, UploadTotals, UPLOAD_SWEEP_GRACE_MS};
 use scarab_engine::{Clock, RunId, Timestamp};
 use scarab_server::retention::sweep_uploads;
 use scarab_storage::{ObjectStore, StorageError, StoredObject};
@@ -71,8 +69,8 @@ async fn the_sweep_deletes_expired_unclaimed_uploads_after_the_grace() {
         &upload("later", NOW - UPLOAD_SWEEP_GRACE_MS - 1, None),
         UploadTotals::UNLIMITED,
     )
-        .await
-        .unwrap();
+    .await
+    .unwrap();
     let n = sweep_uploads(&db, &store, &clock, "replica-b")
         .await
         .unwrap();
@@ -118,7 +116,9 @@ async fn the_sweep_deletes_an_expired_row_whose_object_was_never_stored() {
     .await
     .unwrap();
     let clock: Arc<dyn Clock> = clock;
-    let n = sweep_uploads(&db, &store, &clock, "replica-a").await.unwrap();
+    let n = sweep_uploads(&db, &store, &clock, "replica-a")
+        .await
+        .unwrap();
     assert_eq!(n, 1);
     assert_eq!(db.upload("no-object").await.unwrap(), None);
 }

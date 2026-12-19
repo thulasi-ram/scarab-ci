@@ -27,8 +27,8 @@ use scarab_engine::ports::{Inserted, SignedInVia, Upload, UploadTotals, UPLOAD_T
 use scarab_engine::{DbError, Timestamp};
 use scarab_identity::{Action, PrincipalTokenKind};
 
-use crate::auth::{authorize_scoped_caller, AuthVia, Caller};
 use crate::api::runs::create::refuse_unreachable_repo;
+use crate::auth::{authorize_scoped_caller, AuthVia, Caller};
 use crate::base::error::ApiError;
 use crate::state::{AppState, NoSlot};
 
@@ -296,9 +296,9 @@ async fn read_capped(
     let mut buf: Vec<u8> = Vec::with_capacity(reserve as usize);
     let mut stream = body.into_data_stream();
     loop {
-        let next = tokio::time::timeout(idle, stream.next()).await.map_err(|_| {
-            timed_out(format!("no bytes arrived for {} seconds", idle.as_secs()))
-        })?;
+        let next = tokio::time::timeout(idle, stream.next())
+            .await
+            .map_err(|_| timed_out(format!("no bytes arrived for {} seconds", idle.as_secs())))?;
         let Some(chunk) = next else {
             break;
         };

@@ -122,8 +122,11 @@ pub trait UploadStore: Send + Sync {
     /// it together would hold more than `limit.bytes`. The count and the
     /// insert are one step per uploader: two inserts at once cannot both
     /// pass the limit. Its id is new: a second insert of one id fails.
-    async fn insert_upload(&self, upload: &Upload, limit: UploadTotals)
-        -> Result<Inserted, DbError>;
+    async fn insert_upload(
+        &self,
+        upload: &Upload,
+        limit: UploadTotals,
+    ) -> Result<Inserted, DbError>;
 
     /// Delete the unclaimed Upload `id`: one whose file could not be
     /// stored. A claimed Upload is kept. No-op when there is none.

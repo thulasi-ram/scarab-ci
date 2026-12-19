@@ -10252,7 +10252,7 @@
             }
           },
           "400": {
-            "description": "no `filename`, a `filename` empty once control and bidirectional characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early"
+            "description": "no `filename`, a `filename` empty once control, bidirectional and other invisible characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early"
           },
           "403": {
             "description": "the caller may not write in the Project, a cookie request without its CSRF token, an API token whose operation list does not name `repo.upload`, or an app (an OAuth token or a Plugin): only a person uploads a file"
@@ -10261,7 +10261,10 @@
             "description": "the org has no such Project"
           },
           "408": {
-            "description": "the body was not received within 5 minutes; nothing is stored"
+            "description": "the body was not received within 2 minutes, or no bytes arrived for 30 seconds; nothing is stored. JSON `{code: \"upload_timed_out\", message}`"
+          },
+          "409": {
+            "description": "the repository is unreachable: its forge connection no longer covers it, so no Run of it could take the file"
           },
           "413": {
             "description": "the body is larger than the server's cap (`SCARAB_FILE_PARAM_MAX_BYTES`, at most 10 MiB) or the request's `max_size`; nothing is stored. JSON `{code: \"upload_too_large\", message}`"
@@ -10270,7 +10273,7 @@
             "description": "the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later"
           },
           "503": {
-            "description": "this server reads as many uploads as it allows at once, or has no object storage; try again later"
+            "description": "this server reads as many uploads as it allows at once, has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later"
           }
         },
         "security": [

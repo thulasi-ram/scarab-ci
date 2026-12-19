@@ -129,7 +129,9 @@ impl scarab_storage::ObjectStore for FailingPut {
         Err(scarab_storage::StorageError::NotFound)
     }
     async fn put(&self, _key: &str, _data: Vec<u8>) -> Result<(), scarab_storage::StorageError> {
-        Err(scarab_storage::StorageError::Backend("the bucket is down".into()))
+        Err(scarab_storage::StorageError::Backend(
+            "the bucket is down".into(),
+        ))
     }
     async fn delete(&self, _key: &str) -> Result<(), scarab_storage::StorageError> {
         self.deletes.fetch_add(1, Ordering::SeqCst);

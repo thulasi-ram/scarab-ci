@@ -396,7 +396,11 @@ impl InMemoryState {
     }
 
     fn forget_upload(&mut self, id: &str) {
-        if self.uploads.get(id).is_some_and(|u| u.claimed_by_run.is_none()) {
+        if self
+            .uploads
+            .get(id)
+            .is_some_and(|u| u.claimed_by_run.is_none())
+        {
             self.uploads.remove(id);
         }
     }

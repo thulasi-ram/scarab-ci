@@ -13,8 +13,7 @@ pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
 
 mod uploads;
 pub use uploads::{
-    Inserted, SignedInVia, Upload, UploadStore, UploadTotals, UPLOAD_SWEEP_GRACE_MS,
-    UPLOAD_TTL_MS,
+    Inserted, SignedInVia, Upload, UploadStore, UploadTotals, UPLOAD_SWEEP_GRACE_MS, UPLOAD_TTL_MS,
 };
 
 use async_trait::async_trait;

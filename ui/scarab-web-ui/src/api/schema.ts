@@ -16966,7 +16966,7 @@ export interface operations {
                     "application/json": components["schemas"]["UploadResponse"];
                 };
             };
-            /** @description no `filename`, a `filename` empty once control and bidirectional characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early */
+            /** @description no `filename`, a `filename` empty once control, bidirectional and other invisible characters are removed or longer than 255 characters, `max_size` 0, an unknown query key, or a body that ended early */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16987,8 +16987,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the body was not received within 5 minutes; nothing is stored */
+            /** @description the body was not received within 2 minutes, or no bytes arrived for 30 seconds; nothing is stored. JSON `{code: "upload_timed_out", message}` */
             408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the repository is unreachable: its forge connection no longer covers it, so no Run of it could take the file */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17008,7 +17015,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description this server reads as many uploads as it allows at once, or has no object storage; try again later */
+            /** @description this server reads as many uploads as it allows at once, has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later */
             503: {
                 headers: {
                     [name: string]: unknown;

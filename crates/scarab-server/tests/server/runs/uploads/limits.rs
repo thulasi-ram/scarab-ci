@@ -142,22 +142,27 @@ async fn a_stalled_body_times_out_and_frees_its_slot() {
     let wes = w.h.browser_session(scoped("wes")).await;
     // The sender stays alive and sends nothing: the body never ends.
     let (body, _polled, _tx) = gated_body();
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("slow", ""), Auth::Cookie(&wes), body))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("slow", ""), Auth::Cookie(&wes), body))
+            .await;
     assert_eq!(st, StatusCode::REQUEST_TIMEOUT, "{answer}");
     assert_eq!(answer["code"], "upload_timed_out", "{answer}");
     assert!(
-        answer["message"].as_str().unwrap().contains("within 60 seconds"),
+        answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("within 60 seconds"),
         "{answer}"
     );
     assert_eq!(w.objects().await, 0);
     assert_eq!(w.rows_of("wes").await, 0);
 
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("next", ""), Auth::Cookie(&wes), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("next", ""),
+            Auth::Cookie(&wes),
+            Body::from("x"),
+        ))
         .await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
 }
@@ -178,21 +183,26 @@ async fn an_idle_body_times_out_and_frees_its_slot() {
     let wes = w.h.browser_session(scoped("wes")).await;
     let (body, _polled, tx) = gated_body();
     tx.send(Ok(Bytes::from_static(b"first"))).await.unwrap();
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("idle", ""), Auth::Cookie(&wes), body))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("idle", ""), Auth::Cookie(&wes), body))
+            .await;
     assert_eq!(st, StatusCode::REQUEST_TIMEOUT, "{answer}");
     assert!(
-        answer["message"].as_str().unwrap().contains("no bytes arrived"),
+        answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("no bytes arrived"),
         "{answer}"
     );
     assert_eq!(w.objects().await, 0);
     drop(tx);
 
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("next", ""), Auth::Cookie(&wes), Body::from("x")))
+    let (st, answer) =
+        w.h.send(upload_req(
+            &uri("next", ""),
+            Auth::Cookie(&wes),
+            Body::from("x"),
+        ))
         .await;
     assert_eq!(st, StatusCode::CREATED, "{answer}");
 }
@@ -220,16 +230,19 @@ async fn a_file_that_cannot_be_stored_leaves_no_row() {
     let wes = h.browser_session(scoped("wes")).await;
     for name in ["one", "two"] {
         let (st, answer) = h
-            .send(upload_req(&uri(name, ""), Auth::Cookie(&wes), Body::from("x")))
+            .send(upload_req(
+                &uri(name, ""),
+                Auth::Cookie(&wes),
+                Body::from("x"),
+            ))
             .await;
         assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{name}: {answer}");
     }
     use scarab_engine::stores::UploadStore;
-    let held = h
-        .db
-        .unclaimed_uploads_of("wes", Timestamp(h.now().await))
-        .await
-        .unwrap();
+    let held =
+        h.db.unclaimed_uploads_of("wes", Timestamp(h.now().await))
+            .await
+            .unwrap();
     assert_eq!(held.count, 0, "a failed upload left its row");
     assert_eq!(store.deletes(), 2, "each failed put's key was deleted");
 }

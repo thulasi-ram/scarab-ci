@@ -128,9 +128,12 @@ async fn insert_limit_contract(db: &dyn UploadStore) {
     db.insert_upload(&upload("old", "amy", 100, 1, None), UploadTotals::UNLIMITED)
         .await
         .unwrap();
-    db.insert_upload(&upload("cl", "amy", 100, 900, Some("r1")), UploadTotals::UNLIMITED)
-        .await
-        .unwrap();
+    db.insert_upload(
+        &upload("cl", "amy", 100, 900, Some("r1")),
+        UploadTotals::UNLIMITED,
+    )
+    .await
+    .unwrap();
     let insert = |id: &'static str, size: u64| async move {
         db.insert_upload(&upload(id, "amy", size, 200, None), limit)
             .await
@@ -150,7 +153,10 @@ async fn insert_limit_contract(db: &dyn UploadStore) {
     );
 
     db.forget_upload("cl").await.unwrap();
-    assert!(db.upload("cl").await.unwrap().is_some(), "a claimed Upload stays");
+    assert!(
+        db.upload("cl").await.unwrap().is_some(),
+        "a claimed Upload stays"
+    );
     db.forget_upload("b").await.unwrap();
     db.forget_upload("nope").await.unwrap();
     assert_eq!(db.upload("b").await.unwrap(), None);

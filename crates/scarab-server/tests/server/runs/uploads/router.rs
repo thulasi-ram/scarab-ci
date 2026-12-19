@@ -279,10 +279,9 @@ async fn an_upload_to_an_unreachable_repository_is_409() {
     .await
     .unwrap();
     let (body, polled) = tripwire_body();
-    let (st, answer) = w
-        .h
-        .send(upload_req(&uri("x", ""), Auth::Cookie(&wes), body))
-        .await;
+    let (st, answer) =
+        w.h.send(upload_req(&uri("x", ""), Auth::Cookie(&wes), body))
+            .await;
     assert_eq!(st, StatusCode::CONFLICT, "{answer}");
     assert!(!polled.load(Ordering::SeqCst), "the body was read");
     assert_eq!(w.objects().await, 0);
