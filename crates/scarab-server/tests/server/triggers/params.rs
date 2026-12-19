@@ -460,28 +460,33 @@ async fn dispatch_of_a_pipeline_with_a_file_input_needs_a_persons_upload() {
     assert!(db.list_runs(100).await.unwrap().is_empty());
 }
 
-/// A Run whose IR declares `inputs`, with `notes` stored as a dispatch
-/// pins a file and its root recorded, and one Step of `spec`.
+/// A Run whose IR declares `inputs` and holds `steps`, with `notes`
+/// stored as a dispatch pins a file, its root recorded when `stored_row`,
+/// and one Step of `spec`.
 async fn file_run(
     db: &InMemoryDb,
     run: &RunId,
     step: &StepId,
     inputs: serde_json::Value,
+    steps: serde_json::Value,
     spec: StepSpec,
+    stored_row: bool,
 ) {
     db.create_run(run, 2, 1, Timestamp(1_000)).await.unwrap();
-    db.insert_run_file_roots(
-        run,
-        &[scarab_engine::ports::RunFileRoot {
-            param: "notes".into(),
-            path: "notes/release.md".into(),
-            root: "cd".repeat(32),
-            upload_id: None,
-        }],
-        Timestamp(1_000),
-    )
-    .await
-    .unwrap();
+    if stored_row {
+        db.insert_run_file_roots(
+            run,
+            &[scarab_engine::ports::RunFileRoot {
+                param: "notes".into(),
+                path: "notes/release.md".into(),
+                root: "cd".repeat(32),
+                upload_id: None,
+            }],
+            Timestamp(1_000),
+        )
+        .await
+        .unwrap();
+    }
     db.set_run_params(
         run,
         &std::collections::BTreeMap::from([(
@@ -496,7 +501,7 @@ async fn file_run(
         &json!({
             "ir_version": scarab_pipeline::IR_VERSION_FILE_PARAMS,
             "interface": { "inputs": inputs },
-            "steps": []
+            "steps": steps
         }),
     )
     .await
@@ -526,7 +531,9 @@ async fn a_file_input_renders_as_its_declared_path() {
         &run,
         &step,
         json!([{ "name": "notes", "type": "file", "path": "notes/release.md" }]),
+        json!([]),
         spec,
+        true,
     )
     .await;
 
@@ -535,7 +542,8 @@ async fn a_file_input_renders_as_its_declared_path() {
     sched.tick(&run).await.unwrap();
 
     let launches = exec.launches.lock().unwrap().clone();
-    assert_eq!(launches.len(), 1, "launched once");
+    let events = format!("{:?}", db.events(&run).await.unwrap());
+    assert_eq!(launches.len(), 1, "launched once: {events}");
     let (cmd, env) = &launches[0];
     assert_eq!(
         cmd,
@@ -549,28 +557,84 @@ async fn a_file_input_renders_as_its_declared_path() {
     assert!(!text.contains("sha256") && !text.contains("evil"), "{text}");
 }
 
-/// A stored file value whose Run declares no file input to give its path
-/// (an interface that does not read) fails the Step at launch, and nothing
-/// is launched: the object never renders as JSON.
+/// A stored file value whose Run's declared inputs do not read: with no
+/// file row, render fails the Step (the object never renders as JSON);
+/// with a row, the launch cannot place the file and fails the Step first.
+/// Nothing is launched either way.
 /// Kills: a render that drops an unreadable interface and passes the
-/// stored object through.
+/// stored object through; a launch that places a file it cannot match to
+/// a declared input.
 #[tokio::test]
-async fn a_stored_file_with_no_declared_input_fails_the_launch() {
+async fn a_stored_file_with_no_readable_declared_input_fails_the_launch() {
+    for (stored_row, want) in [
+        (false, "launch parameter `notes` holds a file"),
+        (true, "the Run's declared inputs could not be read"),
+    ] {
+        let db = Arc::new(InMemoryDb::new());
+        let clock = Arc::new(FakeClock::new(1_000));
+        let run = RunId("r-corrupt".into());
+        let step = StepId("read".into());
+        file_run(
+            &db,
+            &run,
+            &step,
+            json!("not a list"),
+            json!([]),
+            interp_spec(),
+            stored_row,
+        )
+        .await;
+
+        let exec = Arc::new(RecordingExec::default());
+        let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+        for _ in 0..3 {
+            sched.tick(&run).await.unwrap();
+        }
+        assert!(
+            exec.launches.lock().unwrap().is_empty(),
+            "stored_row={stored_row}: nothing launched"
+        );
+        let events = format!("{:?}", db.events(&run).await.unwrap());
+        assert!(events.contains(want), "stored_row={stored_row}: {events}");
+    }
+}
+
+/// A `skip_when` reads a file input as its declared path: the Step whose
+/// condition compares it to the path is skipped, and never launched.
+/// Kills: a `skip_when` that reads the stored object and so never matches
+/// the path an author wrote.
+#[tokio::test]
+async fn a_skip_when_reads_a_file_input_as_its_path() {
     let db = Arc::new(InMemoryDb::new());
     let clock = Arc::new(FakeClock::new(1_000));
-    let run = RunId("r-corrupt".into());
+    let run = RunId("r-skip".into());
     let step = StepId("read".into());
-    file_run(&db, &run, &step, json!("not a list"), interp_spec()).await;
+    file_run(
+        &db,
+        &run,
+        &step,
+        json!([{ "name": "notes", "type": "file", "path": "notes/release.md" }]),
+        json!([{
+            "id": "read",
+            "image": "busybox",
+            "skip_when": "inputs.notes == 'notes/release.md'"
+        }]),
+        interp_spec(),
+        true,
+    )
+    .await;
 
     let exec = Arc::new(RecordingExec::default());
     let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
     for _ in 0..3 {
         sched.tick(&run).await.unwrap();
     }
-    assert!(exec.launches.lock().unwrap().is_empty(), "nothing launched");
     let events = format!("{:?}", db.events(&run).await.unwrap());
-    assert!(
-        events.contains("launch parameter `notes` holds a file"),
+    assert!(exec.launches.lock().unwrap().is_empty(), "{events}");
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert_eq!(
+        steps[0].status,
+        scarab_engine::StepStatus::Skipped,
         "{events}"
     );
 }

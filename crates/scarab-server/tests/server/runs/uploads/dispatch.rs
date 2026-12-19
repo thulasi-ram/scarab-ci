@@ -49,6 +49,7 @@ const CLOSED: &str = "http://127.0.0.1:9";
 
 const NOTES: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: read, image: busybox }]\n";
 const SMALL: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md, max_size: 4 }\nsteps: [{ id: read, image: busybox }]\n";
+const WHEN: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nconcurrency:\n  group: \"g-${{ inputs.notes }}\"\nsteps:\n  - { id: kept, image: busybox, when: \"inputs.notes == 'notes/release.md'\" }\n  - { id: off, image: busybox, when: \"inputs.notes != 'notes/release.md'\" }\n";
 const TWO: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: a, type: file, path: a.md }\n    - { name: b, type: file, path: b.md }\nsteps: [{ id: read, image: busybox }]\n";
 
 fn forge() -> FakeForge {
@@ -56,6 +57,7 @@ fn forge() -> FakeForge {
         .with_file(".scarab/notes.yaml", NOTES)
         .with_file(".scarab/small.yaml", SMALL)
         .with_file(".scarab/two.yaml", TWO)
+        .with_file(".scarab/when.yaml", WHEN)
         .with_commit("refs/heads/main", SHA)
 }
 
@@ -63,21 +65,38 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Holds a call where a test needs it: once armed, the next call says it
-/// arrived and waits until the test opens the gate.
+/// Holds a call where a test needs it: once armed, the next call (after
+/// `skip` more) says it arrived and waits until the test opens the gate.
 #[derive(Default)]
 struct Gate {
     armed: AtomicBool,
+    skip: AtomicUsize,
     reached: Notify,
     open: Notify,
 }
 
 impl Gate {
     fn arm(&self) {
+        self.arm_after(0);
+    }
+
+    /// Let `skip` calls through, then hold the next one.
+    fn arm_after(&self, skip: usize) {
+        self.skip.store(skip, Ordering::SeqCst);
         self.armed.store(true, Ordering::SeqCst);
     }
 
     async fn pass(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        if self
+            .skip
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return;
+        }
         if self.armed.swap(false, Ordering::SeqCst) {
             self.reached.notify_one();
             self.open.notified().await;
@@ -112,10 +131,12 @@ impl ObjectStore for Staging {
     }
 }
 
-/// The Data Depot on a real port, with a gate in front of its blob PUTs.
+/// The Data Depot on a real port, with a gate in front of its blob PUTs and
+/// a count of its `422` answers to drain records.
 struct Depot {
     base: String,
     blob_gate: Arc<Gate>,
+    incomplete: Arc<AtomicUsize>,
     _warm: tempfile::TempDir,
     _cold: Arc<tempfile::TempDir>,
     pool: sqlx::PgPool,
@@ -154,17 +175,24 @@ impl Depot {
         )
         .unwrap();
         let blob_gate = Arc::new(Gate::default());
-        let gate = blob_gate.clone();
+        let incomplete = Arc::new(AtomicUsize::new(0));
+        let (gate, count) = (blob_gate.clone(), incomplete.clone());
         let app = app.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
-                let gate = gate.clone();
+                let (gate, count) = (gate.clone(), count.clone());
                 async move {
                     if req.method() == axum::http::Method::PUT
                         && req.uri().path().starts_with("/v1/cas/blobs/")
                     {
                         gate.pass().await;
                     }
-                    next.run(req).await
+                    let record = req.method() == axum::http::Method::POST
+                        && req.uri().path() == "/v1/drains";
+                    let resp = next.run(req).await;
+                    if record && resp.status() == StatusCode::UNPROCESSABLE_ENTITY {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                    resp
                 }
             },
         ));
@@ -176,6 +204,7 @@ impl Depot {
         Depot {
             base: format!("http://{addr}"),
             blob_gate,
+            incomplete,
             _warm: warm,
             _cold: cold,
             pool,
@@ -635,17 +664,16 @@ async fn an_app_cannot_name_an_upload() {
             &app,
         )
         .await;
-    assert!(
-        st == StatusCode::FORBIDDEN || st == StatusCode::UNAUTHORIZED,
-        "{st}: {b}"
-    );
+    // An OAuth token does not authenticate on the core routes at all; a
+    // Plugin's handle is refused in the handler (plugin/api.rs).
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{b}");
     assert_eq!(w.runs().await, 0);
     assert_eq!(w.staging.gets.load(Ordering::SeqCst), 0);
     assert_eq!(w.upload_row(&id).await.claimed_by_run, None);
 }
 
 /// Another Run takes the Upload after this dispatch checked it and before
-/// it claims it: 409 `upload_claimed` naming this Run, which is Failed with
+/// it claims it: 409 `upload_not_claimed` naming this Run, which is Failed with
 /// the reason and never ran, has no file row, and the other Run keeps its
 /// claim.
 /// Kills: a claim that is not a compare-and-set; a Run left Pending or
@@ -690,7 +718,7 @@ async fn a_claim_lost_after_the_first_row_fails_the_run_and_keeps_the_winners() 
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["code"], "upload_claimed", "{body}");
+    assert_eq!(body["code"], "upload_not_claimed", "{body}");
     let run = named_run(&body);
     assert_ne!(run, winner);
     assert_eq!(
@@ -709,9 +737,10 @@ async fn a_claim_lost_after_the_first_row_fails_the_run_and_keeps_the_winners() 
 
 /// The Data Depot does not answer: 503 `file_not_stored` naming the Run,
 /// which is Failed with the reason and never ran, and the Upload is free
-/// again.
+/// again. Neither the answer nor the reason names the Depot's address.
 /// Kills: a Depot failure that leaves the Run Pending, or the Upload
-/// claimed by a Run that will never use it.
+/// claimed by a Run that will never use it; an internal address leaked to
+/// the caller.
 #[tokio::test]
 async fn a_depot_that_does_not_answer_fails_the_run_and_frees_the_upload() {
     let w = world(Some(CLOSED)).await;
@@ -727,11 +756,58 @@ async fn a_depot_that_does_not_answer_fails_the_run_and_frees_the_upload() {
         Some(RunStatus::Failed)
     );
     let reason = creation_failure(w.h.db.as_ref(), &run).await;
-    assert!(
-        reason.starts_with("the file could not be stored; nothing ran: the Data Depot"),
-        "{reason}"
+    assert_eq!(
+        reason,
+        "the file could not be stored; nothing ran: the Data Depot did not store the file"
     );
+    assert!(!b.to_string().contains("127.0.0.1"), "{b}");
     no_attempts(w.h.db.as_ref(), &run).await;
+    assert_eq!(w.upload_row(&id).await.claimed_by_run, None);
+}
+
+/// The staged bytes change after the check and before the copy: the store
+/// reads them again, finds they no longer match the Upload, and fails the
+/// Run; no file row, and the Upload is free again.
+/// Kills: a store that copies bytes it did not check against the record.
+#[tokio::test]
+async fn bytes_changed_after_the_check_fail_the_run_before_the_copy() {
+    let w = world(Some(CLOSED)).await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let id = w.upload(&s, b"hello").await;
+
+    // The check's read passes; the store's read is held.
+    w.staging.gate.arm_after(1);
+    let app = w.h.app.clone();
+    let req = cookie_req(
+        "POST",
+        "/v1/repos/acme/web/dispatch",
+        Some(dispatch_body("notes", json!({ "notes": { "upload": id } }))),
+        &s,
+    );
+    let pending = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
+    w.staging.gate.reached.notified().await;
+    w.staging
+        .inner
+        .put(&format!("uploads/{id}"), b"jello".to_vec())
+        .await
+        .unwrap();
+    w.staging.gate.open.notify_one();
+
+    let resp = pending.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], "file_not_stored", "{body}");
+    let run = named_run(&body);
+    assert_eq!(
+        w.h.db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Failed)
+    );
+    let reason = creation_failure(w.h.db.as_ref(), &run).await;
+    assert!(reason.contains("no longer matches its record"), "{reason}");
+    assert!(w.h.db.run_file_roots(&run).await.unwrap().is_empty());
     assert_eq!(w.upload_row(&id).await.claimed_by_run, None);
 }
 
@@ -893,7 +969,52 @@ async fn a_store_is_idempotent_per_fence_and_works_across_replicas() {
         .unwrap()
         .expect("the record");
     assert_eq!(record.root, through_b.0);
+    assert!(
+        b.incomplete.load(Ordering::SeqCst) >= 1,
+        "replica b answered the record with drain_state_incomplete while the bytes sat in \
+         the lingering replica's open tail pack, and the store retried"
+    );
     a.cleanup().await;
+}
+
+/// A dispatch's `when:` and concurrency group read a file input as its
+/// declared path: the Step whose `when:` compares it to the path is kept,
+/// the other is skipped, and the group is stored with the path in it.
+/// Kills: a Run created with the pinned object (or nothing) in `when:` and
+/// the concurrency key.
+#[tokio::test]
+async fn when_and_the_concurrency_group_read_a_file_input_as_its_path() {
+    let Some(depot) = Depot::start().await else {
+        return;
+    };
+    let w = world(Some(&depot.base)).await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let id = w.upload(&s, b"hello").await;
+
+    let (st, b) = w
+        .h
+        .cookie(
+            "POST",
+            "/v1/repos/acme/web/dispatch",
+            Some(dispatch_body("when", json!({ "notes": { "upload": id } }))),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let run = RunId(b["id"].as_str().unwrap().to_string());
+    let steps = w.h.db.steps_of_run(&run).await.unwrap();
+    let status = |id: &str| steps.iter().find(|s| s.step.0 == id).unwrap().status;
+    assert_ne!(status("kept"), scarab_engine::StepStatus::Skipped);
+    assert_eq!(status("off"), scarab_engine::StepStatus::Skipped);
+    let (group, _) = w
+        .h
+        .db
+        .run_concurrency(&run)
+        .await
+        .unwrap()
+        .expect("a concurrency group");
+    assert!(group.ends_with(":g-notes/release.md"), "{group}");
+    depot.cleanup().await;
 }
 
 /// A `run.create` Policy reads `file_inputs` and denies the Run before any
