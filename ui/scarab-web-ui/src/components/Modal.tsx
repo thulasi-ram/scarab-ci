@@ -42,6 +42,7 @@ export default function Modal(props: {
   children: JSX.Element;
 }) {
   const titleId = createUniqueId();
+  const purposeId = createUniqueId();
   let dialog: HTMLDivElement | undefined;
   let downOnScrim = false;
   const close = () => {
@@ -51,8 +52,9 @@ export default function Modal(props: {
   onMount(() => {
     const opener = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
+      if (!dialog || !takesKeys(dialog, e)) return;
       if (e.key === "Escape") close();
-      else if (e.key === "Tab" && dialog) keepTabInside(dialog, e);
+      else if (e.key === "Tab") keepTabInside(dialog, e);
     };
     document.addEventListener("keydown", onKey);
     onCleanup(() => {
@@ -82,6 +84,7 @@ export default function Modal(props: {
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-describedby={props.purpose ? purposeId : undefined}
           tabindex="-1"
         >
           <div class="dlg-h">
@@ -92,10 +95,12 @@ export default function Modal(props: {
               <Show when={props.icon}>
                 <Icon icon={props.icon!} size={18} />
               </Show>
-              {props.title}
+              <span class="dlg-tt">{props.title}</span>
             </h2>
             <Show when={props.purpose}>
-              <p class="dlg-p">{props.purpose}</p>
+              <p class="dlg-p" id={purposeId}>
+                {props.purpose}
+              </p>
             </Show>
             <button class="dlg-x" type="button" aria-label="Close" onClick={close} disabled={props.busy}>
               <Icon icon="x" size={16} />
@@ -122,12 +127,20 @@ export default function Modal(props: {
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** Wrap Tab at the dialog's edges, so focus never reaches the page behind
- * the scrim. Only the top dialog wraps: one opened over another (a step-up
- * over a form) is portalled after it, so it is the last `.dlg` in the page. */
-function keepTabInside(dialog: HTMLElement, e: KeyboardEvent) {
+/** Whether this dialog answers Escape and Tab: only the top one does. One
+ * opened over another (a step-up over a form) is portalled after it, so it is
+ * the last `.dlg` in the page; the command palette sits above every dialog,
+ * so while it is open, or the key comes from inside it, no dialog answers. */
+function takesKeys(dialog: HTMLElement, e: KeyboardEvent): boolean {
   const open = document.querySelectorAll(".dlg");
-  if (open[open.length - 1] !== dialog) return;
+  if (open[open.length - 1] !== dialog) return false;
+  const from = e.target instanceof Element ? e.target : null;
+  return !from?.closest(".cmdk") && !document.querySelector(".cmdk");
+}
+
+/** Wrap Tab at the dialog's edges, so focus never reaches the page behind
+ * the scrim. */
+function keepTabInside(dialog: HTMLElement, e: KeyboardEvent) {
   const controls = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
   if (controls.length === 0) {
     e.preventDefault();

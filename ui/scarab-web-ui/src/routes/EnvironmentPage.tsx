@@ -702,17 +702,27 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const [editing, setEditing] = createSignal<GrantDraft | null>(null);
   const [loadError, setLoadError] = createSignal<string | null>(null);
 
-  /** Read a project's current grant, then open the dialog on it. */
+  /** Open the dialog, clearing an earlier load failure. */
+  const open = (draft: GrantDraft) => {
+    setLoadError(null);
+    setEditing(draft);
+  };
+  /** Read a project's current grant, then open the dialog on it. A read that
+   *  returns after a later one started, or after a dialog opened meanwhile,
+   *  is dropped, so it never replaces a dialog someone is typing in. */
   const loading = useBusy();
-  const edit = (name: string) =>
+  let latest = 0;
+  const edit = (name: string) => {
+    const ticket = ++latest;
     void loading.run(name, async () => {
       setLoadError(null);
       try {
         const listed = (await listEnvironmentProjects(props.org, props.env)).find((p) =>
           sameProjectName(p.project, name),
         );
+        if (ticket !== latest || editing()) return;
         const grant = listed?.privilege_grant;
-        setEditing({
+        open({
           project: name,
           tag: listedGrantTag(listed),
           permitOverlay: grant?.permit_k8s_overlay ?? false,
@@ -726,9 +736,11 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
               : [blankGrantRow()],
         });
       } catch (e) {
+        if (ticket !== latest || editing()) return;
         setLoadError(e instanceof Error ? e.message : `Could not load ${name}'s grant.`);
       }
     });
+  };
 
   return (
     <>
@@ -739,9 +751,11 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
         head={
           <button
             class="btn btn-ghost btn-sm"
-            onClick={() =>
-              setEditing({ project: null, tag: null, permitOverlay: false, rows: [blankGrantRow()] })
-            }
+            onClick={() => {
+              // A read still in flight for a row is now stale.
+              latest++;
+              open({ project: null, tag: null, permitOverlay: false, rows: [blankGrantRow()] });
+            }}
           >
             <Icon icon="plus" size={14} /> Grant privileges
           </button>
@@ -756,7 +770,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
             <BusyButton
               class="btn btn-ghost btn-sm"
               busy={loading.busy(p.project)}
-              busyLabel="Loading…"
+              busyLabel="loading…"
               onClick={() => edit(p.project)}
             >
               {p.hasGrant ? "edit grant" : "grant"}
@@ -848,8 +862,6 @@ function GrantDialog(props: {
     <Modal
       eyebrow={`${props.org} · ${props.env}`}
       title={fixed !== null ? `Privileges for ${fixed}` : "Grant privileges"}
-      // Wide: an image digest is 71 characters of Mono.
-      size="wide"
       purpose="Image digests and a raw k8s_overlay this project's steps may use here. Saving replaces the project's whole grant."
       busy={saving()}
       onClose={props.onClose}

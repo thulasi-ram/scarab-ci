@@ -4914,6 +4914,10 @@ code.c { font: var(--t-mono); color: var(--copper); }
   font: var(--t-title);
   line-height: 1.25; color: var(--soft-white);
 }
+.dlg-t > svg { flex: none; }
+/* A long name with no spaces (a step id) wraps rather than running under
+   the close button. */
+.dlg-tt { min-width: 0; overflow-wrap: anywhere; }
 .dlg-p { margin: 6px 0 0; font: var(--t-body); line-height: 1.5; color: var(--sage); }
 .dlg-x {
   position: absolute; top: 16px; right: 16px; display: inline-flex; padding: 4px;
