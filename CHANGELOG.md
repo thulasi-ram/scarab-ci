@@ -99,7 +99,9 @@ release.yml uses that version's section as the GitHub Release text. See
   image exits on that flag, so the Step fails instead of publishing the file.
 - `scarab run` with `--param` or `--file` reads the Pipeline's interface first and, when `--sha`
   is not given, pins the dispatch to the commit it read. If the ref moves between the two, the
-  dispatch answers 409 and starts no Run; run the command again.
+  dispatch answers 409 and starts no Run; run the command again. A token without `repo.read` can
+  still run `--param` alone: the CLI then skips the check and sends the dispatch as before;
+  `--file` needs `repo.read`.
 - This release adds migration 0145 (`run_file_inputs`, and two indexes on `uploads`). To go back,
   scale the servers to zero and run `rollback/0145_revert.sql`; it forgets where each Run's file is
   stored, and the files stay in the Data Depot until they expire with the Run's other data.
@@ -170,8 +172,8 @@ release.yml uses that version's section as the GitHub Release text. See
   `file_params` (`name`, `filename`, `size`, `sha256`, `path`, `uploader`, `uploaded_at`, and
   `from_run` as `{id, number}`). See [With the API](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#with-the-api).
 - **A library takes a file input.** A library declares `type: file` with its own `path:`, and a
-  caller binds it only as `${{ inputs.<name> }}` of one of its own file inputs, through any
-  number of nested invokes. The library's Steps find the Run's file at the library's path, and
+  caller binds it only as `${{ inputs.<name> }}` of one of its own file inputs, through nested
+  invokes. The library's Steps find the Run's file at the library's path, and
   `${{ inputs.<name> }}` there is that path. The caller's input must not allow a larger file than
   the library's `max_size`, and a Run stores its files at 16 places at most. An installed (`lib:`)
   library with a file input installs. See [Library Steps](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#library-steps).
@@ -183,7 +185,9 @@ release.yml uses that version's section as the GitHub Release text. See
   `run:<run id>` for a file input and refuses anything else; it cannot upload. An app (a Plugin
   acting for someone) may reuse a file only from a Run of the same Pipeline file, for the same
   input (403 otherwise). `trigger_run` now also needs `repo.read` and `run.read`: org admins
-  reinstall the MCP plugin from its new commit to take them. See [Agents](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#agents).
+  upgrade the MCP plugin installation to the plugin commit that adds them (**Upgrade**, with a
+  passkey; connected apps stay connected). `trigger_run` with any parameters reads the interface,
+  so it needs `repo.read` ticked as well as `repo.dispatch`. See [Agents](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#agents).
 - **What a dispatch with a file answers when it does not start the Run.** 400 when the upload is
   not one of your unexpired uploads in this Project (one message for each of these cases), is
   larger than the input takes, or no longer matches its record; 403 for an app (an OAuth token or

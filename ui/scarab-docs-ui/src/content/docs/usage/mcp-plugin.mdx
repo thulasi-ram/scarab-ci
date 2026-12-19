@@ -29,11 +29,12 @@ The consent page ticks the reads and leaves the four writes unticked. Tick a wri
 want Claude to be able to do it. Each write tool makes one write per call, and the Run's events
 record that it came through this app, beside your name.
 
-`trigger_run` reads the pipeline's interface when it is given parameters, and starts the Run at
-the commit it read. It reuses a file only from a Run of the same pipeline, for the same input
-(see [Agents](/scarab-ci/usage/file-parameters/#agents)). An installation from before this
-release does not have `repo.read` and `run.read` on `trigger_run`: reinstall the plugin to add
-them.
+`trigger_run` reads the pipeline's interface when it is given parameters, so it then needs
+`repo.read` as well as `repo.dispatch`, and starts the Run at the commit it read. It reuses a file
+only from a Run of the same pipeline file, for the same input (see
+[Agents](/scarab-ci/usage/file-parameters/#agents)). An installation of an earlier plugin commit
+cannot reuse a file: upgrade it to a commit whose manifest gives `trigger_run` `repo.read` and
+`run.read` ([Upgrade a plugin](/scarab-ci/get-started/deploy-helm/#upgrade-a-plugin)).
 
 ## What Claude cannot do
 

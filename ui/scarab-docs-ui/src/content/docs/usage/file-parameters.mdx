@@ -139,8 +139,9 @@ The `lint` Step finds the uploaded file at `docs/in.md`, and `${{ inputs.doc }}`
 
 ### In the web UI
 
-The Run form shows a file input with its path and size limit. **Choose file** opens a card that
-names the file and says who will be able to download it; **Upload** sends it, with a progress bar
+The Run form shows a file input with its path and size limit. **Choose file** opens the file
+picker. The picked file shows in a card that names it and says who will be able to download it;
+**Upload** sends it, with a progress bar
 and a **Cancel** button. When it finishes the input shows the file's name, size and the start of
 its SHA-256, and **Run** starts the Run.
 
@@ -172,7 +173,9 @@ scarab run acme/web release --ref main --file notes=run:8f1c2a…
   `uploaded notes: release.md, 2 KiB, sha256 …` to stderr. stdout holds only the Run's id.
 - When it read the interface and `--sha` is not given, it sends the commit the interface was read
   at, so the Run uses the inputs it checked.
-- An API token needs `repo.read`, `repo.upload` and `repo.dispatch`.
+- An API token needs `repo.read`, `repo.upload` and `repo.dispatch`, and `run.read` for
+  `--file <name>=run:<run id>`. With only `repo.dispatch`, `--param` still starts a Run: the CLI
+  cannot read the interface, so the server checks the parameters and refuses a file input.
 
 ### With the API
 
@@ -274,7 +277,9 @@ web UI says so and offers a new Run, where you give the file again.
 An agent connected through the [MCP plugin](/scarab-ci/usage/mcp-plugin/) can start a Run with a
 file only by reusing one: `trigger_run` takes `run:<run id>` for a file input. An agent, or any
 app acting for a person, may reuse a file only from a Run of the same Pipeline file and only for
-the same input; anything else is refused with 403 and a message that says which. An app cannot
+the same input; anything else is refused with 403 and a message that says which. The Pipeline
+file is compared by its path at whatever ref the Run uses: a Run of `.scarab/release.yaml` on
+`main` can give its file to a Run of `.scarab/release.yaml` on another branch. An app cannot
 upload a file.
 
 For a file an agent chooses, have it commit the file to the repository through a pull request and
