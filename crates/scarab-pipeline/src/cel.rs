@@ -711,14 +711,37 @@ fn entry_reads(e: &EntryExpr, out: &mut Vec<Read>) {
     }
 }
 
+/// A list of a matrix Step's legs a condition reads (ADR-0095 §1):
+/// `outputs.<name>`, each entry `{matrix, results, status}`, or
+/// `run.steps.<name>`, each entry `{matrix, status}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListName {
+    /// The matrix Step's id, as the condition names it.
+    pub name: String,
+    /// `run.steps.<name>`, not `outputs.<name>`.
+    pub run: bool,
+}
+
+impl ListName {
+    /// The list as written: `outputs.<name>` or `run.steps.<name>`.
+    pub(crate) fn path(&self) -> String {
+        match self.run {
+            true => format!("run.steps.{}", self.name),
+            false => format!("outputs.{}", self.name),
+        }
+    }
+}
+
 /// A read of a Result or a coordinate through a comprehension variable,
 /// `i.results.<name>` or `i.matrix.<name>`, where a macro (`all`, `exists`,
 /// `exists_one`, `map`, `filter`) binds `i` to each entry of the list
-/// `outputs.<list>` (ADR-0095 §4).
+/// `outputs.<list>` or `run.steps.<list>` (ADR-0095 §1, §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LoopRead {
-    /// The `<list>` of `outputs.<list>` the variable ranges over.
+    /// The `<list>` the variable ranges over.
     pub list: String,
+    /// The list is `run.steps.<list>`, not `outputs.<list>`.
+    pub run: bool,
     /// The variable, as written.
     pub var: String,
     /// `results` or `matrix`.
@@ -728,9 +751,9 @@ pub(crate) struct LoopRead {
 }
 
 /// Every [`LoopRead`] of `expr`, by the CEL parser. A variable bound again
-/// by an inner macro is that macro's own. A macro over `outputs.<list>` or
-/// a `filter` of it binds its variable; a macro over anything else does
-/// not.
+/// by an inner macro is that macro's own. A macro over `outputs.<list>`,
+/// `run.steps.<list>` or a `filter` of either binds its variable; a macro
+/// over anything else does not.
 pub(crate) fn loop_reads(expr: &str) -> Result<Vec<LoopRead>, PipelineError> {
     with_program(expr, |program| {
         let mut out = Vec::new();
@@ -748,10 +771,29 @@ fn outputs_list(e: &IdedExpr) -> Option<String> {
     }
 }
 
-/// The `<list>` of `e` when `e` is `outputs.<list>` or a `filter` of it,
-/// whose entries are entries of `outputs.<list>`.
-fn list_range(e: &IdedExpr) -> Option<String> {
-    outputs_list(e).or_else(|| match &e.expr {
+/// The `<list>` of `e` when `e` is `run.steps.<list>` and nothing else.
+fn run_steps_list(e: &IdedExpr) -> Option<String> {
+    let (operand, key, _) = member_of(e)?;
+    let (root, steps, _) = member_of(operand)?;
+    match (&root.expr, steps.as_deref()) {
+        (Expr::Ident(name), Some("steps")) if name.trim_start_matches('.') == "run" => key,
+        _ => None,
+    }
+}
+
+/// The list `e` names when it is `outputs.<list>` or `run.steps.<list>`
+/// and nothing else.
+fn named_list(e: &IdedExpr) -> Option<ListName> {
+    match outputs_list(e) {
+        Some(name) => Some(ListName { name, run: false }),
+        None => run_steps_list(e).map(|name| ListName { name, run: true }),
+    }
+}
+
+/// The list of `e` when `e` is [`named_list`] or a `filter` of one, whose
+/// entries are entries of that list.
+fn list_range(e: &IdedExpr) -> Option<ListName> {
+    named_list(e).or_else(|| match &e.expr {
         Expr::Comprehension(c) => filter_condition(c).and(list_range(&c.iter_range)),
         _ => None,
     })
@@ -784,25 +826,30 @@ fn filter_condition(c: &cel::common::ast::ComprehensionExpr) -> Option<&IdedExpr
     .then_some(cond)
 }
 
-/// What an `approve_when` reads of each list `outputs.<name>`, `name`
-/// among `lists` (ADR-0095 §3): the Result names read through its entries,
-/// by list. A list is read only as `size(<list>)`, or as the range of
-/// `all`, `exists`, `exists_one`, `filter` or `map` (a `filter` of it
-/// counts as the list), with each entry read only as `<e>.status`,
-/// `<e>.matrix.<dimension>` or `<e>.results.<result>`. `Err` names the first
+/// What an `approve_when` reads of each list of a matrix Step's legs
+/// (ADR-0095 §1, §3): `outputs.<name>`, `name` among `lists`, and
+/// `run.steps.<name>`, `name` among `run_lists`. Returns the Result names
+/// read through the entries of each `outputs` list, by list. A list is read
+/// only as `size(<list>)`, or as the range of `all`, `exists`,
+/// `exists_one`, `filter` or `map` (a `filter` of it counts as the list),
+/// with each entry read only as `<e>.status`, `<e>.matrix.<dimension>` or,
+/// in an `outputs` list, `<e>.results.<result>`. `Err` names the first
 /// other use: an index, a field of the list, the list or an entry passed
 /// whole, `<e>.results` whole (`'x' in e.results`). The rule follows what
-/// the condition reads, so no form can test whether a Result is missing.
+/// the condition reads, so no form can test whether a Result is missing,
+/// and no index names a leg by a place that moves when a leg is added.
 pub(crate) fn list_uses(
     expr: &str,
     lists: &std::collections::BTreeSet<&str>,
+    run_lists: &std::collections::BTreeSet<&str>,
 ) -> Result<BTreeMap<String, std::collections::BTreeSet<String>>, String> {
-    if lists.is_empty() {
+    if lists.is_empty() && run_lists.is_empty() {
         return Ok(BTreeMap::new());
     }
     let walked = with_program(expr, |program| {
         let mut w = ListWalk {
             lists,
+            run_lists,
             uses: BTreeMap::new(),
             problem: None,
         };
@@ -818,28 +865,43 @@ pub(crate) fn list_uses(
 /// The walk of [`list_uses`].
 struct ListWalk<'l> {
     lists: &'l std::collections::BTreeSet<&'l str>,
+    run_lists: &'l std::collections::BTreeSet<&'l str>,
     uses: BTreeMap<String, std::collections::BTreeSet<String>>,
     problem: Option<String>,
 }
 
-/// How [`list_uses`] says what an entry may be read as.
-const ENTRY_FORMS: &str = "an entry is read as `<e>.status`, `<e>.matrix.<dimension>` or \
-                           `<e>.results.<result>`";
+/// How [`list_uses`] says what an entry of a list may be read as.
+fn entry_forms(list: &ListName) -> &'static str {
+    match list.run {
+        true => "an entry is read as `<e>.status` or `<e>.matrix.<dimension>`",
+        false => {
+            "an entry is read as `<e>.status`, `<e>.matrix.<dimension>` or \
+             `<e>.results.<result>`"
+        }
+    }
+}
 
 impl ListWalk<'_> {
     fn refuse(&mut self, why: String) {
         self.problem.get_or_insert(why);
     }
 
-    /// The list `e` is, when it is `outputs.<list>` of a list or a
-    /// `filter` of one; the filter's condition is walked with its entry.
-    fn list_of(&mut self, e: &IdedExpr, bound: &BTreeMap<String, String>) -> Option<String> {
-        if let Some(name) = outputs_list(e) {
-            if !self.lists.contains(name.as_str()) {
+    /// The list `e` is, when it is `outputs.<list>` or `run.steps.<list>`
+    /// of a list, or a `filter` of one; the filter's condition is walked
+    /// with its entry.
+    fn list_of(&mut self, e: &IdedExpr, bound: &BTreeMap<String, ListName>) -> Option<ListName> {
+        if let Some(list) = named_list(e) {
+            let known = match list.run {
+                true => self.run_lists,
+                false => self.lists,
+            };
+            if !known.contains(list.name.as_str()) {
                 return None;
             }
-            self.uses.entry(name.clone()).or_default();
-            return Some(name);
+            if !list.run {
+                self.uses.entry(list.name.clone()).or_default();
+            }
+            return Some(list);
         }
         let Expr::Comprehension(c) = &e.expr else {
             return None;
@@ -853,15 +915,16 @@ impl ListWalk<'_> {
         Some(list)
     }
 
-    fn walk(&mut self, e: &IdedExpr, bound: &BTreeMap<String, String>) {
+    fn walk(&mut self, e: &IdedExpr, bound: &BTreeMap<String, ListName>) {
         if self.problem.is_some() {
             return;
         }
         if let Some(list) = self.list_of(e, bound) {
+            let path = list.path();
             self.refuse(format!(
-                "uses the list `outputs.{list}` whole; read it only as `size(outputs.{list})` or \
-                 as the list of `all`, `exists`, `exists_one`, `filter` or `map`, where \
-                 {ENTRY_FORMS}"
+                "uses the list `{path}` whole; read it only as `size({path})` or as the list of \
+                 `all`, `exists`, `exists_one`, `filter` or `map`, where {}",
+                entry_forms(&list)
             ));
             return;
         }
@@ -870,13 +933,21 @@ impl ListWalk<'_> {
             return;
         }
         match &e.expr {
-            Expr::Ident(name) if bound.contains_key(name) => self.refuse(format!(
-                "uses the entry `{name}` of `outputs.{}` whole; {ENTRY_FORMS}",
-                bound[name]
-            )),
-            Expr::Ident(name) if name.trim_start_matches('.') == "outputs" => self.refuse(
-                "reads `outputs` whole; name the Step you read, `outputs.<id>`".to_string(),
-            ),
+            Expr::Ident(name) if bound.contains_key(name) => {
+                let list = &bound[name];
+                self.refuse(format!(
+                    "uses the entry `{name}` of `{}` whole; {}",
+                    list.path(),
+                    entry_forms(list)
+                ))
+            }
+            Expr::Ident(name)
+                if name.trim_start_matches('.') == "outputs" && !self.lists.is_empty() =>
+            {
+                self.refuse(
+                    "reads `outputs` whole; name the Step you read, `outputs.<id>`".to_string(),
+                )
+            }
             Expr::Call(c) => {
                 let size_of = match (c.func_name.as_str(), &c.target, c.args.as_slice()) {
                     ("size", Some(t), []) => Some(t.as_ref()),
@@ -928,9 +999,9 @@ impl ListWalk<'_> {
         }
     }
 
-    /// A selection chain: an entry's read, a read through `outputs`, or a
-    /// chain over any other expression.
-    fn walk_member(&mut self, e: &IdedExpr, bound: &BTreeMap<String, String>) {
+    /// A selection chain: an entry's read, a read through `outputs` or
+    /// `run.steps`, or a chain over any other expression.
+    fn walk_member(&mut self, e: &IdedExpr, bound: &BTreeMap<String, ListName>) {
         let mut keys: Vec<Option<String>> = Vec::new();
         let mut computed: Vec<&IdedExpr> = Vec::new();
         let mut cur = e;
@@ -945,16 +1016,17 @@ impl ListWalk<'_> {
             Expr::Ident(name) if bound.contains_key(name) => {
                 let list = bound[name].clone();
                 match keys.as_slice() {
-                    [Some("results"), Some(result), ..] => {
+                    [Some("results"), Some(result), ..] if !list.run => {
                         self.uses
-                            .entry(list)
+                            .entry(list.name)
                             .or_default()
                             .insert(result.to_string());
                     }
                     [Some("status")] | [Some("matrix"), Some(_)] => {}
                     _ => self.refuse(format!(
-                        "reads the entry `{name}` of `outputs.{list}` in another form; \
-                         {ENTRY_FORMS}"
+                        "reads the entry `{name}` of `{}` in another form; {}",
+                        list.path(),
+                        entry_forms(&list)
                     )),
                 }
             }
@@ -962,13 +1034,31 @@ impl ListWalk<'_> {
                 Some(Some(list)) if self.lists.contains(list) => self.refuse(format!(
                     "indexes or reads a field of the list `outputs.{list}`; read it only as \
                      `size(outputs.{list})` or as the list of `all`, `exists`, `exists_one`, \
-                     `filter` or `map`, where {ENTRY_FORMS}"
+                     `filter` or `map`, where {}",
+                    entry_forms(&ListName {
+                        name: list.to_string(),
+                        run: false,
+                    })
                 )),
-                Some(None) => self.refuse(
+                Some(None) if !self.lists.is_empty() => self.refuse(
                     "reads `outputs` with a computed name; name the Step you read, \
                      `outputs.<id>`"
                         .to_string(),
                 ),
+                _ => {}
+            },
+            // An index names a leg by its place in expansion order, which
+            // moves when a leg is added.
+            Expr::Ident(name) if name.trim_start_matches('.') == "run" => match keys.as_slice() {
+                [Some("steps"), Some(list), ..] if self.run_lists.contains(list) => {
+                    self.refuse(format!(
+                        "indexes or reads a field of the list `run.steps.{list}`, one entry per \
+                         leg in expansion order; read it as \
+                         `run.steps.{list}.all(i, i.status == 'succeeded')`, or pick legs by \
+                         their coordinate, \
+                         `run.steps.{list}.filter(i, i.matrix.<dimension> == '<value>')`"
+                    ))
+                }
                 _ => {}
             },
             _ => self.walk(cur, bound),
@@ -978,7 +1068,7 @@ impl ListWalk<'_> {
         }
     }
 
-    fn walk_entry(&mut self, e: &EntryExpr, bound: &BTreeMap<String, String>) {
+    fn walk_entry(&mut self, e: &EntryExpr, bound: &BTreeMap<String, ListName>) {
         match e {
             EntryExpr::StructField(f) => self.walk(&f.value, bound),
             EntryExpr::MapEntry(m) => {
@@ -991,7 +1081,7 @@ impl ListWalk<'_> {
 
 /// [`loop_reads`] of `e`, with `bound` the comprehension variables in
 /// scope there and the list each ranges over.
-fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopRead>) {
+fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<LoopRead>) {
     if member_of(e).is_some() {
         let mut keys: Vec<Option<String>> = Vec::new();
         let mut computed: Vec<&IdedExpr> = Vec::new();
@@ -1013,7 +1103,8 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopR
                     };
                     if let Some(part) = part {
                         out.push(LoopRead {
-                            list: list.clone(),
+                            list: list.name.clone(),
+                            run: list.run,
                             var: name.clone(),
                             part,
                             name: read.clone(),
@@ -1069,7 +1160,7 @@ fn loop_walk(e: &IdedExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopR
     }
 }
 
-fn loop_entry(e: &EntryExpr, bound: &BTreeMap<String, String>, out: &mut Vec<LoopRead>) {
+fn loop_entry(e: &EntryExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<LoopRead>) {
     match e {
         EntryExpr::StructField(f) => loop_walk(&f.value, bound, out),
         EntryExpr::MapEntry(m) => {

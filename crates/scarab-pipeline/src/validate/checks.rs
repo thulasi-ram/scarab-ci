@@ -457,16 +457,12 @@ pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
             ..own("gate.approve_when".to_string(), expr)
         });
     }
-    // A `skip_when` reads its own scope when the compiler wrote one, and a
-    // plugin gate's was written on its invoke Step, and reads that Step's.
+    // A plugin gate's `skip_when` was written on its invoke Step, and reads
+    // that Step's scope. A compiled Pipeline holds no `skip_scope`.
     if let Some(expr) = &t.skip_when {
         out.push(Template {
             bare: true,
-            scope: crate::skip_when_scope(
-                t.skip_scope.as_ref(),
-                t.scope.as_ref(),
-                t.plugin_gate.is_some(),
-            ),
+            scope: crate::skip_when_scope(None, t.scope.as_ref(), t.plugin_gate.is_some()),
             ..own("skip_when".to_string(), expr)
         });
     }
@@ -540,20 +536,30 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
         let written = templates_of(t)
             .into_iter()
             .filter(|w| seen.insert((w.by, w.field.clone(), w.text)))
-            .map(|w| (w.exprs(), w.scope.map(|s| &s.outputs), w.by));
-        for (exprs, view, reader) in written {
+            .map(|w| (w.exprs(), w.scope, w.by));
+        for (exprs, scope, reader) in written {
+            let view = scope.map(|s| &s.outputs);
+            // A Step's own scope whose `inputs` are the Run's (a Step of the
+            // Pipeline file) reads a name it has no view of as a Step id, as
+            // a Step with no scope does. A caller's view names every Step
+            // its `with:` reads, and a name it left out was reported then.
+            let by_id = scope.is_none_or(|s| {
+                s.inputs == ScopeInputs::Run && t.scope.as_ref().is_some_and(|o| std::ptr::eq(o, s))
+            });
             for expr in exprs {
                 let Ok(reads) = cel::reads(expr) else {
                     continue;
                 };
-                if let Some(view) = view {
-                    loop_read_problems(expr, view, &declared, reader, diagnostics);
+                if let Some(scope) = scope {
+                    loop_read_problems(expr, scope, &declared, reader, diagnostics);
                 }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
                     let (Some(name), Some(field)) = (r.first, r.second) else {
                         continue;
                     };
-                    let step = match view {
+                    let source = view.and_then(|v| v.get(&name));
+                    let step = match source {
+                        None if !by_id => continue,
                         None => {
                             // Ids as written: the read must name a Step of
                             // this Pipeline among the reader's own `needs`,
@@ -582,25 +588,23 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                             }
                             name.clone()
                         }
-                        Some(outputs) => match outputs.get(&name) {
-                            Some(OutputSource::Step(id)) => id.clone(),
-                            Some(OutputSource::Invoke(exposed)) => match exposed.get(&field) {
-                                Some(id) => id.clone(),
-                                None => continue,
-                            },
-                            // A list has no fields: each entry's results
-                            // are under `results`.
-                            Some(OutputSource::Instances(_)) => {
-                                diagnostics.push(format!(
-                                    "step `{reader}`: reads `outputs.{name}.{field}`, but \
-                                     `{name}` is a matrix Step, so `outputs.{name}` is a list \
-                                     of its instances, each `{{matrix, results, status}}`; read \
-                                     `outputs.{name}.map(i, i.results.{field})`"
-                                ));
-                                continue;
-                            }
+                        Some(OutputSource::Step(id)) => id.clone(),
+                        Some(OutputSource::Invoke(exposed)) => match exposed.get(&field) {
+                            Some(id) => id.clone(),
                             None => continue,
                         },
+                        // A list has no fields: each entry's results are
+                        // under `results`.
+                        Some(OutputSource::Instances(_)) => {
+                            diagnostics.push(format!(
+                                "step `{reader}`: reads `outputs.{name}.{field}`, but `{name}` \
+                                 is a matrix Step, so `outputs.{name}` is a list of its legs, \
+                                 each `{{matrix, results, status}}`; read \
+                                 `outputs.{name}.map(i, i.results.{field})`, or one leg by its \
+                                 id, `outputs[\"{name}[<dimension>=<value>]\"].{field}`"
+                            ));
+                            continue;
+                        }
                     };
                     if let Some(results) = declared.get(step.as_str()) {
                         if !results.contains(&field) {
@@ -618,37 +622,53 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
 }
 
 /// Each `i.results.<name>` of `expr` (ADR-0095 §4), where a macro binds `i`
-/// to the instances of a matrix Step in `view`, names a Result that Step
-/// declares, as `outputs.<id>.<name>` of a plain need must; a Step that
-/// declares nothing keeps the open map. Each `i.matrix.<name>` names one of
-/// its dimensions.
+/// to the legs of a matrix Step in `scope` (`outputs.<id>`), names a
+/// Result that Step declares, as `outputs.<id>.<name>` of a plain need
+/// must; a Step that declares nothing keeps the open map. Each
+/// `i.matrix.<name>` names one of its dimensions, through `outputs` or
+/// `run.steps` (ADR-0095 §1), and an entry of `run.steps.<id>` has no
+/// `results`.
 fn loop_read_problems(
     expr: &str,
-    view: &BTreeMap<String, OutputSource>,
+    scope: &Scope,
     declared: &BTreeMap<&str, Vec<String>>,
     reader: &str,
     diagnostics: &mut Vec<String>,
 ) {
     for r in cel::loop_reads(expr).unwrap_or_default() {
-        let Some(OutputSource::Instances(list)) = view.get(&r.list) else {
-            continue;
+        let list = match r.run {
+            true => scope.run_lists.get(&r.list),
+            false => match scope.outputs.get(&r.list) {
+                Some(OutputSource::Instances(list)) => Some(list),
+                _ => None,
+            },
         };
-        let Some(first) = list.first() else {
+        let Some(first) = list.and_then(|l| l.first()) else {
             continue;
         };
         let (var, part, name, list_name) = (&r.var, r.part, &r.name, &r.list);
+        let path = match r.run {
+            true => format!("run.steps.{list_name}"),
+            false => format!("outputs.{list_name}"),
+        };
         let d = match part {
-            // Every instance has the matrix Step's dimensions.
+            // Every leg has the matrix Step's dimensions.
             "matrix" if !first.matrix.contains_key(name) => format!(
-                "step `{reader}`: reads `{var}.matrix.{name}` of `outputs.{list_name}`, but \
-                 step `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
+                "step `{reader}`: reads `{var}.matrix.{name}` of `{path}`, but step \
+                 `{list_name}` has no matrix dimension `{name}` (its dimensions: [{}])",
                 first.matrix.keys().cloned().collect::<Vec<_>>().join(", ")
             ),
-            // Every instance declares the Results its matrix Step does.
+            // An entry of `run.steps` holds a leg's coordinate and status.
+            "results" if r.run => format!(
+                "step `{reader}`: reads `{var}.results.{name}` of `{path}`, whose entries hold \
+                 each leg's `matrix` and `status` only; read its Results through \
+                 `outputs.{list_name}`"
+            ),
+            // Every leg declares the Results its matrix Step does.
             "results" => match declared.get(first.step.as_str()) {
                 Some(results) if !results.contains(name) => format!(
-                    "step `{reader}`: reads `{var}.results.{name}` of `outputs.{list_name}`, \
-                     which step `{list_name}` does not declare (it declares results: [{}])",
+                    "step `{reader}`: reads `{var}.results.{name}` of `{path}`, which step \
+                     `{list_name}` does not declare (it declares results: [{}])",
                     results.join(", ")
                 ),
                 _ => continue,

@@ -10,12 +10,15 @@ use crate::step::StepSpec;
 use crate::validate::checks::{split_invoke_prefix, templates_of};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Why `run.steps.<name>.status` is refused when `name` is a matrix Step's
-/// own id. `read` begins the message.
-pub(crate) fn matrix_status_read(read: &str, name: &str) -> String {
+/// Why a read of `run.steps.<name>.<field>` is refused when `name` is a
+/// matrix Step, which reads as the list of its legs (ADR-0095 §1). `read`
+/// begins the message.
+pub(crate) fn matrix_status_read(read: &str, name: &str, field: &str) -> String {
     format!(
-        "{read}, but `{name}` is a matrix Step, which runs as one Step per combination; read \
-         one of them, such as `run.steps[\"{name}[<dimension>=<value>]\"].status`"
+        "{read}, but `{name}` is a matrix Step, so `run.steps.{name}` is a list of its legs, \
+         each `{{matrix, status}}`; read `run.steps.{name}.map(i, i.{field})`, \
+         `run.steps.{name}.all(i, i.status == 'succeeded')`, or one leg by its id, \
+         `run.steps[\"{name}[<dimension>=<value>]\"].status`"
     )
 }
 
@@ -59,10 +62,11 @@ fn upstream_of<'a>(t: &'a StepSpec, by_id: &BTreeMap<&str, &'a StepSpec>) -> BTr
 }
 
 /// Every `${{ run.steps.<id>.status }}` a compiled Step renders names one
-/// Step upstream of it: not a matrix Step's own id, which names
-/// several, nor an invoke Step's, which names none. A library Step's names
-/// resolve through its scope to its library's own Steps. Any other read of
-/// `run` is refused, since `run` holds only Step statuses.
+/// Step upstream of it, not an invoke Step's id, which names none. A
+/// library Step's names resolve through its scope to its library's own
+/// Steps. A matrix Step's own id reads as the list of its legs (ADR-0095
+/// §1), whose legs are upstream; a field of the list is refused. Any other
+/// read of `run` is refused, since `run` holds only Step statuses.
 pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut push = |d: String, diagnostics: &mut Vec<String>| {
@@ -86,8 +90,39 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 let Ok(reads) = cel::reads(expr) else {
                     continue;
                 };
-                for r in reads.iter().filter_map(status_read) {
-                    let name = match r {
+                for r in reads.iter().filter(|r| r.var == "run") {
+                    // A matrix Step read as the list of its legs.
+                    let list = match (r.first.as_deref(), r.second.as_deref(), w.scope) {
+                        (Some("steps"), Some(name), Some(scope)) => {
+                            scope.run_lists.get(name).map(|legs| (name, legs))
+                        }
+                        _ => None,
+                    };
+                    if let Some((name, legs)) = list {
+                        if let Some(field) = r.third.as_deref() {
+                            let read = format!("{at} reads `run.steps.{name}.{field}`");
+                            push(matrix_status_read(&read, name, field), diagnostics);
+                            continue;
+                        }
+                        let upstream = upstream.get_or_insert_with(|| upstream_of(t, &by_id));
+                        if !legs.iter().any(|leg| upstream.contains(leg.step.as_str())) {
+                            push(
+                                format!(
+                                    "{at} reads `run.steps.{name}`, but `{name}` is not upstream \
+                                     of step `{}`; a Step reads only the status of the Steps it \
+                                     needs, directly or through other Steps, since only those \
+                                     have finished when it launches",
+                                    t.id
+                                ),
+                                diagnostics,
+                            );
+                        }
+                        continue;
+                    }
+                    let Some(read) = status_read(r) else {
+                        continue;
+                    };
+                    let name = match read {
                         Ok(name) => name,
                         Err(e) => {
                             push(format!("{at} {e}"), diagnostics);
@@ -111,7 +146,7 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                         };
                         push(
                             if under('[') {
-                                matrix_status_read(&read, name)
+                                matrix_status_read(&read, name, "status")
                             } else if under('/') {
                                 invoke_status_read(&read, name, false)
                             } else {

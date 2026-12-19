@@ -7,8 +7,8 @@
 //! every Result the condition reads, so each read must be of a Result the
 //! Step declares in `results:`, which must arrive. And it holds only when
 //! the condition cannot ask whether a Result is missing, so a list of a
-//! matrix Step's instances is read only in the forms [`cel::list_uses`]
-//! allows. A read through an input that a caller's `with:` binds to a
+//! matrix Step's instances, through `outputs` or `run.steps`, is read only
+//! in the forms [`cel::list_uses`] allows. A read through an input that a caller's `with:` binds to a
 //! template over `outputs` counts as a read of the condition
 //! ([`condition_exprs`]). `skip_when` and the other templates keep the open
 //! map: a Step that declares nothing publishes any name.
@@ -92,7 +92,15 @@ fn read_problems(
         .filter(|(_, source)| matches!(source, OutputSource::Instances(_)))
         .map(|(name, _)| name.as_str())
         .collect();
-    let uses = match cel::list_uses(read_in.expr, &lists) {
+    // A matrix Step read through `run.steps` is a list of its legs too, read
+    // in the same forms.
+    let run_lists: BTreeSet<&str> = read_in
+        .scope
+        .into_iter()
+        .flat_map(|s| s.run_lists.keys())
+        .map(String::as_str)
+        .collect();
+    let uses = match cel::list_uses(read_in.expr, &lists, &run_lists) {
         Ok(uses) => uses,
         Err(why) => return vec![why],
     };
