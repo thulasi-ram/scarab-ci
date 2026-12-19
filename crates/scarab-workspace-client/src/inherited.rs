@@ -15,7 +15,11 @@
 //! helper holds one root's listing at a time. The graft only names an upstream
 //! **blob**; every tree on the new path is minted through the drain's
 //! [`MemoCas`](crate::MemoCas), so it sits in this fence's write ledger, which
-//! is what the Depot's drain-record closure rule asks of trees.
+//! is what the Depot's drain-record closure rule asks of trees. The Depot also
+//! commits a record only when every published blob is durable in the pack
+//! index, and an upstream root need not be (one the control plane fed in is
+//! cache-only), so a grafted blob the index lacks is read back and PUT into
+//! this drain's packs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,6 +60,8 @@ pub struct InheritedEntry {
 
 /// Look up `paths` in each `upstream` root, in order; the last root that has a
 /// path wins. One `/flat` per root, each listing dropped after the lookup.
+/// Then every found blob the pack index lacks is copied into this client's
+/// fence, so the graft publishes only durable blobs.
 /// Paths are normalised ([`normalise_input_path`]); an unsafe one is a
 /// [`StorageError::Unsupported`], which the drain does not retry.
 pub async fn inherited_entries(
@@ -75,6 +81,18 @@ pub async fn inherited_entries(
         let manifest = client.flat(root).await?;
         absorb(&mut found, i, &manifest);
     }
+    // The graft publishes these blobs, and the Depot commits the record only
+    // when every published blob is durable: copy the ones that are not.
+    let blobs: BTreeSet<String> = found
+        .values()
+        .filter_map(|f| match f {
+            Inherited::Entry(e) => Some(e.blob.0.clone()),
+            _ => None,
+        })
+        .collect();
+    client
+        .make_durable(&blobs.into_iter().collect::<Vec<_>>())
+        .await?;
     Ok(found)
 }
 

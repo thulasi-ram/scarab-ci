@@ -461,6 +461,23 @@ impl WorkspaceClient {
         Ok(report)
     }
 
+    /// Make `blobs` durable under this client's fence: each one the pack
+    /// index does not hold is read back and PUT through this client, so it
+    /// seals into this drain's packs. For blobs a drain publishes without
+    /// having them on its volume (the inherited-path graft, ADR 0096 §4): the
+    /// Depot commits a drain record only when every published blob is durable,
+    /// and an upstream root fed in by the control plane is cache-only.
+    pub(crate) async fn make_durable(&self, blobs: &[String]) -> Result<(), StorageError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        for hash in self.missing_hashes(blobs, &[]).await?.durable_blobs {
+            let bytes = self.get_blob(&BlobHash(hash)).await?;
+            self.put_blob(&bytes).await?;
+        }
+        Ok(())
+    }
+
     /// The label this client's [`Cas`] PUTs carry: `Some(CacheOnly)` for a
     /// [`cache_only_cas`](Self::cache_only_cas) twin, otherwise `None` (no
     /// header — the Depot defaults a fenced PUT to `durable` and a fenceless

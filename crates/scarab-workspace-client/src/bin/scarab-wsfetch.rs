@@ -528,8 +528,8 @@ fn run() -> Result<(), FetchError> {
     let cache_roots: Vec<(String, String)> = parse_cache_roots(&env_or(CACHE_ROOTS_ENV, ""));
     // Which roots hold a Run's file inputs: their collision with a tracked
     // file at the input's path is expected. Malformed is a skew, not "none".
-    let marks =
-        parse_run_level_roots(&env_or(RUN_LEVEL_ROOTS_ENV, "")).map_err(FetchError::Config)?;
+    let marks = parse_run_level_roots(&env_or(RUN_LEVEL_ROOTS_ENV, ""), roots.len())
+        .map_err(FetchError::Config)?;
 
     // Guard #1 of ADR-0061 D2.3's three anti-calcification guards: this line is
     // printed into every Step Pod's own log, on every Pod, forever — until the
@@ -1036,13 +1036,15 @@ fn drain_main(args: &[String]) -> i32 {
             }
         }
     }
-    // Fail closed (ADR 0096 §4): with the flag, both root envs must be set.
+    // Fail closed (ADR 0096 §4): with the flag, both root envs must be set and
+    // every flagged path must have its Run-level mark.
     let upstream = if inherited_paths.is_empty() {
         Vec::new()
     } else {
         match inherited_upstream(
             std::env::var(ROOTS_ENV).ok().as_deref(),
             std::env::var(RUN_LEVEL_ROOTS_ENV).ok().as_deref(),
+            &inherited_paths,
         ) {
             Ok(u) => u,
             Err(e) => {

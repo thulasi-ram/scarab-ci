@@ -131,8 +131,8 @@ pub const DEPOT_WARM_FULL_STATUS: u16 = 507;
 /// ([`crate::FanInReport::without_expected`]); the drain reads it, when
 /// given [`INHERITED_PATH_FLAG`], to leave Run-level roots out of what a
 /// Step inherited ([`inherited_upstream`]). For the fetch, unset or blank
-/// means none; the drain given the flag requires it set (blank or `[]` for
-/// none).
+/// means none. An `index` past the end of the root list is refused on both
+/// sides.
 pub const RUN_LEVEL_ROOTS_ENV: &str = "SCARAB_RUN_LEVEL_ROOTS";
 
 /// The comma-separated input roots the executor stamps on the fetch init
@@ -143,8 +143,10 @@ pub const SNAPSHOT_ROOTS_ENV: &str = "SCARAB_SNAPSHOT_ROOTS";
 /// `scarab-wsfetch drain` flag, repeatable: publish at this workspace path
 /// what the Step inherited from its upstream snapshots (the last root with
 /// the path wins), or nothing when it inherited nothing (ADR 0096 §4). With
-/// it, the drain requires [`SNAPSHOT_ROOTS_ENV`] (blank means the Step
-/// inherited nothing) and [`RUN_LEVEL_ROOTS_ENV`] to be set. An image from
+/// it, the drain requires [`SNAPSHOT_ROOTS_ENV`] and [`RUN_LEVEL_ROOTS_ENV`]
+/// to be set, and every flagged path to be the path of some mark: the flag
+/// exists for a file input, and a file input arrives in a Run-level root.
+/// An image from
 /// before this flag exits 10 on it, so a skewed Pod fails instead of
 /// publishing a file input into a Step snapshot.
 pub const INHERITED_PATH_FLAG: &str = "--inherited-path";
@@ -159,10 +161,12 @@ pub struct RunLevelRoot {
     pub path: String,
 }
 
-/// Parse [`RUN_LEVEL_ROOTS_ENV`]. Blank is none. Anything else must be the
-/// JSON array with every path safe ([`normalise_input_path`]); a malformed
-/// value is an error, never "none", so a skewed producer fails closed.
-pub fn parse_run_level_roots(raw: &str) -> Result<Vec<RunLevelRoot>, String> {
+/// Parse [`RUN_LEVEL_ROOTS_ENV`] against a root list of `root_count`
+/// entries. Blank is none. Anything else must be the JSON array with every
+/// path safe ([`normalise_input_path`]) and every `index` below
+/// `root_count`; a malformed value is an error, never "none", so a skewed
+/// producer fails closed.
+pub fn parse_run_level_roots(raw: &str, root_count: usize) -> Result<Vec<RunLevelRoot>, String> {
     if raw.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -171,6 +175,12 @@ pub fn parse_run_level_roots(raw: &str) -> Result<Vec<RunLevelRoot>, String> {
     marks
         .into_iter()
         .map(|m| {
+            if m.index >= root_count {
+                return Err(format!(
+                    "{RUN_LEVEL_ROOTS_ENV}: index {} is past the {root_count} input root(s)",
+                    m.index
+                ));
+            }
             Ok(RunLevelRoot {
                 path: normalise_input_path(&m.path)
                     .map_err(|e| format!("{RUN_LEVEL_ROOTS_ENV}: {e}"))?,
@@ -204,13 +214,16 @@ pub fn normalise_input_path(raw: &str) -> Result<String, String> {
 ///
 /// Fails closed: `SCARAB_SNAPSHOT_ROOTS` unset is executor/image skew, and
 /// treating it as "inherited nothing" would remove a tracked file from the
-/// published root. Set but blank is "inherited nothing". An unset or
-/// malformed `SCARAB_RUN_LEVEL_ROOTS` is an error too: guessing would let the
-/// file input count as inherited and publish it into the Step's snapshot.
-/// Blank or `[]` is "no Run-level root".
+/// published root. An unset or malformed `SCARAB_RUN_LEVEL_ROOTS` is an error
+/// too: guessing would let the file input count as inherited and publish it
+/// into the Step's snapshot. So is a flagged path (`paths`, already
+/// normalised) that no mark names: the executor flags a path because a
+/// Run-level root holds a file input there, so a path without its mark is
+/// skew, and its root would count as inherited.
 pub fn inherited_upstream(
     snapshot_roots: Option<&str>,
     run_level_roots: Option<&str>,
+    paths: &[String],
 ) -> Result<Vec<scarab_storage::TreeHash>, String> {
     let roots = snapshot_roots.ok_or_else(|| {
         format!(
@@ -219,17 +232,27 @@ pub fn inherited_upstream(
              a tracked file"
         )
     })?;
-    let marks = parse_run_level_roots(run_level_roots.ok_or_else(|| {
-        format!(
-            "{INHERITED_PATH_FLAG} needs {RUN_LEVEL_ROOTS_ENV} on this container (blank or \
-             `[]` when the Run has no file input root) and it is not set — probable \
-             image/CP skew; without it a file input root would count as inherited"
-        )
-    })?)?;
-    Ok(roots
+    let roots: Vec<&str> = roots
         .split(',')
         .map(str::trim)
         .filter(|r| !r.is_empty())
+        .collect();
+    let raw_marks = run_level_roots.ok_or_else(|| {
+        format!(
+            "{INHERITED_PATH_FLAG} needs {RUN_LEVEL_ROOTS_ENV} on this container and it is \
+             not set — probable image/CP skew; without it a file input root would count as \
+             inherited"
+        )
+    })?;
+    let marks = parse_run_level_roots(raw_marks, roots.len())?;
+    if let Some(path) = paths.iter().find(|p| !marks.iter().any(|m| &m.path == *p)) {
+        return Err(format!(
+            "{INHERITED_PATH_FLAG} {path} has no mark in {RUN_LEVEL_ROOTS_ENV} — probable \
+             image/CP skew; the file input's root would count as inherited"
+        ));
+    }
+    Ok(roots
+        .into_iter()
         .enumerate()
         .filter(|(i, _)| !marks.iter().any(|m| m.index == *i))
         .map(|(_, r)| scarab_storage::TreeHash(r.to_string()))
