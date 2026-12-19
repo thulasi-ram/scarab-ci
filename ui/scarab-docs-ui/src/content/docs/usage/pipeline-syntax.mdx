@@ -389,8 +389,10 @@ steps:
 
 - `type` is one of `string` (default), `boolean`, `number`, `choice`, `file`. A `choice` needs a
   non-empty `options` list. A `file` input names the `path` the file lands at and an optional
-  `max_size` (at most 10 MiB); its value is that path. See
-  [File parameters](/scarab-ci/usage/file-parameters/).
+  `max_size` (at most 10 MiB); its value is that path. A library may declare one too, and a caller
+  passes it only one of its own file inputs, as `with: { doc: "${{ inputs.notes }}" }`. See
+  [File parameters](/scarab-ci/usage/file-parameters/) and its
+  [Library Steps](/scarab-ci/usage/file-parameters/#library-steps).
 - `required` defaults to `true`. An optional parameter (`required: false`) **must** carry a
   `default`, so every parameter always has a resolved value.
 - An optional `validate:` CEL predicate over the resolved value (bound as `value`) rejects a launch
