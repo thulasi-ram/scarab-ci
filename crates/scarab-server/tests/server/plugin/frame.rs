@@ -39,6 +39,7 @@ use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeExecutor, FakeForge, InMemoryObjectStore, InMemorySessions,
 };
 
+mod connection_links;
 mod links;
 
 const CLOCK_START_MS: i64 = 1_000_000;

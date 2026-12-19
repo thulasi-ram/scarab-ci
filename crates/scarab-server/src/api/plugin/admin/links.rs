@@ -282,6 +282,22 @@ async fn bind_link(
     }
     let base_url = normalize_connection_base_url(&body.base_url)?;
     let store = store(st)?;
+    // A link per connection is for a bound connection only: answered here,
+    // before any passkey is asked for; the store checks it again under the
+    // installation's lock.
+    if let Some(of) = &def.per_connection_of {
+        if store
+            .connection(&installation.id, of, connection)
+            .await
+            .map_err(plugin_store_api_error)?
+            .is_none()
+        {
+            return Err(ApiError::NotFoundWith(format!(
+                "plugin installation `{}` has no connection `{connection}` in slot `{of}`",
+                installation.name
+            )));
+        }
+    }
     let state = store
         .link_slot_states(&installation.id)
         .await

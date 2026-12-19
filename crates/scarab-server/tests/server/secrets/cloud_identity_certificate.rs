@@ -577,7 +577,8 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
 /// Kills: a Run created for a `certificate` identity whose plugin's
 /// exchange connection is not bound, or bound with a credential: its launch
 /// failed later as the plugin's 5xx, with the reason only in the broker's
-/// journal (flow audit 0.18.0 L17a).
+/// journal (flow audit 0.18.0 L17a). A suspended connection is not a
+/// reason to refuse the Run.
 #[tokio::test]
 async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthrough() {
     let Some((tdb, pg)) = crate::common::fresh_pg().await else {
@@ -658,6 +659,21 @@ async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthro
     pg.put_connection(&bind(PluginConnectionAuthScheme::None))
         .await
         .unwrap();
+    // A suspended passthrough connection does not refuse the Run (ADR 0097
+    // §7, O12): the binding stays, and the broker refuses the exchange's
+    // calls (`suspended`) when the step launches.
+    pg.set_connection_suspended(
+        PLUGIN_ID,
+        "sessions",
+        "default",
+        Some(&scarab_plugin::ConnectionSuspension {
+            by: "amy".into(),
+            at: 2,
+        }),
+    )
+    .await
+    .unwrap()
+    .expect("bound");
     assert_eq!(trigger().await.len(), 1);
     tdb.cleanup().await;
 }
