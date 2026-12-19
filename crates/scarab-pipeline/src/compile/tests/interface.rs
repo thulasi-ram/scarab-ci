@@ -470,6 +470,7 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
         (".git/x", "must not contain a `.git` segment"),
         ("a/.GIT/b", "must not contain a `.git` segment"),
         (".scarab/x", "must not be under `.scarab`"),
+        (".SCARAB/x", "must not be under `.scarab`"),
     ];
     for (path, why) in refused {
         // JSON quoting is a valid YAML double-quoted scalar, escapes included.

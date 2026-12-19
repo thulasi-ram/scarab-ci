@@ -156,7 +156,7 @@ pub(crate) fn file_path_problem(path: &str) -> Option<&'static str> {
     if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
         return Some("must not contain a `.git` segment");
     }
-    if segments[0] == ".scarab" {
+    if segments[0].eq_ignore_ascii_case(".scarab") {
         return Some("must not be under `.scarab`");
     }
     None
