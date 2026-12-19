@@ -387,3 +387,57 @@ steps:
     assert_eq!(input["steps"][0]["guarded_off"], true);
     assert_eq!(input["steps"][1]["guarded_off"], false);
 }
+
+/// ADR 0096: the Run's file inputs are a list in the input, empty for a Run
+/// with none, and a file name over the free-text cap refuses the input
+/// rather than being cut.
+/// Kills: a Run with no file written without the list (a rule reading it
+/// would see an old input); an uploader's file name of any length reaching
+/// the evaluator.
+#[test]
+fn file_inputs_are_listed_and_a_long_file_name_is_refused() {
+    use scarab_policy::run_create::{input_value, FileInput};
+    use scarab_policy::schema::{FreeText, MAX_FREE_TEXT_LEN};
+    let ir = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
+    let file = |filename: String| FileInput {
+        name: "notes".into(),
+        path: "notes/release.md".into(),
+        filename: FreeText(filename),
+        size: 5,
+        sha256: "ab".repeat(32),
+        uploader: "p_wes".into(),
+    };
+
+    let none = input_value(&ir, facts()).unwrap();
+    assert_eq!(none["file_inputs"], serde_json::json!([]));
+
+    let one = input_value(
+        &ir,
+        RunCreateFacts {
+            files: vec![file("notes.md".into())],
+            ..facts()
+        },
+    )
+    .unwrap();
+    assert_eq!(one["file_inputs"][0]["path"], "notes/release.md");
+    assert_eq!(one["file_inputs"][0]["size"], 5);
+    assert_eq!(one["file_inputs"][0]["filename"], "notes.md");
+
+    input_value(
+        &ir,
+        RunCreateFacts {
+            files: vec![file("n".repeat(MAX_FREE_TEXT_LEN))],
+            ..facts()
+        },
+    )
+    .expect("a name at the cap fits");
+    let err = input_value(
+        &ir,
+        RunCreateFacts {
+            files: vec![file("n".repeat(MAX_FREE_TEXT_LEN + 1))],
+            ..facts()
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("file_inputs"), "{err}");
+}

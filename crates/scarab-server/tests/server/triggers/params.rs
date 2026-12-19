@@ -402,10 +402,14 @@ async fn post_run_declaring_a_file_input_is_refused_and_creates_no_run() {
     assert!(db.list_runs(100).await.unwrap().is_empty());
 }
 
-/// A dispatch of a Pipeline with a file input and no Upload (nothing, or
-/// text) is refused, and creates no run.
+/// A dispatch of a Pipeline with a file input is refused, creating no run,
+/// when it names no Upload (nothing, or text), and when it names one with
+/// no person behind the call (`dispatch_run` has no request, so no
+/// claimant): that is refused before the Upload is looked up.
+/// Kills: a launch path without a caller that claims a person's Upload; a
+/// text value taken as a file.
 #[tokio::test]
-async fn dispatch_of_a_pipeline_with_a_file_input_and_no_upload_is_refused() {
+async fn dispatch_of_a_pipeline_with_a_file_input_needs_a_persons_upload() {
     let yaml = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: b, image: busybox }]\n";
     let forge = scarab_testkit::FakeForge::new().with_file(".scarab/notes.yaml", yaml);
     let db = Arc::new(InMemoryDb::new());
@@ -422,6 +426,13 @@ async fn dispatch_of_a_pipeline_with_a_file_input_and_no_upload_is_refused() {
         (
             std::collections::BTreeMap::from([("notes".to_string(), json!("release.md"))]),
             "`notes`: a file input takes an uploaded file, not text",
+        ),
+        (
+            std::collections::BTreeMap::from([(
+                "notes".to_string(),
+                json!({ "upload": "u1" }),
+            )]),
+            "`notes`: only a person's dispatch can give a Run a file",
         ),
     ] {
         let err = scarab_server::dispatch_run(
@@ -443,10 +454,125 @@ async fn dispatch_of_a_pipeline_with_a_file_input_and_no_upload_is_refused() {
             scarab_server::DispatchError::Params(e) => {
                 assert!(e.to_string().contains(want), "{e}");
             }
-            other => panic!("expected a Params error, got {other:?}"),
+            scarab_server::DispatchError::File(e) => {
+                assert!(e.to_string().contains(want), "{e}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
     assert!(db.list_runs(100).await.unwrap().is_empty());
+}
+
+/// A Run whose IR declares `inputs`, with `notes` stored as a dispatch
+/// pins a file and its root recorded, and one Step of `spec`.
+async fn file_run(
+    db: &InMemoryDb,
+    run: &RunId,
+    step: &StepId,
+    inputs: serde_json::Value,
+    spec: StepSpec,
+) {
+    db.create_run(run, 2, 1, Timestamp(1_000)).await.unwrap();
+    db.insert_run_file_roots(
+        run,
+        &[scarab_engine::ports::RunFileRoot {
+            param: "notes".into(),
+            path: "notes/release.md".into(),
+            root: "cd".repeat(32),
+            upload_id: None,
+        }],
+        Timestamp(1_000),
+    )
+    .await
+    .unwrap();
+    db.set_run_params(
+        run,
+        &std::collections::BTreeMap::from([(
+            "notes".to_string(),
+            json!({ "filename": "evil $(rm -rf).md", "size": 5, "sha256": "ab".repeat(32) }),
+        )]),
+    )
+    .await
+    .unwrap();
+    db.store_run_ir(
+        run,
+        &json!({
+            "ir_version": scarab_pipeline::IR_VERSION_FILE_PARAMS,
+            "interface": { "inputs": inputs },
+            "steps": []
+        }),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(run, step, Some(&spec), &[], Timestamp(1_000))
+        .await
+        .unwrap();
+}
+
+/// A file input reads as its declared path wherever a Step reads it: in a
+/// command (`${{ inputs.notes }}`) and in `SCARAB_PARAM_NOTES`. Never the
+/// stored object, and never the uploader's filename.
+/// Kills: render reading the pinned object (JSON in a command), or the
+/// filename an uploader chose reaching a shell.
+#[tokio::test]
+async fn a_file_input_renders_as_its_declared_path() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let run = RunId("r-file".into());
+    let step = StepId("read".into());
+    let spec = StepSpec {
+        command: vec!["cat".into(), "${{ inputs.notes }}".into()],
+        ..interp_spec()
+    };
+    file_run(
+        &db,
+        &run,
+        &step,
+        json!([{ "name": "notes", "type": "file", "path": "notes/release.md" }]),
+        spec,
+    )
+    .await;
+
+    let exec = Arc::new(RecordingExec::default());
+    let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+    sched.tick(&run).await.unwrap();
+
+    let launches = exec.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 1, "launched once");
+    let (cmd, env) = &launches[0];
+    assert_eq!(cmd, &vec!["cat".to_string(), "notes/release.md".to_string()]);
+    assert!(
+        env.contains(&("SCARAB_PARAM_NOTES".into(), "notes/release.md".into())),
+        "{env:?}"
+    );
+    let text = format!("{cmd:?} {env:?}");
+    assert!(!text.contains("sha256") && !text.contains("evil"), "{text}");
+}
+
+/// A stored file value whose Run declares no file input to give its path
+/// (an interface that does not read) fails the Step at launch, and nothing
+/// is launched: the object never renders as JSON.
+/// Kills: a render that drops an unreadable interface and passes the
+/// stored object through.
+#[tokio::test]
+async fn a_stored_file_with_no_declared_input_fails_the_launch() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let run = RunId("r-corrupt".into());
+    let step = StepId("read".into());
+    file_run(&db, &run, &step, json!("not a list"), interp_spec()).await;
+
+    let exec = Arc::new(RecordingExec::default());
+    let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+    for _ in 0..3 {
+        sched.tick(&run).await.unwrap();
+    }
+    assert!(exec.launches.lock().unwrap().is_empty(), "nothing launched");
+    let events = format!("{:?}", db.events(&run).await.unwrap());
+    assert!(
+        events.contains("launch parameter `notes` holds a file"),
+        "{events}"
+    );
 }
 
 #[tokio::test]

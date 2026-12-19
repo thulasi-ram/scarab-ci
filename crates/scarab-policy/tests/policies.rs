@@ -7,10 +7,10 @@ use scarab_policy::evaluate::{evaluate, MatchContext};
 use scarab_policy::ir::{compile, Level, PolicyIr};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::run_create::{
-    schema, ForgeToken, Gate, GateKind, Org, Origin, OriginKind, Pipeline, Project, RunCreateInput,
-    SharedService, SidecarService, Step, Trigger, TriggerKind, UpstreamGate,
+    schema, FileInput, ForgeToken, Gate, GateKind, Org, Origin, OriginKind, Pipeline, Project,
+    RunCreateInput, SharedService, SidecarService, Step, Trigger, TriggerKind, UpstreamGate,
 };
-use scarab_policy::schema::{Capped, Schema, Timestamp, Type};
+use scarab_policy::schema::{Capped, FreeText, Schema, Timestamp, Type};
 
 fn cap<T, const N: usize>(items: Vec<T>) -> Capped<T, N> {
     Capped::new(items).expect("within the cap")
@@ -643,6 +643,67 @@ fn an_input_recorded_before_services_still_evaluates() {
         step.as_object_mut().unwrap().remove("services");
     }
     assert!(old.get("services").is_none());
+    let ctx = MatchContext {
+        project: "payments-api".to_string(),
+        environment: Some("production".to_string()),
+        trigger_kind: TriggerKind::Push,
+    };
+    let d = evaluate(
+        Checkpoint::RunCreate,
+        scarab_policy::run_create::SCHEMA_VERSION,
+        &old,
+        &ctx,
+        std::slice::from_ref(&rule.ir),
+    );
+    assert_eq!(d.results[0].outcome, PolicyOutcome::Passed, "{d:?}");
+}
+
+const BIG_FILES: &str = "has(file_inputs) && file_inputs.exists(f, f.size > 1048576u)";
+
+fn file_input(size: u64) -> FileInput {
+    FileInput {
+        name: "notes".to_string(),
+        path: "notes/release.md".to_string(),
+        filename: FreeText("release notes.md".to_string()),
+        size,
+        sha256: "ab".repeat(32),
+        uploader: "p_wes".to_string(),
+    }
+}
+
+/// A rule reads the Run's file inputs: their size, and what else the list
+/// carries, decides it.
+/// Kills: a `file_inputs` field that does not bind, or binds the wrong
+/// type for `size`.
+#[test]
+fn a_rule_reads_the_runs_file_inputs() {
+    let s = schema();
+    let with = |files: Vec<FileInput>| RunCreateInput {
+        file_inputs: Some(cap(files)),
+        ..base()
+    };
+    assert!(applies(&s, BIG_FILES, &with(vec![file_input(2 * 1048576)])));
+    assert!(!applies(&s, BIG_FILES, &with(vec![file_input(10)])));
+    assert!(!applies(&s, BIG_FILES, &with(Vec::new())));
+    assert!(applies(
+        &s,
+        r#"has(file_inputs) && file_inputs.exists(f, f.path == "notes/release.md" && f.uploader == "p_wes")"#,
+        &with(vec![file_input(10)])
+    ));
+}
+
+/// An input recorded before file inputs were part of it has no
+/// `file_inputs` key. It still binds to the schema, and the guarded rule
+/// passes rather than failing.
+/// Kills: a required `file_inputs` field, which would fail every stored
+/// decision from before it.
+#[test]
+fn an_input_recorded_before_file_inputs_still_evaluates() {
+    let s = schema();
+    let rule = compile_rule(&s, BIG_FILES, "denied").expect("checks");
+    let mut old = serde_json::to_value(base()).unwrap();
+    old.as_object_mut().unwrap().remove("file_inputs");
+    assert!(old.get("file_inputs").is_none());
     let ctx = MatchContext {
         project: "payments-api".to_string(),
         environment: Some("production".to_string()),

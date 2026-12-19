@@ -679,6 +679,50 @@ fn a_file_input_resolves_to_its_declared_path_and_takes_no_text() {
     assert_eq!(resolved["notes"], json!("notes/release.md"));
 }
 
+/// The text view: each declared file input's stored object reads as its
+/// path, other values and undeclared keys pass through.
+/// Kills: a text view keyed on the value's shape rather than the
+/// declaration, or one that drops other params.
+#[test]
+fn the_text_view_gives_each_file_input_its_path() {
+    let ir = compile(&with_inputs(
+        MANUAL,
+        &format!("{NOTES}, {{ name: v, type: string }}"),
+        STEP,
+    ));
+    let stored: BTreeMap<String, serde_json::Value> = serde_json::from_value(json!({
+        "notes": { "filename": "x.md", "size": 1, "sha256": "ab" },
+        "v": "kept"
+    }))
+    .unwrap();
+    let text = crate::params::text_view(&ir.interface.inputs, &stored);
+    assert_eq!(text["notes"], json!("notes/release.md"));
+    assert_eq!(text["v"], json!("kept"));
+    assert_eq!(text.len(), 2);
+}
+
+/// A Pipeline declares at most 8 file inputs, the length of the list a
+/// `run.create` Policy reads.
+/// Kills: a Pipeline whose Runs no Policy could check.
+#[test]
+fn a_pipeline_declares_at_most_eight_file_inputs() {
+    let inputs = |n: usize| {
+        (0..n)
+            .map(|i| format!("{{ name: f{i}, type: file, path: f{i}.md }}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    compile(&with_inputs(MANUAL, &inputs(8), STEP));
+    let errs = errors(&with_inputs(MANUAL, &inputs(9), STEP));
+    assert!(
+        has(
+            &errs,
+            "interface: 9 file inputs, more than the 8 a Pipeline may declare"
+        ),
+        "{errs:?}"
+    );
+}
+
 #[test]
 fn an_interface_stored_before_file_inputs_reads_and_writes_as_it_did() {
     // Byte for byte: no `path` or `max_size` key is added on the way back.

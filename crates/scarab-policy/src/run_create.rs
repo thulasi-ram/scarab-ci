@@ -329,7 +329,7 @@ policy_struct! {
         pub services: Option<Capped<SharedService, MAX_SHARED_SERVICES>>,
         /// The Run's file inputs, empty for a Run with none. Absent from
         /// inputs recorded before it existed, so a rule reads it as
-        /// `has(file_inputs) && file_inputs.exists(f, f.size > 1048576)`.
+        /// `has(file_inputs) && file_inputs.exists(f, f.size > 1048576u)`.
         pub file_inputs: Option<Capped<FileInput, MAX_FILE_INPUTS>>,
         /// The handle of the human or token creating the Run; absent for a
         /// webhook.
