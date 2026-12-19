@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
+use super::read::file_params::declared_file_path;
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use super::read::file_params::declared_file_path;
-use crate::launch::file_inputs::PinnedFile;
 use crate::depot::run_files::{read_run_file, ReadFailed};
+use crate::launch::file_inputs::PinnedFile;
 use crate::state::AppState;
 
 /// One artifact **version** in a run's list (immutable per attempt).
@@ -186,8 +186,7 @@ pub(crate) async fn download_file_input(
         return Err(ApiError::NotFound);
     }
     let stored = PinnedFile::of(&st.db.run_params(&run).await?, &name).ok_or(ApiError::NotFound)?;
-    let path =
-        declared_file_path(st.db.run_ir(&run).await?, &name).ok_or(ApiError::NotFound)?;
+    let path = declared_file_path(st.db.run_ir(&run).await?, &name).ok_or(ApiError::NotFound)?;
     let root = st
         .db
         .run_file_roots(&run)

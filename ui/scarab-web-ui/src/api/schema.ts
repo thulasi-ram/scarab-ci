@@ -3951,12 +3951,16 @@ export interface components {
         };
         /** @description One input in the scope of a Step's invocation. */
         BoundInputDto: {
-            /** @description The literal value, or the template text. */
+            /**
+             * @description The literal value, the template text, or for a file
+             *     `{input, path}`: the Run's file input and where the Step finds it.
+             */
             bound: Record<string, never>;
             /**
              * @description `literal` (a value known at compile: the caller's literal or the
-             *     input's default) or `template` (the caller's `${{ … }}`, rendered at
-             *     launch).
+             *     input's default), `template` (the caller's `${{ … }}`, rendered at
+             *     launch) or `file` (a library file input bound to the Run's file
+             *     input).
              */
             kind: string;
             name: string;
@@ -4689,8 +4693,12 @@ export interface components {
              *     the pipeline's `interface.inputs` at the resolved commit: coerced,
              *     defaulted, validated fail-closed. A `type: file` input takes exactly
              *     `{"upload": "<id>"}`, an Upload of the caller's from
-             *     `POST /v1/repos/{org}/{repo}/uploads` in this Project; the Run stores
-             *     the file before it starts. Absent = none supplied.
+             *     `POST /v1/repos/{org}/{repo}/uploads` in this Project, or
+             *     `{"from_run": "<run id>", "param": "<input>"}`, the file input
+             *     `param` of an earlier Run of this Project, whose file the Run stores
+             *     again. An app (an OAuth token or a Plugin) may only reuse, and only
+             *     from a Run of the same Pipeline file for the same input. The Run
+             *     stores the file before it starts. Absent = none supplied.
              */
             params?: Record<string, never>;
             /**
@@ -7993,6 +8001,38 @@ export interface components {
              */
             other_failed_step?: string | null;
         };
+        /**
+         * @description One file a Run took for a `type: file` input. Whether it has expired is
+         *     the Run's `snapshot_retention`: the file expires with the Run's other
+         *     fences.
+         */
+        RunFileParamDto: {
+            /** @description The name the uploader gave the file. Untrusted text. */
+            filename: string;
+            from_run?: null | components["schemas"]["RunRefDto"];
+            /** @description The input's name. */
+            name: string;
+            /** @description Where the Pipeline's Steps find it: the input's `path:`. */
+            path: string;
+            /** @description Its sha256, lowercase hex. */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Its size in bytes.
+             */
+            size: number;
+            /**
+             * Format: int64
+             * @description When it was uploaded, epoch millis; for a reused file, the first
+             *     upload. Absent when unknown.
+             */
+            uploaded_at?: number | null;
+            /**
+             * @description The handle of the person who uploaded it; for a reused file, the
+             *     person who uploaded it first. Absent when unknown.
+             */
+            uploader?: string | null;
+        };
         /** @description `GET /v1/runs` body: the most recent runs, newest first. */
         RunListResponse: {
             runs: components["schemas"]["RunSummaryDto"][];
@@ -8021,8 +8061,23 @@ export interface components {
             /** @description The file as read from the forge. */
             source?: string | null;
         };
+        /** @description A Run named by id, with its per-repo number when it has one. */
+        RunRefDto: {
+            id: string;
+            /**
+             * Format: int64
+             * @description The Run's `#N`; absent for a Run with none.
+             */
+            number?: number | null;
+        };
         RunStatusResponse: {
             environment?: null | components["schemas"]["RunEnvironmentDto"];
+            /**
+             * @description The files the Run took for its `type: file` inputs, one per input,
+             *     in declaration order. Omitted when it took none. A file expires
+             *     with the Run's other fences: read `snapshot_retention`.
+             */
+            file_params?: components["schemas"]["RunFileParamDto"][];
             id: string;
             /**
              * @description The PR **base** branch — the branch a `pull_request` run
@@ -16792,14 +16847,14 @@ export interface operations {
                     "application/json": components["schemas"]["CreateRunResponse"];
                 };
             };
-            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record. The body says why. No run is created */
+            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
+            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16820,7 +16875,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description a file input names an Upload and this server has no object storage or no Data Depot, or is handling as many files as it allows: no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it */
+            /** @description a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows: no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17616,7 +17671,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again) */
+            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18410,7 +18465,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again) */
+            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18448,7 +18503,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused */
+            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18578,7 +18633,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again) */
+            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;

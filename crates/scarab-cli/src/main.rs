@@ -457,9 +457,14 @@ async fn run(args: RunArgs) -> i32 {
         (Vec::new(), None)
     } else {
         let read = if args.file.is_empty() {
-            target.interface_if_granted(&args.pipeline, at, "interface").await
+            target
+                .interface_if_granted(&args.pipeline, at, "interface")
+                .await
         } else {
-            target.interface(&args.pipeline, at, "interface").await.map(Some)
+            target
+                .interface(&args.pipeline, at, "interface")
+                .await
+                .map(Some)
         };
         match read {
             Ok(Some(iface)) => {

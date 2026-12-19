@@ -1126,12 +1126,14 @@ async fn a_library_placement_is_stored_under_its_own_fence() {
     let s = w.h.browser_session(scoped("wes")).await;
     let id = w.upload(&s, b"hello").await;
 
-    let (st, b) = w
-        .h
-        .cookie(
+    let (st, b) =
+        w.h.cookie(
             "POST",
             "/v1/repos/acme/web/dispatch",
-            Some(dispatch_body("placed", json!({ "notes": { "upload": id } }))),
+            Some(dispatch_body(
+                "placed",
+                json!({ "notes": { "upload": id } }),
+            )),
             &s,
         )
         .await;
@@ -1177,10 +1179,9 @@ async fn a_library_placement_is_stored_under_its_own_fence() {
         }
     }
 
-    let (st, status) = w
-        .h
-        .cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
-        .await;
+    let (st, status) =
+        w.h.cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
+            .await;
     assert_eq!(st, StatusCode::OK, "{status}");
     let files = status["file_params"].as_array().expect("file_params");
     assert_eq!(files.len(), 1, "{files:?}");

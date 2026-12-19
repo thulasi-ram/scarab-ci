@@ -328,13 +328,12 @@ pub(crate) async fn check<'a>(
     claimant: Option<&Claimant>,
     d: FileDispatch<'_>,
 ) -> Result<Option<CheckedFiles<'a>>, FileRefusal> {
-    let declared: Vec<&ParamSpec> = d
-        .ir
-        .interface
-        .inputs
-        .iter()
-        .filter(|p| p.r#type == ParamType::File)
-        .collect();
+    let declared: Vec<&ParamSpec> =
+        d.ir.interface
+            .inputs
+            .iter()
+            .filter(|p| p.r#type == ParamType::File)
+            .collect();
     if declared.is_empty() {
         return Ok(None);
     }
@@ -383,9 +382,9 @@ pub(crate) async fn check<'a>(
     let mut entries = Vec::with_capacity(named.len());
     for (spec, request) in named {
         let source = match request {
-            FileRequest::Upload(id) => {
-                Source::Upload(checked_upload(db, storage, connections, &owner, spec, id, d.now).await?)
-            }
+            FileRequest::Upload(id) => Source::Upload(
+                checked_upload(db, storage, connections, &owner, spec, id, d.now).await?,
+            ),
             FileRequest::FromRun { run, param } => {
                 let ctx = ReuseContext {
                     db,
@@ -899,7 +898,11 @@ impl CheckedFiles<'_> {
                     None => None,
                 };
                 read.ok_or_else(|| {
-                    not_stored(run, format!("could not read the file of {}", r.label), false)
+                    not_stored(
+                        run,
+                        format!("could not read the file of {}", r.label),
+                        false,
+                    )
                 })
             }
         }

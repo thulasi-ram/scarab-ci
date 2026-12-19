@@ -1,13 +1,11 @@
 //! Library interfaces and typed parameters.
 
-use super::{
-    compile, compile_with, errors, errors_with, installed, launch, libs, parse_error,
-};
+use super::{compile, compile_with, errors, errors_with, installed, launch, libs, parse_error};
 use crate::compile::{check_installed_library, compile_yaml};
-use crate::scope::{file_placements, FilePlacement};
 use crate::diagnostic::PipelineError;
 use crate::ir::{PipelineIr, IR_VERSION_FILE_PARAMS, IR_VERSION_MATRIX_LISTS};
 use crate::params::{OutputSpec, ParamType};
+use crate::scope::{file_placements, FilePlacement};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -688,7 +686,10 @@ fn a_library_file_input_binds_only_a_file_input() {
     let not_a_file = "step `lib`: `with.doc`: `doc` is a file input; bind it to one of your \
                       file inputs as `${{ inputs.<name> }}`; a literal, a digest, an \
                       expression or a `matrix` value is not a file";
-    let lib = libs(&[(".scarab/lib/doc.yaml", doc_library("docs/in.md", "").as_str())]);
+    let lib = libs(&[(
+        ".scarab/lib/doc.yaml",
+        doc_library("docs/in.md", "").as_str(),
+    )]);
     let cases: &[(&str, &str, &str)] = &[
         ("notes.md", "", not_a_file),
         (
@@ -819,7 +820,12 @@ fn every_placement_resolves_to_the_runs_input_through_nested_and_repeated_invoke
         .iter()
         .filter(|s| s.id.starts_with("legs"))
         .collect();
-    assert_eq!(legs.len(), 4, "{:?}", ir.steps.iter().map(|s| &s.id).collect::<Vec<_>>());
+    assert_eq!(
+        legs.len(),
+        4,
+        "{:?}",
+        ir.steps.iter().map(|s| &s.id).collect::<Vec<_>>()
+    );
     for s in legs {
         let want = if s.id.contains("inner") {
             at("notes", "b/x.md")
@@ -871,7 +877,8 @@ fn a_library_file_input_is_declared_as_a_pipelines_is() {
             path.escape_debug()
         );
         assert!(
-            errs.iter().any(|e| e.starts_with(&prefix) && e.contains(why)),
+            errs.iter()
+                .any(|e| e.starts_with(&prefix) && e.contains(why)),
             "{path:?}: {errs:?}"
         );
     }
@@ -1081,7 +1088,11 @@ fn an_installed_library_with_a_file_input_passes_the_install_check() {
     check_installed_library(
         "acme/outer",
         outer,
-        &installed(&[("acme/doc", "github.com/acme/libs//doc.yaml@0", inner.as_str())]),
+        &installed(&[(
+            "acme/doc",
+            "github.com/acme/libs//doc.yaml@0",
+            inner.as_str(),
+        )]),
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
 }

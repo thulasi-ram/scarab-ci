@@ -331,9 +331,14 @@ async fn the_cli_uploads_a_file_and_a_second_run_reuses_it() {
         .await
         .expect("run detail is JSON");
     assert_eq!(
-        detail["file_params"][0]["from_run"]["id"], first.as_str(),
+        detail["file_params"][0]["from_run"]["id"],
+        first.as_str(),
         "{detail}"
     );
-    assert_eq!(detail["params"]["notes"]["from_run"], first.as_str(), "{detail}");
+    assert_eq!(
+        detail["params"]["notes"]["from_run"],
+        first.as_str(),
+        "{detail}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

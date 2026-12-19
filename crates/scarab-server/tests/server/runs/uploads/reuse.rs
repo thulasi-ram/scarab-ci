@@ -197,15 +197,75 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
     let s = w.h.browser_session(scoped("wes")).await;
     let cas: &dyn Cas = tier.as_ref();
     let hello: &[u8] = b"hello";
-    seed(&w, cas, "src", "acme", "Web", NOTES_FILE, hello, Some(hello)).await;
-    seed(&w, cas, "spelled", "ACME", "web", NOTES_FILE, hello, Some(hello)).await;
-    seed(&w, cas, "api-run", "acme", "Api", NOTES_FILE, hello, Some(hello)).await;
-    seed(&w, cas, "globex-run", "globex", "Web", NOTES_FILE, hello, Some(hello)).await;
+    seed(
+        &w,
+        cas,
+        "src",
+        "acme",
+        "Web",
+        NOTES_FILE,
+        hello,
+        Some(hello),
+    )
+    .await;
+    seed(
+        &w,
+        cas,
+        "spelled",
+        "ACME",
+        "web",
+        NOTES_FILE,
+        hello,
+        Some(hello),
+    )
+    .await;
+    seed(
+        &w,
+        cas,
+        "api-run",
+        "acme",
+        "Api",
+        NOTES_FILE,
+        hello,
+        Some(hello),
+    )
+    .await;
+    seed(
+        &w,
+        cas,
+        "globex-run",
+        "globex",
+        "Web",
+        NOTES_FILE,
+        hello,
+        Some(hello),
+    )
+    .await;
     seed(&w, cas, "unstored", "acme", "Web", NOTES_FILE, hello, None).await;
-    seed(&w, cas, "other-pin", "acme", "Web", NOTES_FILE, b"jello", Some(hello)).await;
+    seed(
+        &w,
+        cas,
+        "other-pin",
+        "acme",
+        "Web",
+        NOTES_FILE,
+        b"jello",
+        Some(hello),
+    )
+    .await;
     // A source whose Upload row is gone: its creation failed after the copy
     // and the sweep took the released Upload.
-    seed(&w, cas, "upload-gone", "acme", "Web", NOTES_FILE, hello, Some(hello)).await;
+    seed(
+        &w,
+        cas,
+        "upload-gone",
+        "acme",
+        "Web",
+        NOTES_FILE,
+        hello,
+        Some(hello),
+    )
+    .await;
     w.h.db.forget_upload("up-upload-gone").await.unwrap();
     let runs = w.runs().await;
 
@@ -270,9 +330,8 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
     )
     .await;
     let body = dispatch_body("notes", json!({ "notes": reuse("src", "notes") }));
-    let (st, b) = w
-        .h
-        .bearer(
+    let (st, b) =
+        w.h.bearer(
             "POST",
             "/v1/repos/acme/web/dispatch",
             Some(body.clone()),
@@ -306,10 +365,9 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
         Some(&["repo.dispatch", "run.read"]),
     )
     .await;
-    let (st, b) = w
-        .h
-        .bearer("POST", "/v1/repos/acme/web/dispatch", Some(body), &reads)
-        .await;
+    let (st, b) =
+        w.h.bearer("POST", "/v1/repos/acme/web/dispatch", Some(body), &reads)
+            .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
     assert_eq!(b.as_str().unwrap_or_default(), expired("src"));
 
@@ -504,13 +562,7 @@ async fn chain(depot: &Depot) -> Chain {
     let a = created(dispatch_as(&w, &wes, "notes", json!({ "upload": upload })).await);
     let b = created(dispatch_as(&w, &val, "notes", reuse(&a.0, "notes")).await);
     let c = created(dispatch_as(&w, &val, "notes", reuse(&b.0, "notes")).await);
-    Chain {
-        w,
-        upload,
-        a,
-        b,
-        c,
-    }
+    Chain { w, upload, a, b, c }
 }
 
 /// The one row of `run`'s file.
@@ -533,13 +585,7 @@ async fn a_reused_file_is_stored_under_the_new_runs_fence_and_records_its_origin
     let Some(depot) = Depot::start().await else {
         return;
     };
-    let Chain {
-        w,
-        upload,
-        a,
-        b,
-        c,
-    } = chain(&depot).await;
+    let Chain { w, upload, a, b, c } = chain(&depot).await;
 
     let params = w.h.db.run_params(&c).await.unwrap();
     assert_eq!(
@@ -563,16 +609,18 @@ async fn a_reused_file_is_stored_under_the_new_runs_fence_and_records_its_origin
     assert_eq!(record.root, row_c.root);
 
     let s = w.h.browser_session(scoped("wes")).await;
-    let (st, status) = w
-        .h
-        .cookie("GET", &format!("/v1/runs/{}", c.0), None, &s)
-        .await;
+    let (st, status) =
+        w.h.cookie("GET", &format!("/v1/runs/{}", c.0), None, &s)
+            .await;
     assert_eq!(st, StatusCode::OK, "{status}");
     let file = &status["file_params"][0];
     assert_eq!(file["uploader"], "wes");
     assert_eq!(file["from_run"]["id"], b.0.as_str());
     let number = w.h.db.run_number(&b).await.unwrap();
-    assert_eq!(file["from_run"].get("number").and_then(Value::as_i64), number);
+    assert_eq!(
+        file["from_run"].get("number").and_then(Value::as_i64),
+        number
+    );
     assert_eq!(w.upload_row(&upload).await.claimed_by_run, Some(a));
     depot.cleanup().await;
 }
@@ -710,18 +758,17 @@ async fn a_reused_file_outlives_its_source_runs_expiry() {
     );
     assert_eq!(count(pool, records, &[fc.as_str()]).await, 1);
 
-    let resp = w
-        .h
-        .app
-        .clone()
-        .oneshot(cookie_req(
-            "GET",
-            &format!("/v1/runs/{}/params/notes/file", c.0),
-            None,
-            &wes,
-        ))
-        .await
-        .unwrap();
+    let resp =
+        w.h.app
+            .clone()
+            .oneshot(cookie_req(
+                "GET",
+                &format!("/v1/runs/{}/params/notes/file", c.0),
+                None,
+                &wes,
+            ))
+            .await
+            .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await

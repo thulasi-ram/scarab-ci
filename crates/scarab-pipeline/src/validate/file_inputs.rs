@@ -162,7 +162,9 @@ pub(crate) fn check_file_declarations(
         for (b, pb) in files.iter().skip(i + 1) {
             if paths_overlap(pa, pb) {
                 let at = if pa.len() <= pb.len() { pa } else { pb };
-                diagnostics.push(format!("{what}: file inputs `{a}` and `{b}` overlap at `{at}`"));
+                diagnostics.push(format!(
+                    "{what}: file inputs `{a}` and `{b}` overlap at `{at}`"
+                ));
             }
         }
     }
@@ -177,7 +179,9 @@ fn check_file_input(p: &ParamSpec, what: &str, diagnostics: &mut Vec<String>) {
         ));
     }
     if p.default.is_some() {
-        diagnostics.push(format!("{what}: file input `{name}` cannot have a `default`"));
+        diagnostics.push(format!(
+            "{what}: file input `{name}` cannot have a `default`"
+        ));
     }
     if p.options.is_some() || p.validate.is_some() {
         diagnostics.push(format!(

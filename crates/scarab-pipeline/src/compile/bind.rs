@@ -589,9 +589,7 @@ fn bind_file(p: &ParamSpec, raw: &str, level: &Level<'_>) -> Result<Option<Bindi
                         ))
                     }
                     None => {
-                        return Err(format!(
-                            "`inputs.{x}` is not an input of library `{label}`"
-                        ))
+                        return Err(format!("`inputs.{x}` is not an input of library `{label}`"))
                     }
                 },
             }

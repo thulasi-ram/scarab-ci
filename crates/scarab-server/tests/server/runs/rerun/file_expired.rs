@@ -90,9 +90,8 @@ async fn rerun_retry_and_the_plan_refuse_a_run_whose_file_has_expired() {
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    let app = router(
-        AppState::new(db.clone(), clock.clone(), logs).with_workspace_cas(roots.clone()),
-    );
+    let app =
+        router(AppState::new(db.clone(), clock.clone(), logs).with_workspace_cas(roots.clone()));
 
     let body = serde_json::json!({
         "pipeline": {
@@ -151,17 +150,9 @@ async fn rerun_retry_and_the_plan_refuse_a_run_whose_file_has_expired() {
     let before = work_of(&db, &run).await;
     assert_eq!(before.0, StepStatus::Failed);
 
-    for (method, action) in [
-        ("POST", "rerun"),
-        ("POST", "retry"),
-        ("GET", "rerun-plan"),
-    ] {
-        let (status, text) = send(
-            &app,
-            method,
-            &format!("/v1/runs/{id}/steps/work/{action}"),
-        )
-        .await;
+    for (method, action) in [("POST", "rerun"), ("POST", "retry"), ("GET", "rerun-plan")] {
+        let (status, text) =
+            send(&app, method, &format!("/v1/runs/{id}/steps/work/{action}")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{action}: {text}");
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         assert_eq!(body["code"], "file_expired", "{action}: {text}");
@@ -169,7 +160,11 @@ async fn rerun_retry_and_the_plan_refuse_a_run_whose_file_has_expired() {
             body["message"], "the file has expired; start a new Run",
             "{action}"
         );
-        assert_eq!(work_of(&db, &run).await, before, "{action} re-armed nothing");
+        assert_eq!(
+            work_of(&db, &run).await,
+            before,
+            "{action} re-armed nothing"
+        );
     }
 
     roots.0.lock().unwrap().insert("root-f".into());

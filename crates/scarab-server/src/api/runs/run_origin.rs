@@ -735,7 +735,11 @@ mod tests {
                     "file".to_string(),
                     serde_json::json!({ "input": "notes", "path": "docs/in.md" })
                 ),
-                ("env".to_string(), "literal".to_string(), serde_json::json!("prod")),
+                (
+                    "env".to_string(),
+                    "literal".to_string(),
+                    serde_json::json!("prod")
+                ),
                 (
                     "tag".to_string(),
                     "template".to_string(),

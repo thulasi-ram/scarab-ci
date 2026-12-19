@@ -262,7 +262,12 @@ pub fn file_placements(scope: Option<&Scope>, declared: &[ParamSpec]) -> Vec<Fil
             .collect()
     } else {
         scope
-            .map(|s| file_bindings(s).into_iter().map(|(_, p)| p.clone()).collect())
+            .map(|s| {
+                file_bindings(s)
+                    .into_iter()
+                    .map(|(_, p)| p.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     };
     out.sort_by(|a, b| (&a.path, &a.input).cmp(&(&b.path, &b.input)));

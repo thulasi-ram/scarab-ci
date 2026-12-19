@@ -399,7 +399,10 @@ mod tests {
     #[test]
     fn parse_file_arg_cases() {
         let ok = |s: &str| parse_file_arg(s).unwrap();
-        assert_eq!(ok("notes=run:abc"), ("notes".into(), FileSource::Run("abc".into())));
+        assert_eq!(
+            ok("notes=run:abc"),
+            ("notes".into(), FileSource::Run("abc".into()))
+        );
         // `./` makes any value a path, `run:` included.
         assert_eq!(
             ok("notes=./run:x"),

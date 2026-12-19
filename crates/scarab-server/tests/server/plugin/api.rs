@@ -1266,9 +1266,10 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
         w.st.clone()
             .with_forge(Arc::new(forge))
             .with_artifact_store(Arc::new(InMemoryObjectStore::new()))
-            .with_run_file_depot(Some(Arc::new(
-                scarab_server::run_files::RunFileDepot::new("http://127.0.0.1:9", b"s".to_vec()),
-            )))
+            .with_run_file_depot(Some(Arc::new(scarab_server::run_files::RunFileDepot::new(
+                "http://127.0.0.1:9",
+                b"s".to_vec(),
+            ))))
             .with_workspace_cas(Arc::new(EmptyCas)),
     );
     seed_file_run(&w.pg, "other-project", "api", ".scarab/secret-name.yaml").await;

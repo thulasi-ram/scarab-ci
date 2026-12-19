@@ -15,9 +15,9 @@ use scarab_identity::{
     ApiTokenStore, Binding, BindingOrigin, LoginKind, Principal, PrincipalToken,
     PrincipalTokenKind, RbacStore, Role, Scope, Session, SessionStore,
 };
-use scarab_storage::ObjectStore;
 use scarab_server::state::UploadLimits;
 use scarab_server::{router, AppState, LogService};
+use scarab_storage::ObjectStore;
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryObjectStore,
     InMemoryRbac, InMemorySessions,
@@ -170,7 +170,10 @@ async fn serve() -> Server {
 /// A fresh directory for `test`, holding `five-bytes` (5 bytes), `a`
 /// (1 byte), `abcd.md` (4 bytes) and the directory `sub`.
 fn workdir(test: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("scarab-cli-file-flag-{test}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "scarab-cli-file-flag-{test}-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("five-bytes"), b"hello").unwrap();
     std::fs::write(dir.join("a"), b"a").unwrap();
@@ -243,7 +246,10 @@ async fn file_flags_are_refused_before_any_upload_or_dispatch() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{extra:?}: {stderr}");
         assert!(stderr.starts_with(want), "{extra:?}: {stderr}");
-        assert!(out.stdout.is_empty(), "{extra:?}: stdout holds only a Run id");
+        assert!(
+            out.stdout.is_empty(),
+            "{extra:?}: stdout holds only a Run id"
+        );
     }
     // Nothing was uploaded and no Run was created.
     assert_eq!(server.staging.len(), 0, "an Upload was staged");
@@ -284,7 +290,10 @@ async fn the_interface_is_read_at_the_named_commit() {
     let out = run(&server, &dir, &["--sha", OTHER_SHA, "--param", "notes=x"]).await;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.starts_with("error: `notes` is a file input"), "{stderr}");
+    assert!(
+        stderr.starts_with("error: `notes` is a file input"),
+        "{stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -308,9 +317,20 @@ async fn a_dispatch_only_token_dispatches_text_parameters() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("a file input takes"), "{stderr}");
-    assert_eq!(server.db.list_runs(100).await.unwrap().len(), 1, "no Run for the refusal");
+    assert_eq!(
+        server.db.list_runs(100).await.unwrap().len(),
+        1,
+        "no Run for the refusal"
+    );
 
-    let out = run_as(&server, &token, &dir, "release", &["--file", "notes=./abcd.md"]).await;
+    let out = run_as(
+        &server,
+        &token,
+        &dir,
+        "release",
+        &["--file", "notes=./abcd.md"],
+    )
+    .await;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("`repo.read`"), "{stderr}");
