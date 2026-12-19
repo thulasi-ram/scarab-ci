@@ -10,7 +10,7 @@ use scarab_policy::run_create::{
     schema, FileInput, ForgeToken, Gate, GateKind, Org, Origin, OriginKind, Pipeline, Project,
     RunCreateInput, SharedService, SidecarService, Step, Trigger, TriggerKind, UpstreamGate,
 };
-use scarab_policy::schema::{Capped, FreeText, Schema, Timestamp, Type};
+use scarab_policy::schema::{Capped, EmptyIfAbsent, FreeText, Schema, Timestamp, Type};
 
 fn cap<T, const N: usize>(items: Vec<T>) -> Capped<T, N> {
     Capped::new(items).expect("within the cap")
@@ -121,7 +121,7 @@ fn base() -> RunCreateInput {
             upstream_skip_when: None,
         }]),
         services: None,
-        file_inputs: None,
+        file_inputs: EmptyIfAbsent(cap(vec![])),
         principal: None,
         principal_id: None,
         time: at("2026-11-02T10:00:00Z"),
@@ -658,7 +658,7 @@ fn an_input_recorded_before_services_still_evaluates() {
     assert_eq!(d.results[0].outcome, PolicyOutcome::Passed, "{d:?}");
 }
 
-const BIG_FILES: &str = "has(file_inputs) && file_inputs.exists(f, f.size > 1048576u)";
+const BIG_FILES: &str = "file_inputs.exists(f, f.size > 1048576u)";
 
 fn file_input(size: u64) -> FileInput {
     FileInput {
@@ -679,7 +679,7 @@ fn file_input(size: u64) -> FileInput {
 fn a_rule_reads_the_runs_file_inputs() {
     let s = schema();
     let with = |files: Vec<FileInput>| RunCreateInput {
-        file_inputs: Some(cap(files)),
+        file_inputs: EmptyIfAbsent(cap(files)),
         ..base()
     };
     assert!(applies(&s, BIG_FILES, &with(vec![file_input(2 * 1048576)])));
@@ -687,16 +687,18 @@ fn a_rule_reads_the_runs_file_inputs() {
     assert!(!applies(&s, BIG_FILES, &with(Vec::new())));
     assert!(applies(
         &s,
-        r#"has(file_inputs) && file_inputs.exists(f, f.path == "notes/release.md" && f.uploader == "p_wes")"#,
+        r#"file_inputs.exists(f, f.path == "notes/release.md" && f.uploader == "p_wes")"#,
         &with(vec![file_input(10)])
     ));
 }
 
 /// An input recorded before file inputs were part of it has no
-/// `file_inputs` key. It still binds to the schema, and the guarded rule
-/// passes rather than failing.
+/// `file_inputs` key. It still binds, `file_inputs` reading as an empty
+/// list: a rule with no guard checks clean and does not apply, as to a Run
+/// with no file.
 /// Kills: a required `file_inputs` field, which would fail every stored
-/// decision from before it.
+/// decision from before it; an absent list bound as null, which would deny
+/// on error.
 #[test]
 fn an_input_recorded_before_file_inputs_still_evaluates() {
     let s = schema();

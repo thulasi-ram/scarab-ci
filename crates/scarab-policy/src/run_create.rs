@@ -20,7 +20,7 @@
 //! [`MAX_FREE_TEXT_LEN`](crate::schema::MAX_FREE_TEXT_LEN); [`input_value`]
 //! refuses a Run with a longer one, as it refuses one over a list cap.
 
-use crate::schema::{check_string_lengths, Capped, FreeText, Schema, Timestamp};
+use crate::schema::{check_string_lengths, Capped, EmptyIfAbsent, FreeText, Schema, Timestamp};
 use crate::{policy_enum, policy_struct};
 
 pub const CHECKPOINT: &str = "run.create";
@@ -327,10 +327,11 @@ policy_struct! {
         /// existed, so a rule reads it as
         /// `services != null && services.exists(v, v.run_as_root)`.
         pub services: Option<Capped<SharedService, MAX_SHARED_SERVICES>>,
-        /// The Run's file inputs, empty for a Run with none. Absent from
-        /// inputs recorded before it existed, so a rule reads it as
-        /// `has(file_inputs) && file_inputs.exists(f, f.size > 1048576u)`.
-        pub file_inputs: Option<Capped<FileInput, MAX_FILE_INPUTS>>,
+        /// The Run's file inputs (ADR 0096), empty for a Run with none. An
+        /// input recorded before it existed reads it as an empty list, so a
+        /// rule reads it with no guard:
+        /// `file_inputs.exists(f, f.size > 1048576u)`.
+        pub file_inputs: EmptyIfAbsent<FileInput, MAX_FILE_INPUTS>,
         /// The handle of the human or token creating the Run; absent for a
         /// webhook.
         pub principal: Option<String>,
@@ -775,7 +776,7 @@ pub fn input_from_pipeline(
         steps: capped(steps, &run, "Steps")?,
         gates: capped(gates, &run, "gates")?,
         services: Some(capped(shared, &run, "shared services")?),
-        file_inputs: Some(capped(facts.files, &run, "file inputs")?),
+        file_inputs: EmptyIfAbsent(capped(facts.files, &run, "file inputs")?),
         principal: facts.principal,
         principal_id: facts.principal_id,
         time: facts.time,

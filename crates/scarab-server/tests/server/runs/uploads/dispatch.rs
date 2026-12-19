@@ -483,10 +483,10 @@ async fn an_upload_the_dispatch_may_not_use_is_refused_before_any_row() {
             },
         ),
         (
-            "expired",
+            "lapsed",
             Upload {
                 expires_at: Timestamp(now),
-                ..row("expired", bytes, now - 10)
+                ..row("lapsed", bytes, now - 10)
             },
         ),
     ];
@@ -911,7 +911,7 @@ async fn a_policy_on_file_inputs_denies_before_any_row() {
                 "checkpoint": "run.create",
                 "mode": "enforce",
                 "rules": [{
-                    "when": "has(file_inputs) && file_inputs.exists(f, f.size > 1u)",
+                    "when": "file_inputs.exists(f, f.size > 1u)",
                     "effect": "deny",
                     "message": "no files over one byte"
                 }]
