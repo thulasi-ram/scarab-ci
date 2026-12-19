@@ -11,7 +11,7 @@ pub(crate) mod matrix;
 mod tests;
 
 use crate::compile::inline::inline_invokes;
-use crate::compile::library::{parse_invoke_target, InvokeTarget};
+use crate::compile::library::{invoke_of, InvokeTarget};
 use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_SOURCE_BYTES,
@@ -28,7 +28,7 @@ use crate::ir::{
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
-use crate::step::{sha256_hex, Invoke, OriginEntry, PluginGateDef, StepSpec};
+use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
 use crate::validate::checks::{templates_of, validate_allow_failure};
 use crate::validate::validate_with;
 use crate::{cel, cron};
@@ -788,11 +788,9 @@ pub fn invoke_refs(yaml: &str) -> Vec<String> {
     };
     let mut out: Vec<String> = Vec::new();
     for step in &authored.steps {
-        if let Some(raw) = step.invoke.as_ref().and_then(Invoke::target) {
-            if let Ok(InvokeTarget::File(key)) = parse_invoke_target(raw) {
-                if !out.contains(&key) {
-                    out.push(key);
-                }
+        if let Some(Ok(InvokeTarget::File(key))) = invoke_of(step) {
+            if !out.contains(&key) {
+                out.push(key);
             }
         }
     }
@@ -830,12 +828,7 @@ pub fn unresolved_library_stubs<'a>(
             continue;
         };
         for step in &authored.steps {
-            let Some(Ok(InvokeTarget::Lib(name))) = step
-                .invoke
-                .as_ref()
-                .and_then(Invoke::target)
-                .map(parse_invoke_target)
-            else {
+            let Some(Ok(InvokeTarget::Lib(name))) = invoke_of(step) else {
                 continue;
             };
             if installed.contains_key(&name) {
@@ -909,12 +902,7 @@ pub fn unresolved_plugin_gate_stubs<'a>(
             continue;
         };
         for step in &authored.steps {
-            let Some(Ok(InvokeTarget::Plugin(name))) = step
-                .invoke
-                .as_ref()
-                .and_then(Invoke::target)
-                .map(parse_invoke_target)
-            else {
+            let Some(Ok(InvokeTarget::Plugin(name))) = invoke_of(step) else {
                 continue;
             };
             let entry = wanted.entry(name).or_default();

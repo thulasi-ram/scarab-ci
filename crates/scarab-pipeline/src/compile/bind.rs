@@ -2,15 +2,15 @@
 //! read, its outputs, plugin gates, and placement maps.
 
 use super::LibsRef;
-use crate::compile::library::{is_own_node, is_plugin_invoke, parse_invoke_target, InvokeTarget};
+use crate::compile::library::{invoke_of, is_own_node, InvokeTarget, ReadInvoke};
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOURCE_BYTES};
 use crate::ir::PipelineIr;
 use crate::params::{ParamSpec, ParamType};
 use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
 use crate::step::Gate;
 use crate::step::{
-    exact_input_name, is_connection_name, ConnectionChoice, CoordinatePlacement, MatrixDimension, OriginEntry,
-    OriginKind, PlacementProfiles, PluginGateDef, PluginGateSpec, StepSpec, When,
+    exact_input_name, is_connection_name, ConnectionChoice, CoordinatePlacement, MatrixDimension,
+    OriginEntry, OriginKind, PlacementProfiles, PluginGateDef, PluginGateSpec, StepSpec, When,
 };
 use crate::validate::checks::own_templates;
 use crate::validate::interface::check_with;
@@ -232,7 +232,7 @@ fn plugin_connections(
         Some((l, _)) => format!("library `{l}`, step `{}`:", step.id),
         None => format!("step `{}`:", step.id),
     };
-    for (slot, choice) in invoke.connection_choices() {
+    for (slot, choice) in ReadInvoke::of(invoke).connection_choices() {
         if let Some(slots) = def.connection_slots.as_ref().filter(|s| !s.contains(slot)) {
             let declared = if slots.is_empty() {
                 "none".to_string()
@@ -706,15 +706,15 @@ pub(super) fn exposed_outputs(
     steps
         .iter()
         .filter_map(|s| {
-            let raw = s.invoke.as_ref()?.target();
+            let target = invoke_of(s)?;
             // A plugin gate is one node with the invoke's id: it is read as
             // a Step, not through a view.
-            if raw.is_some_and(is_plugin_invoke) {
+            if matches!(target, Ok(InvokeTarget::Plugin(_))) {
                 return None;
             }
             let outputs = (s.matrix.is_none())
                 .then(|| {
-                    let target = parse_invoke_target(raw?).ok()?;
+                    let target = target.ok()?;
                     let src = match &target {
                         InvokeTarget::File(key) => libs.files.get(key)?.as_str(),
                         InvokeTarget::Lib(name) => libs.installed.get(name)?.content.as_str(),
