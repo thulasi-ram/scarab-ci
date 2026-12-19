@@ -4,7 +4,9 @@
 //! the file.
 
 use crate::ir::PipelineIr;
-use crate::params::{is_hidden_char, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS};
+use crate::params::{
+    file_path_problem, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
+};
 use crate::validate::checks::paths_overlap;
 
 /// The trigger kinds that may start a Pipeline with a file input: a person
@@ -142,62 +144,3 @@ fn check_file_input(p: &ParamSpec, diagnostics: &mut Vec<String>) {
     }
 }
 
-/// Why `path` cannot be where a file input's file lands, if it cannot. The
-/// path is relative to the Workspace root, names one literal file, and stays
-/// out of source control state and the Pipeline's own files.
-pub(crate) fn file_path_problem(path: &str) -> Option<String> {
-    if path.is_empty() {
-        return Some("is empty".into());
-    }
-    if path.starts_with('/') {
-        return Some("must be relative to the Workspace root (no leading `/`)".into());
-    }
-    if path.chars().any(is_hidden_char) {
-        return Some("must not contain a control, bidi or zero-width character".into());
-    }
-    if path.contains('*') {
-        return Some("must not contain `*`".into());
-    }
-    let segments: Vec<&str> = path.split('/').collect();
-    if segments
-        .iter()
-        .any(|s| s.is_empty() || *s == "." || *s == "..")
-    {
-        return Some("must not contain an empty, `.` or `..` segment".into());
-    }
-    if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
-        return Some("must not contain a `.git` segment".into());
-    }
-    if segments[0].eq_ignore_ascii_case(".scarab") {
-        return Some("must not be under `.scarab`".into());
-    }
-    path_shell_rule(path)
-}
-
-/// The shell rule (ADR 0096 §1, owner decision 2026-12-20): a file
-/// input's path is a fixed value a Step's `command` may hold, where a shell
-/// reads spaces, `;`, `$`, quotes and backticks, and a program reads a
-/// word starting with `-` as an option. So each segment holds only letters,
-/// digits, `.`, `_`, `+` and `-`, and does not start with `-`.
-fn path_shell_rule(path: &str) -> Option<String> {
-    for segment in path.split('/') {
-        if let Some(c) = segment
-            .chars()
-            .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')))
-        {
-            // Hidden characters were refused before this rule, so the text
-            // shown is the text written.
-            return Some(format!(
-                "has `{c}` in `{segment}`: each part of the path may hold only letters, \
-                 digits, `.`, `_`, `+` and `-`"
-            ));
-        }
-        if segment.starts_with('-') {
-            return Some(format!(
-                "has a part that starts with `-` (`{segment}`), which a program reads as an \
-                 option"
-            ));
-        }
-    }
-    None
-}

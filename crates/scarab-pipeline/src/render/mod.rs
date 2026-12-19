@@ -291,7 +291,7 @@ fn fixed_text(v: &Value, shape: Option<Shape<'_>>) -> Result<String, String> {
         // checked; checked again here, so a stored Pipeline from before
         // that check cannot put another text in a command.
         (Some(Shape::FilePath(path)), Value::String(s))
-            if s == path && crate::validate::file_path_problem(s).is_none() =>
+            if s == path && crate::params::file_path_problem(s).is_none() =>
         {
             Ok(s.clone())
         }

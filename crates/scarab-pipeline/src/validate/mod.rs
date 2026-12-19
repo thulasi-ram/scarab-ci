@@ -5,7 +5,6 @@ pub(crate) mod approve_when;
 pub(crate) mod checks;
 mod condition_reads;
 mod file_inputs;
-pub(crate) use file_inputs::file_path_problem;
 pub(crate) mod interface;
 pub(crate) mod lint;
 mod list_forms;
