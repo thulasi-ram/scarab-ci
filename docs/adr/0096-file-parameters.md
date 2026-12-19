@@ -1,6 +1,6 @@
 # 0096. File parameters: a small file attached at launch, stored for the Run before it starts
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0043](0043-launch-parameters-and-manual-dispatch.md) (launch parameters,
