@@ -368,6 +368,84 @@ async fn post_run_with_valid_params_persists_the_resolved_blob() {
     assert_eq!(stored["replicas"], json!(5), "string '5' coerced to number");
 }
 
+/// An inline pipeline skips the compile checks, so a file input there was
+/// never checked (its path, its triggers): it is refused whatever
+/// `ir_version` the caller wrote, and no run is created.
+#[tokio::test]
+async fn post_run_declaring_a_file_input_is_refused_and_creates_no_run() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let clock: Arc<FakeClock> = Arc::new(FakeClock::new(1_000));
+    let app = app(db.clone(), clock);
+
+    let resp = post_run(
+        &app,
+        json!({
+            "pipeline": {
+                "ir_version": 2,
+                "interface": { "inputs": [{ "name": "notes", "type": "file", "path": "../../etc/x" }] },
+                "steps": [{ "id": "build", "image": "busybox" }]
+            },
+            "params": {}
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains("`notes`: an inline run cannot declare a `type: file` input"),
+        "{text}"
+    );
+    assert!(db.list_runs(100).await.unwrap().is_empty());
+}
+
+/// A dispatch of a Pipeline with a file input is refused until a Run can
+/// take a file, whether or not a value is supplied, and creates no run.
+#[tokio::test]
+async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run() {
+    let yaml = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: b, image: busybox }]\n";
+    let forge = scarab_testkit::FakeForge::new().with_file(".scarab/notes.yaml", yaml);
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let repo = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    };
+    for supplied in [
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::from([("notes".to_string(), json!("release.md"))]),
+    ] {
+        let err = scarab_server::dispatch_run(
+            &forge,
+            db.as_ref(),
+            clock.as_ref(),
+            scarab_server::AdmissionPorts::governance(None),
+            "alice".into(),
+            repo.clone(),
+            "refs/heads/main".into(),
+            "notes".into(),
+            supplied,
+            scarab_server::DispatchKind::Manual,
+            None,
+        )
+        .await
+        .expect_err("a file input must refuse the dispatch");
+        match err {
+            scarab_server::DispatchError::Params(e) => {
+                assert!(
+                    e.to_string()
+                        .contains("`notes`: file inputs are not supported yet"),
+                    "{e}"
+                );
+            }
+            other => panic!("expected a Params error, got {other:?}"),
+        }
+    }
+    assert!(db.list_runs(100).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn post_run_missing_required_param_is_rejected_and_creates_no_run() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
