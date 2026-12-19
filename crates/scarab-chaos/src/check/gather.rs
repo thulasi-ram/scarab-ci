@@ -593,4 +593,56 @@ mod tests {
         let b: HashSet<String> = ["x".to_string()].into();
         assert_eq!(pick(&[row("x", true)], "own", &b).unwrap().fence_key, "x");
     }
+
+    fn attempt(step: &str, attempt: &str, outcome: &str, root: Option<&str>) -> AttemptRow {
+        AttemptRow {
+            run: "r1".into(),
+            step: step.into(),
+            attempt: attempt.into(),
+            outcome: Some(outcome.into()),
+            output_snapshot: root.map(Into::into),
+        }
+    }
+
+    fn file(param: &str, path: &str, root: &str) -> RunFileRow {
+        RunFileRow {
+            run: "r1".into(),
+            param: param.into(),
+            path: path.into(),
+            root: root.into(),
+        }
+    }
+
+    /// A Run-level file adds its fence, attempt `""`, to the fences I10
+    /// reads, and its root, under that fence, to the roots I4 walks; an
+    /// Attempt's fence and root are as before.
+    /// Kills: a gather that collects fences or roots from Attempts only (a
+    /// lost file root would pass I4, and a stuck staging pack of its fence
+    /// would pass I10), or that keys the file's fence with an Attempt's
+    /// attempt id.
+    #[test]
+    fn scenario_fences_and_roots_include_run_level_files() {
+        let attempts = vec![
+            attempt("build", "a1", "succeeded", Some("t-build")),
+            attempt("test", "a1", "failed", None),
+        ];
+        let files = vec![file("notes", "notes/release.md", "t-notes")];
+        let fence = |step: &str, attempt: &str| {
+            scarab_workspace_client::drain_fence_key("r1", step, attempt)
+        };
+        let step = "param:notes@notes/release.md";
+        assert_eq!(
+            scenario_fences(&attempts, &files),
+            vec![fence("build", "a1"), fence("test", "a1"), fence(step, "")]
+        );
+        assert_eq!(scenario_fences(&attempts, &[]).len(), 2);
+
+        let key = |step: &str, attempt: &str, root: &str| {
+            ("r1".to_string(), step.to_string(), attempt.to_string(), root.to_string())
+        };
+        assert_eq!(
+            snapshot_roots(&attempts, &[], &files),
+            vec![key("build", "a1", "t-build"), key(step, "", "t-notes")]
+        );
+    }
 }
