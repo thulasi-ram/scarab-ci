@@ -2,9 +2,9 @@
 //! services, secrets, cache, retry, matrix, gates), and the placement and
 //! retention profiles a step names.
 
-use crate::params::{Interface, OutputSpec, ParamType};
+use crate::cel;
+use crate::params::{Interface, OutputSpec};
 use crate::scope::{Guard, Scope};
-use crate::{cel, params};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,9 +230,14 @@ pub struct StepSpec {
     /// [`IR_VERSION_SKIP_WHEN`](crate::IR_VERSION_SKIP_WHEN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_when: Option<String>,
-    /// The scope [`skip_when`](Self::skip_when) alone reads, where a matrix
-    /// need is the list of its instances (ADR-0094 §3); the Step's other
-    /// templates read [`scope`](Self::scope). Written only by the compiler.
+    /// The scope [`skip_when`](Self::skip_when) alone read in a Run stored
+    /// before [`IR_VERSION_MATRIX_LISTS`](crate::IR_VERSION_MATRIX_LISTS),
+    /// where a matrix need was the list of its legs there only (ADR-0094
+    /// §3). Since then a Step's own [`scope`](Self::scope) holds the lists,
+    /// and the compiler no longer writes this. Kept so such a stored Run
+    /// still decodes, and its `skip_when` still reads the list
+    /// ([`skip_when_scope`](crate::skip_when_scope)). Refused in a Pipeline
+    /// file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_scope: Option<Scope>,
     /// Placement targeting (ADR-0055): the names of the [`PlacementProfile`]s this
@@ -349,7 +354,8 @@ pub struct PluginGateSpec {
     /// The gate's name in the plugin's manifest.
     pub gate: String,
     /// What the plugin returns on a release, each value of its type. A
-    /// release must hold exactly these ([`check_gate_outputs`]).
+    /// release must hold exactly these
+    /// ([`check_gate_outputs`](crate::check_gate_outputs)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputSpec>,
 }
@@ -456,149 +462,6 @@ impl<'de> Deserialize<'de> for Gate {
 /// seconds. A plugin gate must end (ADR-0076 §7); without a cap, the largest
 /// value (about 136 years) would make its expiry optional in practice.
 pub const MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS: u32 = 30 * 24 * 60 * 60;
-
-/// The most bytes of output one plugin gate release may carry, as JSON: the
-/// cap on a Step's results (ADR-0041).
-pub const MAX_GATE_OUTPUT_BYTES: usize = 64 * 1024;
-
-/// Check a plugin's outputs against what its gate declares (ADR-0076 §7):
-/// exactly the declared names, each of its declared type (`string`,
-/// `boolean` or `number`; nothing is converted), at most
-/// [`MAX_GATE_OUTPUT_BYTES`] in all. What is returned is stored as the
-/// gate's results; a downstream Step reads it as `${{ outputs.<gate>.<name>
-/// }}`, a value from outside the Pipeline ([`ValueSource::Outside`]).
-pub fn check_gate_outputs(
-    declared: &[OutputSpec],
-    got: &serde_json::Map<String, serde_json::Value>,
-) -> Result<BTreeMap<String, serde_json::Value>, String> {
-    let size = serde_json::to_vec(got)
-        .map(|v| v.len())
-        .unwrap_or(usize::MAX);
-    if size > MAX_GATE_OUTPUT_BYTES {
-        return Err(format!(
-            "the outputs are {size} bytes; at most {MAX_GATE_OUTPUT_BYTES} are kept"
-        ));
-    }
-    // Postgres `jsonb` cannot hold U+0000; refuse it here as a bad output
-    // rather than fail the write.
-    if let Some(k) = got.keys().find(|k| k.contains('\0')) {
-        return Err(format!(
-            "output name `{}` contains a NUL character",
-            k.escape_debug()
-        ));
-    }
-    let names = || {
-        declared
-            .iter()
-            .map(|o| o.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    if let Some(extra) = got.keys().find(|k| !declared.iter().any(|o| &o.name == *k)) {
-        return Err(format!(
-            "output `{}` is not one the gate declares (it declares: [{}])",
-            extra.escape_debug(),
-            names()
-        ));
-    }
-    let mut out = BTreeMap::new();
-    for o in declared {
-        let Some(v) = got.get(&o.name) else {
-            return Err(format!(
-                "output `{}` is missing; a release returns every output the gate declares \
-                 ([{}])",
-                o.name,
-                names()
-            ));
-        };
-        let ok = match o.r#type {
-            ParamType::String => v.is_string(),
-            ParamType::Boolean => v.is_boolean(),
-            ParamType::Number => v.is_number(),
-            ParamType::Choice => false,
-        };
-        if !ok {
-            return Err(format!(
-                "output `{}` must be a {}, got `{}`",
-                o.name,
-                param_type_name(o.r#type),
-                json_kind(v)
-            ));
-        }
-        if v.as_str().is_some_and(|s| s.contains('\0')) {
-            return Err(format!("output `{}` contains a NUL character", o.name));
-        }
-        out.insert(o.name.clone(), v.clone());
-    }
-    Ok(out)
-}
-
-/// The wire name of a [`ParamType`].
-fn param_type_name(t: ParamType) -> &'static str {
-    match t {
-        ParamType::String => "string",
-        ParamType::Boolean => "boolean",
-        ParamType::Number => "number",
-        ParamType::Choice => "choice",
-    }
-}
-
-/// The JSON kind of `v`, for a message.
-fn json_kind(v: &serde_json::Value) -> &'static str {
-    match v {
-        serde_json::Value::Null => "null",
-        serde_json::Value::Bool(_) => "boolean",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Array(_) => "array",
-        serde_json::Value::Object(_) => "object",
-    }
-}
-
-/// Check a plugin gate's declared [`Interface`] (ADR-0076 §7): its inputs as
-/// any launch parameter's ([`params::validate_param_specs`]); its outputs
-/// named as a result is (`[A-Za-z0-9_-]`, 1-64), distinct, and of a type
-/// a release can be checked against (`string`, `boolean`, `number`).
-/// Each problem is pushed onto `diagnostics`, prefixed with `what`.
-pub fn validate_gate_interface(iface: &Interface, what: &str, diagnostics: &mut Vec<String>) {
-    params::validate_param_specs(&iface.inputs, what, diagnostics);
-    for p in &iface.inputs {
-        if p.default
-            .as_ref()
-            .is_some_and(|d| d.to_string().contains("${{"))
-        {
-            diagnostics.push(format!(
-                "{what}: input `{}` has a default holding `${{{{ … }}}}`; a default is a plain \
-                 value",
-                p.name
-            ));
-        }
-    }
-    let mut seen = BTreeSet::new();
-    for o in &iface.outputs {
-        let name_ok = !o.name.is_empty()
-            && o.name.len() <= 64
-            && o.name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !name_ok {
-            diagnostics.push(format!(
-                "{what}: output `{}` must be 1-64 of `A-Z`, `a-z`, `0-9`, `_`, `-`",
-                o.name.escape_debug()
-            ));
-        }
-        if !seen.insert(o.name.as_str()) {
-            diagnostics.push(format!("{what}: output `{}` is declared twice", o.name));
-        }
-        if o.r#type == ParamType::Choice {
-            diagnostics.push(format!(
-                "{what}: output `{}` is a `choice`; an output is a `string`, `boolean` or \
-                 `number`",
-                o.name
-            ));
-        }
-    }
-}
 
 /// The kind of one link in an invoke chain (ADR-0076). The compiler writes
 /// [`File`](OriginKind::File) for `invoke: file:` and

@@ -11,9 +11,9 @@
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, OutboxId,
-    OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
-    LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    reject_gate, release_gate, rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload,
+    Executor, OutboxId, OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
+    Timestamp, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -654,6 +654,211 @@ async fn a_rerun_of_the_failed_sibling_reopens_the_skipped_gate() {
     assert_eq!(
         db.run_status(&run_id()).await.unwrap(),
         Some(RunStatus::Suspended)
+    );
+}
+
+/// Gates `a` and `b` (manual, no needs) and `deploy`, which needs both.
+/// With `ship` gates, also each of those gates and `ship`, which needs them:
+/// a branch that nothing on `deploy`'s side settles.
+async fn seed_deploy_behind_two_gates(db: &InMemoryDb, ship: &[&str]) {
+    let at = Timestamp(1_000);
+    let id = |s: &str| StepId(s.into());
+    db.create_run(&run_id(), 1, 1, at).await.unwrap();
+    let mut gates = vec!["a", "b"];
+    gates.extend(ship);
+    for &g in &gates {
+        db.create_step_run(&run_id(), &id(g), None, &[], at)
+            .await
+            .unwrap();
+        db.set_step_gate(&run_id(), &id(g), "manual", None)
+            .await
+            .unwrap();
+    }
+    db.create_step_run(
+        &run_id(),
+        &id("deploy"),
+        Some(&spec()),
+        &[id("a"), id("b")],
+        at,
+    )
+    .await
+    .unwrap();
+    let mut ir_steps: Vec<serde_json::Value> = gates
+        .iter()
+        .map(|g| serde_json::json!({ "id": g, "gate": "manual" }))
+        .collect();
+    ir_steps.push(serde_json::json!({ "id": "deploy", "image": "img", "needs": ["a", "b"] }));
+    if !ship.is_empty() {
+        let needs: Vec<StepId> = ship.iter().map(|g| id(*g)).collect();
+        db.create_step_run(&run_id(), &id("ship"), Some(&spec()), &needs, at)
+            .await
+            .unwrap();
+        ir_steps.push(serde_json::json!({ "id": "ship", "image": "img", "needs": ship }));
+    }
+    db.store_run_ir(
+        &run_id(),
+        &serde_json::json!({ "ir_version": 1, "steps": ir_steps }),
+    )
+    .await
+    .unwrap();
+}
+
+/// Reject gate `b` while `a` and `b` both wait, then run the scheduler.
+async fn reject_b_with_a_waiting(db: &InMemoryDb, clock: &FakeClock, exec: &FakeExecutor) {
+    for _ in 0..3 {
+        tick(db, clock, exec).await;
+    }
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended),
+        "both gates wait"
+    );
+    reject_gate(
+        db,
+        clock,
+        &run_id(),
+        &StepId("b".into()),
+        "carol",
+        "not this one",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    for _ in 0..6 {
+        tick(db, clock, exec).await;
+    }
+}
+
+/// Whether gate `step` was Skipped as no longer needed.
+async fn skipped_as_no_longer_needed(db: &InMemoryDb, step: &str) -> bool {
+    events(db).await.iter().any(|e| {
+        matches!(e,
+        EventPayload::StepSkipped { step: s, reason }
+            if s.0 == step && reason == scarab_engine::GATE_NO_LONGER_NEEDED)
+    })
+}
+
+/// git-bug 92fb685: `deploy` needs gates `a` and `b`; a person rejects `b`
+/// while `a` waits. `deploy` can never run, so it is Skipped, `a` ends
+/// Skipped as no longer needed, and the Run ends Failed, as it would had
+/// `b` been a container Step that failed. Before the fix the Run stayed
+/// Suspended asking a person to decide `a`.
+#[tokio::test]
+async fn a_waiting_gate_beside_a_rejected_one_is_settled_so_the_run_fails() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed_deploy_behind_two_gates(&db, &[]).await;
+    reject_b_with_a_waiting(&db, &clock, &exec).await;
+
+    let steps = db.steps_of_run(&run_id()).await.unwrap();
+    assert_eq!(step_of(&steps, "b").status, StepStatus::Failed);
+    assert_eq!(step_of(&steps, "deploy").status, StepStatus::Skipped);
+    let gate = step_of(&steps, "a");
+    assert_eq!(gate.status, StepStatus::Skipped, "{steps:?}");
+    assert_eq!(
+        gate.attempts.last().map(|a| a.outcome),
+        Some(AttemptOutcome::Cancelled),
+        "the gate's wait is closed: {:?}",
+        gate.attempts
+    );
+    assert!(skipped_as_no_longer_needed(&db, "a").await);
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Failed)
+    );
+}
+
+/// A Run Suspended on gate `w` next to gate `a`, Skipped as no longer
+/// needed, stays Suspended: further passes neither reopen it nor put `a`
+/// back, so they journal nothing.
+#[tokio::test]
+async fn a_run_suspended_beside_an_unneeded_gate_stays_suspended() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed_deploy_behind_two_gates(&db, &["w"]).await;
+    reject_b_with_a_waiting(&db, &clock, &exec).await;
+
+    let steps = db.steps_of_run(&run_id()).await.unwrap();
+    assert_eq!(step_of(&steps, "deploy").status, StepStatus::Skipped);
+    assert_eq!(step_of(&steps, "a").status, StepStatus::Skipped);
+    assert!(skipped_as_no_longer_needed(&db, "a").await);
+    assert_eq!(step_of(&steps, "w").status, StepStatus::Pending);
+    assert_eq!(step_of(&steps, "ship").status, StepStatus::Pending);
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended),
+        "`w` still waits and `ship` needs it"
+    );
+
+    let journalled = events(&db).await.len();
+    for _ in 0..3 {
+        tick(&db, &clock, &exec).await;
+    }
+    assert_eq!(
+        events(&db).await.len(),
+        journalled,
+        "a pass over a Suspended Run with nothing new journals nothing: {:?}",
+        &events(&db).await[journalled..]
+    );
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended)
+    );
+}
+
+/// The suspend check reads a gate Skipped as no longer needed as admission
+/// does. A Rerun of `b` on a Run Suspended on `w` and `w2` re-arms
+/// `deploy`, which needs `a`, Skipped so, and `b`, waiting again; no pass
+/// runs in between. Approving `w` then asks whether the Run has more than
+/// gate waits: `deploy` is behind `b` and `ship` behind `w2`, so it stays
+/// Suspended and journals no reopen.
+#[tokio::test]
+async fn approving_a_gate_beside_one_skipped_as_unneeded_does_not_reopen_the_run() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed_deploy_behind_two_gates(&db, &["w", "w2"]).await;
+    reject_b_with_a_waiting(&db, &clock, &exec).await;
+    assert!(skipped_as_no_longer_needed(&db, "a").await);
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended)
+    );
+
+    let journalled = events(&db).await.len();
+    rerun_step(&db, &clock, &run_id(), &StepId("b".into()), None)
+        .await
+        .unwrap();
+    let steps = db.steps_of_run(&run_id()).await.unwrap();
+    assert_eq!(step_of(&steps, "deploy").status, StepStatus::Pending);
+    assert_eq!(step_of(&steps, "a").status, StepStatus::Skipped);
+    release_gate(&db, &clock, &run_id(), &StepId("w".into()), None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Suspended)
+    );
+    let since = events(&db).await.split_off(journalled);
+    assert!(
+        !since.iter().any(|e| matches!(
+            e,
+            EventPayload::RunTransitioned {
+                to: RunStatus::Running,
+                ..
+            }
+        )),
+        "the Run never reopened: {since:?}"
     );
 }
 

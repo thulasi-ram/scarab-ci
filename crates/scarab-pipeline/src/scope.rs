@@ -18,7 +18,9 @@
 //! with the Step's launch spec, so a rerun, retry or restart renders the same
 //! way. A Step without a scope (written in the Pipeline file itself) renders
 //! as it always has: `inputs` is the Run's launch parameters, `outputs` the
-//! results of its direct `needs`.
+//! results of its direct `needs`. A Step of the Pipeline file that reads a
+//! matrix Step as a list (ADR-0095 §1) gets a scope whose `inputs` are the
+//! Run's, which holds the list beside each need by its id.
 
 use std::collections::BTreeMap;
 
@@ -70,6 +72,12 @@ pub struct Scope {
     /// ([`status_step`](Self::status_step)).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub run_steps: BTreeMap<String, String>,
+    /// What `run.steps.<name>` is when it names a matrix Step (ADR-0095
+    /// §1): the list of its legs in expansion order, each `{matrix,
+    /// status}`. A name here is read only as a list; one leg stays readable
+    /// by its id. Since [`crate::IR_VERSION_MATRIX_LISTS`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_lists: BTreeMap<String, Vec<InstanceSource>>,
 }
 
 /// What `inputs` means in a [`Scope`].
@@ -93,11 +101,13 @@ pub enum OutputSource {
     /// An invoke's exposed outputs (ADR-0041 §2): `outputs.<name>.<out>` is
     /// the result `<out>` of the Step mapped to `<out>`.
     Invoke(BTreeMap<String, String>),
-    /// Every instance of a matrix Step of the same library, in expansion
-    /// order: `outputs.<name>` is a list with one entry per instance,
-    /// `{"matrix": {<dim>: <value>, …}, "results": {<result>: …}}`. An
-    /// instance that published no results has `"results": {}`. Since
-    /// [`crate::IR_VERSION_INSTANCES`].
+    /// Every instance (leg) of a matrix Step of the same library, or of
+    /// the Pipeline file in a scope whose `inputs` are the Run's, in
+    /// expansion order: `outputs.<name>` is a list with one entry per
+    /// instance, `{"matrix": {<dim>: <value>, …}, "results": {<result>: …},
+    /// "status": <status>}`. An instance that published no results has
+    /// `"results": {}`. Since [`crate::IR_VERSION_INSTANCES`] in a library,
+    /// and [`crate::IR_VERSION_MATRIX_LISTS`] in the Pipeline file.
     Instances(Vec<InstanceSource>),
 }
 
@@ -197,6 +207,7 @@ impl Scope {
             matrix: BTreeMap::new(),
             caller: None,
             run_steps: BTreeMap::new(),
+            run_lists: BTreeMap::new(),
         }
     }
 

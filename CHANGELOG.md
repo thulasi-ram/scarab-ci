@@ -18,6 +18,66 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Upgrade every server replica before a Pipeline compiles at IR version 7. A Pipeline compiles at
+  IR version 7 when a step reads `outputs.<id>` of a matrix need (by its id, whole, or with a
+  computed key, in any template, condition or `with:`), or `run.steps.<id>` of a matrix step (a
+  library step included); reading one leg by its id does not. A server before this one refuses
+  to advance such a Run: its container steps do not launch, and its gates wait for a person.
+- In a Pipeline file, a field read on a matrix need, `outputs.plan.changes` in `env`, `command`
+  or `approve_when`, no longer compiles. It compiled before and never had a value: a container
+  step failed when it launched, and a gate waited for a person. The error shows the form to
+  write, `outputs.plan.map(i, i.results.changes)`. In a `gate.approve_when`, an index read of a
+  matrix step's statuses, `run.steps.plan[0].status`, does not compile either; write
+  `run.steps.plan.all(i, i.status == 'succeeded')`.
+- In a Pipeline file, a `gate.approve_when` over a matrix need,
+  `outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)`, waited for a person on
+  every Run, because the list had no value there. It is now decided, and can approve the gate.
+  Read your Pipelines' `approve_when` conditions before you upgrade.
+- A condition's recorded values can hold a whole list: in the Run's events, on the Run page and
+  in the `gate.resolve` Policy input (`condition`). A Policy that reads those values should
+  expect a list.
+- These no longer compile:
+  - a field read on a matrix need in a `with:`, such as `with: { x: "${{ outputs.plan.changes }}" }`;
+  - a `gate.approve_when` that reads `outputs` whole, or with a computed name, beside a matrix
+    need;
+  - in a Pipeline file, a read of another step's `outputs` that names a step it does not need,
+    in a step that reads a matrix need or an invoke's outputs. Such a step is now checked as other
+    steps are;
+  - a read of `outputs.<id>` with no field, such as `size(outputs.plan)`, of a step this step does
+    not need, or of a matrix step it needs only one leg of;
+  - `run.steps.<id>` of a matrix step whose every leg is not upstream of the step, such as a step
+    that needs one leg, `needs: ["plan[phase=base]"]`;
+  - in a Pipeline file, a coordinate compared with a value no leg has, such as
+    `i.matrix.phase == 'hed'`, a `filter` whose conditions on coordinates keep no leg, and any
+    test on coordinates alone that is false for every leg, such as
+    `i.matrix.phase.startsWith('hed')`; in any file, a coordinate compared with a number or a
+    bool, such as `i.matrix.node == 18`;
+  - in a `gate.approve_when`, what `map` or `filter` over a matrix list returns, read other than
+    with `size`, `all`, `exists`, `exists_one`, `filter`, `map` or `in`: an index
+    (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`; and, inside a condition over a
+    matrix list, a macro over another value or a list or map built from an entry.
+
+### Features
+
+- **A matrix need reads as a list in a Pipeline file.** `outputs.<id>` of a matrix step a step
+  needs is the list of its instances in expansion order, each `{matrix, results, status}`, in
+  every template and condition (`env`, `command`, `approve_when`, `skip_when`), as in a library.
+  `run.steps.<id>` of a matrix step is the list of `{matrix, status}`. One instance stays
+  readable by its id, `outputs['plan[phase=base]']` and `run.steps['plan[phase=base]'].status`.
+  A whole list in a template renders as JSON text, for a tool such as `jq` to read. The Run page
+  shows a long value a gate's condition read on several lines, in a box that scrolls. A Run
+  stored before keeps the reading it was compiled with. See
+  [Reading every instance](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#reading-every-instance).
+
+### Bug Fixes
+
+- A Run with a gate waiting for a person and a gate that was rejected no longer stays Suspended
+  when a step needs both. Before, that step was never Skipped and the Run stayed Suspended on
+  the waiting gate. Now the step is Skipped, the waiting gate is
+  settled as no longer needed and the Run ends Failed.
+
 ## [0.23.3] - 2026-12-18
 
 ### Bug Fixes

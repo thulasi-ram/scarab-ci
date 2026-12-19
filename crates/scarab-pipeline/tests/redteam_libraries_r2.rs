@@ -300,8 +300,12 @@ fn caller_output_name_colliding_with_a_library_step_compiles() {
 fn survived_with_output_reads_matrix_invoke_and_forms() {
     let lib = "kind: library\ninterface: { inputs: [{ name: v, type: string }] }\nsteps:\n  - { id: a, image: busybox }\n  - { id: z, image: busybox, needs: [a], env: [[C0, \"${{ inputs.v }}\"]] }\n";
     let l = files(&[("l.yaml", lib)]);
-    // Matrixed X by its authored id; and `outputs.X["y"]`.
-    for v in ["${{ outputs.build.v }}", "${{ outputs.build[\\\"v\\\"] }}"] {
+    // Matrixed X as its list (ADR-0095 §1), and one leg by its id with
+    // `["y"]`.
+    for v in [
+        "${{ outputs.build.map(i, i.results.v).join() }}",
+        "${{ outputs['build[os=l]'][\\\"v\\\"] }}",
+    ] {
         let yaml = format!("steps:\n  - {{ id: build, image: busybox, matrix: {{ dimensions: {{ os: [l, m] }} }} }}\n  - {{ id: c, invoke: file:l.yaml, needs: [build], with: {{ v: \"{v}\" }} }}\n");
         let ir = ok(&yaml, &l);
         let z = step(&ir, "c/z");

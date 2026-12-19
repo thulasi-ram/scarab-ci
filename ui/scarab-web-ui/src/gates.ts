@@ -156,6 +156,23 @@ export function conditionReads(values: Record<string, unknown> | null | undefine
   return Object.entries(values ?? {}).map(([read, v]) => `${read} = ${JSON.stringify(v)}`);
 }
 
+/** The longest value, as compact JSON, the gate bar keeps on one line. */
+export const CONDITION_READ_INLINE_MAX = 60;
+
+/** One value a condition read, for the gate bar. A value that fits on one
+ *  line is compact JSON; a longer one (a matrix need's whole list of
+ *  instances, say) is indented JSON with `long` set, which the bar shows in
+ *  its own box that scrolls. */
+export type ConditionRead = { path: string; text: string; long: boolean };
+
+export function conditionReadItems(values: Record<string, unknown> | null | undefined): ConditionRead[] {
+  return Object.entries(values ?? {}).map(([path, v]) => {
+    const compact = JSON.stringify(v) ?? String(v);
+    const long = compact.length > CONDITION_READ_INLINE_MAX;
+    return { path, text: long ? (JSON.stringify(v, null, 2) ?? compact) : compact, long };
+  });
+}
+
 /** Why a condition did not approve its gate, or that it did. */
 export function conditionVerdictText(c: Pick<GateConditionLike, "approved" | "reason">): string {
   if (c.approved) return "approved by condition";
@@ -182,8 +199,8 @@ export function conditionNotApproved(s: GateStatusLike): GateConditionLike | nul
  *  condition never decided (a need failed). */
 export type GateConditionLines = {
   expression: string;
-  /** The values it read (`conditionReads`). */
-  reads: string[];
+  /** The values it read (`conditionReadItems`). */
+  reads: ConditionRead[];
   verdict: string | null;
 };
 
@@ -198,7 +215,7 @@ export function gateConditionLines(s: GateStatusLike): GateConditionLines | null
   else if (!c && sc?.state === "asked_again") verdict = `not decided for this wait: ${askedAgainText(sc)}`;
   else if (!c && sc?.state === "asked_anyway") verdict = "not decided for this wait: a person was asked";
   else if (!c && isGateOpen(s)) verdict = "decided when the gate is reached";
-  return { expression, reads: conditionReads(c?.values), verdict };
+  return { expression, reads: conditionReadItems(c?.values), verdict };
 }
 
 // --- Skipped by condition ----------------------------------------------------
@@ -250,7 +267,7 @@ export function skipConditionLines(s: SkipConditionStepLike): GateConditionLines
   else if (c?.state === "asked_again") verdict = askedAgainText(c);
   else if (s.status === "pending") verdict = "decided when the step is reached";
   const asked = c?.state === "asked_anyway" || c?.state === "asked_again";
-  return { expression, reads: asked ? [] : conditionReads(c?.values), verdict };
+  return { expression, reads: asked ? [] : conditionReadItems(c?.values), verdict };
 }
 
 /** Can a person Ask anyway on this Step now? A `manual` gate its

@@ -1,11 +1,11 @@
 //! Checking a library's interface and the `with:` values a caller passes it.
 
 use crate::ir::PipelineIr;
-use crate::params::{ParamSpec, ParamType};
+use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::step::{exact_input_name, MatrixDimension, ReadyProbe, StepSpec};
 use crate::validate::checks::own_templates;
 use crate::{cel, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Validate an invoke step against its library's reuse [`Interface`] (ADR-0038):
 /// every required input present, no unknown extras, every exposed output naming a
@@ -290,3 +290,149 @@ pub(crate) fn validate_ready_probe(
 /// would break the Step's id (`<step>[<dim>=<value>]`) or a coordinate key
 /// of `placement_profiles`. A `/` is allowed (`linux/amd64`).
 pub(crate) const MATRIX_INPUT_VALUE_FORBIDDEN: [char; 4] = ['[', ']', ',', '='];
+
+// --- a plugin gate's interface and what its plugin returns (ADR-0076 §7) --
+
+/// The most bytes of output one plugin gate release may carry, as JSON: the
+/// cap on a Step's results (ADR-0041).
+pub const MAX_GATE_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Check a plugin's outputs against what its gate declares (ADR-0076 §7):
+/// exactly the declared names, each of its declared type (`string`,
+/// `boolean` or `number`; nothing is converted), at most
+/// [`MAX_GATE_OUTPUT_BYTES`] in all. What is returned is stored as the
+/// gate's results; a downstream Step reads it as `${{ outputs.<gate>.<name>
+/// }}`, a value from outside the Pipeline
+/// ([`ValueSource::Outside`](crate::ValueSource::Outside)).
+pub fn check_gate_outputs(
+    declared: &[OutputSpec],
+    got: &serde_json::Map<String, serde_json::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>, String> {
+    let size = serde_json::to_vec(got)
+        .map(|v| v.len())
+        .unwrap_or(usize::MAX);
+    if size > MAX_GATE_OUTPUT_BYTES {
+        return Err(format!(
+            "the outputs are {size} bytes; at most {MAX_GATE_OUTPUT_BYTES} are kept"
+        ));
+    }
+    // Postgres `jsonb` cannot hold U+0000; refuse it here as a bad output
+    // rather than fail the write.
+    if let Some(k) = got.keys().find(|k| k.contains('\0')) {
+        return Err(format!(
+            "output name `{}` contains a NUL character",
+            k.escape_debug()
+        ));
+    }
+    let names = || {
+        declared
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Some(extra) = got.keys().find(|k| !declared.iter().any(|o| &o.name == *k)) {
+        return Err(format!(
+            "output `{}` is not one the gate declares (it declares: [{}])",
+            extra.escape_debug(),
+            names()
+        ));
+    }
+    let mut out = BTreeMap::new();
+    for o in declared {
+        let Some(v) = got.get(&o.name) else {
+            return Err(format!(
+                "output `{}` is missing; a release returns every output the gate declares \
+                 ([{}])",
+                o.name,
+                names()
+            ));
+        };
+        let ok = match o.r#type {
+            ParamType::String => v.is_string(),
+            ParamType::Boolean => v.is_boolean(),
+            ParamType::Number => v.is_number(),
+            ParamType::Choice => false,
+        };
+        if !ok {
+            return Err(format!(
+                "output `{}` must be a {}, got `{}`",
+                o.name,
+                param_type_name(o.r#type),
+                json_kind(v)
+            ));
+        }
+        if v.as_str().is_some_and(|s| s.contains('\0')) {
+            return Err(format!("output `{}` contains a NUL character", o.name));
+        }
+        out.insert(o.name.clone(), v.clone());
+    }
+    Ok(out)
+}
+
+/// The wire name of a [`ParamType`].
+fn param_type_name(t: ParamType) -> &'static str {
+    match t {
+        ParamType::String => "string",
+        ParamType::Boolean => "boolean",
+        ParamType::Number => "number",
+        ParamType::Choice => "choice",
+    }
+}
+
+/// The JSON kind of `v`, for a message.
+fn json_kind(v: &serde_json::Value) -> &'static str {
+    match v {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// Check a plugin gate's declared [`Interface`] (ADR-0076 §7): its inputs as
+/// any launch parameter's ([`params::validate_param_specs`]); its outputs
+/// named as a result is (`[A-Za-z0-9_-]`, 1-64), distinct, and of a type
+/// a release can be checked against (`string`, `boolean`, `number`).
+/// Each problem is pushed onto `diagnostics`, prefixed with `what`.
+pub fn validate_gate_interface(iface: &Interface, what: &str, diagnostics: &mut Vec<String>) {
+    params::validate_param_specs(&iface.inputs, what, diagnostics);
+    for p in &iface.inputs {
+        if p.default
+            .as_ref()
+            .is_some_and(|d| d.to_string().contains("${{"))
+        {
+            diagnostics.push(format!(
+                "{what}: input `{}` has a default holding `${{{{ … }}}}`; a default is a plain \
+                 value",
+                p.name
+            ));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for o in &iface.outputs {
+        let name_ok = !o.name.is_empty()
+            && o.name.len() <= 64
+            && o.name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !name_ok {
+            diagnostics.push(format!(
+                "{what}: output `{}` must be 1-64 of `A-Z`, `a-z`, `0-9`, `_`, `-`",
+                o.name.escape_debug()
+            ));
+        }
+        if !seen.insert(o.name.as_str()) {
+            diagnostics.push(format!("{what}: output `{}` is declared twice", o.name));
+        }
+        if o.r#type == ParamType::Choice {
+            diagnostics.push(format!(
+                "{what}: output `{}` is a `choice`; an output is a `string`, `boolean` or \
+                 `number`",
+                o.name
+            ));
+        }
+    }
+}

@@ -53,14 +53,23 @@ fn a_read_of_a_step_outside_needs_is_a_compile_error() {
             r#"[{ id: a, image: "reg/${{ outputs.ghost.v }}" }]"#,
             "step `a`: reads `outputs.ghost.v`, which is not a Step of this Pipeline",
         ),
+        // A matrixed Step needed whole is the list of its legs (ADR-0095 §1).
+        (
+            r#"[{ id: a, image: busybox, matrix: { dimensions: { os: [l, m] } } }, { id: b, image: busybox, needs: [a], env: [[V, "${{ outputs.a.v }}"]] }]"#,
+            "step `b`: reads `outputs.a.v`, but `a` is a matrix Step, so `outputs.a` is a list \
+             of its legs, each `{matrix, results, status}`; read `outputs.a.map(i, i.results.v)`, \
+             or one leg by its id, `outputs[\"a[<dimension>=<value>]\"].v`",
+        ),
     ] {
         let ds = errors(&format!("steps: {steps}\n"));
         assert!(ds.iter().any(|d| d == want), "{steps}: {ds:?}");
     }
-    // Reading a Step it needs compiles, a matrixed one by its authored id.
+    // Reading a Step it needs compiles, a matrixed one as its list or by a
+    // leg's id.
     for steps in [
         r#"[{ id: a, image: busybox }, { id: b, image: busybox, needs: [a], env: [[V, "${{ outputs.a.v }}"]] }]"#,
-        r#"[{ id: a, image: busybox, matrix: { dimensions: { os: [l, m] } } }, { id: b, image: busybox, needs: [a], env: [[V, "${{ outputs.a.v }}"]] }]"#,
+        r#"[{ id: a, image: busybox, matrix: { dimensions: { os: [l, m] } } }, { id: b, image: busybox, needs: [a], env: [[V, "${{ outputs.a.map(i, i.results.v) }}"]] }]"#,
+        r#"[{ id: a, image: busybox, matrix: { dimensions: { os: [l, m] } } }, { id: b, image: busybox, needs: [a], env: [[V, "${{ outputs['a[os=l]'].v }}"]] }]"#,
     ] {
         assert!(
             compile_yaml(&format!("steps: {steps}\n")).is_ok(),
@@ -313,25 +322,35 @@ fn run_holds_only_step_statuses_by_a_constant_id() {
     }
 }
 
+/// A matrix Step's own id reads as the list of its legs (ADR-0095 §1),
+/// each `{matrix, status}` in expansion order; a field of the list is
+/// refused with the forms that read it; one leg reads by its id.
 #[test]
-fn a_matrix_step_is_read_one_instance_at_a_time() {
+fn a_matrix_step_reads_as_a_list_or_one_leg_at_a_time() {
     let pipeline = |read: &str| {
         format!(
             "steps:\n  - {{ id: test, image: busybox, matrix: {{ dimensions: {{ os: [linux, windows] }} }} }}\n  - {{ id: report, image: busybox, needs: [test], env: [[S, '${{{{ {read} }}}}']] }}\n"
         )
     };
+    let statuses = json!({ "test[os=linux]": "succeeded", "test[os=windows]": "failed" });
+    let ir = compile(&pipeline(
+        r#"run.steps.test.map(i, i.matrix.os + "=" + i.status).join(",")"#,
+    ));
+    assert_eq!(
+        env_of(step_by_id(&ir, "report"), statuses.clone()).unwrap(),
+        ["linux=succeeded,windows=failed"]
+    );
     let e = errors(&pipeline("run.steps.test.status"));
     assert!(
-        e.iter().any(|d| d.contains("`test` is a matrix Step")),
+        e.iter().any(|d| d.contains(
+            "`test` is a matrix Step, so `run.steps.test` is a list of its legs, each \
+             `{matrix, status}`; read `run.steps.test.map(i, i.status)`"
+        )),
         "{e:?}"
     );
     let ir = compile(&pipeline(r#"run.steps["test[os=windows]"].status"#));
     assert_eq!(
-        env_of(
-            step_by_id(&ir, "report"),
-            json!({ "test[os=linux]": "succeeded", "test[os=windows]": "failed" })
-        )
-        .unwrap(),
+        env_of(step_by_id(&ir, "report"), statuses).unwrap(),
         ["failed"]
     );
 }
@@ -437,8 +456,27 @@ fn a_library_cannot_read_a_step_that_is_not_its_own_or_not_upstream() {
         "steps:\n  - { id: m, image: busybox, matrix: { dimensions: { os: [linux] } } }\n  - { id: y, image: busybox, needs: [m], env: [[S, \"${{ run.steps.m.status }}\"]] }\n",
     );
     assert!(
-        e.iter().any(|d| d.contains("`m` is a matrix Step")),
+        e.iter().any(|d| d.contains(
+            "`m` is a matrix Step, so `run.steps.m` is a list of its legs, each \
+             `{matrix, status}`; read `run.steps.m.map(i, i.status)`"
+        )),
         "{e:?}"
+    );
+    // Its own matrix Step, read whole, is the list of its legs.
+    let ir = compile_with(
+        "steps:\n  - { id: pre, image: busybox }\n  - { id: app, needs: [pre], invoke: file:.scarab/lib/a.yaml }\n",
+        &libs(&[(
+            ".scarab/lib/a.yaml",
+            "steps:\n  - { id: m, image: busybox, matrix: { dimensions: { os: [linux, mac] } } }\n  - { id: y, image: busybox, needs: [m], env: [[S, \"${{ run.steps.m.map(i, i.matrix.os + '=' + i.status).join(',') }}\"]] }\n",
+        )]),
+    );
+    assert_eq!(
+        env_of(
+            step_by_id(&ir, "app/y"),
+            json!({ "app/m[os=linux]": "succeeded", "app/m[os=mac]": "skipped" })
+        )
+        .unwrap(),
+        ["linux=succeeded,mac=skipped"]
     );
 }
 

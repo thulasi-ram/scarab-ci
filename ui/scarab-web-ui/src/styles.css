@@ -885,6 +885,16 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* A value the condition read that is too long for the line (a matrix need's
+   list of instances): its own full-width row, indented JSON in a box that
+   wraps and scrolls past a few lines. */
+.gate-cond-long { flex-basis: 100%; min-width: 0; display: grid; gap: 6px; color: var(--muted-sage); font: var(--t-body); }
+.gate-cond-long pre {
+  margin: 2px 0 0; padding: 6px 10px; max-height: 12rem; overflow: auto; overscroll-behavior: contain;
+  font: var(--t-mono); color: var(--soft-white); background: var(--pine-deep);
+  border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 /* Push the actions to the trailing edge, matching .run-toolbar's alignment. */
 .gate-row { flex-wrap: wrap; }
 .gate-kind { color: var(--muted-sage); }

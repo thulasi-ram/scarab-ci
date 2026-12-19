@@ -914,9 +914,94 @@ In a library whose matrix comes from an input, a caller that wants nothing to ru
 `when:` on its invoke.
 
 The values are a literal list. In a library, a dimension may instead be exactly one input,
-`arch: "${{ inputs.platforms }}"`, whose values the caller writes in `with:`, and another step
-of the library reads every instance's results as a list
+`arch: "${{ inputs.platforms }}"`, whose values the caller writes in `with:`
 ([Libraries: a matrix from an input](/scarab-ci/usage/libraries/#a-matrix-from-an-input)).
+
+### Reading every instance
+
+A step that needs a matrix step reads its instances as a list, one entry per instance, in
+expansion order: dimensions sorted by name, the last changing fastest, values in the order you
+wrote them, `exclude` applied. `outputs.<id>` gives each instance's coordinate, status and
+results. `run.steps.<id>` gives the coordinate and status, for any matrix step whose every
+instance is upstream of the reader (see [Reading a step's status](#reading-a-steps-status-runsteps)).
+A step that needs one instance, `needs: ["plan[phase=base]"]`, does not read the list: it reads
+that instance by its id, or writes `needs: [plan]`:
+
+```yaml
+- id: plan
+  image: planner                 # writes /scarab/results/changes.json
+  matrix:
+    dimensions:
+      phase: [base, app]
+  results: [changes]
+  allow_failure:
+    exit_codes: any
+    when: "phase == 'app'"
+```
+
+```
+outputs.plan   = [ { "matrix": { "phase": "base" }, "results": { "changes": 3 }, "status": "succeeded" },
+                   { "matrix": { "phase": "app" },  "results": {},               "status": "failed" } ]
+run.steps.plan = [ { "matrix": { "phase": "base" }, "status": "succeeded" },
+                   { "matrix": { "phase": "app" },  "status": "failed" } ]
+```
+
+In `outputs`, `status` is `succeeded` or `failed`. A `failed` instance is an
+[allowed failure](#allowing-a-step-to-fail-allow_failure), because any other failure fails the
+Run before the reading step starts, and its `results` is `{}`. A step that lists `results:`
+fails when one does not arrive, so an instance that succeeded has every result it lists. Check
+`i.status == 'succeeded'` before you read `i.results`.
+
+The list is read with CEL's `size`, `all`, `exists`, `exists_one`, `filter` and `map`, and
+[`join`](/scarab-ci/usage/libraries/#a-matrix-from-an-input):
+
+```yaml
+- id: report
+  image: busybox
+  needs: [plan]
+  env:
+    - [CHANGED, "${{ size(outputs.plan.filter(i, i.status == 'succeeded' && i.results.changes > 0)) }}"]
+    - [PHASES, "${{ outputs.plan.map(i, i.matrix.phase).join(',') }}"]
+  command: ["sh", "-c", 'echo "$CHANGED of $PHASES changed"']
+```
+
+A read of `i.results.<name>` must name a result the matrix step lists in `results:`, as a read of
+a plain need's `outputs.<id>.<name>` must. A field read on the list itself has no value, so
+`outputs.plan.changes` is a compile error whose message shows the form to write,
+`outputs.plan.map(i, i.results.changes)`, and so is `run.steps.plan.status`. In a Pipeline file,
+comparing a coordinate with a value no instance has, `i.matrix.phase == 'hed'`, is a compile
+error, and so are a `filter` whose conditions on coordinates keep no instance and any test on
+coordinates alone that is false for every instance, such as `i.matrix.phase.startsWith('hed')`:
+`all` over no instance is true. A coordinate is text, so comparing it with a number, `i.matrix.node == 18`, is
+a compile error too; write `'18'`.
+
+One instance stays readable by its id: `outputs['plan[phase=base]']` is that instance's results
+(`outputs['plan[phase=base]'].changes`), and `run.steps['plan[phase=base]'].status` its status.
+A read by id names one instance, so it does not cover an instance someone adds to the matrix
+later. A read of the whole list does.
+
+**A whole list in a template** renders as JSON text, as any value that is not a string does.
+A step can read it with `jq`:
+
+```yaml
+- id: summary
+  image: ghcr.io/jqlang/jq
+  needs: [plan]
+  env: [[PLAN, "${{ outputs.plan }}"]]
+  command:
+    - jq
+    - -rn
+    - 'env.PLAN | fromjson | .[] | select(.status == "succeeded") | "\(.matrix.phase): \(.results.changes)"'
+```
+
+The text holds every instance's results. A step's results can be up to 64 KiB, and Linux
+refuses to start a process with one environment variable over 128 KiB, so the list of a matrix
+with many instances that each publish large results can stop the Pod from starting. Read the
+fields you need with `map` instead.
+
+A Run stored with an IR version below 7 keeps the reading it was compiled with: in a Pipeline
+file, `outputs.<id>` of a matrix need was a list only in `skip_when`, and `run.steps.<id>` of a
+matrix step could not be read.
 
 A step id may not contain `::service-`, whether it is written that way or built from a matrix
 value: Scarab names a step's sidecar logs `<step>::service-<i>`, and a step `t[v=1]::service-0]`
@@ -1492,17 +1577,24 @@ The condition reads:
   step is a `matrix`, whose instances each publish their own value. A plugin gate's outputs count
   as listed: its plugin must return each one to release the gate. A gate among the needs
   publishes no results;
-- in a library, `outputs.<id>` of a `matrix` need is the list of its instances (see
-  [Libraries: reading every instance](/scarab-ci/usage/libraries/#a-matrix-from-an-input)). In
-  `approve_when` the list is read only as `size(outputs.plan)` or as the list of `all`, `exists`,
+- `outputs.<id>` of a `matrix` need, which is the list of its instances (see
+  [Reading every instance](#reading-every-instance)). In `approve_when` the list is read only as `size(outputs.plan)` or as the list of `all`, `exists`,
   `exists_one`, `filter` or `map` (a `filter` of it counts as the list), and each entry only as
-  `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. Indexing the list, passing it or
-  an entry whole, or `'changes' in i.results` is a compile error, so no form can ask whether a
-  result is missing. A condition that reads only statuses and coordinates,
+  `i.status`, `i.matrix.<dimension>` or `i.results.<result>`. What `map` or `filter` returns
+  from it is read only with `size`, `all`, `exists`, `exists_one`, `filter`, `map` or `in`.
+  Indexing either, `join`, `+` or `==` on either, passing an entry whole, building a list or map
+  from an entry, a macro over another value inside a condition over the list, or
+  `'changes' in i.results` is a compile error, so no form can ask whether a result is missing
+  or name an instance by its place. A condition that reads only statuses and coordinates,
   `outputs.plan.all(i, i.status == 'succeeded')`, needs no `results:`;
 - `run.steps.<id>.status` of any step upstream of the gate through `needs`
   (see [Reading a step's status](#reading-a-steps-status-runsteps)). A status is not a result,
-  so a step read only this way needs no `results:`;
+  so a step read only this way needs no `results:`. `run.steps.<id>` of a `matrix` step is a
+  list too, read in the same forms as an `outputs` list, each entry only as `i.status` or
+  `i.matrix.<dimension>`. An index read such as `run.steps.plan[0].status` is a compile error
+  whose message shows the form to write, `run.steps.plan.all(i, i.status == 'succeeded')`: an
+  index reads one instance and misses one added to the matrix later. One instance read by its id,
+  `run.steps['plan[phase=base]'].status`, is allowed;
 - `event`, `inputs` and `matrix`. In a library, an input the caller binds in `with:` to a
   template over its own `outputs` (`with: { clean: "${{ outputs.scan.vulns == 0 }}" }`) counts as
   a read of those `outputs`: every rule here applies to them as if the condition read them. An
@@ -1526,18 +1618,20 @@ failure ``), whatever the condition evaluates to. An allowed failure publishes n
 results read as `{}` and `!has(outputs.trivy.count)` is true of it; this rule keeps such a
 condition from approving, in any form it is written. It covers each step the condition reads
 through `outputs`: a plain need, a matrix instance read by its id
-(`outputs['plan[phase=app]']`), every instance of a matrix need read as a list in a library, and
+(`outputs['plan[phase=app]']`), every instance of a matrix need read as a list, and
 each step a caller's `with:` reads for an input the condition reads. A read of
 `run.steps.<id>.status` is not a read of results, so `run.steps.trivy.status == 'succeeded'`
 decides as before.
 
 A Run stored before this version keeps the reading it had: there a read through `outputs` that
 has no value, such as `!has(outputs.scan.vulns)` of a step that published nothing, leaves the
-condition with no value, and the gate waits.
+condition with no value, and the gate waits. In a Run stored with an IR version below 7, a
+Pipeline file's `outputs.plan` of a matrix need has no value in `approve_when`, so a condition
+over it waits for a person.
 
 An approval by condition is an approval: the gate passes as it does when a person approves. It is
 recorded as approved by condition, with the expression and the values it read
-(`outputs.coverage.percent = 91.2`), never with a person's name, and it is never shown as skipped.
+(`outputs.coverage.percent = 91.2`; a list read whole is recorded whole), never with a person's name, and it is never shown as skipped.
 It never opens a wait, so it is not listed in the approvals inbox. Your org's `gate.resolve` [Policies](/scarab-ci/usage/policies/) decide it as they decide a
 person's approval: their input has no `actor` and has a `condition` instead. When a Policy refuses
 it, the gate waits for a person, with the Policy's reason.
@@ -1580,7 +1674,7 @@ by condition**, the Steps after it are skipped, and a Run with no other failure 
 
 ```yaml
 - id: plan
-  matrix: { phase: [base, app] }
+  matrix: { dimensions: { phase: [base, app] } }
   image: planner                 # writes /scarab/results/changes.json
   results: [changes]
 
@@ -1601,9 +1695,10 @@ as any `manual` gate does.
 
 The condition reads what [`approve_when`](#approving-by-condition-approve_when) reads:
 `outputs.<id>.<name>` of the Step's direct `needs`, `run.steps.<id>.status` of any Step upstream
-of it, `event`, `inputs` and `matrix`. For `skip_when`, `outputs` of a matrix need is the list of
-its instances, each `{matrix, results, status}`, as inside a library. Check `i.status ==
-'succeeded'` first, as above: an instance that is an allowed failure publishes no results and
+of it, `event`, `inputs` and `matrix`. `outputs` of a matrix need is the list of its instances,
+each `{matrix, results, status}` (see [Reading every instance](#reading-every-instance)), and
+`run.steps` of a matrix step the list of `{matrix, status}`.
+Check `i.status == 'succeeded'` first, as above: an instance that is an allowed failure publishes no results and
 reads `results` as `{}`, and the check makes it read as `false` instead of an error. A step that
 lists its `results:` fails when one does not arrive, so an instance that succeeded has every
 result it lists, and a read of `i.results.<name>` must name one of them, as
@@ -2302,8 +2397,8 @@ dimensions. Only the legs where it holds may fail without failing the Run:
 It is decided when the matrix expands, as `exclude:` is. `when` on a step without a matrix is a
 compile error.
 
-In a library, a step that reads every instance of a matrix step
-([`outputs.<step>` as a list](/scarab-ci/usage/libraries/#a-matrix-from-an-input)) finds a
+A step that reads every instance of a matrix step
+([`outputs.<step>` as a list](#reading-every-instance)) finds a
 `status` key on each entry, `succeeded` or `failed`. An allowed-failed leg has
 `"status": "failed"` and `"results": {}`, so you can tell it from a leg that succeeded and
 published nothing.
@@ -2323,7 +2418,11 @@ published nothing.
 - It is not allowed in `when:`, because a step's `when:` is decided when the Run is created,
   before any step has run.
 - In a library, a step reads only that library's own steps, as with `outputs`.
-- The id of a matrix step (`test` above) cannot be read.
+- `run.steps.<id>` of a matrix step (`test` above) is the list of its instances, each
+  `{matrix, status}`, in expansion order (see [Reading every instance](#reading-every-instance)):
+  `run.steps.test.all(i, i.status == 'succeeded')`. `run.steps.test.status` is a compile error
+  whose message shows the `map` form. One instance stays readable by its id,
+  `run.steps['test[toolchain=nightly]'].status`.
 
 ### Forge status, follow-ups, retries and policies
 

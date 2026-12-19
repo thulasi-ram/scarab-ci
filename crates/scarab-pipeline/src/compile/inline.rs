@@ -649,6 +649,7 @@ fn inline_level(
             matrix: BTreeMap::new(),
             caller: Some(Box::new(caller)),
             run_steps: BTreeMap::new(),
+            run_lists: BTreeMap::new(),
         };
 
         // Recurse: resolve the library's own invokes first, so `resolved` is a

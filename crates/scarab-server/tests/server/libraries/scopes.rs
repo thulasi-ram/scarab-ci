@@ -356,3 +356,41 @@ async fn a_pipeline_step_reads_an_invoke_output_through_its_view() {
         [("SCARAB_PARAM_P".to_string(), "P".to_string())]
     );
 }
+
+/// A matrix need in the Pipeline file reads as the list of its legs
+/// (ADR-0095 §1): a gate's `approve_when` over it approves when every leg
+/// succeeded with no change, and a Step's env renders the whole list as
+/// JSON text, in expansion order.
+#[tokio::test]
+async fn a_pipeline_matrix_need_is_a_list_for_a_gate_and_a_steps_env() {
+    let pipeline = format!(
+        "{ON_MANUAL}steps:\n  - {{ id: plan, image: busybox, results: [changes], matrix: {{ dimensions: {{ phase: [base, app] }} }} }}\n  - {{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)\" }} }}\n  - {{ id: deploy, image: busybox, command: [echo], needs: [approve, plan], env: [[PLAN, \"${{{{ outputs.plan }}}}\"]] }}\n"
+    );
+    let d = drive(
+        &pipeline,
+        &[],
+        json!({}),
+        &[
+            ("plan[phase=base]", json!({ "changes": 0 })),
+            ("plan[phase=app]", json!({ "changes": 0 })),
+        ],
+    )
+    .await;
+    assert_eq!(d.outcome("approve").await.0, StepStatus::Succeeded);
+    let plan = d
+        .launched("deploy")
+        .expect("deploy launched")
+        .env
+        .into_iter()
+        .find(|(k, _)| k == "PLAN")
+        .map(|(_, v)| v)
+        .expect("PLAN");
+    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(
+        plan,
+        json!([
+            { "matrix": { "phase": "base" }, "results": { "changes": 0 }, "status": "succeeded" },
+            { "matrix": { "phase": "app" }, "results": { "changes": 0 }, "status": "succeeded" },
+        ])
+    );
+}

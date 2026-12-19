@@ -1,12 +1,14 @@
 //! Matrix inputs, instance lists and coordinate placement.
 
 use super::{
-    compile, compile_with, errors, errors_with, installed, library_errors, libs, parse_error,
-    per_step_libs,
+    compile, compile_with, errors, errors_with, installed, launch_with_statuses, library_errors,
+    libs, parse_error, per_step_libs, step_by_id,
 };
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS};
 use crate::compile::{check_installed_library, compile_with_libraries, lists_instances, Libraries};
-use crate::ir::{PipelineIr, IR_VERSION, IR_VERSION_INSTANCES, IR_VERSION_SCOPED};
+use crate::ir::{
+    PipelineIr, IR_VERSION, IR_VERSION_INSTANCES, IR_VERSION_MATRIX_LISTS, IR_VERSION_SCOPED,
+};
 use crate::render;
 use crate::render::{Facts, Results, StepStatuses, Templates};
 use crate::scope::{OutputSource, Scope};
@@ -687,6 +689,18 @@ fn ir_version_table() {
         .ir_version,
         IR_VERSION_INSTANCES
     );
+
+    // A Pipeline file's Step that reads its matrix need as a list is 7
+    // (ADR-0095 §1); one that reads a leg by its id keeps its version.
+    let pipeline = |read: &str| {
+        compile(&format!(
+            "steps:\n  - {{ id: build, image: alpine, command: [echo], matrix: {{ dimensions: {{ arch: [a, b] }} }} }}\n  - {{ id: post, image: alpine, command: [echo], needs: [build], env: [[N, \"${{{{ {read} }}}}\"]] }}\n"
+        ))
+        .ir_version
+    };
+    assert_eq!(pipeline("size(outputs.build)"), IR_VERSION_MATRIX_LISTS);
+    assert_eq!(pipeline("size(run.steps.build)"), IR_VERSION_MATRIX_LISTS);
+    assert_eq!(pipeline("run.steps['build[arch=a]'].status"), IR_VERSION);
 }
 
 /// A field read on a matrix sibling's list is refused, naming the form
@@ -704,15 +718,15 @@ fn a_field_of_an_instance_list_is_refused() {
     assert!(
         errs.iter().any(|e| e.contains(
             "reads `outputs.build.image`, but `build` is a matrix Step, so `outputs.build` is \
-             a list of its instances, each `{matrix, results, status}`; read \
+             a list of its legs, each `{matrix, results, status}`; read \
              `outputs.build.map(i, i.results.image)`"
         )),
         "{errs:?}"
     );
 }
 
-/// A Pipeline file's own matrix Step is read per instance, as before:
-/// no list, and the IR version is unchanged.
+/// A Pipeline file's Step that reads its matrix need's legs only by id
+/// keeps no list, and the IR version is unchanged (ADR-0095 §1).
 #[test]
 fn a_pipeline_matrix_step_keeps_per_instance_outputs() {
     let ir = compile(
@@ -732,6 +746,56 @@ fn a_pipeline_matrix_step_keeps_per_instance_outputs() {
     );
     assert_eq!(ir.ir_version, IR_VERSION);
     assert!(!ir.steps.iter().any(lists_instances));
+}
+
+/// A Pipeline file's Step renders its matrix need as the list of its legs
+/// in expansion order (ADR-0095 §1): whole, as JSON text; through a macro;
+/// one leg by its id, as before; and `run.steps` of the matrix Step.
+#[test]
+fn a_pipeline_matrix_need_renders_as_a_list() {
+    let ir = compile(
+        r#"
+            steps:
+              - id: plan
+                image: alpine
+                command: [echo]
+                results: [changes]
+                matrix: { dimensions: { phase: [base, app] } }
+              - id: post
+                image: alpine
+                command: [echo]
+                needs: [plan]
+                env:
+                  - [ALL, "${{ outputs.plan }}"]
+                  - [CHANGES, "${{ outputs.plan.map(i, i.results.changes) }}"]
+                  - [APP, "${{ outputs['plan[phase=app]'].changes }}"]
+                  - [STATUSES, "${{ run.steps.plan.map(i, i.matrix.phase + '=' + i.status).join(',') }}"]
+            "#,
+    );
+    assert_eq!(ir.ir_version, IR_VERSION_MATRIX_LISTS);
+    let env: Vec<String> = launch_with_statuses(
+        step_by_id(&ir, "post"),
+        json!({}),
+        json!({
+            "plan[phase=app]": { "changes": 2 },
+            "plan[phase=base]": { "changes": 0 },
+        }),
+        json!({ "plan[phase=base]": "succeeded", "plan[phase=app]": "succeeded" }),
+    )
+    .unwrap()
+    .env
+    .into_iter()
+    .map(|(_, v)| v)
+    .collect();
+    let all: serde_json::Value = serde_json::from_str(&env[0]).unwrap();
+    assert_eq!(
+        all,
+        json!([
+            { "matrix": { "phase": "base" }, "results": { "changes": 0 }, "status": "succeeded" },
+            { "matrix": { "phase": "app" }, "results": { "changes": 2 }, "status": "succeeded" },
+        ])
+    );
+    assert_eq!(env[1..], ["[0,2]", "2", "base=succeeded,app=succeeded"]);
 }
 
 /// A library invoked by another lists its own matrix Step's instances

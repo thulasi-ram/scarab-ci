@@ -6,6 +6,7 @@
 // for every gate kind; a gate whose needs are unmet lists with both disabled.
 import { createSignal, For, Show } from "solid-js";
 import { approveGate, rejectGate, type StepStatus } from "../api/client";
+import ConditionReads from "./ConditionReads";
 import {
   actionableGateIds,
   actionableGates,
@@ -13,7 +14,7 @@ import {
   approvalNote,
   approvalReleaseIn,
   conditionNotApproved,
-  conditionReads,
+  conditionReadItems,
   conditionVerdictText,
   gateBlockers,
   gateNoteFor,
@@ -178,16 +179,17 @@ export default function RunGateBar(props: {
                   {gateWaitHint(g(), needOf)}
                 </span>
                 {/* Its approve_when did not approve it when it was reached:
-                    the condition, what it read, and why. */}
+                    the condition, what it read, and why. A value too long
+                    for the line (a whole list) goes below, indented, in a
+                    box that scrolls. */}
                 <Show when={conditionNotApproved(g())}>
                   {(c) => (
-                    <span class="gate-cond">
-                      <span class="mono">{c().expression}</span>
-                      <Show when={conditionReads(c().values).length > 0}>
-                        <span class="mono"> · {conditionReads(c().values).join(", ")}</span>
-                      </Show>
-                      {` · ${conditionVerdictText(c())}`}
-                    </span>
+                    <ConditionReads
+                      class="gate-cond"
+                      lead={<span class="mono">{c().expression}</span>}
+                      reads={conditionReadItems(c().values)}
+                      verdict={conditionVerdictText(c())}
+                    />
                   )}
                 </Show>
                 <Show when={approvalReleaseIn(g(), props.now)}>

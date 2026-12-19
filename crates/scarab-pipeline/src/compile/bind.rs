@@ -14,7 +14,7 @@ use crate::step::{
 };
 use crate::validate::checks::own_templates;
 use crate::validate::interface::check_with;
-use crate::validate::status_reads::{invoke_status_read, matrix_status_read, reads_run};
+use crate::validate::status_reads::{invoke_status_read, reads_run};
 use crate::{cel, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -195,6 +195,7 @@ pub(super) fn plugin_gate_nodes(
                 matrix: BTreeMap::new(),
                 caller: Some(Box::new(caller)),
                 run_steps: BTreeMap::new(),
+                run_lists: BTreeMap::new(),
             });
             node.origin = vec![link.clone()];
             if let Some(When(w)) = &inv.when {
@@ -480,14 +481,16 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
 }
 
 /// The `run.steps` view of the expressions written at a library level:
-/// each Step id read as `run.steps.<id>.status`, mapped to itself as the
+/// each Step id read as `run.steps.<id>.status`, and each matrix Step read
+/// as the list `run.steps.<id>` (ADR-0095 §1), mapped to itself as the
 /// library names it, and namespaced with the library's other ids as it is
-/// inlined ([`namespace_view`]). A library reads only its own Steps, so a
-/// name that is not one is refused, and so are an invoke Step, which has no
-/// status of its own, and a matrix Step by its own id, which names several
-/// instances. Whether the Step is upstream of the reader is checked once the
-/// Pipeline is compiled. Empty at the Pipeline file's level, whose templates
-/// read Step ids as compiled. `who` begins each message.
+/// inlined ([`namespace_view`]); a matrix Step's entry becomes the list of
+/// its legs once the matrix expands. A library reads only its own Steps, so
+/// a name that is not one is refused, and so is an invoke Step, which has
+/// no status of its own. Whether the Step is upstream of the reader, and
+/// how a list is read, is checked once the Pipeline is compiled. Empty at
+/// the Pipeline file's level, whose templates read Step ids as compiled.
+/// `who` begins each message.
 fn status_view(
     exprs: &[&str],
     siblings: &[StepSpec],
@@ -499,24 +502,35 @@ fn status_view(
     let Some((label, _)) = level.library else {
         return view;
     };
+    let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
     for expr in exprs {
         let Ok(reads) = cel::reads(expr) else {
             continue;
         };
-        // A read of another form is reported with the compiled Pipeline.
-        for name in reads.iter().filter_map(status_read).filter_map(Result::ok) {
+        for r in &reads {
+            // A matrix Step of the library, read as a list in any form.
+            if let (Some("steps"), Some(name)) = (r.first.as_deref(), r.second.as_deref()) {
+                if r.var == "run"
+                    && siblings
+                        .iter()
+                        .filter(own)
+                        .any(|s| s.id == name && s.matrix.is_some())
+                {
+                    view.insert(name.to_string(), name.to_string());
+                    continue;
+                }
+            }
+            // A read of another form is reported with the compiled Pipeline.
+            let Some(Ok(name)) = status_read(r) else {
+                continue;
+            };
             if view.contains_key(name) {
                 continue;
             }
             let read = format!("{who} reads `run.steps.{name}.status`");
-            let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
             if let Some(s) = siblings.iter().find(|s| s.id == name) {
                 if !own(&s) {
                     diagnostics.push(invoke_status_read(&read, name, true));
-                    continue;
-                }
-                if s.matrix.is_some() {
-                    diagnostics.push(matrix_status_read(&read, name));
                     continue;
                 }
             } else if !siblings.iter().filter(own).any(|s| {

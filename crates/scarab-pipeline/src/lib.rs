@@ -69,28 +69,29 @@ pub use ir::{
     scarab_sets_env, stored_gate, upstream_follows, url_path_segment, Concurrency, PipelineIr,
     PipelineKind, RetiredBuild, StoredGateKeys, TriggerFilter, Triggers,
     BUILDKIT_PROCESS_SANDBOX_ENV, BUILD_LIBRARY_DOCS, FORK_PR_ENV, IR_VERSION,
-    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED,
-    IR_VERSION_SKIP_WHEN, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN,
-    PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
+    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_INSTANCES, IR_VERSION_MATRIX_LISTS, IR_VERSION_MAX,
+    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE,
+    MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
     SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
 pub use params::{Interface, OutputSpec, ParamSpec, ParamType};
 pub use scope::ValueSource;
 pub use step::{
-    check_gate_outputs, cloud_identity_credential_server_url, cloud_identity_credentials_file,
+    cloud_identity_credential_server_url, cloud_identity_credentials_file,
     cloud_identity_token_env, cloud_identity_token_file, default_profile, is_cloud_identity_name,
-    is_env_var_name, is_secret_file_name, profile_named, validate_gate_interface,
-    validate_profile_registry, AllowFailure, CacheSpec, ExitCodes, ForgeToken, Gate, HttpReady,
-    Matrix, MatrixDimension, NamedProfile, Needs, OriginEntry, OriginKind, PlacementProfile,
-    PlacementProfiles, PluginGateDef, PluginGateSpec, ReadyProbe, RegistryAuth, Resources,
-    RetentionProfile, Retry, RetryOn, Sandbox, SecretRef, ServiceSpec, SharedServiceSpec,
-    StepSecurity, StepSpec, When, CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR,
-    CLOUD_IDENTITY_ENV_PREFIX, CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE,
-    FORGE_USERNAME_FILE, FORK_RUN_APPROVAL_GATE_KIND, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE,
-    MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_GATE_OUTPUT_BYTES, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS,
-    MAX_STEP_IDENTITIES, MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_env_var_name, is_secret_file_name, profile_named, validate_profile_registry, AllowFailure,
+    CacheSpec, ExitCodes, ForgeToken, Gate, HttpReady, Matrix, MatrixDimension, NamedProfile,
+    Needs, OriginEntry, OriginKind, PlacementProfile, PlacementProfiles, PluginGateDef,
+    PluginGateSpec, ReadyProbe, RegistryAuth, Resources, RetentionProfile, Retry, RetryOn, Sandbox,
+    SecretRef, ServiceSpec, SharedServiceSpec, StepSecurity, StepSpec, When,
+    CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX,
+    CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
+    FORK_RUN_APPROVAL_GATE_KIND, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE,
+    MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS, MAX_STEP_IDENTITIES,
+    MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use validate::checks::secret_env_warnings;
+pub use validate::interface::{check_gate_outputs, validate_gate_interface, MAX_GATE_OUTPUT_BYTES};
 pub use validate::lint::{lint, script_template_severity, Severity};
 pub use validate::validate;
 pub use when::{

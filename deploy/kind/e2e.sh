@@ -201,7 +201,10 @@ pass() { # $1 name, rest: cargo nextest run args
   cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || { rc=$?; echo "==> pass FAILED: $name"; }
 }
 pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(forgejo_onboarding) | binary(forgejo_tunnel))'
-pass forgejo-adapter -p scarab-forge-forgejo --test live
+# --test-threads 1: the hook test and the compare test both commit to main of
+# SCARAB_TEST_FORGEJO_HOOK_REPO, and Forgejo rejects the second of two
+# concurrent commits ("incorrect old value provided").
+pass forgejo-adapter -p scarab-forge-forgejo --test live --test-threads 1
 pass forgejo-onboarding -p scarab-e2e --test forgejo_onboarding --run-ignored all --test-threads 1
 pass forgejo-tunnel -p scarab-e2e --test forgejo_tunnel --run-ignored all --test-threads 1
 pass cluster -p scarab-executor-k8s -p scarab-plugin-k8s --test cluster --run-ignored all

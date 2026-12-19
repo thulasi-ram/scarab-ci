@@ -45,12 +45,27 @@ pub const IR_VERSION_SKIP_WHEN: u32 = 5;
 /// their version and its gates wait for a person.
 pub const IR_VERSION_APPROVE_WHEN_OUTPUTS: u32 = 6;
 
+/// The IR version of a Pipeline where a Step written in the Pipeline file
+/// reads a matrix Step as the list of its legs, through `outputs` or
+/// `run.steps`, or a library Step reads one through `run.steps` (ADR-0095
+/// §1). A scope then lists them ([`OutputSource::Instances`] in a scope
+/// whose `inputs` are the Run's, [`Scope::run_lists`]). A server that
+/// predates it would read no value there, so it refuses the Run's Steps by
+/// their version and its gates wait for a person. A Run stored with an
+/// older version keeps the reading it was compiled with: its Pipeline-file
+/// Steps have no list in their scope, and a `skip_when` of version 5 or 6
+/// reads the list from the `skip_scope` stored beside it.
+///
+/// [`OutputSource::Instances`]: crate::OutputSource::Instances
+/// [`Scope::run_lists`]: crate::Scope::run_lists
+pub const IR_VERSION_MATRIX_LISTS: u32 = 7;
+
 /// The highest IR version this build understands. A Run stored with a higher
 /// one was compiled by a newer server, whose Steps may render in a way this
 /// one does not know: the engine refuses to launch them
 /// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
 /// Pipeline that declares one.
-pub const IR_VERSION_MAX: u32 = IR_VERSION_APPROVE_WHEN_OUTPUTS;
+pub const IR_VERSION_MAX: u32 = IR_VERSION_MATRIX_LISTS;
 
 fn default_ir_version() -> u32 {
     IR_VERSION
