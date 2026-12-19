@@ -415,7 +415,8 @@ async fn a_marked_run_level_root_drops_only_its_exact_collision() {
 /// fails with the Config exit before writing, rather than read it as "no
 /// marks".
 ///
-/// Mutation killed: a parse failure treated as an empty list.
+/// Mutation killed: a parse failure, or an index past the root list,
+/// treated as an empty list.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_malformed_run_level_mark_is_a_config_failure() {
     let Some(h) = Harness::start().await else {
@@ -427,6 +428,8 @@ async fn a_malformed_run_level_mark_is_a_config_failure() {
     for marks in [
         "2:notes/release.md",
         r#"[{"index": 0, "path": "../escape"}]"#,
+        // Past the end of the one-root list: refused, not ignored.
+        r#"[{"index": 1, "path": "notes/release.md"}]"#,
     ] {
         let (out, target, _) = fetch_marked(&h, &[&root_a], marks).await;
         assert_eq!(
