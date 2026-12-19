@@ -57,8 +57,8 @@ mod wsfetch_contract;
 
 pub use client::{depot_unavailable, depot_warm_full, shared, WorkspaceClient};
 pub use drain::{
-    drain_fence_key, DrainErrorKind, DrainErrorRecord, DrainPostOutcome, DrainRecord, IngestReport,
-    DRAIN_STATE_INCOMPLETE_CODE,
+    drain_fence_key, run_file_fence_step, DrainErrorKind, DrainErrorRecord, DrainPostOutcome,
+    DrainRecord, IngestReport, DRAIN_STATE_INCOMPLETE_CODE, RUN_FILE_FENCE_ATTEMPT,
 };
 pub use fan_in::{
     fold_manifests, parse_termination_summary, termination_summary, FanInKind, FanInReport,

@@ -1,10 +1,10 @@
 //! `impl RunCreationStore for InMemoryDb`: Run creation, delivery outcomes
-//! and refused Runs; and `impl UploadStore`, the files a Run's creation
-//! claims for its file inputs.
+//! and refused Runs; `impl UploadStore`, the files a Run's creation claims
+//! for its file inputs; and `impl RunFileStore`, where it stored them.
 
 use async_trait::async_trait;
-use scarab_engine::ports::{Inserted, Upload, UploadTotals};
-use scarab_engine::stores::{RunCreationStore, UploadStore};
+use scarab_engine::ports::{Claim, Inserted, RunFileRoot, Upload, UploadOwner, UploadTotals};
+use scarab_engine::stores::{RunCreationStore, RunFileStore, UploadStore};
 use scarab_engine::{DbError, RunId, RunStatus, Timestamp};
 
 use super::{InMemoryDb, InMemoryState};
@@ -438,6 +438,119 @@ impl InMemoryState {
             .filter_map(|(_, id)| self.uploads.remove(&id))
             .collect()
     }
+
+    /// Whether `run` is still being created: its `creating` mark set and
+    /// still Pending.
+    fn being_created(&self, run: &RunId) -> bool {
+        self.creating.contains(run) && self.runs.get(run) == Some(&RunStatus::Pending)
+    }
+
+    /// Whether `run` ended while being created: marked `creating`, no
+    /// longer Pending (a creation the sweep failed).
+    fn ended_while_created(&self, run: &RunId) -> bool {
+        self.creating.contains(run) && self.runs.get(run).is_some_and(|s| *s != RunStatus::Pending)
+    }
+
+    /// All or none, under the one state lock: the Postgres statement's
+    /// compare-and-set.
+    fn claim_uploads(
+        &mut self,
+        ids: &[String],
+        run: &RunId,
+        owner: &UploadOwner,
+        now: Timestamp,
+    ) -> Claim {
+        if ids.is_empty() {
+            return Claim::Claimed;
+        }
+        let distinct: std::collections::BTreeSet<&String> = ids.iter().collect();
+        let takes = |u: &Upload| {
+            u.claimed_by_run.is_none()
+                && u.uploader == owner.uploader
+                && u.org.eq_ignore_ascii_case(&owner.org)
+                && u.project.eq_ignore_ascii_case(&owner.project)
+                && u.expires_at.0 > now.0
+        };
+        let all = distinct.len() == ids.len()
+            && self.being_created(run)
+            && ids.iter().all(|id| self.uploads.get(id).is_some_and(takes));
+        if !all {
+            return Claim::Lost;
+        }
+        for id in distinct {
+            if let Some(u) = self.uploads.get_mut(id) {
+                u.claimed_by_run = Some(run.clone());
+            }
+        }
+        Claim::Claimed
+    }
+
+    /// `run`'s claims, unless its creation finished: a Run that is running
+    /// keeps its Uploads.
+    fn release_upload_claims(&mut self, run: &RunId) -> u32 {
+        if self.runs.contains_key(run) && !self.creating.contains(run) {
+            return 0;
+        }
+        let mut n = 0;
+        for u in self.uploads.values_mut() {
+            if u.claimed_by_run.as_ref() == Some(run) {
+                u.claimed_by_run = None;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The release arm: claims of Runs that ended while being created,
+    /// among Uploads expiring after `after`, earliest first.
+    fn release_claims_of_ended_creations(&mut self, after: Timestamp, limit: u32) -> u32 {
+        let mut freed: Vec<(i64, String)> = self
+            .uploads
+            .values()
+            .filter(|u| {
+                u.expires_at.0 > after.0
+                    && u.claimed_by_run
+                        .as_ref()
+                        .is_some_and(|r| self.ended_while_created(r))
+            })
+            .map(|u| (u.expires_at.0, u.id.clone()))
+            .collect();
+        freed.sort();
+        freed.truncate(limit as usize);
+        for (_, id) in &freed {
+            if let Some(u) = self.uploads.get_mut(id) {
+                u.claimed_by_run = None;
+            }
+        }
+        freed.len() as u32
+    }
+
+    /// Every row or none; a `(param, path)` already stored for `run` is a
+    /// conflict, as the primary key.
+    fn insert_run_file_roots(&mut self, run: &RunId, rows: &[RunFileRoot]) -> Result<(), DbError> {
+        let stored = self.run_file_roots.entry(run.clone()).or_default();
+        let mut keys: std::collections::BTreeSet<(&str, &str)> = stored
+            .iter()
+            .map(|r| (r.param.as_str(), r.path.as_str()))
+            .collect();
+        for r in rows {
+            if !keys.insert((r.param.as_str(), r.path.as_str())) {
+                return Err(DbError::Conflict);
+            }
+        }
+        stored.extend_from_slice(rows);
+        Ok(())
+    }
+
+    /// `run`'s rows by path then param, byte order as Postgres's `COLLATE "C"`.
+    fn run_file_roots(&mut self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError> {
+        if self.take_run_file_roots_failure() {
+            return Err(DbError::Other("injected run_file_roots failure".into()));
+        }
+        let mut rows = self.run_file_roots.get(run).cloned().unwrap_or_default();
+        rows.sort_by(|a, b| (&a.path, &a.param).cmp(&(&b.path, &b.param)));
+        Ok(rows)
+    }
 }
 
 #[async_trait]
@@ -473,5 +586,43 @@ impl UploadStore for InMemoryDb {
         limit: u32,
     ) -> Result<Vec<Upload>, DbError> {
         Ok(self.state().take_expired_unclaimed_uploads(before, limit))
+    }
+
+    async fn claim_uploads(
+        &self,
+        ids: &[String],
+        run: &RunId,
+        owner: &UploadOwner,
+        now: Timestamp,
+    ) -> Result<Claim, DbError> {
+        Ok(self.state().claim_uploads(ids, run, owner, now))
+    }
+
+    async fn release_upload_claims(&self, run: &RunId) -> Result<u32, DbError> {
+        Ok(self.state().release_upload_claims(run))
+    }
+
+    async fn release_claims_of_ended_creations(
+        &self,
+        after: Timestamp,
+        limit: u32,
+    ) -> Result<u32, DbError> {
+        Ok(self.state().release_claims_of_ended_creations(after, limit))
+    }
+}
+
+#[async_trait]
+impl RunFileStore for InMemoryDb {
+    async fn insert_run_file_roots(
+        &self,
+        run: &RunId,
+        rows: &[RunFileRoot],
+        _now: Timestamp,
+    ) -> Result<(), DbError> {
+        self.state().insert_run_file_roots(run, rows)
+    }
+
+    async fn run_file_roots(&self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError> {
+        self.state().run_file_roots(run)
     }
 }

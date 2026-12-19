@@ -93,6 +93,7 @@ impl DebugLauncher for K8sExecutor {
                 &name,
                 fetch,
                 &roots,
+                None,
                 &[],
                 None,
                 &ws_mount,

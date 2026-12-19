@@ -1,6 +1,7 @@
 //! Browsing what a Run produced: artifacts, Step results, what an attempt
 //! consumed, and the files of a Step's Workspace Snapshot.
 
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
-use crate::auth::authorize_scoped;
+use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -141,6 +142,223 @@ pub(crate) async fn download_artifact(
             .insert(axum::http::header::CONTENT_TYPE, v);
     }
     Ok(resp)
+}
+
+/// A file input's value as the Run stores it (`runs.params`): what the
+/// file was, never where it is. Read here only; the request type is
+/// another.
+#[derive(Debug, Deserialize)]
+struct StoredFileParam {
+    filename: String,
+    size: u64,
+    sha256: String,
+}
+
+/// Download the file a Run took for its file input `name`. The bytes are
+/// read from the Run's own copy in the Data Depot (the tree root stored
+/// while the Run was created), never from the upload, and checked against
+/// the SHA-256 and size the Run recorded. Read at the Run's tenant. Always
+/// an attachment: the file is untrusted and is never shown inline.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/params/{name}/file",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("name" = String, Path, description = "the name of the Run's `type: file` input")
+    ),
+    responses(
+        (status = 200, description = "the file's bytes, as `application/octet-stream` with \
+            `Content-Disposition: attachment` and the file's name", content_type = "application/octet-stream"),
+        (status = 403, description = "the caller may not read the Run"),
+        (status = 404, description = "no such Run, or the Run has no file input `name`"),
+        (status = 410, description = "the file has expired; it is kept 14 days after the Run ends"),
+        (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again later"),
+        (status = 500, description = "the stored file does not match the SHA-256 or size the Run recorded"),
+        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take")
+    )
+)]
+pub(crate) async fn download_file_input(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let run = RunId(id);
+    let scope = run_scope(st.db.as_ref(), &run).await;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
+    // The file is read whole into memory: a download takes a per-person
+    // and per-replica download slot before any read, and its body holds
+    // the slot until the client has the file.
+    let slot = st.take_download_slot(&caller.principal.subject)?;
+    if st.db.run_status(&run).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let stored: StoredFileParam = st
+        .db
+        .run_params(&run)
+        .await?
+        .remove(&name)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or(ApiError::NotFound)?;
+    let path = declared_file_path(st.db.run_ir(&run).await?, &name).ok_or(ApiError::NotFound)?;
+    let root = st
+        .db
+        .run_file_roots(&run)
+        .await?
+        .into_iter()
+        .find(|r| r.param == name && r.path == path)
+        .ok_or(ApiError::NotFound)?
+        .root;
+    let cas = st.workspace_cas.as_ref().ok_or_else(|| {
+        ApiError::Unavailable("this server has no Data Depot to read the file from".into())
+    })?;
+    let bytes = read_run_file(cas, scarab_storage::TreeHash(root), &path)
+        .await
+        .inspect_err(|e| {
+            if let ReadFailed::Store(e) = e {
+                tracing::warn!(run = %run.0, param = %name, error = %e, "file download: could not read the file");
+            }
+        })
+        .map_err(ApiError::from)?;
+    let sha256 = {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(&bytes))
+    };
+    if bytes.len() as u64 != stored.size || sha256 != stored.sha256 {
+        return Err(ApiError::Internal(
+            "the stored file does not match the SHA-256 and size the Run recorded".into(),
+        ));
+    }
+    attachment(slot.into_body(bytes), stored.size, &stored.filename)
+}
+
+/// The `path:` the Run's Pipeline declares for its `type: file` input
+/// `name`, from the IR stored on the Run; `None` when it declares no such
+/// file input.
+fn declared_file_path(ir: Option<serde_json::Value>, name: &str) -> Option<String> {
+    let inputs = ir?.get("interface")?.get("inputs")?.clone();
+    let specs: Vec<scarab_pipeline::params::ParamSpec> = serde_json::from_value(inputs).ok()?;
+    specs
+        .into_iter()
+        .find(|p| p.name == name && p.r#type == scarab_pipeline::params::ParamType::File)?
+        .path
+}
+
+/// Why [`read_run_file`] read no file.
+enum ReadFailed {
+    /// No entry at the path: 404.
+    NoEntry,
+    /// The tree or the blob is gone (the Run's fences expired): 410.
+    Expired,
+    /// The store did not answer. Its text may name the Data Depot's
+    /// address, so it is logged, never sent: 503 with a fixed text.
+    Store(scarab_storage::StorageError),
+}
+
+impl From<ReadFailed> for ApiError {
+    fn from(e: ReadFailed) -> Self {
+        match e {
+            ReadFailed::NoEntry => ApiError::NotFound,
+            ReadFailed::Expired => {
+                ApiError::Gone("the file has expired; it is kept 14 days after the Run ends".into())
+            }
+            ReadFailed::Store(_) => {
+                ApiError::Unavailable("the file could not be read now; try again later".into())
+            }
+        }
+    }
+}
+
+/// The blob at `path` under `root`.
+async fn read_run_file(
+    cas: &Arc<dyn scarab_storage::Cas>,
+    root: scarab_storage::TreeHash,
+    path: &str,
+) -> Result<Vec<u8>, ReadFailed> {
+    use scarab_storage::{StorageError, TreeTarget};
+    let read_err = |e: StorageError| match e {
+        StorageError::NotFound => ReadFailed::Expired,
+        other => ReadFailed::Store(other),
+    };
+    let mut cursor = TreeTarget::Tree(root);
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        let TreeTarget::Tree(tree) = cursor else {
+            return Err(ReadFailed::NoEntry);
+        };
+        cursor = cas
+            .tree_entries(&tree)
+            .await
+            .map_err(read_err)?
+            .into_iter()
+            .find(|e| e.name == seg)
+            .ok_or(ReadFailed::NoEntry)?
+            .target;
+    }
+    match cursor {
+        TreeTarget::Blob(blob) => cas.get_blob(&blob).await.map_err(read_err),
+        TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
+    }
+}
+
+/// `body`, `size` bytes, as a download named `filename` that a browser
+/// never renders: octet-stream, `nosniff`, a sandboxing CSP, never cached.
+fn attachment(body: Body, size: u64, filename: &str) -> Result<Response, ApiError> {
+    use axum::http::{header, HeaderValue};
+    let disposition = HeaderValue::from_str(&content_disposition(filename))
+        .map_err(|e| ApiError::Internal(format!("download filename: {e}")))?;
+    let mut resp = body.into_response();
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    h.insert(header::CONTENT_DISPOSITION, disposition);
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(resp)
+}
+
+/// `attachment` with the name twice (RFC 6266): `filename` an ASCII
+/// fallback, each character outside `[A-Za-z0-9._-]` replaced by `_` and
+/// cut to 64; `filename*` the UTF-8 name percent-encoded (RFC 8187), every
+/// byte outside `[A-Za-z0-9._~-]` encoded. Neither can hold a quote, a
+/// backslash, CR or LF.
+pub(crate) fn content_disposition(filename: &str) -> String {
+    let ascii: String = filename
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii = if ascii.trim_matches('.').is_empty() {
+        "file".to_string()
+    } else {
+        ascii
+    };
+    let mut encoded = String::with_capacity(filename.len() * 3);
+    for b in filename.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 /// One named result a step published — the `${{ outputs.<step>.<name> }}`

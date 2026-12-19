@@ -119,6 +119,7 @@ export default defineConfig({
             { label: 'API tokens', slug: 'usage/api-tokens' },
             { label: 'Connected apps', slug: 'usage/connected-apps' },
             { label: 'Runs', slug: 'usage/runs' },
+            { label: 'File parameters', slug: 'usage/file-parameters' },
             { label: 'Run logs', slug: 'usage/run-logs' },
             { label: 'Environments', slug: 'usage/environments' },
             { label: 'Cloud identities', slug: 'usage/cloud-identities' },

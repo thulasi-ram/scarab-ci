@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::base::{oauth, policy_checkpoints};
 use crate::exec::forge_token;
 use crate::govern::refusal::Refusal;
+use crate::launch::file_inputs::FileStorage;
 use crate::launch::origin::TriggerError;
 
 /// The stores Run admission reads, beside the run store itself. Each `None`
@@ -54,6 +55,10 @@ pub struct AdmissionPorts<'a> {
     /// The cloud identity signer. `None` (no signing keys on this server):
     /// a Run whose Steps ask for an identity is refused.
     pub cloud_identity_signer: Option<&'a scarab_cloud_identity::signing::CloudIdentitySigner>,
+    /// Where a dispatch's file inputs are read from and stored (ADR 0096
+    /// §3). `None` (no object storage or no Data Depot): a dispatch that
+    /// names an Upload is refused with 503 before any row.
+    pub file_storage: Option<FileStorage<'a>>,
 }
 
 /// The stores that resolve a webhook actor to a Principal (ADR-0069): the
@@ -163,6 +168,7 @@ impl<'a> AdmissionPorts<'a> {
             fork_run_approval: None,
             cloud_identities: None,
             cloud_identity_signer: None,
+            file_storage: None,
         }
     }
 
@@ -232,6 +238,10 @@ pub(crate) enum AdmissionRefusal {
     /// a gate (missing-gate mode `refuse`, ADR-0078 §3); or an Environment
     /// approval gate has a `gate.approve_when` (ADR-0091 §2).
     ApprovalGate { messages: Vec<String> },
+    /// The Pipeline declares a file input and the Run was started with no
+    /// file for it (ADR 0096 §3): a cron tick, a webhook or an upstream Run
+    /// has none to give. Only a dispatch that names an Upload may start it.
+    FileInput { messages: Vec<String> },
     /// A plugin gate names a connection (ADR 0097 §2) that Run creation
     /// cannot use. Until Run creation decides connection names, every such
     /// Run is refused. Each message names the Step.
@@ -556,6 +566,7 @@ pub(crate) fn admission_refusal_message(
             Refusal::CloudIdentity(messages).to_string()
         }
         AdmissionRefusal::ApprovalGate { messages }
+        | AdmissionRefusal::FileInput { messages }
         | AdmissionRefusal::PluginConnection { messages } => messages.join("; "),
     }
 }

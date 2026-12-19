@@ -267,6 +267,16 @@ impl Executor for LocalExecutor {
                     .into(),
             ));
         }
+        // A Run's file input reaches a Step only through the k8s executor's
+        // Workspace fetch (ADR 0096 §4). A host process has no Workspace:
+        // refuse rather than run the Step without its file.
+        if !spec.run_file_roots.is_empty() {
+            return Err(ExecError::Launch(
+                "this step receives a file input of its Run, and file inputs need the k8s \
+                 executor's Workspace; the local backend has none"
+                    .into(),
+            ));
+        }
         // A sandbox is a Pod shape (ADR-0018, amendment of 2026-11-12), and a
         // registry credential is a file mounted into one container: a host
         // process has neither boundary.

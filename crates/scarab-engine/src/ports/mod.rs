@@ -13,7 +13,8 @@ pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
 
 mod uploads;
 pub use uploads::{
-    Inserted, SignedInVia, Upload, UploadStore, UploadTotals, UPLOAD_SWEEP_GRACE_MS, UPLOAD_TTL_MS,
+    Claim, Inserted, RunFileRoot, RunFileStore, SignedInVia, Upload, UploadOwner, UploadStore,
+    UploadTotals, UPLOAD_SWEEP_GRACE_MS, UPLOAD_TTL_MS,
 };
 
 use async_trait::async_trait;
@@ -123,7 +124,7 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 ///
-/// `Db` is the sum of thirteen sub-traits, mostly one per aggregate (Runs,
+/// `Db` is the sum of fourteen sub-traits, mostly one per aggregate (Runs,
 /// Steps, Gates, logs …); a few group what one caller needs, such as the
 /// retention sweeps and the leases. They are facets of one store, all
 /// implemented on one type (`PostgresDb`, and the in-memory fake), and the
@@ -154,6 +155,7 @@ pub trait Db:
     + LogStore
     + LeaseStore
     + UploadStore
+    + RunFileStore
 {
 }
 
@@ -171,7 +173,8 @@ impl<
             + RunCreationStore
             + LogStore
             + LeaseStore
-            + UploadStore,
+            + UploadStore
+            + RunFileStore,
     > Db for T
 {
 }

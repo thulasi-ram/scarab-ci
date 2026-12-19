@@ -388,9 +388,9 @@ steps:
 ```
 
 - `type` is one of `string` (default), `boolean`, `number`, `choice`, `file`. A `choice` needs a
-  non-empty `options` list. A `file` input names the `path` the file is to land at and a
-  `max_size` (at most 10 MiB); a Pipeline with one compiles, but a Run cannot use a file input
-  yet, and every launch of such a Pipeline is refused.
+  non-empty `options` list. A `file` input names the `path` the file lands at and an optional
+  `max_size` (at most 10 MiB); its value is that path. See
+  [File parameters](/scarab-ci/usage/file-parameters/).
 - `required` defaults to `true`. An optional parameter (`required: false`) **must** carry a
   `default`, so every parameter always has a resolved value.
 - An optional `validate:` CEL predicate over the resolved value (bound as `value`) rejects a launch
@@ -1336,8 +1336,8 @@ consumer. The value goes in through `env:`, not into the script (see
 ### Values in commands and scripts
 
 Scarab never puts a value from outside the pipeline into a step's command, except a `choice`
-value the pipeline listed, `true`/`false`, a non-negative decimal number, a hex commit SHA, or the
-trigger kind; every other outside value reaches the step only as the value of an environment
+value the pipeline listed, a file input's declared path, `true`/`false`, a non-negative decimal
+number, a hex commit SHA, or the trigger kind; every other outside value reaches the step only as the value of an environment
 variable the pipeline named, passed byte for byte.
 
 A value is **from outside the pipeline** when it comes from a launch parameter (`inputs` in a
@@ -1361,6 +1361,7 @@ The fixed shapes may be written into a command, whole or inside an argument:
 | Value | Where it comes from | What Scarab checks when the step launches |
 |---|---|---|
 | a `choice` value | an input declared `type: choice` | the value is one of its `options` |
+| a file input's path | an input declared `type: file` | the value is the input's declared `path:`, and each part of it holds only letters, digits, `.`, `_`, `+` and `-` and does not start with `-` |
 | `true` or `false` | an input declared `type: boolean`, or an expression over fixed values (`${{ inputs.replicas > 3 }}`) | it is a boolean |
 | a number | an input declared `type: number`, or an expression over fixed values (`${{ inputs.replicas + 1 }}`) | it matches `^[0-9]+(\.[0-9]+)?$`: no sign, no exponent |
 | a commit SHA | `${{ event.sha }}` | it matches `^[0-9a-f]{40}([0-9a-f]{24})?$`: 40 or 64 lower-case hex characters |

@@ -15,12 +15,8 @@ mod support;
 
 use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::routing::get;
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
+use support::fixture_forge::fixture_repo;
 use support::*;
-
-const SHA: &str = "e2e0000000000000000000000000000000000000";
 
 // busybox runs as root, so the step takes the self-service `run_as_root`
 // grant (ADR-0039) — the hardened baseline's `runAsNonRoot` rejects the image
@@ -36,78 +32,6 @@ steps:
     command: ["sh", "-c", "echo hello from scarab e2e"]
 "#;
 
-/// The slice of the Forgejo REST API the dispatch path touches:
-/// `latest_commit` (commits list), `ref_commit` (one branch) and
-/// `read_file_at_ref` (raw contents).
-/// Everything else (e.g. commit-status posts after the run settles) is
-/// accepted by the fallback.
-async fn fake_forgejo() -> String {
-    use axum::response::IntoResponse;
-    async fn commits() -> axum::Json<serde_json::Value> {
-        axum::Json(serde_json::json!([
-            { "sha": SHA, "commit": { "message": "e2e fixture commit" } }
-        ]))
-    }
-    // `GET branches/{name}`: the one branch, `main`, at the fixture commit.
-    // Dispatch looks a bare ref name up as a branch and as a tag; `tags/main`
-    // and every other GET fall through to a 404, so `main` is a branch only.
-    async fn branch(
-        Path((_o, _r, name)): Path<(String, String, String)>,
-    ) -> axum::response::Response {
-        if name == "main" {
-            axum::Json(serde_json::json!({ "name": "main", "commit": { "id": SHA } }))
-                .into_response()
-        } else {
-            axum::response::Response::builder()
-                .status(404)
-                .body(axum::body::Body::from("{}"))
-                .unwrap()
-        }
-    }
-    async fn raw(Path((_o, _r, path)): Path<(String, String, String)>) -> axum::response::Response {
-        if path == ".scarab/e2e.yaml" {
-            axum::response::Response::new(axum::body::Body::from(PIPELINE_YAML))
-        } else {
-            axum::response::Response::builder()
-                .status(404)
-                .body(axum::body::Body::from("no such file"))
-                .unwrap()
-        }
-    }
-    async fn fallback(
-        State(()): State<()>,
-        req: axum::extract::Request,
-    ) -> axum::response::Response {
-        // Status posts etc.: acknowledge. Unknown GETs: a forge-API miss.
-        let status = if req.method() == axum::http::Method::GET {
-            404
-        } else {
-            200
-        };
-        axum::response::Response::builder()
-            .status(status)
-            .body(axum::body::Body::from("{}"))
-            .unwrap()
-    }
-
-    let app = axum::Router::new()
-        .route("/api/v1/repos/{owner}/{repo}/commits", get(commits))
-        .route("/api/v1/repos/{owner}/{repo}/branches/{*name}", get(branch))
-        .route("/api/v1/repos/{owner}/{repo}/raw/{*path}", get(raw))
-        .fallback(fallback)
-        .with_state(());
-    // The server runs in the kind cluster, so it calls this fake through the
-    // host address a Pod reaches (probed by `just test e2e`), not loopback.
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
-        .await
-        .expect("bind fake forgejo");
-    let port = listener.local_addr().expect("local addr").port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-    format!("http://{}:{port}", pod_host())
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn happy_path_cli_dispatch_to_succeeded_with_logs() {
     require_e2e!();
@@ -116,59 +40,14 @@ async fn happy_path_cli_dispatch_to_succeeded_with_logs() {
     let http = client();
 
     // --- seed: fake forge + connection + binding + credential ---------------
-    let forge_url = fake_forgejo().await;
-    // Unique connection id per invocation: the server caches adapters (and
-    // their base_url) by connection id across requests.
-    let conn_id = format!("e2e-forgejo-{}", std::process::id());
-    let cred_ref = format!("{conn_id}-token");
-    // A repo per invocation too: a repo binds to one connection, so a fixed
-    // name is BoundElsewhere to the previous run's connection on any e2e
-    // database that is not new.
-    let repo_name = format!("happy-{}", std::process::id());
-    let (org, repo) = ("e2e", repo_name.as_str());
-
-    let registry = scarab_db_postgres::PostgresDb::connect(&database_url())
-        .await
-        .expect("connect the e2e database (`just test e2e` port-forwards it)");
-    registry
-        .put_connection(&ForgeConnection {
-            id: conn_id.clone(),
-            kind: ForgeKind::Forgejo,
-            base_url: forge_url,
-            credential_ref: cred_ref.clone(),
-            org: Some(org.into()),
-            installation_id: None,
-            account_id: None,
-            account_login: None,
-        })
-        .await
-        .expect("register e2e forge connection");
-    registry
-        .bind_repo(
-            &conn_id,
-            &RepoRef {
-                owner: org.into(),
-                name: repo.into(),
-            },
-            org,
-            repo,
-        )
-        .await
-        .expect("bind e2e repo");
-
-    // Credential at the reserved connection scope (`_forge/<credential_ref>`),
-    // through the same API reseed.sh uses.
-    let resp = http
-        .post(format!("{base}/v1/secrets"))
-        .json(&serde_json::json!({ "org": "_forge", "name": cred_ref, "value": "e2e-token" }))
-        .send()
-        .await
-        .expect("PUT forge credential");
-    assert!(
-        resp.status().is_success(),
-        "storing the forge credential failed: {}",
-        resp.status()
-    );
+    let (org, repo) = fixture_repo(
+        &http,
+        &base,
+        "happy",
+        &[(".scarab/e2e.yaml", PIPELINE_YAML)],
+    )
+    .await;
+    let (org, repo) = (org.as_str(), repo.as_str());
 
     // --- dispatch through the CLI binary -------------------------------------
     let out = std::process::Command::new(cli_bin())

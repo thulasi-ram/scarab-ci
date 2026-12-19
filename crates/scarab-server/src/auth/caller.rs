@@ -97,6 +97,35 @@ impl Caller {
         }
     }
 
+    /// How this caller was signed in, as an Upload row records it
+    /// (`signed_in_via`, ADR 0096 §3).
+    pub(crate) fn signed_in_via(&self) -> scarab_engine::ports::SignedInVia {
+        use scarab_engine::ports::SignedInVia;
+        if self.plugin_installation.is_some() {
+            return SignedInVia::Plugin;
+        }
+        match (&self.grant, self.via) {
+            (Some(token), _) if token.kind == scarab_identity::PrincipalTokenKind::Oauth => {
+                SignedInVia::Oauth
+            }
+            (Some(_), _) => SignedInVia::ApiToken,
+            (None, Some(AuthVia::Cookie)) => SignedInVia::Session,
+            (None, Some(AuthVia::Bearer)) => SignedInVia::CliSession,
+            (None, None) => SignedInVia::DevInsecure,
+        }
+    }
+
+    /// Is this caller an app acting for a person: an OAuth token or a
+    /// Plugin? An app may not put a file into a Run (ADR 0096 §3): it
+    /// neither uploads one nor names an Upload in a dispatch.
+    pub(crate) fn is_app(&self) -> bool {
+        use scarab_engine::ports::SignedInVia;
+        matches!(
+            self.signed_in_via(),
+            SignedInVia::Oauth | SignedInVia::Plugin
+        )
+    }
+
     /// May this caller act on an **untenanted** resource — one belonging to no
     /// Org or Project (an inline dev run, the catch-all default)?
     ///

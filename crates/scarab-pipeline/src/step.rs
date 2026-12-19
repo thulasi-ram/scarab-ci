@@ -4,7 +4,7 @@
 
 use crate::cel;
 use crate::params::{Interface, OutputSpec};
-use crate::scope::{Guard, Scope, ScopeInputs};
+use crate::scope::{Guard, Scope};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -543,10 +543,8 @@ impl StepSpec {
 
     /// Was this Step written in the Pipeline file, rather than inlined from
     /// a library? Its scope's `inputs` are then the Run's launch parameters.
-    pub(crate) fn written_in_pipeline_file(&self) -> bool {
-        self.scope
-            .as_ref()
-            .is_none_or(|s| s.inputs == ScopeInputs::Run)
+    pub fn written_in_pipeline_file(&self) -> bool {
+        crate::scope::reads_run_inputs(self.scope.as_ref())
     }
 
     /// The kind of a gate Step (`manual`, `timer`, `external`, `plugin`).

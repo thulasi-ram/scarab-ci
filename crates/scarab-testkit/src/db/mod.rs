@@ -407,8 +407,13 @@ struct InMemoryState {
     /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
     gate_resolve_race: Option<(StepId, Timestamp)>,
     /// The `uploads` rows, by id (implemented beside Run creation, which
-    /// will claim them).
+    /// claims them).
     uploads: std::collections::BTreeMap<String, scarab_engine::ports::Upload>,
+    /// The `run_file_inputs` rows, per Run, in insertion order.
+    run_file_roots: HashMap<RunId, Vec<scarab_engine::ports::RunFileRoot>>,
+    /// Test-only one-shot fault: the next `run_file_roots` read fails with a
+    /// backend error. See [`InMemoryDb::fail_next_run_file_roots`].
+    run_file_roots_failure: bool,
 }
 
 /// An in-memory [`Db`] for tests: an append-only event log, run/step state
@@ -506,6 +511,14 @@ impl InMemoryDb {
     /// [`record_delivery_refusal`]: scarab_engine::stores::RunCreationStore::record_delivery_refusal
     pub fn fail_next_delivery_refusal(&self) {
         self.state().fail_next_delivery_refusal();
+    }
+
+    /// Fail the next [`run_file_roots`] read with a store error (test seam):
+    /// what a reader that must fail closed sees when the database is down.
+    ///
+    /// [`run_file_roots`]: scarab_engine::stores::RunFileStore::run_file_roots
+    pub fn fail_next_run_file_roots(&self) {
+        self.state().fail_next_run_file_roots();
     }
 
     /// The run that replaced `run`, if any (`runs.replaced_by`).
@@ -692,6 +705,16 @@ impl InMemoryState {
 
     fn fail_next_delivery_refusal(&mut self) {
         self.delivery_refusal_failure = true;
+    }
+
+    fn fail_next_run_file_roots(&mut self) {
+        self.run_file_roots_failure = true;
+    }
+
+    /// Whether a [`InMemoryDb::fail_next_run_file_roots`] is armed;
+    /// disarms it.
+    fn take_run_file_roots_failure(&mut self) -> bool {
+        std::mem::take(&mut self.run_file_roots_failure)
     }
 
     fn replaced_by(&self, run: &RunId) -> Option<RunId> {

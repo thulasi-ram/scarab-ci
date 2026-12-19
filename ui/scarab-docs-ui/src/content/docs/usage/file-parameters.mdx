@@ -1,0 +1,222 @@
+---
+title: File parameters
+description: Start a Run with a small file, such as release notes or a values file. Declare a type file input with the path it lands at, upload the file, then dispatch. Who can read it, size limits, and what to do with large files.
+---
+
+A Pipeline can take a file when it starts: this week's values file for a deploy, or the notes for
+a release. You declare an input of `type: file` with the path the file lands at, upload the file,
+and dispatch the Pipeline with the upload's id. Scarab stores a copy of the file for the Run
+before the Run starts, and every Step written in the Pipeline file finds it at that path.
+
+The file is not secret: anyone who can see the Run can download it. Secrets belong in
+[Secrets](/scarab-ci/usage/secrets/).
+
+## Declaring a file input
+
+```yaml
+on:
+  manual: {}
+
+interface:
+  inputs:
+    - name: notes
+      type: file
+      path: notes/release.md   # where the file lands in the Workspace
+      max_size: 5MiB           # optional; at most 10 MiB
+
+steps:
+  - id: publish
+    image: alpine
+    command: ["cat", "${{ inputs.notes }}"]
+```
+
+- `path:` is required. It is relative to the Workspace root and names one file.
+- `max_size` is a number of bytes or a size such as `5MiB`, from 1 byte to 10 MiB. Without it the
+  server's cap applies (10 MiB unless the operator set a lower one).
+- A file input is always required and has no `default`.
+- A Pipeline with a file input may start only on `manual` or `api`. Any other key under `on:` is
+  a compile error.
+- A Pipeline may declare at most 8 file inputs.
+- A library cannot declare a file input.
+
+### The path rule
+
+Each part of the path (the text between `/`) may hold only letters, digits, `.`, `_`, `+` and
+`-`, and no part may start with `-`. So `notes/release-1.2_final+v.md` compiles, and
+`notes/release notes.md`, `a;b`, `$(x)` and `-x/y` do not. The path also:
+
+- has no leading `/`, no empty, `.` or `..` part, and no `*`;
+- has no `.git` part anywhere and does not start with `.scarab`;
+- is not the path of another file input, or inside or around one;
+- does not overlap a cache dir or an `outputs:` entry of a Step in the Pipeline file.
+
+The rule keeps the path safe to put in a command. A shell reads spaces, `;`, `$`, quotes and
+backticks, and a program reads a word that starts with `-` as an option.
+
+### What `${{ inputs.<name> }}` gives
+
+A file input's value is its declared path, never the name of the uploaded file. In the example,
+`${{ inputs.notes }}` and `SCARAB_PARAM_NOTES` are both `notes/release.md`. `when:`, `skip_when`,
+the `with:` of a plugin gate and the `concurrency.group` read the same path.
+
+Because the path follows the rule above, a file input may be written into a `command`, like a
+`choice` value (see [Values in commands and scripts](/scarab-ci/usage/pipeline-syntax/#values-in-commands-and-scripts)).
+
+## Which Steps get the file
+
+Every Step written in the Pipeline file finds the file at the declared path, whatever its
+`needs:`. A Library Step (a Step of a library the Pipeline runs with `invoke`) never gets it.
+
+- The file is placed after the Step's upstream snapshots, so a file the repository tracks at the
+  same path is replaced by the uploaded one for these Steps.
+- A Step may change the file. The change stays in that Step: at the file's path, the Step's
+  snapshot holds what the Step inherited from its upstream Steps, or nothing, and never the
+  uploaded file. The next Step gets the uploaded file again.
+- A Step's snapshot never holds the file, and neither does a Cache. A Run with a file input
+  restores Caches as usual but saves none. Runs fall back to the default branch's Cache scope,
+  pull request Runs from forks included, so a saved Cache that held the file, or something a tool
+  built from it, would reach them.
+
+File inputs need the Kubernetes executor. The local executor refuses a Step that receives a file.
+
+## Starting a Run with a file
+
+Upload the file to the Project first, then dispatch the Pipeline with the upload's id. The web UI's
+Run form shows a file input with its path and size limit, but cannot start a Run with one yet,
+and the CLI has no `--file` flag yet. Use the API:
+
+```bash
+# 1. Upload. The body is the file's bytes; `filename` is the name shown with the Run.
+curl -s -X POST "$SCARAB_ADDR/v1/repos/acme/web/uploads?filename=release.md" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @release.md
+# {"id":"8f1c…","filename":"release.md","size":2048,"sha256":"…","expires_at":1766300000000}
+
+# 2. Dispatch with the upload's id.
+curl -s -X POST "$SCARAB_ADDR/v1/repos/acme/web/dispatch" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"ref": "main", "pipeline": "release", "params": {"notes": {"upload": "8f1c…"}}}'
+```
+
+A file input takes exactly `{"upload": "<id>"}`. A text value, or a digest, is refused. An
+upload needs Write on the Project; an API token with an operation list needs `repo.upload` for
+the upload and `repo.dispatch` for the dispatch. Only a person may upload a file or put one into a
+Run: an app (an OAuth token or a Plugin acting for someone) gets 403 for both.
+
+An upload belongs to the person who sent it and to the Project it was sent to. One Run takes it,
+and an upload no Run took is deleted after 24 hours. Before the Run starts, Scarab reads the
+uploaded bytes, checks them against the upload's SHA-256, and stores a copy for the Run in the
+Data Depot. If that fails, the Run ends Failed before any Step runs.
+
+What the dispatch answers when it does not start the Run:
+
+| Answer | When | Is a Run created? |
+|--------|------|-------------------|
+| 400 | the upload is not one of your unexpired uploads in this Project (one message for each of these, so it does not tell you whether someone else's id exists), is larger than the input's `max_size`, or no longer matches its record (upload it again) | no |
+| 403 | an app named an upload | no |
+| 409 | the upload is already used by another Run; the message names that Run | no |
+| 409, `{"code": "upload_not_claimed"}` | the Run was created but could not take the upload: another Run took it, it expired, or the Run's creation ended | yes, Failed; the message names it |
+| 429 | you have as many files in progress on this server as it allows (uploads and file dispatches count together) | no |
+| 503 | the server has no object storage or no Data Depot, could not read the upload, or is handling as many files as it allows | no |
+| 503, `{"code": "file_not_stored"}` | the Data Depot did not store the file | yes, Failed; the message names it |
+
+An inline Run (`POST /v1/runs`) cannot declare a file input.
+
+## Downloading a Run's file
+
+```bash
+curl -s -OJ "$SCARAB_ADDR/v1/runs/$RUN_ID/params/notes/file" \
+  -H "Authorization: Bearer $SCARAB_TOKEN"
+```
+
+Anyone who can read the Run (`run.read`) can download its file. Scarab reads it from the Run's own
+copy and checks it against the SHA-256 and size the Run recorded. It is always sent as an
+attachment (`application/octet-stream`, with the uploaded file's name), with
+`X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so a browser never shows
+it inline.
+
+The Run keeps its copy for 14 days after it ends. After that the download answers 410. Each
+server lets one person download 2 files at a time and sends 4 at a time in all (429 and 503 past
+those). A download that is not read within 2 minutes is cut off.
+
+## Who can read the file
+
+A file input is a parameter like any other. Anyone who can see the Run can download it, and every
+process in a Step that gets it can read it. Do not upload credentials, keys or tokens: put them in
+[Secrets](/scarab-ci/usage/secrets/), which reach only the Steps that name them and are redacted in
+logs.
+
+## Rerun and Retry
+
+A Retry or a Rerun uses the file the Run took. There is no way to give a Run a new file: start a
+new Run. A Rerun never takes a new file because an approved Environment approval gate stays
+approved through a Rerun, and a new file there would run without the approval.
+
+Starting a new Run with another Run's file is not built yet: upload the file again.
+
+## Size limits and large files
+
+A file input holds at most 10 MiB, and the operator can set a lower cap
+(`scarab.fileParams.maxBytes`, see [Uploads](/scarab-ci/get-started/deploy-helm/#uploads)). Each
+person holds at most 16 uploads that no Run has taken, 64 MiB in all.
+
+For a larger file, such as a dataset or a model, keep it in your own bucket. Pass the object's
+path and its digest as text inputs, and have the Step read the object with a
+[cloud identity](/scarab-ci/usage/cloud-identities/), then check the digest:
+
+```yaml
+interface:
+  inputs:
+    - name: dataset
+      description: "gs://bucket/path of the dataset"
+    - name: dataset_sha256
+
+steps:
+  - id: train
+    image: google/cloud-sdk:slim
+    identities: [read-datasets]
+    env:
+      - [DATASET, "${{ inputs.dataset }}"]
+      - [DATASET_SHA256, "${{ inputs.dataset_sha256 }}"]
+    command:
+      - sh
+      - -c
+      - >-
+        gcloud auth login --cred-file=ci/gcp-credentials.json &&
+        gcloud storage cp "$DATASET" data.bin &&
+        echo "$DATASET_SHA256  data.bin" | sha256sum -c -
+```
+
+The digest makes the Run use the object you named, even if someone replaces it in the bucket
+later.
+
+## Policies over files
+
+A `run.create` [Policy](/scarab-ci/usage/policies/) reads the Run's files in `file_inputs`, a
+list with one entry per file input: `name`, `path`, `filename` (the uploaded file's name, text
+from outside), `size` in bytes, `sha256` and `uploader` (the id of the person who uploaded it).
+It is always a list: empty for a Run with no file input, for an input recorded before the field
+existed, and in a Policy dry run. A rule reads it without `has()`. `size` is an unsigned number,
+so compare it with a `u` literal:
+
+```yaml
+kind: policy
+name: small-release-notes
+checkpoint: run.create
+mode: enforce
+rules:
+  - when: file_inputs.exists(f, f.size > 1048576u)
+    effect: deny
+    message: "Release notes may be at most 1 MiB."
+```
+
+## Not built yet
+
+- The `--file` flag of `scarab run`, and starting a Run with a file from the web UI.
+- Reusing another Run's file in a new Run (`{"from_run": …}` is refused).
+- File inputs in a library.
+- A file from an agent. An agent that needs a file can have it committed to the repository
+  through a pull request and pass its path as a text input, so the pull request's review approves
+  the file.

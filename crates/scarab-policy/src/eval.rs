@@ -3,7 +3,8 @@
 //! The input is the checkpoint's Rust value, serialised and converted to CEL
 //! values under the same schema the rule was checked against: structs become
 //! maps, an absent optional field is a missing key (so `has()` sees it), an
-//! absent optional variable is `null`, and a [`Timestamp`](crate::schema::Timestamp)
+//! absent optional variable is `null`, an absent
+//! [`EmptyIfAbsent`](crate::schema::EmptyIfAbsent) list is an empty list, and a [`Timestamp`](crate::schema::Timestamp)
 //! becomes a CEL `timestamp`.
 
 use std::collections::HashMap;
@@ -124,6 +125,9 @@ pub fn bind<I: serde::Serialize>(
         .map_err(|e| format!("cannot declare `matches`: {e}"))?;
     for var in schema.variables() {
         let value = match obj.get(&var.name) {
+            None | Some(serde_json::Value::Null) if var.empty_if_absent => {
+                Value::List(Arc::new(Vec::new()))
+            }
             None | Some(serde_json::Value::Null) if var.optional => Value::Null,
             None | Some(serde_json::Value::Null) => {
                 return Err(format!("`{}` is required", var.name));
@@ -186,6 +190,12 @@ fn to_value(
             let mut map = HashMap::new();
             for field in &decl.fields {
                 match obj.get(&field.name) {
+                    None | Some(J::Null) if field.empty_if_absent => {
+                        map.insert(
+                            Key::String(Arc::new(field.name.clone())),
+                            Value::List(Arc::new(Vec::new())),
+                        );
+                    }
                     None | Some(J::Null) if field.optional => {}
                     None | Some(J::Null) => return Err(format!(".{}: required", field.name)),
                     Some(v) => {

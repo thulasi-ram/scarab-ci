@@ -176,6 +176,7 @@ fn interp_spec() -> StepSpec {
         k8s_overlay: None,
         service_take: None,
         registry_auth_decided_off: false,
+        run_file_roots: Vec::new(),
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         credential_server_token: None,
@@ -401,10 +402,14 @@ async fn post_run_declaring_a_file_input_is_refused_and_creates_no_run() {
     assert!(db.list_runs(100).await.unwrap().is_empty());
 }
 
-/// A dispatch of a Pipeline with a file input is refused until a Run can
-/// take a file, whether or not a value is supplied, and creates no run.
+/// A dispatch of a Pipeline with a file input is refused, creating no run,
+/// when it names no Upload (nothing, or text), and when it names one with
+/// no person behind the call (`dispatch_run` has no request, so no
+/// claimant): that is refused before the Upload is looked up.
+/// Kills: a launch path without a caller that claims a person's Upload; a
+/// text value taken as a file.
 #[tokio::test]
-async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run() {
+async fn dispatch_of_a_pipeline_with_a_file_input_needs_a_persons_upload() {
     let yaml = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: b, image: busybox }]\n";
     let forge = scarab_testkit::FakeForge::new().with_file(".scarab/notes.yaml", yaml);
     let db = Arc::new(InMemoryDb::new());
@@ -413,9 +418,19 @@ async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run(
         owner: "acme".into(),
         name: "web".into(),
     };
-    for supplied in [
-        std::collections::BTreeMap::new(),
-        std::collections::BTreeMap::from([("notes".to_string(), json!("release.md"))]),
+    for (supplied, want) in [
+        (
+            std::collections::BTreeMap::new(),
+            "`notes`: required parameter not supplied",
+        ),
+        (
+            std::collections::BTreeMap::from([("notes".to_string(), json!("release.md"))]),
+            "`notes`: a file input takes an uploaded file, not text",
+        ),
+        (
+            std::collections::BTreeMap::from([("notes".to_string(), json!({ "upload": "u1" }))]),
+            "`notes`: only a person's dispatch can give a Run a file",
+        ),
     ] {
         let err = scarab_server::dispatch_run(
             &forge,
@@ -434,16 +449,194 @@ async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run(
         .expect_err("a file input must refuse the dispatch");
         match err {
             scarab_server::DispatchError::Params(e) => {
-                assert!(
-                    e.to_string()
-                        .contains("`notes`: file inputs are not supported yet"),
-                    "{e}"
-                );
+                assert!(e.to_string().contains(want), "{e}");
             }
-            other => panic!("expected a Params error, got {other:?}"),
+            scarab_server::DispatchError::File(e) => {
+                assert!(e.to_string().contains(want), "{e}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
     assert!(db.list_runs(100).await.unwrap().is_empty());
+}
+
+/// A Run whose IR declares `inputs` and holds `steps`, with `notes`
+/// stored as a dispatch pins a file, its root recorded when `stored_row`,
+/// and one Step of `spec`.
+async fn file_run(
+    db: &InMemoryDb,
+    run: &RunId,
+    step: &StepId,
+    inputs: serde_json::Value,
+    steps: serde_json::Value,
+    spec: StepSpec,
+    stored_row: bool,
+) {
+    db.create_run(run, 2, 1, Timestamp(1_000)).await.unwrap();
+    if stored_row {
+        db.insert_run_file_roots(
+            run,
+            &[scarab_engine::ports::RunFileRoot {
+                param: "notes".into(),
+                path: "notes/release.md".into(),
+                root: "cd".repeat(32),
+                upload_id: None,
+            }],
+            Timestamp(1_000),
+        )
+        .await
+        .unwrap();
+    }
+    db.set_run_params(
+        run,
+        &std::collections::BTreeMap::from([(
+            "notes".to_string(),
+            json!({ "filename": "evil $(rm -rf).md", "size": 5, "sha256": "ab".repeat(32) }),
+        )]),
+    )
+    .await
+    .unwrap();
+    db.store_run_ir(
+        run,
+        &json!({
+            "ir_version": scarab_pipeline::IR_VERSION_FILE_PARAMS,
+            "interface": { "inputs": inputs },
+            "steps": steps
+        }),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(run, step, Some(&spec), &[], Timestamp(1_000))
+        .await
+        .unwrap();
+}
+
+/// A file input reads as its declared path wherever a Step reads it: in a
+/// command (`${{ inputs.notes }}`) and in `SCARAB_PARAM_NOTES`. Never the
+/// stored object, and never the uploader's filename.
+/// Kills: render reading the pinned object (JSON in a command), or the
+/// filename an uploader chose reaching a shell.
+#[tokio::test]
+async fn a_file_input_renders_as_its_declared_path() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let run = RunId("r-file".into());
+    let step = StepId("read".into());
+    let spec = StepSpec {
+        command: vec!["cat".into(), "${{ inputs.notes }}".into()],
+        ..interp_spec()
+    };
+    file_run(
+        &db,
+        &run,
+        &step,
+        json!([{ "name": "notes", "type": "file", "path": "notes/release.md" }]),
+        json!([]),
+        spec,
+        true,
+    )
+    .await;
+
+    let exec = Arc::new(RecordingExec::default());
+    let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+    sched.tick(&run).await.unwrap();
+
+    let launches = exec.launches.lock().unwrap().clone();
+    let events = format!("{:?}", db.events(&run).await.unwrap());
+    assert_eq!(launches.len(), 1, "launched once: {events}");
+    let (cmd, env) = &launches[0];
+    assert_eq!(
+        cmd,
+        &vec!["cat".to_string(), "notes/release.md".to_string()]
+    );
+    assert!(
+        env.contains(&("SCARAB_PARAM_NOTES".into(), "notes/release.md".into())),
+        "{env:?}"
+    );
+    let text = format!("{cmd:?} {env:?}");
+    assert!(!text.contains("sha256") && !text.contains("evil"), "{text}");
+}
+
+/// A stored file value whose Run's declared inputs do not read: with no
+/// file row, render fails the Step (the object never renders as JSON);
+/// with a row, the launch cannot place the file and fails the Step first.
+/// Nothing is launched either way.
+/// Kills: a render that drops an unreadable interface and passes the
+/// stored object through; a launch that places a file it cannot match to
+/// a declared input.
+#[tokio::test]
+async fn a_stored_file_with_no_readable_declared_input_fails_the_launch() {
+    for (stored_row, want) in [
+        (false, "launch parameter `notes` holds a file"),
+        (true, "the Run's declared inputs could not be read"),
+    ] {
+        let db = Arc::new(InMemoryDb::new());
+        let clock = Arc::new(FakeClock::new(1_000));
+        let run = RunId("r-corrupt".into());
+        let step = StepId("read".into());
+        file_run(
+            &db,
+            &run,
+            &step,
+            json!("not a list"),
+            json!([]),
+            interp_spec(),
+            stored_row,
+        )
+        .await;
+
+        let exec = Arc::new(RecordingExec::default());
+        let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+        for _ in 0..3 {
+            sched.tick(&run).await.unwrap();
+        }
+        assert!(
+            exec.launches.lock().unwrap().is_empty(),
+            "stored_row={stored_row}: nothing launched"
+        );
+        let events = format!("{:?}", db.events(&run).await.unwrap());
+        assert!(events.contains(want), "stored_row={stored_row}: {events}");
+    }
+}
+
+/// A `skip_when` reads a file input as its declared path: the Step whose
+/// condition compares it to the path is skipped, and never launched.
+/// Kills: a `skip_when` that reads the stored object and so never matches
+/// the path an author wrote.
+#[tokio::test]
+async fn a_skip_when_reads_a_file_input_as_its_path() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let run = RunId("r-skip".into());
+    let step = StepId("read".into());
+    file_run(
+        &db,
+        &run,
+        &step,
+        json!([{ "name": "notes", "type": "file", "path": "notes/release.md" }]),
+        json!([{
+            "id": "read",
+            "image": "busybox",
+            "skip_when": "inputs.notes == 'notes/release.md'"
+        }]),
+        interp_spec(),
+        true,
+    )
+    .await;
+
+    let exec = Arc::new(RecordingExec::default());
+    let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+    for _ in 0..3 {
+        sched.tick(&run).await.unwrap();
+    }
+    let events = format!("{:?}", db.events(&run).await.unwrap());
+    assert!(exec.launches.lock().unwrap().is_empty(), "{events}");
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert_eq!(
+        steps[0].status,
+        scarab_engine::StepStatus::Skipped,
+        "{events}"
+    );
 }
 
 #[tokio::test]

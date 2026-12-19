@@ -2,6 +2,9 @@
 //! file` input, held in object storage under `uploads/<id>` until a Run
 //! claims it or it expires. The row records who sent it, how they were
 //! signed in, its size and its SHA-256; the bytes stay in object storage.
+//!
+//! A Run's creation claims the Uploads its file inputs name and stores each
+//! file in the Data Depot as a Run-level tree root ([`RunFileStore`]).
 
 use async_trait::async_trait;
 
@@ -114,6 +117,34 @@ pub enum Inserted {
     OverLimit,
 }
 
+/// Whose Uploads a claim may take: the person dispatching and the Run's
+/// Project.
+///
+/// The claim compares `org` and `project` ignoring ASCII case, the only
+/// folding Scarab's org and Project lookups do. Upload rows store the org as
+/// it was typed, so the caller first matches each Upload's org and Project
+/// to the Run's canonically (an org's name is a case-sensitive key) and
+/// refuses a mismatch; the claim re-checks with the wider rule, so it never
+/// takes an Upload the caller refused for another person or Project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadOwner {
+    /// The dispatching person's Principal id, compared exactly.
+    pub uploader: String,
+    pub org: String,
+    pub project: String,
+}
+
+/// What [`UploadStore::claim_uploads`] did. All or none: a claim never
+/// takes some of the Uploads it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// Every Upload named is now claimed by the Run.
+    Claimed,
+    /// Nothing was claimed: one of the Uploads is gone, expired, claimed by
+    /// another Run, not the owner's, or the Run is no longer being created.
+    Lost,
+}
+
 /// The Upload rows.
 #[async_trait]
 pub trait UploadStore: Send + Sync {
@@ -152,4 +183,72 @@ pub trait UploadStore: Send + Sync {
         before: Timestamp,
         limit: u32,
     ) -> Result<Vec<Upload>, DbError>;
+
+    /// Claim every Upload in `ids` for `run`, all or none: each must be
+    /// unclaimed, sent by `owner.uploader` for `owner`'s org and Project,
+    /// and expire after `now`, and `run` must still be being created (its
+    /// row `creating` and Pending). A compare-and-set held only for the
+    /// statement, never across the Run's creation: two Runs naming one
+    /// Upload cannot both take it. The rows are locked in id order. `ids`
+    /// are distinct; a repeated id reads as [`Claim::Lost`]. No ids claims
+    /// nothing and answers [`Claim::Claimed`].
+    async fn claim_uploads(
+        &self,
+        ids: &[String],
+        run: &RunId,
+        owner: &UploadOwner,
+        now: Timestamp,
+    ) -> Result<Claim, DbError>;
+
+    /// Release every Upload `run` claimed, and answer how many: a
+    /// compare-and-set on `run`, so a claim `run` lost releases nothing of
+    /// the Run that won it. For a Run whose creation failed: a Run whose
+    /// creation finished keeps its claims, and this releases nothing of
+    /// it.
+    async fn release_upload_claims(&self, run: &RunId) -> Result<u32, DbError>;
+
+    /// Release at most `limit` claims held by Runs that ended while being
+    /// created (their row still `creating` but no longer Pending: a crash
+    /// the creation sweep failed), among Uploads that expire after `after`,
+    /// and answer how many. A Run still being created, or one whose
+    /// creation finished, keeps its claims. Row by row atomic with
+    /// [`claim_uploads`](Self::claim_uploads).
+    async fn release_claims_of_ended_creations(
+        &self,
+        after: Timestamp,
+        limit: u32,
+    ) -> Result<u32, DbError>;
+}
+
+/// One file a Run took as a file input, stored in the Data Depot: the tree
+/// root drained under the fence `(run, "param:<param>@<path>", "")`, which
+/// holds the file at `path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFileRoot {
+    /// The file input's name.
+    pub param: String,
+    /// Where the file sits in the workspace (the input's `path:`).
+    pub path: String,
+    /// The tree root: a content hash.
+    pub root: String,
+    /// The Upload the bytes came from, when they came from one.
+    pub upload_id: Option<String>,
+}
+
+/// Each Run's stored file inputs: written once while the Run is created,
+/// read when a Step launches and when someone downloads the file.
+#[async_trait]
+pub trait RunFileStore: Send + Sync {
+    /// Record `run`'s stored files. Each `(param, path)` is written once: a
+    /// second row for one fails with [`DbError::Conflict`].
+    async fn insert_run_file_roots(
+        &self,
+        run: &RunId,
+        rows: &[RunFileRoot],
+        now: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// `run`'s stored files, ordered by path then param; empty for a Run
+    /// with no file input.
+    async fn run_file_roots(&self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError>;
 }

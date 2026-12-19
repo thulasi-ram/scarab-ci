@@ -480,6 +480,32 @@ impl<'a> Scheduler<'a> {
                         }
                     }
 
+                    // The Run's file inputs (ADR 0096 §4): a Step written in
+                    // the Pipeline file receives each one at its declared
+                    // path, as a Run-level root the executor fetches after
+                    // `workspace_inputs`. A Library Step never does: the
+                    // drain's no-graft-with-`outputs:` rule and the overlap
+                    // check that skips Library Steps hold only under that
+                    // rule. Re-read on every launch, so a re-drive, an
+                    // adoption and a Retry get the same roots.
+                    if scarab_pipeline::reads_run_inputs(spec.scope.as_ref()) {
+                        match self.run_file_roots_of(&run).await? {
+                            Ok(roots) => spec.run_file_roots = roots,
+                            Err(reason) => {
+                                self.finalize_step(
+                                    &run,
+                                    &step,
+                                    &attempt,
+                                    StepStatus::Failed,
+                                    Some(AttemptFailure::new(FailureKind::Config, Some(reason))),
+                                )
+                                .await?;
+                                self.db.mark_dispatched(msg.id).await?;
+                                return Ok(NextPoll::AfterWindow);
+                            }
+                        }
+                    }
+
                     // Keyed directory Cache (ADR-0065 s1): resolve the cache
                     // key from the merged input roots and look up the restore
                     // hints. Strictly best-effort — an unresolvable key, a
@@ -1307,6 +1333,22 @@ impl<'a> Scheduler<'a> {
         if saves.key.is_empty() || saves.roots.is_empty() {
             return;
         }
+        // A Run with a file input restores Caches but saves none (ADR 0096
+        // §5): Runs fall back to the default branch's Cache scope, fork pull
+        // request Runs included, so a saved Cache holding the file would
+        // reach them. The drain still ran with `--cache-dirs`, so the cache
+        // dirs stayed out of the published root. A read error saves nothing.
+        match self.db.run_file_roots(run).await {
+            Ok(rows) if rows.is_empty() => {}
+            Ok(_) => {
+                tracing::info!(run = %run.0, step = %step.0, "cache save not recorded: the Run has a file input");
+                return;
+            }
+            Err(e) => {
+                tracing::info!(run = %run.0, step = %step.0, error = %e, "cache save not recorded: the Run's file inputs could not be read");
+                return;
+            }
+        }
         let project = match self.db.run_project(run).await {
             Ok(Some(p)) if !p.is_empty() => p,
             _ => {
@@ -1417,6 +1459,67 @@ impl<'a> Scheduler<'a> {
                 now,
             )
             .await;
+    }
+
+    /// The Run-level roots a Step written in the Pipeline file receives
+    /// (ADR 0096 §4): one per file input the Run's Pipeline declares, the
+    /// stored row for that input at its declared path, ordered by path.
+    /// Rows for any other path (a Library's) are left out.
+    ///
+    /// `Ok(Err(reason))` fails the Step as `Config`: a declared file input
+    /// with no stored row, or rows the Run's declared inputs cannot be read
+    /// against. Running the Step without the file would give a wrong answer,
+    /// not an error.
+    async fn run_file_roots_of(
+        &self,
+        run: &RunId,
+    ) -> Result<Result<Vec<crate::FileInputRoot>, String>, SchedulerError> {
+        let rows = self.db.run_file_roots(run).await?;
+        let ir = self.db.run_ir(run).await?;
+        let declared: Option<Vec<scarab_pipeline::ParamSpec>> = match ir
+            .as_ref()
+            .and_then(|ir| ir.get("interface")?.get("inputs").cloned())
+        {
+            None => Some(Vec::new()),
+            Some(inputs) => serde_json::from_value(inputs).ok(),
+        };
+        let Some(declared) = declared else {
+            if rows.is_empty() {
+                return Ok(Ok(Vec::new()));
+            }
+            return Ok(Err(
+                "the Run's declared inputs could not be read, so its file inputs cannot be \
+                 placed; start a new Run"
+                    .to_string(),
+            ));
+        };
+        let mut roots = Vec::new();
+        for input in declared
+            .iter()
+            .filter(|p| p.r#type == scarab_pipeline::ParamType::File)
+        {
+            let Some(path) = input.path.as_deref() else {
+                return Ok(Err(format!(
+                    "the Run's file input `{}` declares no path",
+                    input.name
+                )));
+            };
+            let Some(row) = rows
+                .iter()
+                .find(|r| r.param == input.name && r.path == path)
+            else {
+                return Ok(Err(format!(
+                    "the Run's file input `{}` was not stored",
+                    input.name
+                )));
+            };
+            roots.push(crate::FileInputRoot {
+                path: row.path.clone(),
+                root: row.root.clone(),
+            });
+        }
+        roots.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Ok(roots))
     }
 
     /// Launch-time cache enrichment (ADR-0065 s1): fold the cache key from

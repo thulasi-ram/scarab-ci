@@ -80,6 +80,10 @@ pub struct Field {
     /// The field may be absent. Reading it without `has()` (or, for a
     /// top-level variable, without `!= null`) draws a warning.
     pub optional: bool,
+    /// A list a stored input may lack: it binds as an empty list then, so
+    /// a rule reads it with no guard ([`EmptyIfAbsent`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_if_absent: bool,
     /// The longest string, in bytes, the field holds: its own value, or each
     /// element of a list of strings. A struct's strings use their own
     /// fields' caps.
@@ -157,6 +161,8 @@ impl Registry {
 pub trait PolicyType {
     /// `Option<T>`: the field may be absent.
     const OPTIONAL: bool = false;
+    /// [`EmptyIfAbsent`]: an absent field binds as an empty list.
+    const EMPTY_IF_ABSENT: bool = false;
     /// The longest string a field of this type holds; see [`Field::max_len`].
     const MAX_LEN: usize = MAX_STRING_LEN;
     fn policy_type(reg: &mut Registry) -> Type;
@@ -199,6 +205,23 @@ impl<T: PolicyType, const N: usize> PolicyType for Capped<T, N> {
             elem: Box::new(T::policy_type(reg)),
             cap: N as u64,
         }
+    }
+}
+
+/// A list field added to an input after decisions were stored with it
+/// absent. New inputs always write it (an empty list when there is
+/// nothing); a stored input without it binds it as an empty list. So a rule
+/// reads it with no `has()` guard, and on an old input it reads as a Run
+/// that had none, which is what that Run was.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(transparent)]
+pub struct EmptyIfAbsent<T, const N: usize>(pub Capped<T, N>);
+
+impl<T: PolicyType, const N: usize> PolicyType for EmptyIfAbsent<T, N> {
+    const EMPTY_IF_ABSENT: bool = true;
+    const MAX_LEN: usize = T::MAX_LEN;
+    fn policy_type(reg: &mut Registry) -> Type {
+        Capped::<T, N>::policy_type(reg)
     }
 }
 
@@ -276,6 +299,7 @@ macro_rules! policy_struct {
                         name: stringify!($field).trim_start_matches("r#").to_string(),
                         ty: <$ty as $crate::schema::PolicyType>::policy_type(reg),
                         optional: <$ty as $crate::schema::PolicyType>::OPTIONAL,
+                        empty_if_absent: <$ty as $crate::schema::PolicyType>::EMPTY_IF_ABSENT,
                         max_len: <$ty as $crate::schema::PolicyType>::MAX_LEN,
                         doc: $crate::schema::doc_text(concat!(
                             $( $crate::__policy_field_doc!($($fattr)*), )* ""

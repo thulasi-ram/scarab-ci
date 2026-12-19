@@ -9,13 +9,14 @@ use crate::drain::{
 };
 use crate::names::{
     ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_ROOTS,
-    ANNOTATION_WS_DRAIN_DEPOT_FULL, ANNOTATION_WS_DRAIN_FIRST_FAILURE, ANNOTATION_WS_IDENTITY,
-    ANNOTATION_WS_OUTPUTS, ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
+    ANNOTATION_FILE_INPUTS, ANNOTATION_WS_DRAIN_DEPOT_FULL, ANNOTATION_WS_DRAIN_FIRST_FAILURE,
+    ANNOTATION_WS_IDENTITY, ANNOTATION_WS_OUTPUTS, ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::workspace::{egress_release_cmd, ARTIFACTS_MOUNT_PATH};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, Patch, PatchParams};
+use scarab_engine::FileInputRoot;
 
 impl K8sExecutor {
     /// Drive the workspace lifecycle for `pod` (ADR-0029/0045/0061). **One**
@@ -120,6 +121,13 @@ impl K8sExecutor {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    // The Run's file inputs (ADR 0096 §4) ride their own
+                    // annotation the same way: at each path the drain
+                    // publishes what the Step inherited, never the file. A
+                    // value that does not parse is skew; draining without the
+                    // flags would publish the file, so fail closed.
+                    let inherited_paths =
+                        inherited_paths(&annotations).map_err(DriveErr::OutputContract)?;
                     // ADR-0061 s3-drain: the Depot is the drain's rendezvous —
                     // the helper ingests to it and posts its record there, and
                     // this side reads the record back. No Depot handle means
@@ -154,8 +162,9 @@ impl K8sExecutor {
                     // DrainRecord LAST — so a record's existence implies the
                     // ingest completed.
                     let t_leg = std::time::Instant::now();
-                    let (exec_outcome, helper_line) =
-                        self.exec_drain(pods, &name, &declared, &cache_dirs).await;
+                    let (exec_outcome, helper_line) = self
+                        .exec_drain(pods, &name, &declared, &cache_dirs, &inherited_paths)
+                        .await;
                     let exec_drain_ms = t_leg.elapsed().as_millis();
                     // RECORD-FIRST classification: the record on the Depot is
                     // the truth about what the drain did; the exec outcome is
@@ -727,4 +736,25 @@ fn content_type_of(name: &str) -> &'static str {
 pub(crate) fn unpack_dir(bytes: &[u8], dir: &std::path::Path) -> Result<(), String> {
     let mut archive = tar::Archive::new(bytes);
     archive.unpack(dir).map_err(|e| format!("tar unpack: {e}"))
+}
+
+/// The drain's `--inherited-path` values (ADR 0096 §4): the paths of the
+/// Run's file inputs, read from the Pod's [`ANNOTATION_FILE_INPUTS`], so an
+/// adopted Pod drains the same way. No annotation: none. A value that does
+/// not parse is control-plane/Pod skew and an error: draining without the
+/// flags would publish the file into the Step's snapshot.
+pub(crate) fn inherited_paths(
+    annotations: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let Some(json) = annotations.get(ANNOTATION_FILE_INPUTS) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<Vec<FileInputRoot>>(json)
+        .map(|roots| roots.into_iter().map(|f| f.path).collect())
+        .map_err(|e| {
+            format!(
+                "the Pod's {ANNOTATION_FILE_INPUTS} annotation does not parse ({e}) — probable \
+                 control-plane/pod skew; draining without it would publish the Run's file input"
+            )
+        })
 }

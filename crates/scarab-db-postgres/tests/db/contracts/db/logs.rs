@@ -1464,7 +1464,7 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
     .await
     .unwrap();
 
-    // Back past the named plugin connections, the uploads, the loopback-redirect switch, the org visits, the GitHub Apps, the Diagnoses, the folded runs index, the case-blind library trust, the case-blind role bindings, the hook move time, the case-blind secret scopes, the case-blind Project key, the plugins' last storages, the links' last base URLs, the link bindings, the frame sessions, the Policy source columns, the
+    // Back past the named plugin connections, Run file inputs, the uploads, the loopback-redirect switch, the org visits, the GitHub Apps, the Diagnoses, the folded runs index, the case-blind library trust, the case-blind role bindings, the hook move time, the case-blind secret scopes, the case-blind Project key, the plugins' last storages, the links' last base URLs, the link bindings, the frame sessions, the Policy source columns, the
     // allowed-failure columns, the
     // Run intervention counter,
     // the gate list indexes and the
@@ -1483,6 +1483,10 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
         .await
         .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0146_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0145_revert.sql"))
         .execute(&tdb.pool)
         .await
         .unwrap();

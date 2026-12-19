@@ -425,4 +425,47 @@ mod tests {
         assert_eq!(plain.workspace, "/x");
         assert!(plain.upstream.is_empty());
     }
+
+    /// The executor passes `--inherited-path` and its path as one pair, so
+    /// a path that starts with `-` is the flag's value, never read as a flag
+    /// of its own: `-x` parses as the path, and `--outputs` after the flag is
+    /// its value, not an `--outputs` flag. A bad value fails on the path
+    /// rule alone, never as an unrecognised argument.
+    ///
+    /// Mutation killed: the parser treating a dash-led value as the next flag.
+    #[test]
+    fn the_value_after_inherited_path_is_its_path_even_with_a_leading_dash() {
+        let parsed = DrainArgs::parse(
+            &args(&["--inherited-path", "-x"]),
+            env(&[
+                (SNAPSHOT_ROOTS_ENV, "aaaa,rrrr"),
+                (RUN_LEVEL_ROOTS_ENV, r#"[{"index": 1, "path": "-x"}]"#),
+            ]),
+        )
+        .expect("`-x` is the flag's value");
+        assert_eq!(parsed.inherited_paths, args(&["-x"]));
+        assert!(parsed.outputs.is_empty());
+        assert_eq!(
+            parsed.upstream,
+            vec![scarab_storage::TreeHash("aaaa".into())]
+        );
+
+        let parsed = DrainArgs::parse(
+            &args(&["--inherited-path", "--outputs"]),
+            env(&[
+                (SNAPSHOT_ROOTS_ENV, "aaaa,rrrr"),
+                (
+                    RUN_LEVEL_ROOTS_ENV,
+                    r#"[{"index": 1, "path": "--outputs"}]"#,
+                ),
+            ]),
+        )
+        .expect("`--outputs` after the flag is its value");
+        assert_eq!(parsed.inherited_paths, args(&["--outputs"]));
+        assert!(parsed.outputs.is_empty());
+
+        let e = DrainArgs::parse(&args(&["--inherited-path", "-x/../y"]), env(&[])).unwrap_err();
+        assert!(e.contains("no `..` segment"), "{e}");
+        assert!(!e.contains("unrecognised argument"), "{e}");
+    }
 }

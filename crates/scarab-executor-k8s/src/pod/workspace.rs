@@ -122,6 +122,39 @@ fn count_eager_fetch() {
     EAGER_FETCH_THIS_THREAD.with(|n| n.set(n.get() + 1));
 }
 
+/// The roots the fetcher merges for a Step, in merge order: its
+/// `workspace_inputs`, then its Run-level file roots (ADR 0096 §4). Last, so
+/// the file wins over an upstream snapshot at its path and the indices of
+/// the inputs stay the ones settle maps collisions through.
+pub(crate) fn snapshot_roots(spec: &StepSpec) -> Vec<String> {
+    spec.workspace_inputs
+        .iter()
+        .cloned()
+        .chain(spec.run_file_roots.iter().map(|f| f.root.clone()))
+        .collect()
+}
+
+/// The [`RUN_LEVEL_ROOTS_ENV`](scarab_workspace_client::RUN_LEVEL_ROOTS_ENV)
+/// value for a Step: the JSON marks of its Run-level roots, each indexing
+/// into [`snapshot_roots`]. `None` for a Step that receives no file, whose
+/// Pod stays as it was.
+pub(crate) fn run_level_marks(spec: &StepSpec) -> Option<String> {
+    if spec.run_file_roots.is_empty() {
+        return None;
+    }
+    let n = spec.workspace_inputs.len();
+    let marks: Vec<scarab_workspace_client::RunLevelRoot> = spec
+        .run_file_roots
+        .iter()
+        .enumerate()
+        .map(|(i, f)| scarab_workspace_client::RunLevelRoot {
+            index: n + i,
+            path: f.path.clone(),
+        })
+        .collect();
+    Some(serde_json::to_string(&marks).expect("a list of index/path pairs serialises"))
+}
+
 /// A Step's workspace-token claims.
 ///
 /// `roots` is exactly the Step's declared inputs, so the service can refuse a
@@ -132,7 +165,10 @@ fn count_eager_fetch() {
 /// best-effort, because a Cache is warm-only on one Depot replica and a
 /// replica that cannot walk it must not fail the Step's required reads. Claims
 /// only — never `workspace_inputs` itself, which feeds skip-signatures and the
-/// fetcher's merge order — and keys never cross the trust boundary.
+/// fetcher's merge order — and keys never cross the trust boundary. A Step
+/// that receives a Run's file inputs (ADR 0096 §4) also claims their roots,
+/// as required as an input: [`snapshot_roots`]. Only such a Step has any, so
+/// a Library Step's token never names a file root.
 pub(crate) fn step_token_claims(
     step: &StepRun,
     spec: &StepSpec,
@@ -151,7 +187,7 @@ pub(crate) fn step_token_claims(
             attempt,
         },
         exp,
-        spec.workspace_inputs.clone(),
+        snapshot_roots(spec),
     )
     .with_cache_roots(cache_roots)
 }
@@ -178,6 +214,23 @@ pub fn workspace_feed_is_satisfiable(
     workspace: bool,
     fetch: Option<&WorkspaceFetch>,
 ) -> Result<(), String> {
+    // A Run's file input arrives only through the fetcher (ADR 0096 §4).
+    // Without the workspace flow or a fetch the Step would run without the
+    // file at its path: a wrong answer, so refuse.
+    if !spec.run_file_roots.is_empty() && (!workspace || fetch.is_none()) {
+        return Err(format!(
+            "this step receives {} file input(s) of its Run, which reach /workspace only \
+             through the workspace service (ADR-0061), and {}. Refusing to launch a step \
+             that would run without its file.",
+            spec.run_file_roots.len(),
+            if workspace {
+                "no workspace service is configured: set SCARAB_WORKSPACE_TOKEN_SECRET and \
+                 SCARAB_WORKSPACE_URL"
+            } else {
+                "this executor runs without the workspace flow"
+            }
+        ));
+    }
     if workspace && fetch.is_none() {
         return Err(format!(
             "this step runs on the workspace flow ({} input snapshot(s)) but no \
@@ -239,6 +292,7 @@ pub(crate) fn workspace_fetch_container(
     pod_name: &str,
     fetch: &WorkspaceFetch,
     roots: &[String],
+    run_level_marks: Option<&str>,
     cache_restore: &[(String, String)],
     cache_home_url: Option<&str>,
     ws_mount: &VolumeMount,
@@ -274,6 +328,11 @@ pub(crate) fn workspace_fetch_container(
             &step_timeout_secs.to_string(),
         ),
     ];
+    // Which of `roots` are Run-level roots (ADR 0096 §4), so the fetch does
+    // not report a file input's expected collision with a tracked file.
+    if let Some(marks) = run_level_marks {
+        env.push(env_var(scarab_workspace_client::RUN_LEVEL_ROOTS_ENV, marks));
+    }
     // Transfer byte budget from the memory limit (ticket 16a7768 item 1): the
     // fetch whole-buffers each downloaded blob just as the drain does uploads,
     // so it gets the same cap the same way.
@@ -1042,6 +1101,26 @@ mod tests {
         assert!(workspace_feed_is_satisfiable(&busybox(), true, Some(&fetch)).is_ok());
         // Workspace flow off entirely (tests / object-store-less dev) ⇒ untouched.
         assert!(workspace_feed_is_satisfiable(&spec, false, None).is_ok());
+    }
+
+    /// ADR 0096 §4: a Run's file input reaches a Step only through the
+    /// fetch, so a Step that receives one is refused without the workspace
+    /// flow or without a fetch, where a Step with no file still launches
+    /// with the flow off. With both, it launches.
+    #[test]
+    fn a_step_receiving_a_file_input_needs_the_workspace_and_the_fetch() {
+        let mut spec = busybox();
+        spec.run_file_roots = vec![scarab_engine::FileInputRoot {
+            path: "notes/release.md".into(),
+            root: "tree-file".into(),
+        }];
+        for (workspace, why) in [(false, "the workspace flow is off"), (true, "no fetch")] {
+            let err = workspace_feed_is_satisfiable(&spec, workspace, None).expect_err(why);
+            assert!(err.contains("file input"), "{why}: {err}");
+        }
+        assert!(workspace_feed_is_satisfiable(&busybox(), false, None).is_ok());
+        let fetch = sample_fetch();
+        assert!(workspace_feed_is_satisfiable(&spec, true, Some(&fetch)).is_ok());
     }
 
     // git-bug b04697f (dogfood): "clone, then build IN the workspace" — the single

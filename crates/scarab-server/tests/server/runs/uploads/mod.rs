@@ -1,7 +1,8 @@
 //! `POST /v1/repos/{org}/{repo}/uploads` (ADR-0096 §3) through the real
 //! router and guard: who may upload, what is refused before the body is
 //! read, the cap, the per-person and per-replica slots, the per-person cap
-//! on unclaimed Uploads, and the sweep.
+//! on unclaimed Uploads, and the sweep; a dispatch that names an Upload
+//! (`dispatch`) and the download of a Run's file (`download`).
 //!
 //! Hermetic: the in-memory stores, an in-memory object store and a
 //! `FakeClock`. A request's body is a stream the test controls: one that
@@ -24,6 +25,8 @@ use scarab_testkit::{InMemoryDb, InMemoryObjectStore};
 
 use crate::step_up_harness::*;
 
+mod dispatch;
+mod download;
 mod limits;
 mod router;
 mod sweep;

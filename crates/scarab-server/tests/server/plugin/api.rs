@@ -1024,3 +1024,70 @@ async fn plugin_api_never_serves_an_upload() {
     assert!(journal(&w.tdb.pool).await.is_empty());
     w.cleanup().await;
 }
+
+/// A Plugin may dispatch for its caller (`repo.dispatch` is delegable), but
+/// never with an Upload: a dispatch naming one is 403 in the handler, before
+/// any Upload is read or any Run written.
+/// Kills: an agent putting a file into a person's Run through the caller's
+/// handle (ADR 0096 §3: an agent can only reuse a Run's file).
+#[tokio::test]
+async fn a_plugin_dispatch_cannot_name_an_upload() {
+    let Some(w) = world().await else {
+        return;
+    };
+    // The installed manifest grants `repo.dispatch` to an endpoint
+    // operation, so the handle's grant is honoured and the request reaches
+    // the dispatch handler.
+    w.fetcher.serve(
+        &source('2'),
+        &endpoint_manifest(&["run.cancel", "repo.dispatch"]),
+    );
+    upgrade(&w, '2', &image('b')).await;
+    let mcp = w.installation("mcp").await;
+    let token = oauth_token(
+        "t-dispatch",
+        Scope::Org("acme".into()),
+        &audience(&mcp, "mcp"),
+        None,
+    );
+    put_token(&w.pg, &token).await;
+    let value = "scarab_dch_h-dispatch";
+    DelegatedCallStore::put_delegated_caller_handle(
+        &*w.pg,
+        &DelegatedCallerHandle {
+            id: "h-dispatch".into(),
+            installation_id: mcp.id.clone(),
+            org: "acme".into(),
+            token_id: "t-dispatch".into(),
+            operations: vec!["repo.dispatch".into()],
+            writes_left: 1,
+            calls_left: 50,
+            created_at: CLOCK_START_MS,
+            heartbeat_at: CLOCK_START_MS,
+            expires_at: CLOCK_START_MS + 10 * 60 * 1000,
+        },
+        &delegated_caller_handle_hash(value),
+    )
+    .await
+    .unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/repos/acme/web/dispatch")
+        .header("authorization", format!("Bearer tok-{}", mcp.id))
+        .header(DELEGATED_CALLER_HANDLE_HEADER, value)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "ref": "refs/heads/main",
+                "pipeline": "notes",
+                "params": { "notes": { "upload": "u1" } }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let (status, body) = read(send(&w.broker, req).await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("an app cannot put an Upload"), "{body}");
+    assert!(w.pg.list_runs(100).await.unwrap().is_empty());
+    w.cleanup().await;
+}

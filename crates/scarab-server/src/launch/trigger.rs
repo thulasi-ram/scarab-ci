@@ -867,6 +867,7 @@ pub(crate) async fn trigger_runs_from_files(
             &guarded_off,
             (!params.is_empty()).then_some(&params),
             claim.as_ref(),
+            None,
         )
         .await
         {
@@ -1027,6 +1028,7 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::RegistryCredential { messages }
         | AdmissionRefusal::CloudIdentity { messages }
         | AdmissionRefusal::ApprovalGate { messages }
+        | AdmissionRefusal::FileInput { messages }
         | AdmissionRefusal::PluginConnection { messages } => {
             tracing::warn!(
                 org = %repo.owner,

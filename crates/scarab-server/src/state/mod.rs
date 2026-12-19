@@ -16,7 +16,9 @@ use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config;
 use crate::base::{library_fetch, oauth, people};
+use crate::depot::run_files::RunFileDepot;
 use crate::govern::state::GovernState;
+use crate::launch::file_inputs::FileStorage;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
 use crate::launch::ports::LaunchPorts;
 use crate::logs::LogService;
@@ -40,8 +42,8 @@ pub use delivery_turns::{
 };
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 use org_visits::OrgVisits;
-pub use upload_slots::UploadLimits;
-pub(crate) use upload_slots::{NoSlot, UploadSlots};
+pub use upload_slots::{DownloadLimits, UploadLimits};
+pub(crate) use upload_slots::{DownloadSlot, DownloadSlots, NoSlot, UploadSlot, UploadSlots};
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -351,6 +353,12 @@ pub struct AppState {
     /// The upload endpoint's limits and the slots in use on this replica.
     /// Set with [`with_upload_limits`](AppState::with_upload_limits).
     pub(crate) uploads: Arc<UploadSlots>,
+    /// File downloads' own slots on this replica. Set with
+    /// [`with_download_limits`](AppState::with_download_limits).
+    pub(crate) downloads: Arc<DownloadSlots>,
+    /// Stores a dispatch's file inputs in the Data Depot (ADR 0096 §3).
+    /// `None`: a dispatch naming an Upload is 503.
+    pub(crate) run_file_depot: Option<Arc<RunFileDepot>>,
 }
 
 /// Wait, at most `wait`, for every webhook delivery task to end, and return
@@ -438,6 +446,8 @@ impl AppState {
             app_hook_secrets: Default::default(),
             org_visits: Arc::default(),
             uploads: Arc::default(),
+            downloads: Arc::default(),
+            run_file_depot: None,
         }
     }
 
@@ -657,7 +667,49 @@ impl AppState {
             fork_run_approval: self.fork_run_approval.as_deref(),
             cloud_identities: self.cloud_identities.as_deref(),
             cloud_identity_signer: self.cloud_identity_signer.as_deref(),
+            file_storage: self.file_storage(),
         }
+    }
+
+    /// A slot on this replica for one file `person` holds in memory: an
+    /// upload being read, or a dispatch whose file inputs are being stored.
+    /// 429 when the person holds as many as allowed, 503 when the replica
+    /// does.
+    pub(crate) fn take_upload_slot(&self, person: &str) -> Result<UploadSlot, ApiError> {
+        self.uploads.try_take(person).map_err(|no| match no {
+            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
+                "you have {n} files in progress on this server; wait for one to finish"
+            )),
+            NoSlot::Replica => ApiError::Unavailable(
+                "this server is handling as many files as it allows; try again shortly".into(),
+            ),
+        })
+    }
+
+    /// A slot on this replica for one file download `person` reads: 429
+    /// when the person has as many in progress as allowed, 503 when the
+    /// replica does. Apart from [`take_upload_slot`](Self::take_upload_slot),
+    /// so downloads never use up uploads' slots.
+    pub(crate) fn take_download_slot(&self, person: &str) -> Result<DownloadSlot, ApiError> {
+        self.downloads.try_take(person).map_err(|no| match no {
+            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
+                "you have {n} file downloads in progress on this server; wait for one to finish"
+            )),
+            NoSlot::Replica => ApiError::Unavailable(
+                "this server is sending as many files as it allows; try again shortly".into(),
+            ),
+        })
+    }
+
+    /// Where a dispatch's file inputs are read and stored: the object
+    /// store Uploads are staged in and the Data Depot. `None` unless both
+    /// are wired.
+    fn file_storage(&self) -> Option<FileStorage<'_>> {
+        Some(FileStorage::new(
+            self.artifact_store.as_deref()?,
+            self.run_file_depot.as_deref()?,
+            self.uploads.limits.max_bytes,
+        ))
     }
 
     /// What a launch driver that runs on its own reads ([`LaunchPorts`]):
@@ -953,6 +1005,21 @@ impl AppState {
     /// endpoint answers 503.
     pub fn with_upload_limits(mut self, limits: UploadLimits) -> Self {
         self.uploads = Arc::new(UploadSlots::new(limits));
+        self
+    }
+
+    /// How many file downloads one person, and this replica, may have in
+    /// progress, and how long a client has to read one ([`DownloadLimits`]).
+    pub fn with_download_limits(mut self, limits: DownloadLimits) -> Self {
+        self.downloads = Arc::new(DownloadSlots::new(limits));
+        self
+    }
+
+    /// Store a dispatch's file inputs in the Data Depot `depot` (ADR 0096
+    /// §3). With no Depot, or no [artifact store](Self::with_artifact_store)
+    /// to read Uploads from, a dispatch naming an Upload is 503.
+    pub fn with_run_file_depot(mut self, depot: Option<Arc<RunFileDepot>>) -> Self {
+        self.run_file_depot = depot;
         self
     }
 

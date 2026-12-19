@@ -16,6 +16,10 @@ pub struct Facts {
     pub steps: Vec<StepRow>,
     pub snapshots: Vec<SnapshotCheck>,
     pub packs: Vec<PackRow>,
+    /// The files the scenario's Runs took for their file inputs
+    /// (`run_file_inputs`): each a Run-level fence and tree root, checked
+    /// by I4 and I10 as an Attempt's are.
+    pub run_files: Vec<RunFileRow>,
     /// Fences with a `depot_drain_records` row.
     pub recorded_fences: HashSet<String>,
     pub pod_records: Vec<PodRecord>,
@@ -45,4 +49,21 @@ pub struct Facts {
     /// `kill-tailer`: the stored logs of the scenario's Runs
     /// (`crate::logs`). LG1 to LG3 read it; `None` skips them.
     pub logs: Option<crate::logs::LogFacts>,
+}
+
+/// One `run_file_inputs` row: the tree root a Run's creation drained a file
+/// input to, under the fence `(run, run_file_fence_step(param, path), "")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFileRow {
+    pub run: String,
+    pub param: String,
+    pub path: String,
+    pub root: String,
+}
+
+impl RunFileRow {
+    /// The fence's step: `param:<param>@<path>`.
+    pub fn fence_step(&self) -> String {
+        scarab_workspace_client::run_file_fence_step(&self.param, &self.path)
+    }
 }

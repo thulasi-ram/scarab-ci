@@ -126,6 +126,12 @@ pub(crate) const ANNOTATION_WS_IDENTITY: &str = "scarab.io/snapshot-identity";
 /// so an adopted Pod prunes identically with no in-memory state.
 pub(crate) const ANNOTATION_WS_OUTPUTS: &str = "scarab.io/workspace-outputs";
 
+/// The Run's file inputs a Step receives (ADR 0096 §4), JSON
+/// `[{"path", "root"}]`, written at Pod creation. Evidence of what the Pod
+/// was fed and the transport of the drain's `--inherited-path` flags, like
+/// [`ANNOTATION_WS_OUTPUTS`]: an adopted Pod drains the same way.
+pub(crate) const ANNOTATION_FILE_INPUTS: &str = "scarab.io/file-inputs";
+
 /// The launch-resolved cache KEY (ADR-0065 s1), written at Pod creation.
 /// Evidence + transport for the settle-side upsert: `cache_saves` reads it
 /// back, so an adopted Pod records under the same key after a control-plane

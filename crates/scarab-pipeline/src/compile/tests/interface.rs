@@ -479,6 +479,35 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
         ("a/.GIT/b", "must not contain a `.git` segment"),
         (".scarab/x", "must not be under `.scarab`"),
         (".SCARAB/x", "must not be under `.scarab`"),
+        // The shell rule: a path a Step's command may hold.
+        (
+            "notes/a b.md",
+            "has ` ` in `a b.md`: each part of the path may hold only letters, digits, `.`, \
+             `_`, `+` and `-`",
+        ),
+        (
+            "a;b",
+            "has `;` in `a;b`: each part of the path may hold only letters, digits, `.`, `_`, \
+             `+` and `-`",
+        ),
+        (
+            "$(x)",
+            "has `$` in `$(x)`: each part of the path may hold only letters, digits, `.`, `_`, \
+             `+` and `-`",
+        ),
+        (
+            "a'b",
+            "has `'` in `a'b`: each part of the path may hold only letters, digits, `.`, `_`, \
+             `+` and `-`",
+        ),
+        (
+            "-x/y",
+            "has a part that starts with `-` (`-x`), which a program reads as an option",
+        ),
+        (
+            "x/-y",
+            "has a part that starts with `-` (`-y`), which a program reads as an option",
+        ),
     ];
     for (path, why) in refused {
         // JSON quoting is a valid YAML double-quoted scalar, escapes included.
@@ -495,8 +524,14 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
             "{path:?}: {errs:?}"
         );
     }
-    // A name that only starts with `.git` is not source control state.
-    for path in [".github/x", ".gitignore", "a/.gitattributes"] {
+    // A name that only starts with `.git` is not source control state; the
+    // shell rule's characters all pass.
+    for path in [
+        ".github/x",
+        ".gitignore",
+        "a/.gitattributes",
+        "notes/release-1.2_final+v.md",
+    ] {
         let input = format!("{{ name: notes, type: file, path: {path} }}");
         compile(&with_inputs(MANUAL, &input, STEP));
     }
@@ -659,18 +694,68 @@ fn a_library_or_a_plugin_gate_takes_no_file() {
 }
 
 #[test]
-fn a_launch_refuses_a_file_input_until_a_run_can_take_one() {
+fn a_file_input_resolves_to_its_declared_path_and_takes_no_text() {
     let ir = compile(&with_inputs(MANUAL, NOTES, STEP));
-    for supplied in [json!({}), json!({ "notes": "release.md" })] {
+    for (supplied, want) in [
+        (json!({}), "`notes`: required parameter not supplied"),
+        (
+            json!({ "notes": "release.md" }),
+            "`notes`: a file input takes an uploaded file, not text",
+        ),
+    ] {
         let supplied: BTreeMap<String, serde_json::Value> =
             serde_json::from_value(supplied).unwrap();
         let err = crate::params::resolve_params(&ir.interface, &supplied).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("`notes`: file inputs are not supported yet"),
-            "{err}"
-        );
+        assert!(err.to_string().contains(want), "{err}");
     }
+    let supplied: BTreeMap<String, serde_json::Value> =
+        serde_json::from_value(json!({ "notes": { "upload": "u1" } })).unwrap();
+    let resolved = crate::params::resolve_params(&ir.interface, &supplied).unwrap();
+    assert_eq!(resolved["notes"], json!("notes/release.md"));
+}
+
+/// The text view: each declared file input's stored object reads as its
+/// path, other values and undeclared keys pass through.
+/// Kills: a text view keyed on the value's shape rather than the
+/// declaration, or one that drops other params.
+#[test]
+fn the_text_view_gives_each_file_input_its_path() {
+    let ir = compile(&with_inputs(
+        MANUAL,
+        &format!("{NOTES}, {{ name: v, type: string }}"),
+        STEP,
+    ));
+    let stored: BTreeMap<String, serde_json::Value> = serde_json::from_value(json!({
+        "notes": { "filename": "x.md", "size": 1, "sha256": "ab" },
+        "v": "kept"
+    }))
+    .unwrap();
+    let text = crate::params::text_view(&ir.interface.inputs, &stored);
+    assert_eq!(text["notes"], json!("notes/release.md"));
+    assert_eq!(text["v"], json!("kept"));
+    assert_eq!(text.len(), 2);
+}
+
+/// A Pipeline declares at most 8 file inputs, the length of the list a
+/// `run.create` Policy reads.
+/// Kills: a Pipeline whose Runs no Policy could check.
+#[test]
+fn a_pipeline_declares_at_most_eight_file_inputs() {
+    let inputs = |n: usize| {
+        (0..n)
+            .map(|i| format!("{{ name: f{i}, type: file, path: f{i}.md }}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    compile(&with_inputs(MANUAL, &inputs(8), STEP));
+    let errs = errors(&with_inputs(MANUAL, &inputs(9), STEP));
+    assert!(
+        has(
+            &errs,
+            "interface: 9 file inputs, more than the 8 a Pipeline may declare"
+        ),
+        "{errs:?}"
+    );
 }
 
 #[test]

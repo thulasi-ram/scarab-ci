@@ -4,7 +4,9 @@
 //! the file.
 
 use crate::ir::PipelineIr;
-use crate::params::{is_hidden_char, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES};
+use crate::params::{
+    file_path_problem, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
+};
 use crate::validate::checks::paths_overlap;
 
 /// The trigger kinds that may start a Pipeline with a file input: a person
@@ -41,6 +43,18 @@ pub(crate) fn validate_file_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String
     else {
         return;
     };
+    let declared = ir
+        .interface
+        .inputs
+        .iter()
+        .filter(|p| p.r#type == ParamType::File)
+        .count();
+    if declared > MAX_FILE_INPUTS {
+        diagnostics.push(format!(
+            "interface: {declared} file inputs, more than the {MAX_FILE_INPUTS} a Pipeline may \
+             declare"
+        ));
+    }
 
     for kind in ir.triggers.0.keys() {
         if !FILE_INPUT_TRIGGERS.contains(&kind.as_str()) {
@@ -128,36 +142,4 @@ fn check_file_input(p: &ParamSpec, diagnostics: &mut Vec<String>) {
             }
         }
     }
-}
-
-/// Why `path` cannot be where a file input's file lands, if it cannot. The
-/// path is relative to the Workspace root, names one literal file, and stays
-/// out of source control state and the Pipeline's own files.
-pub(crate) fn file_path_problem(path: &str) -> Option<&'static str> {
-    if path.is_empty() {
-        return Some("is empty");
-    }
-    if path.starts_with('/') {
-        return Some("must be relative to the Workspace root (no leading `/`)");
-    }
-    if path.chars().any(is_hidden_char) {
-        return Some("must not contain a control, bidi or zero-width character");
-    }
-    if path.contains('*') {
-        return Some("must not contain `*`");
-    }
-    let segments: Vec<&str> = path.split('/').collect();
-    if segments
-        .iter()
-        .any(|s| s.is_empty() || *s == "." || *s == "..")
-    {
-        return Some("must not contain an empty, `.` or `..` segment");
-    }
-    if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
-        return Some("must not contain a `.git` segment");
-    }
-    if segments[0].eq_ignore_ascii_case(".scarab") {
-        return Some("must not be under `.scarab`");
-    }
-    None
 }
