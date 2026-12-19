@@ -86,14 +86,14 @@ const SHOTS = [
     size: [1485, 812],
     files: ["ui/scarab-docs-ui/src/assets/file-input-confirm.jpg"],
     async act(page) {
-      await page.getByRole("button", { name: /^release-notes$/ }).click();
+      // The catalog row's name ends with its API pill ("release-notes API").
+      await page.getByRole("button", { name: /^release-notes\b/ }).click();
       const chooser = page.waitForEvent("filechooser");
       await page.getByRole("button", { name: "Choose file" }).click();
       await (await chooser).setFiles({
         name: "release-notes-0.8.2.md",
         mimeType: "text/markdown",
         buffer: Buffer.from("# 0.8.2\n\n".repeat(200)),
-        lastModified: CLOCK.getTime(),
       });
       await page.getByRole("textbox", { name: "version" }).fill("0.8.2");
     },

@@ -80,7 +80,8 @@ test("a run whose steps get no secrets says so, on the run and on the step", asy
 // upload endpoint answers from src/mock/runs.ts (`mockUpload`).
 test("a file input is picked, confirmed, uploaded, and the run names the upload", async ({ page }) => {
   await page.goto("/acme/scarab/run");
-  await page.getByRole("button", { name: /^release-notes$/ }).click();
+  // The catalog row's name ends with its API pill ("release-notes API").
+  await page.getByRole("button", { name: /^release-notes\b/ }).click();
   const dialog = page.getByRole("dialog", { name: "Run release-notes" });
   await expect(dialog).toContainText("Upload notes to start the run.");
   const chooser = page.waitForEvent("filechooser");
