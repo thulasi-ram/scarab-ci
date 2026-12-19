@@ -63,6 +63,7 @@ steps:
 /// the file there and its path in `SCARAB_PARAM_DOC`, and nothing at the
 /// Pipeline's path.
 const DOC_LIBRARY_YAML: &str = r#"
+kind: library
 interface:
   inputs:
     - { name: doc, type: file, path: docs/in.md }

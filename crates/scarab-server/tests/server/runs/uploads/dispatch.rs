@@ -54,7 +54,7 @@ const WHEN: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: not
 const TWO: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: a, type: file, path: a.md }\n    - { name: b, type: file, path: b.md }\nsteps: [{ id: read, image: busybox }]\n";
 /// `notes`, also placed by a library Step at `docs/in.md`.
 const PLACED: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps:\n  - { id: read, image: busybox }\n  - { id: lib, invoke: file:.scarab/lib/doc.yaml, with: { doc: \"${{ inputs.notes }}\" } }\n";
-const DOC_LIBRARY: &str = "interface: { inputs: [{ name: doc, type: file, path: docs/in.md }] }\nsteps: [{ id: s, image: busybox }]\n";
+const DOC_LIBRARY: &str = "kind: library\ninterface: { inputs: [{ name: doc, type: file, path: docs/in.md }] }\nsteps: [{ id: s, image: busybox }]\n";
 
 /// The forge: `notes`, `small`, `two`, `when` and `placed` (with its
 /// library) at `main`.
