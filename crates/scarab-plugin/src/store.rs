@@ -234,9 +234,9 @@ pub trait PluginStore: Send + Sync {
     /// [`connections_an_upgrade_deletes`](crate::connections_an_upgrade_deletes)
     /// names (every connection of a dropped slot, and one whose auth scheme
     /// its slot no longer allows), with their stored
-    /// credential and the link bindings made for them (a dropped link slot,
-    /// and a link binding that goes with its connection, keeps its last base
-    /// URL, as a clear does: [`LinkSlotState::Cleared`]);
+    /// credential and the link bindings made for them, last base URLs and
+    /// all (a dropped link slot keeps its last base URL, as a clear does:
+    /// [`LinkSlotState::Cleared`]);
     /// the state version is bumped and the runtime record reset to `pending`
     /// with no probe, so the runtime proves isolation again before the new
     /// image starts and a status decided for the old one never lands.
@@ -327,10 +327,11 @@ pub trait PluginStore: Send + Sync {
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
     /// Unbind one connection of a slot, the slot's other connections kept,
-    /// and clear the link bindings made for it
-    /// ([`link_bindings_of_connections`](crate::link_bindings_of_connections)),
-    /// each kept as its slot's last base URL ([`LinkSlotState::Cleared`]),
-    /// in one transaction under the installation's lock. Returns the removed
+    /// and forget the link bindings made for it
+    /// ([`link_bindings_of_connections`](crate::link_bindings_of_connections))
+    /// with their last base URLs, so a connection bound later under the same
+    /// name starts with no link history, in one transaction under the
+    /// installation's lock. Returns the removed
     /// binding (its secret is the caller's to delete); `None` if it was not
     /// bound.
     async fn delete_connection(

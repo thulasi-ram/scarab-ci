@@ -1571,10 +1571,12 @@ fn per_connection_installation(org: &str, name: &str, id: &str) -> PluginInstall
 }
 
 /// ADR 0097 §11: a link per connection is bound only for a connection that
-/// is; removing the connection clears its link and keeps it as the last
-/// base URL; an upgrade that takes `per_connection_of` away is refused
-/// while a link of a name other than `default` is bound. Kills: a link
-/// binding outliving its connection, and the upgrade guard missing.
+/// is; removing the connection clears its link and forgets it, so a link
+/// for a `qa` bound again asks for a step-up; an upgrade that takes
+/// `per_connection_of` away is refused while a link of a name other than
+/// `default` is bound. Kills: a link binding outliving its connection, a
+/// new connection of the same name inheriting the old link's history, and
+/// the upgrade guard missing.
 #[tokio::test]
 async fn removing_a_connection_clears_its_links_and_an_upgrade_cannot_strand_them() {
     let Some((tdb, db)) = migrated().await else {
@@ -1642,7 +1644,7 @@ async fn removing_a_connection_clears_its_links_and_an_upgrade_cannot_strand_the
     );
     assert_eq!(db.link_bindings(id).await.unwrap(), vec![qa.clone()]);
 
-    // Removing `qa` clears its link, kept as the last base URL.
+    // Removing `qa` clears its link and forgets it.
     assert!(db
         .delete_connection(id, "argocd", "qa")
         .await
@@ -1654,9 +1656,8 @@ async fn removing_a_connection_clears_its_links_and_an_upgrade_cannot_strand_the
             .await
             .unwrap()
             .remove(&("dashboard".to_string(), "qa".to_string())),
-        Some(LinkSlotState::Cleared {
-            last_base_url: "https://qa.example".into()
-        })
+        None,
+        "never set: a link for a new `qa` asks for a step-up"
     );
     // With no link of another name left, the upgrade goes through.
     assert!(db

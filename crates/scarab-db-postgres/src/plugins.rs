@@ -164,18 +164,23 @@ const REMEMBER_GONE_LINKS: &str =
      SELECT installation_id, slot, connection, base_url FROM gone
      ON CONFLICT (installation_id, slot, connection) DO UPDATE SET base_url = EXCLUDED.base_url";
 
-/// Clear the link bindings `(slot, connection)` of `$1` in `$2`/`$3` and keep
-/// each as its last base URL: the links made for connections that are gone
-/// (ADR 0097 §11). Under the installation row's lock.
-const CLEAR_LINKS_OF_GONE_CONNECTIONS: &str = "WITH gone AS (
-         DELETE FROM plugin_link_bindings b
-          USING unnest($2::text[], $3::text[]) AS k(slot, connection)
+/// Forget the link bindings `(slot, connection)` of `$1` in `$2`/`$3`, and
+/// their last base URLs: the links made for connections that are gone (ADR
+/// 0097 §11). Not kept as cleared: names are fixed once bound, so a new
+/// connection bound later under the same name is another connection, and
+/// its first link asks for a step-up as any never set does. Under the
+/// installation row's lock.
+const FORGET_LINKS_OF_GONE_CONNECTIONS: &str = "WITH k AS (
+         SELECT * FROM unnest($2::text[], $3::text[]) AS k(slot, connection)
+     ), gone AS (
+         DELETE FROM plugin_link_bindings b USING k
           WHERE b.installation_id = $1 AND b.slot = k.slot AND b.connection = k.connection
-         RETURNING b.installation_id, b.slot, b.connection, b.base_url
-     )";
+     )
+     DELETE FROM plugin_link_last_base_urls l USING k
+      WHERE l.installation_id = $1 AND l.slot = k.slot AND l.connection = k.connection";
 
-/// [`CLEAR_LINKS_OF_GONE_CONNECTIONS`] for `keys` (link slot, connection).
-async fn clear_links_of_gone_connections(
+/// [`FORGET_LINKS_OF_GONE_CONNECTIONS`] for `keys` (link slot, connection).
+async fn forget_links_of_gone_connections(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     installation_id: &str,
     keys: Vec<LinkKey>,
@@ -184,9 +189,7 @@ async fn clear_links_of_gone_connections(
         return Ok(());
     }
     let (slots, connections): (Vec<String>, Vec<String>) = keys.into_iter().unzip();
-    sqlx::query(&format!(
-        "{CLEAR_LINKS_OF_GONE_CONNECTIONS} {REMEMBER_GONE_LINKS}"
-    ))
+    sqlx::query(FORGET_LINKS_OF_GONE_CONNECTIONS)
     .bind(installation_id)
     .bind(&slots)
     .bind(&connections)
@@ -735,8 +738,8 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
         connection_credential_refs.sort();
-        // Their links go with them, each kept as its last base URL.
-        clear_links_of_gone_connections(&mut tx, &current.id, gone_links).await?;
+        // Their links go with them, last base URLs and all.
+        forget_links_of_gone_connections(&mut tx, &current.id, gone_links).await?;
         // A dropped link slot keeps its last base URL, as a clear does: a
         // later manifest that declares it again finds it cleared, not never
         // set, so setting it to another URL still needs a step-up.
@@ -1107,7 +1110,7 @@ impl PluginStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         // The installation row first (the module's lock order), as a link
         // bind takes it: no link can be bound for this connection between
-        // its delete and the clear of its links below.
+        // its delete and the forgetting of its links below.
         let Some(manifest) = locked_manifest(&mut tx, installation_id).await? else {
             return Ok(None);
         };
@@ -1130,7 +1133,7 @@ impl PluginStore for PostgresDb {
             return Ok(None);
         };
         let gone = [(slot.to_string(), name.to_string())];
-        clear_links_of_gone_connections(
+        forget_links_of_gone_connections(
             &mut tx,
             installation_id,
             link_bindings_of_connections(&manifest, &gone),

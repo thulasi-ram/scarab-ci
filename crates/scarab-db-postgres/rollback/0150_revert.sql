@@ -4,9 +4,10 @@
 -- does not know. Not a migration: the migrator never runs this file. A
 -- second run changes nothing.
 --
--- It refuses to run while a connection is suspended: a server before 0150
--- would call it. Resume or remove each suspended connection first, or kill
--- its installation.
+-- It refuses to run while a connection is suspended, whatever its
+-- installation's state: a server before 0150 would call it, as soon as its
+-- installation is enabled. Resume or remove each suspended connection
+-- first.
 --
 -- Before running it:
 --   1. scale every Scarab server to zero (no server that ran 0150 may run
@@ -33,8 +34,8 @@ BEGIN
         -- Nested: a second run never reads a column the first dropped.
         IF EXISTS (SELECT 1 FROM plugin_slot_connections WHERE suspended_at IS NOT NULL) THEN
             RAISE EXCEPTION 'a plugin connection is suspended, and a server before migration '
-                '0150 would call it: resume or remove each suspended connection, or kill its '
-                'installation; nothing was changed';
+                '0150 would call it: resume or remove each suspended connection; nothing was '
+                'changed';
         END IF;
         ALTER TABLE plugin_slot_connections
             DROP CONSTRAINT IF EXISTS plugin_slot_connections_suspended_check,
