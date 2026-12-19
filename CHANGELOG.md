@@ -58,8 +58,40 @@ release.yml uses that version's section as the GitHub Release text. See
     with `size`, `all`, `exists`, `exists_one`, `filter`, `map` or `in`: an index
     (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`; and, inside a condition over a
     matrix list, a macro over another value or a list or map built from an entry.
+- In a step's `outputs:` and `cache.dirs`, `./dist`, `dist/` and `dist` now name one folder, so
+  listing a folder in both, written two ways, no longer compiles. It compiled before, and the
+  folder was both published and cached. `outputs: ["."]` beside any cache dir no longer compiles
+  either: `.` is the whole workspace, which holds every cache dir. Drop the folder from one of
+  the two lists.
+- Upgrade every server replica before a Pipeline declares a `type: file` input. Such a Pipeline
+  compiles at IR version 8, and a server before this one does not read it.
+- Before you send files to the uploads endpoint, add a lifecycle rule to the bucket that expires
+  objects under `uploads/` after 2 days, and let request bodies larger than
+  `scarab.fileParams.maxBytes` (10 MiB by default) through the ingress or proxy in front of
+  Scarab. ingress-nginx refuses a body over 1 MiB unless told otherwise. See
+  [Uploads](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#uploads).
 
 ### Features
+
+- **A Pipeline can declare a file input, but a Run cannot use one yet.** An input of `type: file`
+  names the `path` the file is to land at in the workspace and a `max_size` (1 byte to 10 MiB,
+  `5MiB` or a number of bytes). A Pipeline with one compiles, and every launch of it (manual,
+  API, inline `POST /v1/runs`) is refused with "file inputs are not supported yet". The path
+  must be relative, under neither `.git` nor `.scarab`, and must not overlap another file input,
+  a cache dir or an output of a step in the Pipeline file. A Pipeline with a file input may
+  start only on `manual` or `api`, and a library cannot declare one. The Run form in the web UI
+  shows a file input with its path and limit and keeps Run disabled; `scarab run --describe`
+  prints the path and `max_size`. See
+  [Interface](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#interface-interfaceinputs-and-outputs).
+- **`POST /v1/repos/{org}/{repo}/uploads` stores a file for a later Run.** The body is the
+  file's bytes, `?filename=` names it, and the answer is `{id, filename, size, sha256,
+  expires_at}`. A person who can write in the Project may upload, from the web UI or with an API
+  token; an app (an OAuth token or a Plugin) may not. One upload holds at most
+  `scarab.fileParams.maxBytes` (`SCARAB_FILE_PARAM_MAX_BYTES`), which can only lower the 10 MiB
+  ceiling. Each replica reads 1 upload at a time per person and 4 in all; a body must arrive
+  within 2 minutes, with no gap over 30 seconds. A person holds at most 16 unused uploads, 64 MiB
+  in all, and the server deletes an unused one after 24 hours. Nothing takes an upload yet. See
+  [Uploads](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#uploads).
 
 - **A matrix need reads as a list in a Pipeline file.** `outputs.<id>` of a matrix step a step
   needs is the list of its instances in expansion order, each `{matrix, results, status}`, in
