@@ -188,6 +188,17 @@ pub enum TriggerError {
     /// created. Carries the joined violation(s), surfaced like a missing approval.
     #[error("{0}")]
     ReasonRequired(String),
+    /// A dispatched Run's file input could not be stored after its first
+    /// row was written (ADR 0096 §3): its claim on the Upload was lost, or
+    /// the Data Depot did not answer. The Run ends Failed with this text,
+    /// and nothing of it runs.
+    #[error("the file could not be stored; nothing ran: {why}")]
+    FileNotStored {
+        run: RunId,
+        why: String,
+        /// Another Run took the Upload (409); else the Depot failed (503).
+        claim_lost: bool,
+    },
     #[error(transparent)]
     Db(#[from] DbError),
 }

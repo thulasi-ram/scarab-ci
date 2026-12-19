@@ -66,6 +66,9 @@ impl LaunchPorts {
             fork_run_approval: self.fork_run_approval.as_deref(),
             cloud_identities: self.cloud_identities.as_deref(),
             cloud_identity_signer: self.cloud_identity_signer.as_deref(),
+            // A cron or follow-up Run takes no file (a Pipeline with a file
+            // input starts on `manual` or `api` only).
+            file_storage: None,
         }
     }
 }

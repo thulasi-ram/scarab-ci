@@ -27,16 +27,6 @@ use scarab_server::{
 use scarab_storage::ObjectStore;
 use scarab_storage_s3::S3Storage;
 
-/// Lifetime of the `browse`-scope workspace token this process mints for itself.
-///
-/// Short, because it is minted per request and never stored: the only thing the
-/// window has to cover is one HTTP round trip to the workspace service plus clock
-/// skew between the two Pods. Five minutes is generous for both and still means a
-/// token captured off the wire is worthless almost immediately — unlike the
-/// results token, which never expires at all (ADR-0061 D1.4 names that as one of
-/// the three reasons this is a separate credential).
-const BROWSE_TOKEN_TTL_SECS: i64 = 300;
-
 /// The CAS sweeper's Depot durable-index probe (ADR-0067), adapting the one
 /// [`scarab_workspace_client::WorkspaceClient`] this process holds to the
 /// sweeper's [`scarab_server::retention::DepotDurableIndex`] seam (a newtype
@@ -414,48 +404,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // retention table gives it a TTL and calls it "the guarantee users are given".
     let cold_cas: Arc<dyn scarab_storage::Cas> = storage;
 
-    // The Depot client (ADR-0061/0067): ONE client, two jobs. Its
-    // `cache_only_cas` twin is the warm tier of the tiered READ handle below;
-    // held concretely it is also the executor's drain-rendezvous handle,
-    // because reading a fence's drain record back (`drain_record`) is a
-    // client capability, not a `Cas` port method.
-    //
-    // The token is minted **per request**, in `browse` scope, for this process's
-    // own use (`workspace_token::browse_claims`). Per-request rather than once at
-    // boot because a token has an `exp`: a server that minted one at startup
-    // would start 401-ing a day later from nothing anyone changed, and minting
-    // one with no meaningful expiry would rebuild the results token's wart that
-    // ADR-0061 D1.4 refused to inherit.
-    let depot_client: Option<Arc<scarab_workspace_client::WorkspaceClient>> =
-        config.workspace.as_ref().map(|ws| {
-            use scarab_executor_k8s::workspace_token;
-            let secret = ws.token_secret.clone();
-            Arc::new(
-                scarab_workspace_client::WorkspaceClient::with_minted_token_tuned(
-                    ws.url.clone(),
-                    move || {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-                        workspace_token::mint(
-                            &secret,
-                            &workspace_token::browse_claims(now + BROWSE_TOKEN_TTL_SECS),
-                        )
-                    },
-                    // Fail FAST (ticket e140121): this client's warm reads sit
-                    // under a TieredCas that falls through to the cold tier on
-                    // `Backend`, so during a Depot outage a tight bound turns
-                    // every warm leg into a quick cold read instead of a
-                    // stalled request the whole control plane queues behind.
-                    // The in-Pod helpers keep the patient lib defaults.
-                    scarab_workspace_client::HttpTuning {
-                        connect: std::time::Duration::from_secs(2),
-                        read_idle: std::time::Duration::from_secs(10),
-                    },
-                ),
-            )
-        });
+    // The Depot clients (ADR-0061/0067, ADR 0096 §3): the Browse client,
+    // which is also the executor's drain-rendezvous handle, and the store of
+    // a Run's file inputs. See `depot::run_files`.
+    let (depot_client, run_file_depot) =
+        scarab_server::run_files::depot_clients(config.workspace.as_ref());
 
     // The workspace `Cas` this process hands to Browse, the GC mark walk, the
     // rerun-widening oracle and the debug pod (ADR-0061 D1.6) — and the READ
@@ -1283,6 +1236,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_upload_limits(scarab_server::state::UploadLimits::with_max_bytes(
             config.file_param_max_bytes,
         ))
+        // A dispatch stores each file input in the Data Depot before its Run
+        // starts; without a Depot, a dispatch naming an Upload is 503.
+        .with_run_file_depot(run_file_depot.map(Arc::new))
         // Read-only workspace browser (ADR-0029): serves a step's output
         // snapshot tree + file bytes for the run detail Inspector.
         .with_workspace_cas(workspace_cas.clone())

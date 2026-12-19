@@ -19,6 +19,7 @@ use crate::auth::authorize_scoped_caller;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::run_facts::run_status_name;
 use crate::launch::dispatch::dispatch_run_via;
+use crate::launch::file_inputs::Claimant;
 use crate::launch::governance::{admit_k8s_overlay, admit_step_grants, placement_profile_refusals};
 use crate::launch::origin::new_run_id;
 use crate::launch::persist::{end_run_creation, DispatchKind};
@@ -189,7 +190,10 @@ pub struct DispatchRequest {
     pub pipeline: String,
     /// Supplied launch parameters, `name → value`. Resolved against
     /// the pipeline's `interface.inputs` at the resolved commit: coerced,
-    /// defaulted, validated fail-closed. Absent = none supplied.
+    /// defaulted, validated fail-closed. A `type: file` input takes exactly
+    /// `{"upload": "<id>"}`, an Upload of the caller's from
+    /// `POST /v1/repos/{org}/{repo}/uploads` in this Project; the Run stores
+    /// the file before it starts. Absent = none supplied.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
@@ -406,6 +410,8 @@ pub(crate) async fn create_run(
             matrix_values: Default::default(),
             scope: None,
             allow_failure: None,
+            // An inline run declares no file input (refused above).
+            run_file_roots: Vec::new(),
         };
         let needs: Vec<StepId> = step.needs.iter().map(|n| StepId(n.clone())).collect();
         admitted_steps.push((StepId(step.id.clone()), spec, needs));
@@ -585,9 +591,11 @@ async fn refuse_recreated_repo(
     request_body = DispatchRequest,
     responses(
         (status = 201, description = "Run created", body = CreateRunResponse),
-        (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"),
-        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`. No run is created"),
-        (status = 403, description = "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created")
+        (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record. The body says why. No run is created"),
+        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_claimed\", message}` when another Run took the Upload after this Run was created: the Run is Failed and the message names it"),
+        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"),
+        (status = 429, description = "the caller has as many uploads or file dispatches in progress on this server as allowed. No run is created"),
+        (status = 503, description = "a file input names an Upload and this server has no object storage or no Data Depot, or is handling as many files as it allows: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it")
     )
 )]
 pub(crate) async fn dispatch(
@@ -613,6 +621,29 @@ pub(crate) async fn dispatch(
         .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
     refuse_recreated_repo(&st, forge.as_ref(), &org, &repo).await?;
 
+    // A file input's Upload (ADR 0096 §3): only a person puts one into a
+    // Run, and its bytes stay in memory while the Run is created, so the
+    // dispatch holds an upload slot until it answers.
+    let names_upload = req
+        .params
+        .values()
+        .any(|v| v.get("upload").is_some());
+    let _slot = if names_upload {
+        if caller.is_app() {
+            return Err(ApiError::Denied(
+                "an app cannot put an Upload into a Run; an agent can only reuse a Run's file"
+                    .into(),
+            ));
+        }
+        Some(st.take_upload_slot(&principal.subject)?)
+    } else {
+        None
+    };
+    let claimant = Claimant {
+        subject: principal.subject.clone(),
+        may_claim: !caller.is_app(),
+    };
+
     let run = dispatch_run_via(
         forge.as_ref(),
         st.db.as_ref(),
@@ -633,6 +664,7 @@ pub(crate) async fn dispatch(
         // How the dispatch arrived (ADR-0086 §6): the token, when one made it.
         caller.delegation_trail(),
         req.sha.as_deref(),
+        Some(&claimant),
     )
     .await
     .map_err(ApiError::from)?;

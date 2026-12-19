@@ -9,6 +9,7 @@ use scarab_engine::{
 use serde::Deserialize;
 use utoipa::ToSchema;
 
+use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
     admit_step_privileges, cache_config, AdmittedFacts, RunGovernance,
 };
@@ -120,6 +121,12 @@ fn engine_delegation_trail(via: &scarab_forge::DelegationTrail) -> scarab_engine
 /// step without its params, launch a guarded-off step before it is
 /// Skipped, or start the run before its concurrency group exists. A creation
 /// that fails partway ends the run Failed, never schedulable.
+///
+/// `files` are a dispatch's checked file inputs (ADR 0096 §3): once the first
+/// row exists they are claimed and stored before anything else is written,
+/// and the Run stores each as what the file is while `params` (each file
+/// input its path) feed the previews. A Run whose creation does not finish
+/// gives its claims back.
 #[allow(clippy::too_many_arguments)] // a cohesive persist routine; splitting hides the flow
 pub(crate) async fn persist_run_from_ir(
     db: &dyn Db,
@@ -133,6 +140,7 @@ pub(crate) async fn persist_run_from_ir(
     gov: &RunGovernance,
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    files: Option<&CheckedFiles<'_>>,
     admitted: &AdmittedFacts<'_>,
     concurrency_group: Option<&str>,
     now: Timestamp,
@@ -161,27 +169,53 @@ pub(crate) async fn persist_run_from_ir(
     // When the trigger arrived: a delivery's row time; else the database's
     // now, written by the store, so every arrival is on one clock (ADR-0092).
     let arrived_at = claim.map(|c| c.arrived_at);
-    let written = write_run_from_ir(
-        db,
-        run,
-        arrived_at,
-        ir,
-        event,
-        pipeline,
-        read,
-        gov,
-        guarded_off,
-        params,
-        admitted,
-        concurrency_group,
-        now,
-    )
+    let pinned = files.zip(params).map(|(f, p)| f.stored_params(p));
+    let written: Result<(), TriggerError> = async {
+        if let Some(files) = files {
+            files.store(db, run, now).await?;
+        }
+        write_run_from_ir(
+            db,
+            run,
+            arrived_at,
+            ir,
+            event,
+            pipeline,
+            read,
+            gov,
+            guarded_off,
+            Params {
+                text: params,
+                stored: pinned.as_ref().or(params),
+            },
+            admitted,
+            concurrency_group,
+            now,
+        )
+        .await
+    }
     .await;
-    Ok(if end_run_creation(db, run, now, written).await? {
+    let ended = end_run_creation(db, run, now, written).await;
+    if let Some(files) = files {
+        files
+            .settle(db, run, matches!(ended, Ok(true)))
+            .await;
+    }
+    Ok(if ended? {
         Persisted::Created
     } else {
         Persisted::Ended
     })
+}
+
+/// A Run's launch parameters, two ways: `text` as templates read them (a
+/// file input's path), which the creation-time previews render with, and
+/// `stored` as the Run keeps them (a file input pinned to what the file
+/// is).
+#[derive(Clone, Copy)]
+struct Params<'a> {
+    text: Option<&'a std::collections::BTreeMap<String, serde_json::Value>>,
+    stored: Option<&'a std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 /// The Pipeline file a Run is created from, as read from the forge: its
@@ -327,19 +361,20 @@ async fn write_run_from_ir(
     read: PipelineRead<'_>,
     gov: &RunGovernance,
     guarded_off: &scarab_pipeline::GuardedOff,
-    params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    params: Params<'_>,
     admitted: &AdmittedFacts<'_>,
     concurrency_group: Option<&str>,
     now: Timestamp,
 ) -> Result<(), TriggerError> {
     let locked_out = gov.locked_out();
     let no_params = std::collections::BTreeMap::new();
-    let params_or_none = params.unwrap_or(&no_params);
+    let params_or_none = params.text.unwrap_or(&no_params);
     // Freeze the resolved launch parameters on the run so every step's
     // interpolation (`${{ inputs.… }}`) and `SCARAB_PARAM_*` env re-derive
-    // deterministically (ADR-0043 §5).
-    if let Some(params) = params {
-        db.set_run_params(run, params).await?;
+    // deterministically (ADR-0043 §5). A file input is stored as what the
+    // file is; render reads its path from the IR (ADR 0096 §1).
+    if let Some(stored) = params.stored {
+        db.set_run_params(run, stored).await?;
     }
     // Tenancy (ADR-0049): stamp the owning (org, project) from the trigger's
     // repo, so run reads/lists can be scoped by the caller's bindings.
@@ -729,6 +764,8 @@ async fn write_run_from_ir(
                 // The scheduler decides after the retry budget is
                 // spent whether the exit code is one the author allowed.
                 allow_failure: step.allow_failure.clone(),
+                // Filled at each launch from the Run's stored file roots.
+                run_file_roots: Vec::new(),
             };
             db.create_step_run(run, &step_id, Some(&spec), &needs, now)
                 .await?;

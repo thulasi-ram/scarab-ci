@@ -601,6 +601,8 @@ async fn pipeline_input(
         &gov,
         now,
         None,
+        // The policy test takes no Upload: `file_inputs` is an empty list.
+        Vec::new(),
         guarded_off,
     );
     let plugin_gates = run_create::plugin_gates(&ir);

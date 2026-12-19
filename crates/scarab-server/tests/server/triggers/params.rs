@@ -402,10 +402,10 @@ async fn post_run_declaring_a_file_input_is_refused_and_creates_no_run() {
     assert!(db.list_runs(100).await.unwrap().is_empty());
 }
 
-/// A dispatch of a Pipeline with a file input is refused until a Run can
-/// take a file, whether or not a value is supplied, and creates no run.
+/// A dispatch of a Pipeline with a file input and no Upload (nothing, or
+/// text) is refused, and creates no run.
 #[tokio::test]
-async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run() {
+async fn dispatch_of_a_pipeline_with_a_file_input_and_no_upload_is_refused() {
     let yaml = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: b, image: busybox }]\n";
     let forge = scarab_testkit::FakeForge::new().with_file(".scarab/notes.yaml", yaml);
     let db = Arc::new(InMemoryDb::new());
@@ -414,9 +414,15 @@ async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run(
         owner: "acme".into(),
         name: "web".into(),
     };
-    for supplied in [
-        std::collections::BTreeMap::new(),
-        std::collections::BTreeMap::from([("notes".to_string(), json!("release.md"))]),
+    for (supplied, want) in [
+        (
+            std::collections::BTreeMap::new(),
+            "`notes`: required parameter not supplied",
+        ),
+        (
+            std::collections::BTreeMap::from([("notes".to_string(), json!("release.md"))]),
+            "`notes`: a file input takes an uploaded file, not text",
+        ),
     ] {
         let err = scarab_server::dispatch_run(
             &forge,
@@ -435,11 +441,7 @@ async fn dispatch_of_a_pipeline_with_a_file_input_is_refused_and_creates_no_run(
         .expect_err("a file input must refuse the dispatch");
         match err {
             scarab_server::DispatchError::Params(e) => {
-                assert!(
-                    e.to_string()
-                        .contains("`notes`: file inputs are not supported yet"),
-                    "{e}"
-                );
+                assert!(e.to_string().contains(want), "{e}");
             }
             other => panic!("expected a Params error, got {other:?}"),
         }

@@ -4,6 +4,7 @@
 
 pub mod admission;
 pub mod dispatch;
+pub mod file_inputs;
 pub mod followups;
 pub mod forge_status;
 pub mod governance;

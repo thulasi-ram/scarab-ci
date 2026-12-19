@@ -867,6 +867,7 @@ pub(crate) async fn trigger_runs_from_files(
             &guarded_off,
             (!params.is_empty()).then_some(&params),
             claim.as_ref(),
+            None,
         )
         .await
         {

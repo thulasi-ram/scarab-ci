@@ -25,12 +25,12 @@ use utoipa::ToSchema;
 
 use scarab_engine::ports::{Inserted, SignedInVia, Upload, UploadTotals, UPLOAD_TTL_MS};
 use scarab_engine::{DbError, Timestamp};
-use scarab_identity::{Action, PrincipalTokenKind};
+use scarab_identity::Action;
 
 use crate::api::runs::create::refuse_unreachable_repo;
-use crate::auth::{authorize_scoped_caller, AuthVia, Caller};
+use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::ApiError;
-use crate::state::{AppState, NoSlot};
+use crate::state::AppState;
 
 /// The most characters a file name may have, after
 /// [`clean_filename`] removed what it removes.
@@ -143,14 +143,7 @@ pub(crate) async fn upload(
             limits.unclaimed_bytes,
         ));
     }
-    let _slot = st.uploads.try_take(&uploader).map_err(|no| match no {
-        NoSlot::Person(n) => ApiError::TooManyRequests(format!(
-            "you have {n} uploads in progress on this server; wait for one to finish"
-        )),
-        NoSlot::Replica => ApiError::Unavailable(
-            "this server is reading as many uploads as it allows; try again shortly".into(),
-        ),
-    })?;
+    let _slot = st.take_upload_slot(&uploader)?;
 
     let bytes = tokio::time::timeout(
         limits.body_timeout,
@@ -247,27 +240,12 @@ pub(crate) async fn upload(
 /// OAuth token does not authenticate on the core routes, so this is the
 /// second guard.
 fn refuse_apps(caller: &Caller) -> Result<SignedInVia, ApiError> {
-    let via = signed_in_via(caller);
-    if matches!(via, SignedInVia::Oauth | SignedInVia::Plugin) {
+    if caller.is_app() {
         return Err(ApiError::Denied(
             "an app cannot upload a file; an agent can only reuse a Run's file".into(),
         ));
     }
-    Ok(via)
-}
-
-/// What the `signed_in_via` column records for `caller`.
-fn signed_in_via(caller: &Caller) -> SignedInVia {
-    if caller.plugin_installation.is_some() {
-        return SignedInVia::Plugin;
-    }
-    match (&caller.grant, caller.via) {
-        (Some(token), _) if token.kind == PrincipalTokenKind::Oauth => SignedInVia::Oauth,
-        (Some(_), _) => SignedInVia::ApiToken,
-        (None, Some(AuthVia::Cookie)) => SignedInVia::Session,
-        (None, Some(AuthVia::Bearer)) => SignedInVia::CliSession,
-        (None, None) => SignedInVia::DevInsecure,
-    }
+    Ok(caller.signed_in_via())
 }
 
 /// The Project `repo` of `org`, spelled as the forge registry stores it, so

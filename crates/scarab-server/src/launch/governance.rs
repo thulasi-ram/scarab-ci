@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::base::{oauth, policy_checkpoints};
 use crate::exec::forge_token;
 use crate::govern::refusal::Refusal;
+use crate::launch::file_inputs::FileStorage;
 use crate::launch::origin::TriggerError;
 
 /// The stores Run admission reads, beside the run store itself. Each `None`
@@ -54,6 +55,10 @@ pub struct AdmissionPorts<'a> {
     /// The cloud identity signer. `None` (no signing keys on this server):
     /// a Run whose Steps ask for an identity is refused.
     pub cloud_identity_signer: Option<&'a scarab_cloud_identity::signing::CloudIdentitySigner>,
+    /// Where a dispatch's file inputs are read from and stored (ADR 0096
+    /// §3). `None` (no object storage or no Data Depot): a dispatch that
+    /// names an Upload is refused with 503 before any row.
+    pub file_storage: Option<FileStorage<'a>>,
 }
 
 /// The stores that resolve a webhook actor to a Principal (ADR-0069): the
@@ -163,6 +168,7 @@ impl<'a> AdmissionPorts<'a> {
             fork_run_approval: None,
             cloud_identities: None,
             cloud_identity_signer: None,
+            file_storage: None,
         }
     }
 

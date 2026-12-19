@@ -9,6 +9,7 @@ use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_path_filter_note,
 };
+use crate::launch::file_inputs::{self, Claimant, FileRefusal};
 use crate::launch::governance::{Admission, AdmissionPorts, AdmissionRefusal};
 use crate::launch::origin::{config_ref, is_pipeline_file, TriggerError, CONFIG_DIR};
 use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead};
@@ -162,6 +163,18 @@ pub enum DispatchError {
     /// approval gate has a `gate.approve_when` (ADR-0091 §2).
     #[error("{}", .0.join("; "))]
     ApprovalGate(Vec<String>),
+    /// A file input's Upload was refused before any row of the Run (ADR
+    /// 0096 §3).
+    #[error(transparent)]
+    File(FileRefusal),
+    /// The Run's file could not be stored after its first row: the Run is
+    /// Failed, and named.
+    #[error("Run `{}` failed: the file could not be stored; nothing ran: {why}", run.0)]
+    FileNotStored {
+        run: RunId,
+        why: String,
+        claim_lost: bool,
+    },
     #[error(transparent)]
     Db(DbError),
 }
@@ -171,8 +184,30 @@ impl From<DispatchError> for ApiError {
         match e {
             // A DB failure is a 500; everything else is a caller-facing 4xx
             // (fail-closed, no run created).
-            DispatchError::Db(d) => ApiError::Db(d),
+            DispatchError::Db(d) | DispatchError::File(FileRefusal::Db(d)) => ApiError::Db(d),
             DispatchError::PipelineNotFound(_) => ApiError::NotFound,
+            DispatchError::File(refused @ FileRefusal::App) => {
+                ApiError::Denied(refused.to_string())
+            }
+            DispatchError::File(claimed @ FileRefusal::Claimed { .. }) => {
+                ApiError::Conflict(claimed.to_string())
+            }
+            DispatchError::File(FileRefusal::Unavailable(why)) => ApiError::Unavailable(why),
+            // After the first row: the Run is Failed. Coded, so a client can
+            // tell a lost Upload from a Depot outage.
+            not_stored @ DispatchError::FileNotStored { claim_lost, .. } => ApiError::Coded {
+                status: if claim_lost {
+                    axum::http::StatusCode::CONFLICT
+                } else {
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                },
+                code: if claim_lost {
+                    DISPATCH_UPLOAD_CLAIMED
+                } else {
+                    DISPATCH_FILE_NOT_STORED
+                },
+                message: not_stored.to_string(),
+            },
             // ADR-0071 §2, §10: the caller may dispatch, but the Environment
             // does not let this Project deploy — a policy refusal (403) with
             // the actionable text, not a malformed request.
@@ -207,6 +242,15 @@ impl From<TriggerError> for DispatchError {
             TriggerError::Pipeline(m) => DispatchError::Pipeline(m),
             TriggerError::NotUtf8 => DispatchError::NotUtf8,
             TriggerError::ReasonRequired(m) => DispatchError::ReasonRequired(m),
+            TriggerError::FileNotStored {
+                run,
+                why,
+                claim_lost,
+            } => DispatchError::FileNotStored {
+                run,
+                why,
+                claim_lost,
+            },
             TriggerError::Db(d) => DispatchError::Db(d),
         }
     }
@@ -229,6 +273,15 @@ fn ref_not_allowed(sym: &str) -> String {
 /// The `code` of the 409 a dispatch answers when its ref moved since the
 /// caller read the form ([`DispatchError::RefMoved`]).
 pub const DISPATCH_REF_MOVED: &str = "dispatch_ref_moved";
+
+/// The `code` of the 409 a dispatch answers when another Run took an Upload
+/// it names after its Run's first row was written: that Run is Failed
+/// ([`DispatchError::FileNotStored`]).
+pub const DISPATCH_UPLOAD_CLAIMED: &str = "upload_claimed";
+
+/// The `code` of the 503 a dispatch answers when the Data Depot did not
+/// store its file: the Run is Failed ([`DispatchError::FileNotStored`]).
+pub const DISPATCH_FILE_NOT_STORED: &str = "file_not_stored";
 
 /// The commit `typed` resolves to, as a dispatch of it would pin
 /// ([`resolve_dispatch_ref`]). The run form (the pipeline catalog and one
@@ -565,6 +618,7 @@ pub async fn dispatch_run(
 ) -> Result<RunId, DispatchError> {
     dispatch_run_via(
         forge, db, clock, ports, actor, repo, r#ref, pipeline, params, kind, reason, None, None,
+        None,
     )
     .await
 }
@@ -576,6 +630,10 @@ pub async fn dispatch_run(
 /// says: a ref that resolves to any other commit is refused
 /// ([`DispatchError::RefMoved`]) before anything is read or recorded, so the
 /// inputs filled in from that form never run against other config.
+///
+/// `claimant` is the person dispatching, who may name their Uploads for the
+/// Pipeline's file inputs (ADR 0096 §3). `None` (a caller with no request
+/// behind it): a Pipeline with a file input is refused.
 #[allow(clippy::too_many_arguments)] // the dispatch coordinates are irreducible
 pub async fn dispatch_run_via(
     forge: &dyn scarab_forge::ForgePort,
@@ -591,6 +649,7 @@ pub async fn dispatch_run_via(
     reason: Option<String>,
     via: Option<scarab_engine::DelegationTrail>,
     read_at: Option<&str>,
+    claimant: Option<&Claimant>,
 ) -> Result<RunId, DispatchError> {
     // Resolve the dispatch ref to the symbolic ref the Run records and a
     // concrete commit, both from the same ref — the form and the run see
@@ -702,6 +761,23 @@ pub async fn dispatch_run_via(
     // supply creates **no** run.
     let resolved = scarab_pipeline::params::resolve_params(&ir.interface, &params)
         .map_err(DispatchError::Params)?;
+    // A file input's Upload, checked before any row of the Run (ADR 0096
+    // §3): whose it is, its size, and its bytes. `resolved` holds each file
+    // input's path, which every check below reads.
+    let files = file_inputs::check(
+        db,
+        ports.file_storage,
+        ports.connections,
+        claimant,
+        event
+            .repo()
+            .expect("a dispatch event always carries its repository"),
+        &ir.interface,
+        &params,
+        clock.now().await,
+    )
+    .await
+    .map_err(DispatchError::File)?;
 
     // Step-level `when:` guards, applied at creation exactly as the webhook path
     // does (ADR-0033, 0093).
@@ -727,6 +803,7 @@ pub async fn dispatch_run_via(
         &guarded_off,
         Some(&resolved),
         None,
+        files.as_ref(),
     )
     .await?
     {

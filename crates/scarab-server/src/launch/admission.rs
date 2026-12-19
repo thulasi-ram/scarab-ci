@@ -13,6 +13,7 @@ use crate::base::policy_checkpoints;
 use crate::base::run_facts::trigger_is_fork_code;
 use crate::exec::forge_token;
 use crate::govern::libraries;
+use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
     admission_refusal_message, resolve_governance, run_cache_scope, Admission, AdmissionPorts,
     AdmissionRefusal, AdmittedFacts, RunGovernance,
@@ -338,6 +339,7 @@ pub(crate) async fn admit_and_create_run(
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     claim: Option<&scarab_engine::DeliveryRunClaim>,
+    files: Option<&CheckedFiles<'_>>,
 ) -> Result<Admission, TriggerError> {
     let admission = admit_unrecorded(
         forge,
@@ -351,6 +353,7 @@ pub(crate) async fn admit_and_create_run(
         guarded_off,
         params,
         claim,
+        files,
     )
     .await?;
     // On the webhook path the caller records the refusal with its delivery
@@ -529,7 +532,12 @@ async fn admit_unrecorded(
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     claim: Option<&scarab_engine::DeliveryRunClaim>,
+    files: Option<&CheckedFiles<'_>>,
 ) -> Result<Admission, TriggerError> {
+    // `files` (ADR 0096 §3): a dispatch's file inputs, checked before this
+    // is called; the Policies read them, and persisting claims and stores
+    // them once the Run's first row exists.
+    //
     // `guarded_off` (ADR 0093): the Steps the Run leaves out by their
     // `when:`, decided once by the caller and passed to every check below.
     // A check about running a Step leaves them out; a check about the file
@@ -590,6 +598,7 @@ async fn admit_unrecorded(
                     None,
                     now,
                     params,
+                    files,
                     &serde_json::Map::new(),
                     guarded_off,
                     vec![result],
@@ -668,6 +677,7 @@ async fn admit_unrecorded(
             Some(claim),
             now,
             params,
+            files,
             &facts,
             guarded_off,
             gate_requirement.into_iter().collect(),
@@ -692,6 +702,7 @@ async fn admit_unrecorded(
         &gov,
         guarded_off,
         params,
+        files,
         &admitted,
         concurrency_group.as_deref(),
         now,
@@ -1113,9 +1124,10 @@ fn run_create_trigger(
 /// What a `run.create` consultation of `event` knows besides the Pipeline,
 /// and what the Policies' `match` is evaluated against (ADR-0075 §2). The
 /// facts are an `Err` when `now_ms` is out of range. `guarded_off` are the
-/// Steps the Run leaves out by their `when:`, which the input marks. Shared
-/// by admission and the policy test API; admission sets the checked `event`
-/// values on the facts.
+/// Steps the Run leaves out by their `when:`, which the input marks.
+/// `files` are its file inputs (none for the policy test, which takes no
+/// Upload). Shared by admission and the policy test API; admission sets the
+/// checked `event` values on the facts.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_create_facts(
     event: &scarab_forge::Event,
@@ -1125,6 +1137,7 @@ pub(crate) fn run_create_facts(
     gov: &RunGovernance,
     now_ms: i64,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    files: Vec<scarab_policy::run_create::FileInput>,
     guarded_off: scarab_pipeline::GuardedOff,
 ) -> (
     Result<scarab_policy::run_create::RunCreateFacts, String>,
@@ -1154,6 +1167,7 @@ pub(crate) fn run_create_facts(
             params: params.cloned().unwrap_or_default(),
             event: serde_json::Map::new(),
             guarded_off,
+            files,
         });
     (facts, ctx)
 }
@@ -1203,6 +1217,7 @@ async fn consult_run_create(
     creates_run: Option<Option<&scarab_engine::DeliveryRunClaim>>,
     now: scarab_engine::Timestamp,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    files: Option<&CheckedFiles<'_>>,
     event_facts: &serde_json::Map<String, serde_json::Value>,
     guarded_off: &scarab_pipeline::GuardedOff,
     builtins: Vec<scarab_policy::decision::PolicyResult>,
@@ -1230,6 +1245,7 @@ async fn consult_run_create(
         gov,
         now.0,
         params,
+        files.map(CheckedFiles::policy_facts).unwrap_or_default(),
         guarded_off.clone(),
     );
     let facts = facts.map(|mut f| {
