@@ -5206,7 +5206,7 @@ export interface components {
             needs_step_up: boolean;
             /**
              * @description The open waits whose chosen connection is one of
-             *     `deleted_connections` (ADR 0097 §10), at most 100: their plugin can
+             *     `deleted_connections`, at most 100: their plugin can
              *     no longer call it. The upgrade does not refuse them.
              */
             open_waits_on_deleted_connections: components["schemas"]["PluginOpenWaitDto"][];
@@ -5859,8 +5859,7 @@ export interface components {
             description: string;
             name: string;
             /**
-             * @description The connection slot it is bound once per connection of (ADR 0097
-             *     §11): a gate's panel opens the binding of the connection the gate
+             * @description The connection slot it is bound once per connection of: a gate's panel opens the binding of the connection the gate
              *     chose. `null` on a slot bound once.
              */
             per_connection_of?: string | null;
@@ -6184,7 +6183,7 @@ export interface components {
              *     (`https://host[:port][/prefix]`). The frame asks the page to open a
              *     slot and a path; the page opens the base URL with the path, for
              *     these slots only. A slot no admin bound is not here. A slot bound
-             *     per connection (ADR 0097 §11) is here on a `step_panel`, with the
+             *     per connection is here on a `step_panel`, with the
              *     base URL of the connection its gate chose, and only when that one is
              *     bound; never on a `run_panel`.
              */
@@ -6671,8 +6670,8 @@ export interface components {
              */
             attempt: string;
             /**
-             * @description The connection the gate chose in each slot of the plugin's manifest
-             *     (ADR 0097 §3): the name its Step named, or `default`. A plugin whose
+             * @description The connection the gate chose in each slot of the plugin's manifest:
+             *     the name its Step named, or `default`. A plugin whose
              *     slot declares `multiple` calls `/slots/{slot}/connections/{name}/…`
              *     for the wait.
              */
@@ -7023,8 +7022,7 @@ export interface components {
              */
             last_base_url?: string | null;
             /**
-             * @description The connection slot it is bound once per connection of (ADR 0097
-             *     §11); `null` on a slot bound once. `binding` and `last_base_url`
+             * @description The connection slot it is bound once per connection of; `null` on a slot bound once. `binding` and `last_base_url`
              *     above are the connection `default`'s.
              */
             per_connection_of?: string | null;
@@ -7124,7 +7122,7 @@ export interface components {
             waits: components["schemas"]["PluginOpenWaitDto"][];
         };
         /**
-         * @description One named connection bound in a slot (ADR 0097 §5). Never carries the
+         * @description One named connection bound in a slot. Never carries the
          *     credential, nor its secret key.
          */
         PluginSlotConnectionDto: {
@@ -7163,7 +7161,7 @@ export interface components {
              */
             suspended_at?: number | null;
             /**
-             * @description Who suspended it, while it is suspended (ADR 0097 §7): the broker
+             * @description Who suspended it, while it is suspended: the broker
              *     refuses the plugin's calls on it until it is resumed.
              */
             suspended_by?: string | null;

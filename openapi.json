@@ -15998,7 +15998,7 @@
             "items": {
               "$ref": "#/components/schemas/PluginOpenWaitDto"
             },
-            "description": "The open waits whose chosen connection is one of\n`deleted_connections` (ADR 0097 §10), at most 100: their plugin can\nno longer call it. The upgrade does not refuse them."
+            "description": "The open waits whose chosen connection is one of\n`deleted_connections`, at most 100: their plugin can\nno longer call it. The upgrade does not refuse them."
           },
           "source": {
             "type": "string",
@@ -17285,7 +17285,7 @@
               "string",
               "null"
             ],
-            "description": "The connection slot it is bound once per connection of (ADR 0097\n§11): a gate's panel opens the binding of the connection the gate\nchose. `null` on a slot bound once."
+            "description": "The connection slot it is bound once per connection of: a gate's panel opens the binding of the connection the gate\nchose. `null` on a slot bound once."
           },
           "prefill_from_connection": {
             "type": [
@@ -17828,7 +17828,7 @@
           },
           "links": {
             "type": "object",
-            "description": "The installation's bound link slots: slot name to base URL\n(`https://host[:port][/prefix]`). The frame asks the page to open a\nslot and a path; the page opens the base URL with the path, for\nthese slots only. A slot no admin bound is not here. A slot bound\nper connection (ADR 0097 §11) is here on a `step_panel`, with the\nbase URL of the connection its gate chose, and only when that one is\nbound; never on a `run_panel`.",
+            "description": "The installation's bound link slots: slot name to base URL\n(`https://host[:port][/prefix]`). The frame asks the page to open a\nslot and a path; the page opens the base URL with the path, for\nthese slots only. A slot no admin bound is not here. A slot bound\nper connection is here on a `step_panel`, with the\nbase URL of the connection its gate chose, and only when that one is\nbound; never on a `run_panel`.",
             "additionalProperties": {
               "type": "string"
             },
@@ -18733,7 +18733,7 @@
           },
           "connections": {
             "type": "object",
-            "description": "The connection the gate chose in each slot of the plugin's manifest\n(ADR 0097 §3): the name its Step named, or `default`. A plugin whose\nslot declares `multiple` calls `/slots/{slot}/connections/{name}/…`\nfor the wait.",
+            "description": "The connection the gate chose in each slot of the plugin's manifest:\nthe name its Step named, or `default`. A plugin whose\nslot declares `multiple` calls `/slots/{slot}/connections/{name}/…`\nfor the wait.",
             "additionalProperties": {
               "type": "string"
             },
@@ -19443,7 +19443,7 @@
               "string",
               "null"
             ],
-            "description": "The connection slot it is bound once per connection of (ADR 0097\n§11); `null` on a slot bound once. `binding` and `last_base_url`\nabove are the connection `default`'s."
+            "description": "The connection slot it is bound once per connection of; `null` on a slot bound once. `binding` and `last_base_url`\nabove are the connection `default`'s."
           },
           "prefill_from_connection": {
             "type": [
@@ -19610,7 +19610,7 @@
       },
       "PluginSlotConnectionDto": {
         "type": "object",
-        "description": "One named connection bound in a slot (ADR 0097 §5). Never carries the\ncredential, nor its secret key.",
+        "description": "One named connection bound in a slot. Never carries the\ncredential, nor its secret key.",
         "required": [
           "name",
           "base_url",
@@ -19668,7 +19668,7 @@
               "string",
               "null"
             ],
-            "description": "Who suspended it, while it is suspended (ADR 0097 §7): the broker\nrefuses the plugin's calls on it until it is resumed."
+            "description": "Who suspended it, while it is suspended: the broker\nrefuses the plugin's calls on it until it is resumed."
           },
           "updated_at": {
             "type": "integer",
