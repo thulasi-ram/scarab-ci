@@ -174,7 +174,9 @@ scarab:
     # => the server default and ceiling, 10485760 (10 MiB): only a lower value
     # is accepted, and a higher one refuses the boot. The server holds up to
     # 4 bodies in memory at once, so count 4 times this, twice, in its memory
-    # limit.
+    # limit. A proxy or ingress in front of the server must allow request
+    # bodies larger than this, or it refuses uploads first (ingress-nginx
+    # allows 1m by default): see ingress.annotations.
     maxBytes: ""
   # In-flight object-store round-trips per workspace-CAS leg (ADR-0061 s2).
   # Empty => server default (32). The legs are latency-bound, so 32 is a FLOOR
@@ -994,6 +996,10 @@ service:
 ingress:
   enabled: false
   className: ""
+  # The proxy must allow request bodies larger than scarab.fileParams.maxBytes
+  # (10 MiB unless lowered), or file uploads for Runs are refused before they
+  # reach the server. ingress-nginx allows 1m by default; for it:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: 11m
   annotations: {}
   hosts:
     - host: scarab.local
