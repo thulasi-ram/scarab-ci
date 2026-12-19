@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use ::cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue};
 
-use crate::cel::{eval_node_bool, member_of, read_walk, with_ast};
+use crate::cel::{eval_node_bools, member_of, read_walk, with_ast};
 use crate::PipelineError;
 
 /// The most legs of matrix Steps one compile evaluates a `filter` condition
@@ -371,6 +371,11 @@ impl ListWalk<'_> {
                 } else if let Some(list) = self.list_of(&c.iter_range, bound) {
                     inner.insert(c.iter_var.clone(), list);
                     true
+                } else if entry_result(&c.iter_range, bound) {
+                    // A list-valued Result an entry declares: read as any
+                    // other Result of it.
+                    self.walk(&c.iter_range, bound);
+                    true
                 } else {
                     self.derived(&c.iter_range, bound).is_some()
                 };
@@ -506,6 +511,19 @@ impl ListWalk<'_> {
     }
 }
 
+/// Whether `e` is `<e>.results.<name>` of a variable `bound` to an entry of
+/// an `outputs` list, and nothing else.
+fn entry_result(e: &IdedExpr, bound: &BTreeMap<String, ListName>) -> bool {
+    let Some((operand, Some(_), _)) = member_of(e) else {
+        return false;
+    };
+    let Some((var, part, _)) = member_of(operand) else {
+        return false;
+    };
+    matches!((&var.expr, part.as_deref()), (Expr::Ident(v), Some("results"))
+        if bound.get(v).is_some_and(|l| !l.run))
+}
+
 /// Whether `e` reads one of the variables `bound` to a list's entries.
 fn reads_any(e: &IdedExpr, bound: &BTreeMap<String, ListName>) -> bool {
     if bound.is_empty() {
@@ -637,8 +655,20 @@ fn compared_coordinate(
             let Expr::List(l) = &b.expr else {
                 return None;
             };
-            let values = l.elements.iter().map(literal).collect::<Option<Vec<_>>>()?;
-            (read, values)
+            // Each literal of the list counts, beside values only the Run
+            // knows (`in ['a', inputs.x]`).
+            let values: Vec<_> = l.elements.iter().map(literal).collect();
+            if values.iter().any(Option::is_none) {
+                let kind = values
+                    .iter()
+                    .flatten()
+                    .find_map(|v| v.as_ref().err().copied())?;
+                return Some(LoopRead {
+                    compared: Some(Compared::NotText(kind)),
+                    ..read
+                });
+            }
+            (read, values.into_iter().flatten().collect())
         }
         _ => return None,
     };
@@ -790,16 +820,304 @@ impl FilterWalk<'_, '_> {
         let cond = filter_condition(c)?;
         let (list, from) = self.kept(&c.iter_range)?;
         let parts = coordinate_parts(cond, &c.iter_var);
-        if parts.is_empty() || *self.budget < from.len() {
+        let cost = from.len().saturating_mul(parts.len());
+        if parts.is_empty() || *self.budget < cost {
             return Some((list, from));
         }
-        *self.budget -= from.len();
+        *self.budget -= cost;
         let legs = &self.legs[&list.path()];
+        let points: Vec<Vec<(String, serde_json::Value)>> = from
+            .iter()
+            .map(|&i| vec![(c.iter_var.clone(), serde_json::json!({ "matrix": legs[i] }))])
+            .collect();
+        // A leg a part is `false` for is dropped; an error keeps it, for the
+        // Run to decide.
+        let mut keep = vec![true; from.len()];
+        for part in parts {
+            for (k, value) in keep.iter_mut().zip(eval_node_bools(part, &points)) {
+                *k &= value != Some(false);
+            }
+        }
         let kept = from
             .into_iter()
-            .filter(|&i| parts.iter().all(|p| keeps(p, &c.iter_var, &legs[i])))
+            .zip(keep)
+            .filter_map(|(i, k)| k.then_some(i))
             .collect();
         Some((list, kept))
+    }
+}
+
+/// What a macro's variable is bound to, for [`false_coordinate_tests`].
+#[derive(Clone)]
+enum Bound {
+    /// An entry of a list of legs: `<var>.matrix.<name>` is a coordinate.
+    Entry(ListName),
+    /// One leg's value of a dimension: the variable of a macro over
+    /// `map(v, v.matrix.<name>)` of a list.
+    Coordinate(ListName, String),
+}
+
+/// The tests that compare or match a value, each a leaf of a condition.
+const TESTS: [&str; 11] = [
+    operators::EQUALS,
+    operators::NOT_EQUALS,
+    operators::IN,
+    operators::LESS,
+    operators::LESS_EQUALS,
+    operators::GREATER,
+    operators::GREATER_EQUALS,
+    "startsWith",
+    "endsWith",
+    "matches",
+    "contains",
+];
+
+/// Each test of `expr` that reads nothing but the coordinates of one list's
+/// legs, through `<v>.matrix.<name>` or a variable over
+/// `map(v, v.matrix.<name>)`, and literals, and is `false` for every leg as
+/// the Pipeline compiled them: by the list. Such a test is a mistyped value
+/// (`!i.matrix.phase.startsWith('hed') || ...` holds whatever the leg did).
+/// `'<text>' in map(v, v.matrix.<name>)` is one when no leg has the text. A
+/// comparison of `<v>.matrix.<name>` with literals is left to the read
+/// checks, which name the value. Each leg a test is evaluated for spends
+/// one of `budget`, as for [`empty_filters`].
+pub(crate) fn false_coordinate_tests(
+    expr: &str,
+    legs: &BTreeMap<String, Vec<Coordinate>>,
+    budget: &mut usize,
+) -> Result<Vec<ListName>, PipelineError> {
+    if legs.is_empty() {
+        return Ok(Vec::new());
+    }
+    with_ast(expr, |ast| {
+        let mut walk = TestWalk {
+            legs,
+            budget: &mut *budget,
+            out: Vec::new(),
+        };
+        walk.walk(ast, &BTreeMap::new());
+        walk.out
+    })
+}
+
+/// The walk of [`false_coordinate_tests`].
+struct TestWalk<'l, 'b> {
+    legs: &'l BTreeMap<String, Vec<Coordinate>>,
+    budget: &'b mut usize,
+    out: Vec<ListName>,
+}
+
+impl TestWalk<'_, '_> {
+    fn walk(&mut self, e: &IdedExpr, bound: &BTreeMap<String, Bound>) {
+        match &e.expr {
+            Expr::Comprehension(c) => {
+                self.walk(&c.iter_range, bound);
+                self.walk(&c.accu_init, bound);
+                let mut inner = bound.clone();
+                inner.remove(&c.accu_var);
+                inner.remove(&c.iter_var);
+                if let Some(v) = &c.iter_var2 {
+                    inner.remove(v);
+                } else if let Some(list) = list_range(&c.iter_range) {
+                    inner.insert(c.iter_var.clone(), Bound::Entry(list));
+                } else if let Some((list, dim)) = coordinate_map(&c.iter_range) {
+                    inner.insert(c.iter_var.clone(), Bound::Coordinate(list, dim));
+                }
+                for part in [&c.loop_cond, &c.loop_step, &c.result] {
+                    self.walk(part, &inner);
+                }
+            }
+            Expr::Call(c) => {
+                if TESTS.contains(&c.func_name.as_str()) {
+                    self.test(e, c, bound);
+                }
+                if let Some(t) = &c.target {
+                    self.walk(t, bound);
+                }
+                c.args.iter().for_each(|a| self.walk(a, bound));
+            }
+            Expr::Select(s) => self.walk(&s.operand, bound),
+            Expr::List(l) => l.elements.iter().for_each(|x| self.walk(x, bound)),
+            Expr::Map(m) => m
+                .entries
+                .iter()
+                .for_each(|x| self.walk_entry(&x.expr, bound)),
+            Expr::Struct(st) => st
+                .entries
+                .iter()
+                .for_each(|x| self.walk_entry(&x.expr, bound)),
+            Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+        }
+    }
+
+    fn walk_entry(&mut self, e: &EntryExpr, bound: &BTreeMap<String, Bound>) {
+        match e {
+            EntryExpr::StructField(f) => self.walk(&f.value, bound),
+            EntryExpr::MapEntry(m) => {
+                self.walk(&m.key, bound);
+                self.walk(&m.value, bound);
+            }
+        }
+    }
+
+    /// Record `c`'s list when test `e` is `false` for every leg.
+    fn test(
+        &mut self,
+        e: &IdedExpr,
+        c: &::cel::common::ast::CallExpr,
+        bound: &BTreeMap<String, Bound>,
+    ) {
+        // `'<text>' in` what a map of one dimension returns.
+        if let (operators::IN, None, [x, of]) = (c.func_name.as_str(), &c.target, c.args.as_slice())
+        {
+            if let (Some(text), Some((list, dim))) = (text_literal(x), coordinate_map(of)) {
+                let has = self.legs.get(&list.path()).is_none_or(|legs| {
+                    legs.is_empty() || legs.iter().any(|l| l.get(&dim) == Some(&text))
+                });
+                if !has {
+                    self.found(list);
+                }
+                return;
+            }
+        }
+        if compares_entry_coordinate(c, bound) {
+            return;
+        }
+        let mut reads = Vec::new();
+        read_walk(e, &mut reads);
+        let mut list: Option<&ListName> = None;
+        for r in &reads {
+            let this = match bound.get(&r.var) {
+                Some(Bound::Entry(l))
+                    if r.first.as_deref() == Some("matrix") && r.second.is_some() =>
+                {
+                    l
+                }
+                Some(Bound::Coordinate(l, _)) if r.first.is_none() => l,
+                _ => return,
+            };
+            if list.is_some_and(|l| l != this) {
+                return;
+            }
+            list = Some(this);
+        }
+        let Some(list) = list.cloned() else {
+            return;
+        };
+        let Some(legs) = self.legs.get(&list.path()) else {
+            return;
+        };
+        if legs.is_empty() || *self.budget < legs.len() {
+            return;
+        }
+        *self.budget -= legs.len();
+        let vars: std::collections::BTreeSet<&String> = reads.iter().map(|r| &r.var).collect();
+        let points: Vec<Vec<(String, serde_json::Value)>> = legs
+            .iter()
+            .map(|coord| {
+                vars.iter()
+                    .map(|v| {
+                        let value = match &bound[*v] {
+                            Bound::Entry(_) => serde_json::json!({ "matrix": coord }),
+                            Bound::Coordinate(_, dim) => serde_json::json!(coord.get(dim)),
+                        };
+                        (v.to_string(), value)
+                    })
+                    .collect()
+            })
+            .collect();
+        if eval_node_bools(e, &points)
+            .iter()
+            .all(|v| *v == Some(false))
+        {
+            self.found(list);
+        }
+    }
+
+    fn found(&mut self, list: ListName) {
+        if !self.out.contains(&list) {
+            self.out.push(list);
+        }
+    }
+}
+
+/// Whether `c` compares `<v>.matrix.<name>`, `v` an entry of a list, with
+/// a literal or a list of literals (`==`, `!=`, `in`): the read checks
+/// report a value no leg has, naming it.
+fn compares_entry_coordinate(
+    c: &::cel::common::ast::CallExpr,
+    bound: &BTreeMap<String, Bound>,
+) -> bool {
+    let coordinate = |e: &IdedExpr| {
+        let Some((operand, Some(_), _)) = member_of(e) else {
+            return false;
+        };
+        let Some((var, part, _)) = member_of(operand) else {
+            return false;
+        };
+        matches!((&var.expr, part.as_deref()), (Expr::Ident(v), Some("matrix"))
+            if matches!(bound.get(v), Some(Bound::Entry(_))))
+    };
+    let literal = |e: &IdedExpr| match &e.expr {
+        Expr::Literal(_) => true,
+        Expr::List(l) => l
+            .elements
+            .iter()
+            .all(|x| matches!(x.expr, Expr::Literal(_))),
+        _ => false,
+    };
+    let comparison =
+        [operators::EQUALS, operators::NOT_EQUALS, operators::IN].contains(&c.func_name.as_str());
+    match (comparison, &c.target, c.args.as_slice()) {
+        (true, None, [a, b]) => (coordinate(a) && literal(b)) || (literal(a) && coordinate(b)),
+        _ => false,
+    }
+}
+
+/// The text of `e` when it is a string literal.
+fn text_literal(e: &IdedExpr) -> Option<String> {
+    match &e.expr {
+        Expr::Literal(LiteralValue::String(s)) => Some(s.inner().to_string()),
+        _ => None,
+    }
+}
+
+/// The list and the dimension when `e` is `map(v, v.matrix.<name>)` of a
+/// list of legs (or a `filter` of one), or a `filter` of such a map: what
+/// it returns are coordinates of that dimension.
+fn coordinate_map(e: &IdedExpr) -> Option<(ListName, String)> {
+    let Expr::Comprehension(c) = &e.expr else {
+        return None;
+    };
+    if c.iter_var2.is_some() {
+        return None;
+    }
+    if filter_condition(c).is_some() {
+        return coordinate_map(&c.iter_range);
+    }
+    let list = list_range(&c.iter_range)?;
+    // A map's step is `@result + [<transform>]`.
+    let Expr::Call(step) = &c.loop_step.expr else {
+        return None;
+    };
+    let [_, item] = step.args.as_slice() else {
+        return None;
+    };
+    let Expr::List(item) = &item.expr else {
+        return None;
+    };
+    let [transform] = item.elements.as_slice() else {
+        return None;
+    };
+    let (operand, dim, _) = member_of(transform)?;
+    let (var, part, _) = member_of(operand)?;
+    match (&var.expr, part.as_deref()) {
+        (Expr::Ident(v), Some("matrix"))
+            if *v == c.iter_var && step.func_name == operators::ADD =>
+        {
+            Some((list, dim?))
+        }
+        _ => None,
     }
 }
 
@@ -825,13 +1143,6 @@ fn coordinate_parts<'e>(cond: &'e IdedExpr, var: &str) -> Vec<&'e IdedExpr> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// Whether `cond`, its entry `var` the leg at `coord`, keeps the leg. A
-/// condition that is not `true` or `false` there (an error) keeps it: the
-/// Run decides.
-fn keeps(cond: &IdedExpr, var: &str, coord: &Coordinate) -> bool {
-    eval_node_bool(cond, var, &serde_json::json!({ "matrix": coord })) != Some(false)
 }
 
 fn loop_entry(e: &EntryExpr, bound: &BTreeMap<String, ListName>, out: &mut Vec<LoopRead>) {

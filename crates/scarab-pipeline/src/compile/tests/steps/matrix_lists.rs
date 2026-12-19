@@ -401,6 +401,41 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
             .any(|d| d.contains("with `hed`, which no leg of step `plan` has")),
         "{e:?}"
     );
+    // A test of coordinates alone that no leg passes, however it is
+    // written: through `map`, `startsWith`, an implication.
+    let false_for_every_leg = "a test on the coordinates of `plan` is false for every leg (legs: \
+                               phase=base, phase=app)";
+    for condition in [
+        "!('hed' in run.steps.plan.filter(i, i.status == 'failed').map(i, i.matrix.phase))",
+        "run.steps.plan.map(i, i.matrix.phase).exists(p, p == 'hed')",
+        "run.steps.plan.all(i, !i.matrix.phase.startsWith('hed') || i.status == 'succeeded')",
+    ] {
+        let e = errors(&gate(condition));
+        assert!(
+            e.iter().any(|d| d.contains(false_for_every_leg)),
+            "{condition}: {e:?}"
+        );
+    }
+    compile(&gate(
+        "run.steps.plan.all(i, !i.matrix.phase.startsWith('ap') || i.status == 'succeeded')",
+    ));
+    // A number among the values only the Run knows is still a number.
+    let e = errors(&plan_then(
+        r#"{ id: s, needs: [plan], image: busybox, env: [[A, "${{ outputs.plan.exists(i, i.matrix.phase in [18, i.status]) }}"]] }"#,
+    ));
+    assert!(
+        e.iter().any(|d| {
+            d.contains(
+            "compares `i.matrix.phase` of `outputs.plan` with a number; matrix coordinates are text"
+        )
+        }),
+        "{e:?}"
+    );
+    // A macro over a list-valued Result an entry declares is read as the
+    // Result is.
+    compile(&gate(
+        "outputs.plan.all(i, i.status == 'succeeded' && i.results.changes.exists(t, t == 'x'))",
+    ));
     // A coordinate compared with a number is never equal.
     let e = errors(&gate(&over("i.matrix.phase == 18")));
     assert!(

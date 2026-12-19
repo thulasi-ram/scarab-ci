@@ -558,7 +558,7 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                     // A library's legs depend on its caller's `with:`: only
                     // the Pipeline file's are known for every Run.
                     if scope.inputs == ScopeInputs::Run {
-                        empty_filter_problems(expr, scope, reader, &mut filter_budget, diagnostics);
+                        coordinate_problems(expr, scope, reader, &mut filter_budget, diagnostics);
                     }
                 }
                 for r in reads.into_iter().filter(|r| r.var == "outputs") {
@@ -657,12 +657,15 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
     }
 }
 
-/// Each `filter` of `expr` over a matrix Step's legs in `scope` that keeps
-/// none of them, decided from the legs' coordinates when its condition
-/// reads only those ([`list_forms::empty_filters`]): `all` over no leg is true, so
-/// a mistyped value (`i.matrix.phase == 'hed'`, a combination `exclude`
-/// removed) would approve or skip with nothing read.
-fn empty_filter_problems(
+/// What `expr` decides from the coordinates of a matrix Step's legs in
+/// `scope` alone, that the legs make empty or false: a `filter` that keeps
+/// none of them ([`list_forms::empty_filters`]), and a test that is false
+/// for every leg ([`list_forms::false_coordinate_tests`]). `all` over no
+/// leg is true, so a mistyped value (`i.matrix.phase == 'hed'`, a
+/// combination `exclude` removed, `startsWith('hed')`) would approve or
+/// skip with nothing read. Both spend `budget`, the compile's leg
+/// evaluations.
+fn coordinate_problems(
     expr: &str,
     scope: &Scope,
     reader: &str,
@@ -672,21 +675,10 @@ fn empty_filter_problems(
     fn coordinates(list: &[crate::scope::InstanceSource]) -> Vec<Coordinate> {
         list.iter().map(|i| i.matrix.clone()).collect()
     }
-    let mut legs: BTreeMap<String, Vec<Coordinate>> = BTreeMap::new();
-    for (name, source) in &scope.outputs {
-        if let OutputSource::Instances(list) = source {
-            legs.insert(format!("outputs.{name}"), coordinates(list));
-        }
-    }
-    for (name, list) in &scope.run_lists {
-        legs.insert(format!("run.steps.{name}"), coordinates(list));
-    }
-    /// The most legs a message lists.
-    const SHOWN: usize = 8;
-    for list in list_forms::empty_filters(expr, &legs, budget).unwrap_or_default() {
-        let path = list.path();
-        let all = legs.get(&path).map(Vec::as_slice).unwrap_or_default();
-        let mut shown: Vec<String> = all
+    /// The legs of a list, as a message lists them: at most `SHOWN`.
+    fn shown(all: &[Coordinate]) -> String {
+        const SHOWN: usize = 8;
+        let mut out: Vec<String> = all
             .iter()
             .take(SHOWN)
             .map(|c| {
@@ -697,14 +689,43 @@ fn empty_filter_problems(
             })
             .collect();
         if all.len() > SHOWN {
-            shown.push(format!("and {} more", all.len() - SHOWN));
+            out.push(format!("and {} more", all.len() - SHOWN));
         }
-        let d = format!(
-            "step `{reader}`: a `filter` over `{path}` keeps no leg of `{}` (legs: {}); `all` \
-             over no leg is true and `exists` false, whatever the legs did",
+        out.join(", ")
+    }
+    let mut legs: BTreeMap<String, Vec<Coordinate>> = BTreeMap::new();
+    for (name, source) in &scope.outputs {
+        if let OutputSource::Instances(list) = source {
+            legs.insert(format!("outputs.{name}"), coordinates(list));
+        }
+    }
+    for (name, list) in &scope.run_lists {
+        legs.insert(format!("run.steps.{name}"), coordinates(list));
+    }
+    let of = |list: &list_forms::ListName| {
+        legs.get(&list.path())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let mut found = Vec::new();
+    for list in list_forms::empty_filters(expr, &legs, budget).unwrap_or_default() {
+        found.push(format!(
+            "step `{reader}`: a `filter` over `{}` keeps no leg of `{}` (legs: {}); `all` over \
+             no leg is true and `exists` false, whatever the legs did",
+            list.path(),
             list.name,
-            shown.join(", ")
-        );
+            shown(of(&list))
+        ));
+    }
+    for list in list_forms::false_coordinate_tests(expr, &legs, budget).unwrap_or_default() {
+        found.push(format!(
+            "step `{reader}`: a test on the coordinates of `{}` is false for every leg (legs: \
+             {}); check the value it compares with",
+            list.name,
+            shown(of(&list))
+        ));
+    }
+    for d in found {
         if !diagnostics.contains(&d) {
             diagnostics.push(d);
         }

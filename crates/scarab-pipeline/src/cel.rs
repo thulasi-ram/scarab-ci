@@ -584,7 +584,7 @@ pub(crate) struct Read {
 /// Run `f` on the parsed tree of `expr`, on the thread and under the limits
 /// every evaluation here has: for an analysis of what an expression reads
 /// that [`reads`] does not cover. [`member_of`], [`read_walk`] and
-/// [`eval_node_bool`] work on the tree.
+/// [`eval_node_bools`] work on the tree.
 pub(crate) fn with_ast<T: Send>(
     expr: &str,
     f: impl FnOnce(&IdedExpr) -> T + Send,
@@ -592,23 +592,30 @@ pub(crate) fn with_ast<T: Send>(
     with_program(expr, |program| Ok(f(program.expression())))
 }
 
-/// The value of `node`, a part of a tree [`with_ast`] gave, with the
-/// variable `var` bound to `value`: `Some` when it is a boolean, `None` for
-/// any other value or an error. Under [`MAX_EVALUATION_TIME`]; called on
-/// the thread `with_ast` runs `f` on.
-pub(crate) fn eval_node_bool(
+/// The value of `node`, a part of a tree [`with_ast`] gave, at each of
+/// `points`: a point binds variables, each by name, replacing the last
+/// point's. `Some` where it is a boolean, `None` for any other value or an
+/// error. One context and one deadline for every point, as
+/// [`eval_bool_product`]; called on the thread `with_ast` runs `f` on.
+pub(crate) fn eval_node_bools(
     node: &IdedExpr,
-    var: &str,
-    value: &serde_json::Value,
-) -> Option<bool> {
+    points: &[Vec<(String, serde_json::Value)>],
+) -> Vec<Option<bool>> {
     let deadline = Deadline::after(MAX_EVALUATION_TIME);
     let mut context = Context::with_env(env());
     context.set_interrupt(&deadline);
-    context.add_variable_from_value(var.to_string(), to_cel(value));
-    match context.resolve(node) {
-        Ok(cel::Value::Bool(b)) => Some(b),
-        _ => None,
-    }
+    points
+        .iter()
+        .map(|vars| {
+            for (name, value) in vars {
+                context.add_variable_from_value(name.clone(), to_cel(value));
+            }
+            match context.resolve(node) {
+                Ok(cel::Value::Bool(b)) => Some(b),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Every read of a variable in `expr`, by the CEL parser (ADR-0076). A
