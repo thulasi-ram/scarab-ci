@@ -242,6 +242,17 @@ release.yml uses that version's section as the GitHub Release text. See
   the waiting gate. Now the step is Skipped, the waiting gate is
   settled as no longer needed and the Run ends Failed.
 
+### Documentation
+
+- [Deploying with Argo CD](https://thulasi-ram.github.io/scarab-ci/usage/deploying-with-argo-cd/#several-argo-cd-instances)
+  groups Argo CDs into installations by trust, says that the connections of one installation are
+  not isolated from each other, shows how a Pipeline chooses its Argo CD, and lists the steps from
+  one installation per Argo CD to a few. Named connections need plugin-argocd 0.3.0 or later. The
+  plugin author's part of
+  [What a plugin sees of its connections](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-a-plugin-sees-of-its-connections)
+  adds `multiple` in the manifest, what to do with a suspended or removed connection, and link
+  slots set per connection.
+
 ## [0.23.3] - 2026-12-18
 
 ### Bug Fixes

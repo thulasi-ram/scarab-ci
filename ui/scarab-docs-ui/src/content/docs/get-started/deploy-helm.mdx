@@ -1360,6 +1360,12 @@ waits: those waits can then only expire or be rejected.
 
 This part is for plugin authors.
 
+- **Manifest.** Declare `"multiple": true` on a slot only when your plugin reads each wait's
+  chosen connection and keeps a client per connection, as below. A slot without it holds only
+  `default`, so a plugin that does not declare it never sees another connection. Releasing a
+  manifest that adds it makes the upgrade ask the org admin for a passkey; say so in your release
+  notes, with the first Scarab release that reads `multiple` (an older server refuses the
+  manifest).
 - **Broker routes.** `GET` or `HEAD /_scarab/plugin/v1/slots/<slot>/connections/<name>/<path>`
   reaches the named connection. `/_scarab/plugin/v1/connections/<slot>/<path>` keeps working and
   reaches `default`. Build one client per connection, with
@@ -1381,6 +1387,10 @@ This part is for plugin authors.
   ```
 
   Read it again on your standby check, and stop calling a suspended connection until it is not.
+  A call to a suspended connection answers 403, refused as `suspended`. Leave the waits that
+  chose it open and read them again once `whoami` lists it as not suspended: a suspension keeps
+  the waits, and their `expires_after` still runs. A connection that is gone answers 404; never
+  send that wait's read to another connection instead.
   It reads Scarab's database, so each call spends one request of the installation's broker
   budget (600 a minute per server replica) and is refused with 429 once that is spent. It holds
   no in-flight slot, so it answers while open streams hold all of them. It answers 503 when the
@@ -1399,6 +1409,10 @@ This part is for plugin authors.
   The choice is made when the Run is created and a rerun keeps it.
 - **Frame context.** The `x-scarab-frame-context` header of a data call gives each gate's
   `connections` the same way ([Plugin UI](/scarab-ci/usage/plugin-ui/#how-your-page-is-served)).
+  Serve a step panel from the client of its gate's connection.
+- **Links.** A link slot with `per_connection_of: <slot>` is set once per connection of that
+  slot, and a step panel opens the one of its gate's connection
+  ([A link per connection](/scarab-ci/usage/plugin-ui/#a-link-per-connection)).
 - **Broker journal.** Each row has `connection`: the name the request sent, `default` for the
   short route and for rows written before named connections. `GET
   /v1/orgs/{org}/plugins/{name}/broker-journal` filters by `slot` and `connection`, given together
