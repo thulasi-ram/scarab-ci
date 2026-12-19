@@ -73,6 +73,66 @@ impl<'a> FileStorage<'a> {
         spec.max_size
             .map_or(self.max_bytes, |m| m.min(self.max_bytes))
     }
+
+    /// The Upload's staged bytes, read back and checked against its row.
+    async fn read_staged(&self, upload: &Upload) -> Result<Vec<u8>, Staged> {
+        let bytes = match self.staging.get(&upload.object_key).await {
+            Ok(bytes) => bytes,
+            Err(scarab_storage::StorageError::NotFound) => return Err(Staged::Mismatch),
+            Err(e) => {
+                tracing::warn!(upload = %upload.id, error = %e, "run file: could not read a staged upload");
+                return Err(Staged::Unread);
+            }
+        };
+        if bytes.len() as u64 != upload.size
+            || format!("{:x}", Sha256::digest(&bytes)) != upload.sha256
+        {
+            return Err(Staged::Mismatch);
+        }
+        Ok(bytes)
+    }
+
+    /// Delete the Upload's staged object, once a Run holds its file. Best
+    /// effort: a delete that fails is logged, and the bucket's lifecycle
+    /// rule removes the object.
+    async fn discard_staged(&self, upload: &Upload) {
+        if let Err(err) = self.staging.delete(&upload.object_key).await {
+            tracing::warn!(key = %upload.object_key, error = %err, "run file: could not delete a staged upload");
+        }
+    }
+
+    /// The reused file's bytes, read from the source Run's root and checked
+    /// against its record.
+    async fn read_reused(&self, r: &Reused) -> Result<Vec<u8>, Reread> {
+        let Some(reader) = self.reader else {
+            return Err(Reread::NoReader);
+        };
+        let root = scarab_storage::TreeHash(r.root.clone());
+        let bytes = match read_run_file(reader, root, &r.path).await {
+            Ok(bytes) => bytes,
+            Err(ReadFailed::Expired | ReadFailed::NoEntry) => return Err(Reread::Gone),
+            Err(ReadFailed::Store(e)) => {
+                tracing::warn!(run = %r.run.0, error = %e, "run file: could not read a Run's file to reuse");
+                return Err(Reread::Unread);
+            }
+        };
+        if !r.pinned.matches(&bytes) {
+            return Err(Reread::Mismatch);
+        }
+        Ok(bytes)
+    }
+
+    /// Store `bytes` as file input `param`'s file at `path` for `run`, under
+    /// the Run's fence for it ([`RunFileDepot::store`]); the tree root.
+    async fn store(
+        &self,
+        run: &RunId,
+        param: &str,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<scarab_storage::TreeHash, scarab_storage::StorageError> {
+        self.depot.store(&run.0, param, path, bytes).await
+    }
 }
 
 /// Who names the files in a dispatch, from the request's caller.
@@ -456,7 +516,7 @@ async fn checked_upload(
             spec.name, upload.size
         )));
     }
-    match staged_bytes(storage, &upload).await {
+    match storage.read_staged(&upload).await {
         Ok(_) => Ok(upload),
         Err(Staged::Mismatch) => Err(FileRefusal::Invalid(format!(
             "upload `{id}`: the uploaded file does not match its record; upload it again"
@@ -562,13 +622,11 @@ impl ReuseContext<'_, '_> {
             uploader,
             pinned: stored,
         };
-        let Some(reader) = self.storage.reader else {
-            return Err(FileRefusal::Unavailable(
-                "this server has no Data Depot to read a Run's file from".into(),
-            ));
-        };
-        match reused_bytes(reader, &reused).await {
+        match self.storage.read_reused(&reused).await {
             Ok(_) => Ok(reused),
+            Err(Reread::NoReader) => Err(FileRefusal::Unavailable(
+                "this server has no Data Depot to read a Run's file from".into(),
+            )),
             Err(Reread::Gone) => Err(FileRefusal::Invalid(format!(
                 "`{name}`: the file of {} has expired; upload the file again",
                 reused.label
@@ -607,24 +665,8 @@ enum Reread {
     Mismatch,
     /// The store did not answer (logged).
     Unread,
-}
-
-/// The reused file's bytes, read through `reader` and checked against the
-/// source Run's record.
-async fn reused_bytes(reader: &dyn scarab_storage::Cas, r: &Reused) -> Result<Vec<u8>, Reread> {
-    let bytes = match read_run_file(reader, scarab_storage::TreeHash(r.root.clone()), &r.path).await
-    {
-        Ok(bytes) => bytes,
-        Err(ReadFailed::Expired | ReadFailed::NoEntry) => return Err(Reread::Gone),
-        Err(ReadFailed::Store(e)) => {
-            tracing::warn!(run = %r.run.0, error = %e, "run file: could not read a Run's file to reuse");
-            return Err(Reread::Unread);
-        }
-    };
-    if !r.pinned.matches(&bytes) {
-        return Err(Reread::Mismatch);
-    }
-    Ok(bytes)
+    /// This server has no store to read a Run's file from.
+    NoReader,
 }
 
 /// What a file input's supplied value names. A text value never reaches
@@ -715,23 +757,6 @@ enum Staged {
     Mismatch,
     /// Object storage did not answer (logged).
     Unread,
-}
-
-/// The Upload's staged bytes, read back and checked against its row.
-async fn staged_bytes(storage: FileStorage<'_>, upload: &Upload) -> Result<Vec<u8>, Staged> {
-    let bytes = match storage.staging.get(&upload.object_key).await {
-        Ok(bytes) => bytes,
-        Err(scarab_storage::StorageError::NotFound) => return Err(Staged::Mismatch),
-        Err(e) => {
-            tracing::warn!(upload = %upload.id, error = %e, "run file: could not read a staged upload");
-            return Err(Staged::Unread);
-        }
-    };
-    if bytes.len() as u64 != upload.size || format!("{:x}", Sha256::digest(&bytes)) != upload.sha256
-    {
-        return Err(Staged::Mismatch);
-    }
-    Ok(bytes)
 }
 
 /// The error that fails a Run whose file could not be stored, after its
@@ -856,8 +881,7 @@ impl CheckedFiles<'_> {
             for path in &e.paths {
                 let root = self
                     .storage
-                    .depot
-                    .store(&run.0, &e.param, path, &bytes)
+                    .store(run, &e.param, path, &bytes)
                     .await
                     .map_err(|err| {
                         // The error names the Depot's address: logged, never
@@ -882,7 +906,7 @@ impl CheckedFiles<'_> {
         match &e.source {
             Source::Upload(u) => {
                 let id = &u.id;
-                staged_bytes(self.storage, u).await.map_err(|why| {
+                self.storage.read_staged(u).await.map_err(|why| {
                     let why = match why {
                         Staged::Mismatch => format!("upload `{id}` no longer matches its record"),
                         Staged::Unread => {
@@ -892,19 +916,9 @@ impl CheckedFiles<'_> {
                     not_stored(run, why, false)
                 })
             }
-            Source::Reused(r) => {
-                let read = match self.storage.reader {
-                    Some(reader) => reused_bytes(reader, r).await.ok(),
-                    None => None,
-                };
-                read.ok_or_else(|| {
-                    not_stored(
-                        run,
-                        format!("could not read the file of {}", r.label),
-                        false,
-                    )
-                })
-            }
+            Source::Reused(r) => self.storage.read_reused(r).await.map_err(|_| {
+                not_stored(run, format!("could not read the file of {}", r.label), false)
+            }),
         }
     }
 
@@ -926,9 +940,7 @@ impl CheckedFiles<'_> {
             let Source::Upload(u) = &e.source else {
                 continue;
             };
-            if let Err(err) = self.storage.staging.delete(&u.object_key).await {
-                tracing::warn!(key = %u.object_key, error = %err, "run file: could not delete a staged upload");
-            }
+            self.storage.discard_staged(u).await;
         }
     }
 }
