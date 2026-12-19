@@ -3827,8 +3827,12 @@ a.lgtog { text-decoration: none; }
 .rd-attn-part.allowed:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
 
 /* A matrix in the graph: its cells under one heading naming the step and its
-   keys. Canvas tokens only. */
+   keys. Canvas tokens only. Columns centre their items, and edges leave and
+   enter a node at its middle, so a heading above the cells would push them
+   below the middle of the column and bend an edge to a lone step beside them.
+   An empty line of the heading's height under the cells keeps them centred. */
 .dag-mx { display: flex; flex-direction: column; gap: 18px; }
+.dag-mx::after { content: "\00a0"; font: var(--t-mono); margin-top: -10px; visibility: hidden; }
 .dag-mxh {
   font: var(--t-mono); color: var(--terminal-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: var(--node-w, 320px);
@@ -4552,10 +4556,15 @@ a.lgtog { text-decoration: none; }
 .refusal .ra { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* --- DAG: library group (variant A) and origin chip (variant B) --- */
+/* The box's steps sit at its vertical middle, level with a step beside the
+   box, so an edge between them is straight: the header is in the first of
+   two equal `1fr` rows, and the empty last row is as tall as the header. */
 .dgroup {
   position: relative; border: 1px dashed var(--border-copper); border-radius: 5px;
-  padding: 8px 10px 10px; background: color-mix(in srgb, var(--copper) 4%, transparent);
+  display: grid; grid-template-rows: 1fr auto 1fr;
+  padding: 8px 10px; background: color-mix(in srgb, var(--copper) 4%, transparent);
 }
+.dgroup::after { content: ""; grid-row: 3; }
 .dgroup-h {
   margin: 0 0 8px;
   font: var(--t-mono); color: var(--copper);
