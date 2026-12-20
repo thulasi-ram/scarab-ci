@@ -76,9 +76,30 @@ async fn seed(
     pin: &[u8],
     stored: Option<&[u8]>,
 ) -> RunId {
+    seed_run(w, cas, id, org, project, pipeline, pin, stored, false).await
+}
+
+/// [`seed`], with the Run's creation begun and never finished when
+/// `creating`: a Run still being written, or one whose creation failed.
+#[allow(clippy::too_many_arguments)] // one seeded Run's facts
+async fn seed_run(
+    w: &World,
+    cas: &dyn Cas,
+    id: &str,
+    org: &str,
+    project: &str,
+    pipeline: &str,
+    pin: &[u8],
+    stored: Option<&[u8]>,
+    creating: bool,
+) -> RunId {
     let db = &w.h.db;
     let run = RunId(id.into());
-    db.create_run(&run, 1, 1, Timestamp(1)).await.unwrap();
+    if creating {
+        db.begin_run_creation(&run, 1, 1, Timestamp(1)).await.unwrap();
+    } else {
+        db.create_run(&run, 1, 1, Timestamp(1)).await.unwrap();
+    }
     db.set_run_tenant(&run, org, project).await.unwrap();
     db.store_run_ir(
         &run,
@@ -172,7 +193,7 @@ fn invalid(text: &str) -> String {
 /// Every reuse the dispatch may not make is refused before the Run's first
 /// row. A Run that is unknown, in another Project, in another org, or has
 /// no stored file of that name, or whose Upload row is gone (so a Policy
-/// would read no uploader), gets the same text but for the id and the
+/// would read no uploader), or whose creation never finished, gets the same text but for the id and the
 /// name, so it tells nothing about other Projects; a Run of this Project
 /// spelled in another case is this Project's. A file too large for the
 /// input, one whose bytes are not the source Run's record, one the store
@@ -267,6 +288,20 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
     )
     .await;
     w.h.db.forget_upload("up-upload-gone").await.unwrap();
+    // A source whose creation never finished: its file rows and Upload are
+    // written, its claim released (flow audit 0.24.0 L4).
+    seed_run(
+        &w,
+        cas,
+        "creating",
+        "acme",
+        "Web",
+        NOTES_FILE,
+        hello,
+        Some(hello),
+        true,
+    )
+    .await;
     let runs = w.runs().await;
 
     for (run, param) in [
@@ -277,6 +312,7 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
         ("src", "nope"),
         ("unstored", "notes"),
         ("upload-gone", "notes"),
+        ("creating", "notes"),
     ] {
         let (st, b) = dispatch_as(&w, &s, "notes", reuse(run, param)).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{run} {param}: {b}");
