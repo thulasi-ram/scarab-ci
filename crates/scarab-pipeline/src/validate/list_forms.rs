@@ -760,11 +760,6 @@ pub(crate) fn empty_filters(
     })
 }
 
-/// The variables of a condition's context that no Step changes: a part of
-/// a `filter` condition that reads them and its entry's coordinate is
-/// decided when the Run decides the condition ([`empty_filter_at_run`]).
-const SET_AT_RUN_START: [&str; 3] = ["inputs", "event", "matrix"];
-
 /// The path of the first list of matrix legs that a `filter` of `expr`
 /// keeps no leg of when a Run decides the condition (ADR-0095 §1, §2):
 /// `outputs.<name>` or `run.steps.<name>`. `ctx` is the condition's
@@ -772,11 +767,12 @@ const SET_AT_RUN_START: [&str; 3] = ["inputs", "event", "matrix"];
 ///
 /// A filter is decided as [`empty_filters`] decides it when the Pipeline
 /// compiles, by the parts of its condition that read its entry's coordinate,
-/// and here also `inputs`, `event` and `matrix`, which the compile does not
-/// know: `i.matrix.env == inputs.env`, when no leg has that `env`, keeps no
-/// leg. A part that reads a Result, a status, `outputs`, `run` or another
-/// macro's variable is left out, so a filter that keeps no leg because of
-/// what the legs did (`i.results.changes > 0`) is not counted.
+/// and here also any variable of `ctx`, whose values the compile does not
+/// know: `i.matrix.env == inputs.env` or `i.matrix.env ==
+/// outputs.choose.env`, when no leg has that `env`, keeps no leg. A part
+/// that reads its entry's Results or status, or another macro's variable,
+/// is left out, so a filter that keeps no leg because of what the legs did
+/// (`i.results.changes > 0`) is not counted.
 pub(crate) fn empty_filter_at_run(expr: &str, ctx: &serde_json::Value) -> Option<String> {
     let mut legs: BTreeMap<String, Vec<Coordinate>> = BTreeMap::new();
     let lists = [
@@ -816,15 +812,12 @@ pub(crate) fn empty_filter_at_run(expr: &str, ctx: &serde_json::Value) -> Option
     if legs.is_empty() {
         return None;
     }
-    let fixed: serde_json::Map<String, serde_json::Value> = SET_AT_RUN_START
-        .iter()
-        .filter_map(|var| Some((var.to_string(), ctx.get(*var)?.clone())))
-        .collect();
+    let fixed = ctx.as_object()?;
     let mut budget = MAX_FILTER_LEG_CHECKS;
     with_ast(expr, |ast| {
         let mut walk = FilterWalk {
             legs: &legs,
-            fixed: &fixed,
+            fixed,
             budget: &mut budget,
             memo: std::collections::HashMap::new(),
             out: Vec::new(),
@@ -840,8 +833,8 @@ pub(crate) fn empty_filter_at_run(expr: &str, ctx: &serde_json::Value) -> Option
 struct FilterWalk<'l, 'b> {
     legs: &'l BTreeMap<String, Vec<Coordinate>>,
     /// The variables besides its entry's coordinate a part of a filter
-    /// condition may read, bound at each leg: none when the Pipeline
-    /// compiles, [`SET_AT_RUN_START`] when a Run decides the condition.
+    /// condition may read: none when the Pipeline compiles, the
+    /// condition's context when a Run decides it.
     fixed: &'l serde_json::Map<String, serde_json::Value>,
     budget: &'b mut usize,
     /// What [`kept`](Self::kept) found for each expression, by its id, so a
@@ -928,16 +921,22 @@ impl FilterWalk<'_, '_> {
         }
         *self.budget -= cost;
         let legs = &self.legs[&list.path()];
-        // The entry is bound last, so it hides a fixed variable of the same
-        // name, as the macro does.
+        // A point's variables stay bound until a later point binds them
+        // again, so the fixed ones are bound once, at the first point. The
+        // entry is bound after them, so it hides one of the same name, as
+        // the macro does.
         let points: Vec<Vec<(String, serde_json::Value)>> = from
             .iter()
-            .map(|&i| {
-                let mut point: Vec<(String, serde_json::Value)> = self
-                    .fixed
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
+            .enumerate()
+            .map(|(n, &i)| {
+                let mut point: Vec<(String, serde_json::Value)> = match n {
+                    0 => self
+                        .fixed
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 point.push((c.iter_var.clone(), serde_json::json!({ "matrix": legs[i] })));
                 point
             })

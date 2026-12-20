@@ -518,38 +518,54 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
     );
 }
 
-/// A `filter` that compares a coordinate with an input is decided when the
-/// Run decides the condition. When the input matches no leg, the filter
-/// keeps none, and `all` over no leg would be true whatever the legs did:
-/// the condition is not met, so the gate waits for a person and the Step
-/// it guards runs. However the condition is written: `all`, `size(...) ==
-/// 0`, `!exists`.
+/// A `filter` that compares a coordinate with a value only the Run knows,
+/// an input or a plain need's Result, is decided when the Run decides the
+/// condition. When the value matches no leg, the filter keeps none, and
+/// `all` over no leg would be true whatever the legs did: the condition is
+/// not met, so the gate waits for a person and the Step it guards runs.
+/// However the condition is written: `all`, `size(...) == 0`, `!exists`.
 #[test]
-fn a_filter_on_an_input_that_keeps_no_leg_neither_approves_nor_skips() {
-    for condition in [
-        "outputs.plan.filter(i, i.matrix.phase == inputs.phase).all(i, i.results.changes == 0)",
-        "size(outputs.plan.filter(i, i.matrix.phase == inputs.phase && i.results.changes > 0)) == 0",
-        "!outputs.plan.filter(i, i.matrix.phase == inputs.phase).exists(i, i.results.changes != 0)",
-    ] {
+fn a_filter_on_a_run_value_that_keeps_no_leg_neither_approves_nor_skips() {
+    let forms = [
+        "outputs.plan.filter(i, i.matrix.phase == VALUE).all(i, i.results.changes == 0)",
+        "size(outputs.plan.filter(i, i.matrix.phase == VALUE && i.results.changes > 0)) == 0",
+        "!outputs.plan.filter(i, i.matrix.phase == VALUE).exists(i, i.results.changes != 0)",
+    ];
+    for (value, form) in ["inputs.phase", "outputs.choose.phase"]
+        .into_iter()
+        .flat_map(|value| forms.map(|form| (value, form)))
+    {
+        let condition = form.replace("VALUE", value);
         let ir = compile(&format!(
             "interface:\n  inputs:\n    - {{ name: phase, type: string }}\n{}",
             plan_then(&format!(
-                "{{ id: approve, needs: [plan], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n  \
-                 - {{ id: apply, needs: [plan], image: busybox, skip_when: \"{condition}\" }}"
+                "{{ id: choose, image: busybox, results: [phase] }}\n  \
+                 - {{ id: approve, needs: [plan, choose], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n  \
+                 - {{ id: apply, needs: [plan, choose], image: busybox, skip_when: \"{condition}\" }}"
             ))
         ));
         let (gate, apply) = (step_by_id(&ir, "approve"), step_by_id(&ir, "apply"));
-        // `base` reports no change, `app` reports 3.
-        let results: Results = serde_json::from_value(changes(0, 3)).unwrap();
-        let statuses: StepStatuses = serde_json::from_value(both_succeeded()).unwrap();
+        // `base` reports no change, `app` reports 3; the input and `choose`
+        // name the same phase.
+        let results = |phase: &str| -> Results {
+            let mut results = changes(0, 3);
+            results["choose"] = json!({ "phase": phase });
+            serde_json::from_value(results).unwrap()
+        };
+        let mut statuses = both_succeeded();
+        statuses["choose"] = json!("succeeded");
+        let statuses: StepStatuses = serde_json::from_value(statuses).unwrap();
         let params = |phase: &str| BTreeMap::from([("phase".to_string(), json!(phase))]);
         let approve = |phase: &str| -> ConditionDecision {
             decide_condition(
-                gate.gate.as_ref().and_then(|g| g.approve_when.as_deref()).unwrap(),
+                gate.gate
+                    .as_ref()
+                    .and_then(|g| g.approve_when.as_deref())
+                    .unwrap(),
                 gate.scope.as_ref(),
                 &gate.matrix_values,
                 &params(phase),
-                &results,
+                &results(phase),
                 &statuses,
                 &serde_json::Map::new(),
                 ir.ir_version,
@@ -565,7 +581,7 @@ fn a_filter_on_an_input_that_keeps_no_leg_neither_approves_nor_skips() {
                 ),
                 &apply.matrix_values,
                 &params(phase),
-                &results,
+                &results(phase),
                 &statuses,
                 &serde_json::Map::new(),
             )
