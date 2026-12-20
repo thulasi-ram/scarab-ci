@@ -279,7 +279,7 @@ pub(super) async fn head_blob(
 /// upload at all.
 ///
 /// `201` stored · `200` already had it · `400` the body does not hash to
-/// `{hash}` or its length · `408` the body stalled · `413` over
+/// `{hash}` or its length · `408` the body stalled · `411` no length · `413` over
 /// `MAX_BLOB_BYTES` · `503` the PUT budget stayed full (see
 /// [`read_blob_body`]).
 ///

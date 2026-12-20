@@ -173,10 +173,11 @@ async fn a_large_blob_put_over_a_full_budget_gets_its_503_over_a_real_connection
 }
 
 /// A blob PUT with no length (no exact body size, no `Content-Length`) is
-/// stored. A `scarab-wsfetch` image from before 4c06a321b sends one from
-/// `make_durable`, and refusing it would fail its drain during a rollout.
+/// refused with 411 and none of the budget is taken: a body of unknown length
+/// could only be paid for with all of it. Every `scarab-wsfetch` from 0.25.0
+/// sends the length.
 #[tokio::test]
-async fn a_blob_put_without_a_length_is_stored() {
+async fn a_blob_put_without_a_length_answers_411() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = bare_state(tmp.path());
     let token = workspace_token::mint(
@@ -196,41 +197,12 @@ async fn a_blob_put_without_a_length_is_stored() {
         .await
         .expect("response");
 
-    assert_eq!(response.status(), StatusCode::CREATED);
-}
-
-/// A blob PUT with no length takes the whole budget: with one byte of it
-/// held elsewhere, it waits [`BLOB_PUT_BUDGET_WAIT`] and gets 503, its body
-/// unread. The clock is paused, so the wait passes as soon as nothing else
-/// can run.
-#[tokio::test(start_paused = true)]
-async fn a_blob_put_without_a_length_needs_the_whole_budget() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let state = bare_state(tmp.path());
-    let _one_byte = state
-        .blob_put_budget
-        .clone()
-        .try_acquire_many_owned(1)
-        .expect("the budget starts full");
-    let token = workspace_token::mint(
-        b"export-secret",
-        &workspace_token::browse_claims(i64::MAX / 2),
+    assert_eq!(response.status(), StatusCode::LENGTH_REQUIRED);
+    assert_eq!(
+        state.blob_put_budget.available_permits(),
+        BLOB_PUT_BUDGET_BYTES as usize,
+        "a refused PUT took none of the budget"
     );
-
-    let polled = Arc::new(AtomicBool::new(false));
-    let request = axum::http::Request::builder()
-        .method("PUT")
-        .uri(format!("/v1/cas/blobs/{}", hash_hex(b"{}")))
-        .header(WORKSPACE_TOKEN_HEADER, token)
-        .body(watched_body(&polled))
-        .expect("request");
-    let response = build_router(state.clone())
-        .oneshot(request)
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(!polled.load(Ordering::SeqCst), "the body was read");
 }
 
 /// A blob PUT whose body stops arriving is dropped with 408 after
