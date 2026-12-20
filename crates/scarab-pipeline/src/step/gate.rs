@@ -158,7 +158,7 @@ pub enum OriginKind {
     /// in front of every root Step of a Run of fork code (ADR-0086 §9): a
     /// `manual` gate, `name` is the setting that applied, `content_hash` is
     /// empty. It is never an Environment approval gate
-    /// ([`StepSpec::counts_as_environment_approval_gate`]). This release
+    /// ([`StepSpec::counts_as_environment_approval_gate`](super::StepSpec::counts_as_environment_approval_gate)). This release
     /// only reads it, so that it can load and hold such a Run created by a
     /// later release; nothing here writes it.
     ForkRunApprovalGate,
@@ -168,7 +168,7 @@ pub enum OriginKind {
 /// a stored IR as JSON.
 pub const FORK_RUN_APPROVAL_GATE_KIND: &str = "fork_run_approval_gate";
 
-/// One link of a compiled Step's [`origin`](StepSpec::origin).
+/// One link of a compiled Step's [`origin`](super::StepSpec::origin).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OriginEntry {

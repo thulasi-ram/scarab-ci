@@ -121,7 +121,7 @@ pub struct StepSpec {
     pub invoke: Option<Invoke>,
     /// Inputs supplied to an invoked library (ADR-0038), `name → value`. Only
     /// meaningful on an [`invoke`](StepSpec::invoke) step. Validated at compile
-    /// against the library's [`Interface::inputs`] (every required input present,
+    /// against the library's [`Interface::inputs`](crate::params::Interface::inputs) (every required input present,
     /// no unknown extras), then injected into every inlined step as a
     /// `SCARAB_PARAM_<NAME>` env var (ADR-0008's param convention). Consumed by
     /// inlining — no compiled step retains it.

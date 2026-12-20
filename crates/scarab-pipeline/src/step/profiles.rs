@@ -163,7 +163,7 @@ impl<'de> Deserialize<'de> for PlacementProfiles {
 /// bundle mapping a `name` → concrete Kubernetes placement (nodeSelector /
 /// tolerations / runtimeClass / annotations — an *opaque overlay*). It lives in
 /// Scarab operator config, **not** in a pipeline; a step references it *by name*
-/// via [`StepSpec::placement_profiles`]. Kept here as the authoring-side shape so
+/// via [`StepSpec::placement_profiles`](super::StepSpec::placement_profiles). Kept here as the authoring-side shape so
 /// the executor and config layers share one definition.
 ///
 /// It is *where a step lands* — not an `Environment` (deploy governance) and not

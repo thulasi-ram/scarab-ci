@@ -48,7 +48,7 @@ pub struct ServiceSpec {
     /// pattern (ADR-0058 governance). Ignored when [`run_as_root`](Self::run_as_root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as_user: Option<u32>,
-    /// Self-service escape hatch (mirrors [`StepSecurity::run_as_root`]): run the
+    /// Self-service escape hatch (mirrors [`StepSecurity::run_as_root`](super::StepSecurity::run_as_root)): run the
     /// service as uid 0. Sandbox-bound — caps-dropped, unprivileged,
     /// seccomp-confined — so root here does not escape. Default `false`: the
     /// restricted non-root baseline. Deliberately *not* the default path.
@@ -59,7 +59,7 @@ pub struct ServiceSpec {
 impl ServiceSpec {
     /// Whether the service runs as uid 0, by `run_as_root: true` or by
     /// `run_as_user: 0`: one self-service request, which the executor applies
-    /// without `runAsNonRoot` (as [`StepSecurity::runs_as_root`] for a Step).
+    /// without `runAsNonRoot` (as [`StepSecurity::runs_as_root`](super::StepSecurity::runs_as_root) for a Step).
     pub fn runs_as_root(&self) -> bool {
         self.run_as_root || self.run_as_user == Some(0)
     }
@@ -121,7 +121,7 @@ fn default_http_path() -> String {
 }
 
 /// A **shared service** (ADR-0058): a pipeline-level, Run-scoped standalone
-/// service instance that Steps opt into via [`StepSpec::uses`]. It reuses the
+/// service instance that Steps opt into via [`StepSpec::uses`](super::StepSpec::uses). It reuses the
 /// slice-1 [`ServiceSpec`] shape (image/command/args/env/ports/`ready:`) and adds
 /// the `name` that becomes both the opt-in key and the hostname a consuming
 /// Step resolves through its Pod's hosts file (`<name>:<port>`). Distinct from a per-Step sidecar: a shared service is a
