@@ -645,7 +645,7 @@ fn outside_filter(step: &str, coordinate: &str, path: &str) -> String {
 /// another Step's Result, in `all`, `exists`, `exists_one` or `map` over
 /// the legs, is refused in `approve_when` and `skip_when`: when the value
 /// matches no leg, `all` holds whatever the legs did. However the
-/// comparison is reached: a two-variable macro, `run.steps`, a value built
+/// comparison is reached: `run.steps`, a value built
 /// by another macro, a map literal, `in` a list-valued Result. Inside
 /// `filter(...)` it compiles, and the Run decides a filter that keeps no
 /// leg; so do a literal and another leg's coordinate.
@@ -674,8 +674,6 @@ fn a_coordinate_compared_with_a_run_value_outside_a_filter_is_refused() {
             "!outputs.plan.exists(i, i.matrix.phase == VALUE && i.results.changes != 0)",
             "outputs.plan.exists_one(i, VALUE == i.matrix.phase)",
             "size(outputs.plan.map(i, i.matrix.phase in [VALUE, 'base'])) > 0",
-            // The entry of a two-variable macro is its second variable.
-            "outputs.plan.all(n, i, i.matrix.phase != VALUE || i.results.changes == 0)",
             // A value another macro builds from it.
             "outputs.plan.exists(i, i.matrix.phase in [VALUE].map(p, p))",
             // A key of a map literal.

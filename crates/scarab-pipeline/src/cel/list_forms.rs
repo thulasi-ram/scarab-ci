@@ -1217,13 +1217,17 @@ fn outside_walk(
             outside_walk(&c.accu_init, bound, out);
             let mut inner = bound.clone();
             inner.insert(c.accu_var.clone(), MacroVar::Other);
-            inner.insert(c.iter_var.clone(), MacroVar::Other);
-            // Over a list, a two-variable macro binds the index first.
-            let entry = c.iter_var2.as_ref().unwrap_or(&c.iter_var);
-            if let Some(list) = list_range(&c.iter_range) {
-                let filter = filter_condition(c).is_some();
-                inner.insert(entry.clone(), MacroVar::Entry { list, filter });
-            }
+            // The parser expands only one-variable `all`, `exists`,
+            // `exists_one`, `filter` and `map`: `all(n, i, ...)` stays a call,
+            // which `list_uses` refuses in an `approve_when`.
+            let var = match list_range(&c.iter_range) {
+                Some(list) => MacroVar::Entry {
+                    list,
+                    filter: filter_condition(c).is_some(),
+                },
+                None => MacroVar::Other,
+            };
+            inner.insert(c.iter_var.clone(), var);
             for part in [&c.loop_cond, &c.loop_step, &c.result] {
                 outside_walk(part, &inner, out);
             }

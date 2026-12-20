@@ -1347,21 +1347,11 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
                 "outputs.plan.exists(i, size(i) > 2)",
                 "uses the entry `i` of `outputs.plan` whole",
             ),
-            // A two-variable macro over the list binds a leg's place.
+            // `all(n, i, ...)` is a call, not a macro: it takes the list whole.
             (
                 declared,
                 "outputs.plan.all(n, i, i.status == 'succeeded')",
                 "uses the list `outputs.plan` whole",
-            ),
-            (
-                declared,
-                "size(outputs) > 0 && outputs.plan.all(i, i.status == 'succeeded')",
-                "reads `outputs` whole; name the Step you read, `outputs.<id>`",
-            ),
-            (
-                declared,
-                "outputs['pl' + 'an'].all(i, i.status == 'succeeded')",
-                "reads `outputs` with a computed name; name the Step you read",
             ),
             (
                 "",
@@ -1375,6 +1365,31 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
                     |d| d.starts_with(&format!("step `{gate}`: `gate.approve_when` "))
                         && d.contains(why)
                 ),
+                "{gate}: {condition}: {e:?}"
+            );
+        }
+        // `outputs` read whole or with a computed name names no Step. A
+        // library refuses it when it binds the library's names, before the
+        // list forms are checked.
+        for (condition, why) in [
+            (
+                "size(outputs) > 0 && outputs.plan.all(i, i.status == 'succeeded')",
+                "reads `outputs` whole; name the Step you read, `outputs.<id>`",
+            ),
+            (
+                "outputs['pl' + 'an'].all(i, i.status == 'succeeded')",
+                "reads `outputs` with a computed name; name the Step you read",
+            ),
+        ] {
+            let why = if in_library {
+                "reads `outputs` in a form the compiler cannot resolve to a Step"
+            } else {
+                why
+            };
+            let e = refused(declared, condition);
+            assert!(
+                e.iter()
+                    .any(|d| d.contains(&format!("step `approve`: `gate.approve_when` {why}"))),
                 "{gate}: {condition}: {e:?}"
             );
         }
