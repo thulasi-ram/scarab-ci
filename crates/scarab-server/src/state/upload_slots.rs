@@ -13,20 +13,19 @@
 //! client that goes away, a body that times out or a handler that returns
 //! early frees it.
 //!
-//! A file download reads the whole file into memory too, but takes its own
-//! slots ([`DownloadLimits`]), so people who may only read cannot use up the
-//! slots uploads and dispatches need. A download's slot lives in its
-//! response body ([`DownloadSlot::into_body`]): it is held until the client
-//! has read the last byte, goes away, or runs out of
-//! [`DownloadLimits::send_timeout`].
+//! A file download streams the file from the store chunk by chunk, holding
+//! one chunk at a time and a read open on the store. It takes its own slots
+//! ([`DownloadLimits`]), so people who may only read cannot use up the slots
+//! uploads and dispatches need. A download's slot lives in its response
+//! body ([`DownloadSlot::into_body`]): it is held until the client has read
+//! the last byte, goes away, or runs out of [`DownloadLimits::send_timeout`].
 
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
+use scarab_storage::ChunkedRead;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The upload endpoint's limits.
@@ -170,8 +169,8 @@ impl Drop for UploadSlot {
     }
 }
 
-/// File downloads' limits, apart from uploads': a download holds the whole
-/// file in memory while the client reads it.
+/// File downloads' limits, apart from uploads': a download holds a read
+/// open on the store while the client reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DownloadLimits {
     /// Downloads one person may have in progress on this replica.
@@ -179,7 +178,7 @@ pub struct DownloadLimits {
     /// Downloads this replica sends at once, everyone's together.
     pub replica: usize,
     /// How long a client has to read a downloaded file. Past it the body
-    /// ends with an error, and its bytes and slot are released even when
+    /// ends with an error, and its read and slot are released even when
     /// the client reads nothing more.
     pub send_timeout: Duration,
 }
@@ -236,18 +235,16 @@ pub(crate) struct DownloadSlot {
     send_timeout: Duration,
 }
 
-/// The size of the pieces a download body hands to the connection: it is
-/// asked for the next one only as the client reads, so the slot is held
-/// until the client has the file.
-const DOWNLOAD_CHUNK: usize = 64 * 1024;
-
 impl DownloadSlot {
-    /// `bytes` as a response body that holds this slot until the
-    /// connection has taken the last piece, the client goes away (the body
-    /// is dropped), or the send timeout passes: then the bytes and the slot
-    /// are dropped, and the body ends with an error.
-    pub(crate) fn into_body(self, bytes: Vec<u8>) -> Body {
-        Body::from_stream(self.hold(bytes))
+    /// `read` as a response body that holds this slot until the read ends
+    /// (its last chunk is taken, or as many bytes as its length are sent),
+    /// the client goes away (the body is dropped), or the send timeout
+    /// passes: then the read and the slot are dropped, and the body ends
+    /// with an error. A read error ends the body with an error too, so the
+    /// connection is cut and the client sees a short body, never one that
+    /// looks complete.
+    pub(crate) fn into_body(self, read: ChunkedRead) -> Body {
+        Body::from_stream(self.hold(read))
     }
 
     /// The body as a stream. The deadline is fixed here, when the response
@@ -255,81 +252,134 @@ impl DownloadSlot {
     /// timer task that starts late, or a body the connection never polls
     /// (a client that stopped reading), still lets go at the deadline. A
     /// body that is polled checks the deadline itself as well.
-    fn hold(self, bytes: Vec<u8>) -> HeldBody {
-        let len = bytes.len();
+    fn hold(
+        self,
+        read: ChunkedRead,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
         let deadline = tokio::time::Instant::now() + self.send_timeout;
+        let len = read.size();
         let held = Arc::new(Mutex::new(Some(Held {
-            bytes: Bytes::from(bytes),
+            read: Some(read),
             _slot: self.slot,
         })));
         let timer = Arc::downgrade(&held);
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
             if let Some(held) = timer.upgrade() {
-                held.lock().unwrap_or_else(|e| e.into_inner()).take();
+                release(&held);
             }
         });
-        HeldBody {
+        let sending = Sending {
             held,
             sent: 0,
             len,
             deadline,
-        }
+        };
+        futures::stream::unfold(Some(sending), |state| async move {
+            let mut sending = state?;
+            match sending.next().await {
+                Ok(Some(chunk)) if sending.len == Some(sending.sent) => {
+                    release(&sending.held);
+                    Some((Ok(chunk), None))
+                }
+                Ok(Some(chunk)) => Some((Ok(chunk), Some(sending))),
+                Ok(None) => {
+                    release(&sending.held);
+                    None
+                }
+                Err(e) => {
+                    release(&sending.held);
+                    Some((Err(e), None))
+                }
+            }
+        })
     }
 }
 
-/// What a download body holds until it is sent: the bytes and the slot.
+/// What a download body holds until it is sent: the read and the slot.
+/// The read is out of it while a chunk is being read.
 struct Held {
-    bytes: Bytes,
+    read: Option<ChunkedRead>,
     _slot: UploadSlot,
 }
 
-/// A download's body: the file in [`DOWNLOAD_CHUNK`] pieces. The last piece
-/// releases the bytes and the slot; a timed-out body ends with an error.
-struct HeldBody {
+/// Drop the read and the slot.
+fn release(held: &Mutex<Option<Held>>) {
+    held.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// A download body being sent.
+struct Sending {
     held: Arc<Mutex<Option<Held>>>,
-    sent: usize,
-    len: usize,
+    sent: u64,
+    len: Option<u64>,
     deadline: tokio::time::Instant,
 }
 
-impl futures::Stream for HeldBody {
-    type Item = Result<Bytes, std::io::Error>;
-
-    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = &mut *self;
-        if this.sent >= this.len {
-            this.held.lock().unwrap_or_else(|e| e.into_inner()).take();
-            return Poll::Ready(None);
-        }
-        let mut held = this.held.lock().unwrap_or_else(|e| e.into_inner());
-        if tokio::time::Instant::now() >= this.deadline {
-            held.take();
-        }
-        let Some(h) = held.as_ref() else {
-            this.sent = this.len;
-            return Poll::Ready(Some(Err(std::io::Error::new(
+impl Sending {
+    /// The next chunk, `None` at the end, or why the body ends here.
+    async fn next(&mut self) -> Result<Option<Bytes>, std::io::Error> {
+        let timed_out = || {
+            std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "the download was not read in time",
-            ))));
+            )
         };
-        let end = (this.sent + DOWNLOAD_CHUNK).min(this.len);
-        let chunk = h.bytes.slice(this.sent..end);
-        this.sent = end;
-        if end == this.len {
-            held.take();
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err(timed_out());
         }
-        Poll::Ready(Some(Ok(chunk)))
+        let taken = self
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .and_then(|h| h.read.take());
+        let Some(mut read) = taken else {
+            return Err(timed_out());
+        };
+        let chunk = match tokio::time::timeout_at(self.deadline, read.next_chunk()).await {
+            Err(_) => return Err(timed_out()),
+            Ok(Err(e)) => {
+                // The text may name the Data Depot's address: logged, and
+                // the body ends with a fixed one.
+                tracing::warn!(error = %e, "file download: the read failed after the first byte");
+                return Err(std::io::Error::other("the file could not be read"));
+            }
+            Ok(Ok(None)) => return Ok(None),
+            Ok(Ok(Some(chunk))) => chunk,
+        };
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = held.as_mut() else {
+            // The timer let go while the chunk was being read.
+            return Err(timed_out());
+        };
+        h.read = Some(read);
+        self.sent += chunk.len() as u64;
+        Ok(Some(Bytes::from(chunk)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use futures::StreamExt as _;
+    use scarab_storage::{ChunkSource, StorageError};
 
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// A read that hands out `chunks` in order, with its length known.
+    fn read_of(chunks: Vec<Vec<u8>>) -> ChunkedRead {
+        struct Chunks(std::collections::VecDeque<Vec<u8>>);
+        #[async_trait::async_trait]
+        impl ChunkSource for Chunks {
+            async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+                Ok(self.0.pop_front())
+            }
+        }
+        let len = chunks.iter().map(|c| c.len() as u64).sum();
+        ChunkedRead::new(Some(len), Box::new(Chunks(chunks.into())))
+    }
 
     /// One download per person, sent within [`TIMEOUT`].
     fn one_each() -> DownloadSlots {
@@ -356,14 +406,45 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_read_body_releases_its_slot_with_the_last_piece() {
         let slots = one_each();
-        let mut body = slots
+        let body = slots
             .try_take("wes")
             .unwrap()
-            .hold(vec![7; DOWNLOAD_CHUNK + 1]);
-        assert_eq!(body.next().await.unwrap().unwrap().len(), DOWNLOAD_CHUNK);
+            .hold(read_of(vec![vec![7; 1024], vec![7]]));
+        let mut body = std::pin::pin!(body);
+        assert_eq!(body.next().await.unwrap().unwrap().len(), 1024);
         assert!(!free(&slots), "held while a piece is unsent");
         assert_eq!(body.next().await.unwrap().unwrap().len(), 1);
         assert!(free(&slots), "released with the last piece");
+        assert!(body.next().await.is_none());
+    }
+
+    /// A read that fails after its first chunk ends the body with an error
+    /// (the connection is cut, so the client sees a short body) and lets go
+    /// of the slot.
+    /// Kills: a body that ends cleanly on a read error, which a client takes
+    /// for the whole file.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_error_mid_body_ends_it_with_an_error() {
+        struct FailsAfterOne(bool);
+        #[async_trait::async_trait]
+        impl ChunkSource for FailsAfterOne {
+            async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(StorageError::Backend("http://depot:8080 reset".into()));
+                }
+                Ok(Some(vec![7; 1024]))
+            }
+        }
+        let slots = one_each();
+        let body = slots
+            .try_take("wes")
+            .unwrap()
+            .hold(ChunkedRead::new(Some(4096), Box::new(FailsAfterOne(false))));
+        let mut body = std::pin::pin!(body);
+        assert_eq!(body.next().await.unwrap().unwrap().len(), 1024);
+        let err = body.next().await.unwrap().unwrap_err();
+        assert!(!err.to_string().contains("depot"), "{err}");
+        assert!(free(&slots), "released on the error");
         assert!(body.next().await.is_none());
     }
 
@@ -375,10 +456,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_slow_body_ends_with_an_error_at_the_deadline() {
         let slots = one_each();
-        let mut body = slots
+        let body = slots
             .try_take("wes")
             .unwrap()
-            .hold(vec![7; 2 * DOWNLOAD_CHUNK]);
+            .hold(read_of(vec![vec![7; 1024], vec![7; 1024]]));
+        let mut body = std::pin::pin!(body);
         assert!(body.next().await.unwrap().is_ok());
         assert!(!free(&slots));
 
@@ -397,7 +479,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_body_never_polled_releases_its_slot_at_the_deadline() {
         let slots = one_each();
-        let body = slots.try_take("wes").unwrap().hold(vec![7; 16]);
+        let body = slots
+            .try_take("wes")
+            .unwrap()
+            .hold(ChunkedRead::whole(vec![7; 16]));
         assert!(!free(&slots));
 
         tokio::time::advance(TIMEOUT).await;

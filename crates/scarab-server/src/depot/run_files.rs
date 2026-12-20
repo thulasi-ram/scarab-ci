@@ -11,7 +11,9 @@
 use std::time::Duration;
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
-use scarab_storage::{content_identity_of, Cas, StorageError, TreeEntry, TreeHash, TreeTarget};
+use scarab_storage::{
+    content_identity_of, BlobHash, Cas, ChunkedRead, StorageError, TreeEntry, TreeHash, TreeTarget,
+};
 use scarab_workspace_client::{
     run_file_fence_step, DrainPostOutcome, DrainRecord, HttpTuning, WorkspaceClient,
     RUN_FILE_FENCE_ATTEMPT,
@@ -224,10 +226,34 @@ pub(crate) async fn read_run_file(
     root: TreeHash,
     path: &str,
 ) -> Result<Vec<u8>, ReadFailed> {
-    let read_err = |e: StorageError| match e {
+    let blob = run_file_blob(cas, root, path).await?;
+    cas.get_blob(&blob).await.map_err(read_failed)
+}
+
+/// [`read_run_file`] for a caller that passes the bytes on: the blob's
+/// address, and the blob read in chunks. A blob that is gone is
+/// [`ReadFailed::Expired`] here, before any chunk; an error from a later
+/// chunk is the caller's to handle.
+pub(crate) async fn open_run_file(
+    cas: &dyn Cas,
+    root: TreeHash,
+    path: &str,
+) -> Result<(BlobHash, ChunkedRead), ReadFailed> {
+    let blob = run_file_blob(cas, root, path).await?;
+    let read = cas.open_blob(&blob).await.map_err(read_failed)?;
+    Ok((blob, read))
+}
+
+/// A store error as a [`ReadFailed`]: NotFound is an expired file.
+fn read_failed(e: StorageError) -> ReadFailed {
+    match e {
         StorageError::NotFound => ReadFailed::Expired,
         other => ReadFailed::Store(other),
-    };
+    }
+}
+
+/// The address of the blob at `path` under `root`.
+async fn run_file_blob(cas: &dyn Cas, root: TreeHash, path: &str) -> Result<BlobHash, ReadFailed> {
     let mut cursor = TreeTarget::Tree(root);
     for seg in path.split('/').filter(|s| !s.is_empty()) {
         let TreeTarget::Tree(tree) = cursor else {
@@ -236,14 +262,14 @@ pub(crate) async fn read_run_file(
         cursor = cas
             .tree_entries(&tree)
             .await
-            .map_err(read_err)?
+            .map_err(read_failed)?
             .into_iter()
             .find(|e| e.name == seg)
             .ok_or(ReadFailed::NoEntry)?
             .target;
     }
     match cursor {
-        TreeTarget::Blob(blob) => cas.get_blob(&blob).await.map_err(read_err),
+        TreeTarget::Blob(blob) => Ok(blob),
         TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
     }
 }

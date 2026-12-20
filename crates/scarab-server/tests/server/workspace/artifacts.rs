@@ -151,6 +151,70 @@ async fn artifacts_are_listed_and_downloadable() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
+/// A download streams from the object store: a 100 KiB artifact in the
+/// local-directory store (read in 8 KiB chunks) comes back whole, with the
+/// object's length as `Content-Length` and its recorded content type. An
+/// artifact whose object is gone is still 404, as nothing has been sent.
+/// Kills: a stream that drops or repeats a chunk; a missing or wrong
+/// `Content-Length`; a 200 with an empty body for a missing object.
+#[tokio::test]
+async fn an_artifact_download_streams_the_whole_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(scarab_storage_s3::S3Storage::local(dir.path()).unwrap());
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let logs = Arc::new(LogService::new(store.clone(), db.clone()));
+    let run = RunId("r1".into());
+    db.seed_run(&run, RunStatus::Succeeded);
+    let data: Vec<u8> = (0..100 * 1024).map(|i| (i % 251) as u8).collect();
+    let meta = |name: &str| ArtifactMeta {
+        name: name.into(),
+        size: data.len() as u64,
+        content_type: "application/zip".into(),
+        object_key: format!("artifacts/r1/{name}"),
+    };
+    store
+        .put("artifacts/r1/dist.zip", data.clone())
+        .await
+        .unwrap();
+    db.put_artifacts(
+        &run,
+        &StepId("build".into()),
+        &AttemptId("a1".into()),
+        true,
+        &[meta("dist.zip"), meta("gone.zip")],
+        Timestamp(1),
+    )
+    .await
+    .unwrap();
+    let app = router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_artifact_store(store.clone()),
+    );
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+
+    let resp = get("/v1/runs/r1/artifacts/dist.zip").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    assert_eq!(header("content-length"), Some(data.len().to_string()));
+    assert_eq!(header("content-type").as_deref(), Some("application/zip"));
+    assert_eq!(body_bytes(resp).await, data);
+
+    let resp = get("/v1/runs/r1/artifacts/gone.zip").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
 /// ADR-0056: a retry never destroys a prior attempt's artifact version. The
 /// failed attempt's `report.txt` (the evidence of what the retry recovered
 /// from) stays listed and downloadable by exact version; the bare
