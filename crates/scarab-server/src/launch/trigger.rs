@@ -1057,8 +1057,9 @@ fn declared_pipeline_name(yaml: &str, path: &str) -> String {
         #[serde(default)]
         name: Option<String>,
     }
-    scarab_yaml::from_str::<ShallowName>(yaml)
-        .ok()
+    (yaml.len() <= scarab_pipeline::MAX_SOURCE_BYTES)
+        .then(|| scarab_yaml::from_str::<ShallowName>(yaml).ok())
+        .flatten()
         .and_then(|s| s.name)
         .unwrap_or_else(|| bare_pipeline_name(path))
 }

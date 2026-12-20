@@ -80,7 +80,7 @@ impl std::error::Error for Error {}
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     check_text(text)?;
     let path = RefCell::new(None::<String>);
-    serde_saphyr::with_deserializer_from_str_with_options(text, options(), |de| {
+    serde_saphyr::with_deserializer_from_str_with_options(text, options(text.len()), |de| {
         serde_path_to_error::deserialize(de).map_err(|e| {
             *path.borrow_mut() = shown_path(e.path(), e.inner());
             e.into_inner()
@@ -96,15 +96,15 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
 }
 
 /// The field path to show for `e`, or `None` at the document root. An
-/// error about a key (unknown or written twice) is shown at the mapping that
-/// holds it: serde_path_to_error records a key before the key is accepted,
-/// and the key may be a value written where a key belongs. The message names
-/// the key once, as serde's own wording does.
+/// unknown key is shown at the mapping that holds it: serde_path_to_error
+/// records a key before the key is accepted, and the key may be a value
+/// written where a key belongs. The message names the key once, as serde's
+/// own wording does. A key written twice is refused before serde sees it, so
+/// its path is already the mapping's.
 fn shown_path(path: &serde_path_to_error::Path, e: &serde_saphyr::Error) -> Option<String> {
     let about_a_key = matches!(
         e.without_snippet(),
         serde_saphyr::Error::SerdeUnknownField { .. }
-            | serde_saphyr::Error::DuplicateMappingKey { .. }
     );
     let mut segments: Vec<_> = path.iter().collect();
     // A parse error comes before any field is entered: serde_path_to_error
@@ -133,12 +133,24 @@ fn shown_path(path: &serde_path_to_error::Path, e: &serde_saphyr::Error) -> Opti
 /// Writes `value` as YAML that [`from_str`] reads back to the same value:
 /// one line per scalar (no folded block scalars), and strings that YAML 1.1
 /// would read as another type quoted.
+///
+/// The text is read back and compared with `value`: a string the writer
+/// leaves unquoted can still read as another type (text padded with a
+/// no-break space reads as a number), and one holding U+FFFE is written raw
+/// and then refused. Such a value is an error here, not a different value
+/// later.
 pub fn to_string<T: Serialize>(value: &T) -> Result<String, String> {
-    serde_saphyr::to_string_with_options(
+    let text = serde_saphyr::to_string_with_options(
         value,
         serde_saphyr::ser_options! { prefer_block_scalars: false },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    let written = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    match from_str::<serde_json::Value>(&text) {
+        Ok(read) if read == written => Ok(text),
+        Ok(_) => Err("the value does not read back as written in YAML".into()),
+        Err(e) => Err(format!("the value does not read back in YAML: {e}")),
+    }
 }
 
 /// Refuses a text with no document, or with a character YAML does not
@@ -148,9 +160,11 @@ pub fn to_string<T: Serialize>(value: &T) -> Result<String, String> {
 /// does not check it.
 pub fn check_text(text: &str) -> Result<(), Error> {
     if let Some((at, c)) = text.char_indices().find(|&(_, c)| !allowed(c)) {
-        let line = text[..at].matches('\n').count() as u64 + 1;
-        let column = text[..at]
-            .rsplit('\n')
+        // YAML ends a line at LF, CRLF or a lone CR.
+        let before = &text[..at];
+        let line = before.replace("\r\n", "\n").matches(['\n', '\r']).count() as u64 + 1;
+        let column = before
+            .rsplit(['\n', '\r'])
             .next()
             .map_or(0, |l| l.chars().count()) as u64
             + 1;
@@ -163,6 +177,15 @@ pub fn check_text(text: &str) -> Result<(), Error> {
                 u32::from(c)
             ),
             location: Some((line, column)),
+        });
+    }
+    if let Some(line) = content_after_document_end(text) {
+        return Err(Error {
+            path: None,
+            message: "the YAML has text after the document end marker `...`; \
+                      remove it or make it a comment"
+                .into(),
+            location: Some((line, 1)),
         });
     }
     if holds_no_document(text) {
@@ -186,14 +209,40 @@ fn allowed(c: char) -> bool {
 /// Whether `text` is only blank lines and comments, after one optional
 /// byte order mark: the texts [`from_str`] refuses as holding no document.
 pub fn holds_no_document(text: &str) -> bool {
+    // Lines end at LF, CRLF or a lone CR, as YAML reads them. A document
+    // end marker (`...`) with no document before it holds none either.
     text.strip_prefix('\u{feff}')
         .unwrap_or(text)
-        .lines()
+        .split(['\n', '\r'])
         .map(str::trim)
-        .all(|l| l.is_empty() || l.starts_with('#'))
+        .all(|l| l.is_empty() || l.starts_with('#') || l == "...")
 }
 
-fn options() -> serde_saphyr::Options {
+/// The 1-based line of the first line after a document end marker (`...`
+/// at the start of a line) that is not blank or a comment. serde-saphyr
+/// ignores text there when it does not scan; libyaml refused it, and so does
+/// this reader. A second document there is refused by the parse as well.
+fn content_after_document_end(text: &str) -> Option<u64> {
+    let mut ended = false;
+    // Lines end at LF, CRLF or a lone CR.
+    for (i, line) in text.replace("\r\n", "\n").split(['\n', '\r']).enumerate() {
+        let is_end = line
+            .strip_prefix("...")
+            .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with('#'));
+        if is_end {
+            ended = true;
+        } else if ended && !(line.trim().is_empty() || line.trim_start().starts_with('#')) {
+            return Some(i as u64 + 1);
+        }
+    }
+    None
+}
+
+/// The options every read uses, for a text `len` bytes long. The scalar
+/// budget counts text an alias repeats; it is four times the text, at least
+/// 1 MiB and at most serde-saphyr's 64 MiB, so a 1 MiB file cannot expand
+/// into 64 MiB of strings.
+fn options(len: usize) -> serde_saphyr::Options {
     serde_saphyr::options! {
         strict_booleans: true,
         duplicate_keys: DuplicateKeyPolicy::Error,
@@ -203,6 +252,7 @@ fn options() -> serde_saphyr::Options {
         budget: serde_saphyr::budget! {
             max_depth: MAX_DEPTH,
             enforce_alias_anchor_ratio: true,
+            max_total_scalar_bytes: len.saturating_mul(4).clamp(1 << 20, 64 << 20),
         },
     }
 }
@@ -246,7 +296,7 @@ mod tests {
         ] {
             let e = from_str::<Doc>(&format!("name: \"a{c}b\"\n")).unwrap_err();
             assert!(e.to_string().contains("does not allow"), "{c:?}: {e}");
-            assert_eq!(e.location(), Some((1, 10)), "{c:?}");
+            assert_eq!(e.location(), Some((1, 9)), "{c:?}");
         }
         let doc: Doc = from_str("name: \"a\tb\"\r\nwith: {}\r\n").unwrap();
         assert_eq!(doc.name, "a\tb");
@@ -255,10 +305,20 @@ mod tests {
 
     #[test]
     fn a_text_with_no_document_is_refused() {
-        for text in ["", "  \n\n", "# only a comment\n", "\u{feff}# c\n  # d\n"] {
+        for text in [
+            "",
+            "  \n\n",
+            "# only a comment\n",
+            "\u{feff}# c\n  # d\n",
+            "# c\r# d\r",
+            "...\n",
+        ] {
             let e = from_str::<Doc>(text).unwrap_err();
             assert_eq!(e.to_string(), "the YAML holds no document", "{text:?}");
         }
+        // Lone CR line ends: the comment ends at the CR.
+        let doc: Doc = from_str("# c\rname: a\r").unwrap();
+        assert_eq!(doc.name, "a");
     }
 
     #[test]
@@ -319,6 +379,41 @@ mod tests {
         let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
         assert!(from_str::<serde_json::Value>(&deep(MAX_DEPTH)).is_ok());
         assert!(from_str::<serde_json::Value>(&deep(MAX_DEPTH + 1)).is_err());
+    }
+
+    #[test]
+    fn text_after_the_document_end_is_refused() {
+        let e = from_str::<Doc>("name: good\n...\n@@@\n").unwrap_err();
+        assert!(e.to_string().contains("after the document end"), "{e}");
+        assert_eq!(e.location(), Some((3, 1)));
+        let e = from_str::<Doc>("name: good\r\n...\r\n@@@\r\n").unwrap_err();
+        assert_eq!(e.location(), Some((3, 1)));
+        let doc: Doc = from_str("name: good\n... # end\n# a comment\n\n").unwrap();
+        assert_eq!(doc.name, "good");
+    }
+
+    #[test]
+    fn aliases_cannot_repeat_text_past_four_times_the_file() {
+        let big = "x".repeat(300_000);
+        let aliases = "  - *s\n".repeat(20);
+        let text = format!("v:\n  - &s \"{big}\"\n{aliases}");
+        assert!(from_str::<serde_json::Value>(&text).is_err());
+        let text = format!("v:\n  - &s \"{big}\"\n  - *s\n");
+        assert!(from_str::<serde_json::Value>(&text).is_ok());
+    }
+
+    #[test]
+    fn include_and_properties_stay_text() {
+        // Both are serde-saphyr features that must stay off: `!include`
+        // would read a file, `${X}` would read the environment.
+        let v: serde_json::Value = from_str("a: !include /etc/passwd\nb: ${HOME}\n").unwrap();
+        assert_eq!(v, serde_json::json!({ "a": "/etc/passwd", "b": "${HOME}" }));
+    }
+
+    #[test]
+    fn a_value_that_would_not_read_back_is_not_written() {
+        assert!(to_string(&serde_json::json!({ "a": "\u{a0}1" })).is_err());
+        assert!(to_string(&serde_json::json!({ "a": "x\u{fffe}" })).is_err());
     }
 
     #[test]

@@ -13,6 +13,5 @@ serde = { workspace = true }
 # off), already in the tree through kube.
 serde-saphyr = { workspace = true }
 serde_path_to_error = { workspace = true }
-
-[dev-dependencies]
+# `to_string` reads its text back and compares it with the value as JSON.
 serde_json = { workspace = true }

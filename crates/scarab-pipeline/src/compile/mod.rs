@@ -783,6 +783,9 @@ fn calls_join(ir: &PipelineIr) -> bool {
 /// authority that turns those into diagnostics. This function only answers
 /// "what is safe to fetch?".
 pub fn invoke_refs(yaml: &str) -> Vec<String> {
+    if yaml.len() > MAX_SOURCE_BYTES {
+        return Vec::new();
+    }
     let Ok(authored) = scarab_yaml::from_str::<PipelineIr>(yaml) else {
         return Vec::new();
     };
@@ -807,7 +810,9 @@ pub fn is_library(yaml: &str) -> bool {
         #[serde(default)]
         kind: Option<PipelineKind>,
     }
-    scarab_yaml::from_str::<ShallowKind>(yaml).is_ok_and(|k| k.kind == Some(PipelineKind::Library))
+    yaml.len() <= MAX_SOURCE_BYTES
+        && scarab_yaml::from_str::<ShallowKind>(yaml)
+            .is_ok_and(|k| k.kind == Some(PipelineKind::Library))
 }
 
 /// For a check with no server (`scarab validate` offline): a stand-in for
@@ -1049,6 +1054,12 @@ pub fn triggers_of(yaml: &str) -> Result<Triggers, PipelineError> {
     struct ShallowOn {
         #[serde(default, rename = "on")]
         on: Triggers,
+    }
+    if yaml.len() > MAX_SOURCE_BYTES {
+        return Err(PipelineError::Validation(vec![source_too_large(
+            "the pipeline file",
+            yaml.len(),
+        )]));
     }
     scarab_yaml::from_str::<ShallowOn>(yaml)
         .map(|s| s.on)

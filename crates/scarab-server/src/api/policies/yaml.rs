@@ -297,6 +297,11 @@ fn scan(text: &str) -> Scan {
         let opened = match event {
             Event::Scalar(text, ScalarStyle::Plain, ..) => {
                 if is_key {
+                    // The parser gives an empty node the text `~`; its
+                    // span is empty.
+                    if span.is_empty() {
+                        return refused(Refused::Key(NotAString::Scalar(String::new(), "null")));
+                    }
                     if let Some(kind) = plain_type(&text) {
                         return refused(Refused::Key(NotAString::Scalar(text.into_owned(), kind)));
                     }
@@ -323,14 +328,17 @@ fn scan(text: &str) -> Scan {
     Scan::Clean { documents }
 }
 
-/// The 1-based line of the first `%YAML` or `%TAG` directive. No parse
-/// event carries a `%TAG` directive, so this reads the scanner's tokens. A
+/// The 1-based line of the first directive (`%YAML`, `%TAG`, or a reserved
+/// one such as `%FOO`). No parse event carries a `%TAG` or reserved
+/// directive, so this reads the scanner's tokens. A
 /// syntax error ends the tokens early; the parse that follows reports it.
 fn directive_line(text: &str) -> Option<usize> {
     Scanner::new(StrInput::new(text)).find_map(|Token(span, kind)| {
         matches!(
             kind,
-            TokenType::VersionDirective(..) | TokenType::TagDirective(..)
+            TokenType::VersionDirective(..)
+                | TokenType::TagDirective(..)
+                | TokenType::ReservedDirective(..)
         )
         .then(|| span.start.line())
     })
@@ -379,14 +387,15 @@ fn is_integer(text: &str) -> bool {
         && !digits.ends_with('_')
         && !digits.contains("__")
         && digits.chars().all(|c| c == '_' || c.is_digit(radix))
+        // A number too large for 128 bits is read as a string.
+        && u128::from_str_radix(&digits.replace('_', ""), radix).is_ok()
 }
 
 /// A float as the shared reader reads one: what Rust's float parser takes
-/// (`1.5`, `1e3`, `012`), finite, or with a digit in it (`1e999`). `inf`
-/// and `nan` without a dot are strings.
+/// (`1.5`, `1e3`, `012`) when the result is finite. `1e999`, `inf` and
+/// `nan` without a dot are strings.
 fn is_float(text: &str) -> bool {
-    text.parse::<f64>()
-        .is_ok_and(|f| f.is_finite() || text.bytes().any(|b| b.is_ascii_digit()))
+    text.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 /// `.inf`, `+.inf`, `-.inf`, `.nan`, `+.nan` or `-.nan`, in any case.
@@ -569,11 +578,16 @@ mod tests {
             );
         }
         assert!(invalid("name: a\nTRUE: x\n").starts_with("line 2:"));
-        // A quoted key is a string, and so is a plain one YAML reads as text.
-        let v = parse_policy_yaml("\"1\": a\n'true': b\nyes: c\nnan: d\n").unwrap();
+        assert!(
+            invalid("name: a\nmatch: {: v}\n").contains("found an empty key"),
+            "an empty key is named as one, not as `~`"
+        );
+        // A quoted key is a string, and so is a plain one YAML reads as text,
+        // a float too large to hold among them.
+        let v = parse_policy_yaml("\"1\": a\n'true': b\nyes: c\nnan: d\n1e999: e\n").unwrap();
         assert_eq!(
             v,
-            serde_json::json!({ "1": "a", "true": "b", "yes": "c", "nan": "d" })
+            serde_json::json!({ "1": "a", "true": "b", "yes": "c", "nan": "d", "1e999": "e" })
         );
         assert_eq!(
             parse_policy_yaml(&"#".repeat(MAX_POLICY_YAML + 1)),
@@ -599,6 +613,7 @@ mod tests {
         for text in [
             "%YAML 1.2\n---\nname: a\n",
             "%TAG !e! tag:example.com,2000:\n---\nname: a\n",
+            "%FOO bar\n---\nname: a\n",
         ] {
             assert!(invalid(text).contains("directives"), "{text}");
         }

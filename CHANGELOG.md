@@ -43,13 +43,17 @@ upgrade:
   ```
   Delete the one you do not mean.
 - Where a value has no fixed type (an interface input's `default:`, the placement `baseline`,
-  any value in a Policy), `012` is the number 12, `1_000` is 1000, and `.inf` and `.nan` are the
-  text `".inf"` and `".nan"`. Write `"012"` to keep the text. A Policy still refuses `.inf` and
-  `.nan`.
-- Mappings and sequences may nest 64 levels, down from 128, and a file that uses 100 or more
-  aliases (`*name`) at more than 10 per anchor (`&name`) is refused. Use fewer aliases or write
+  any value in a Policy), `012` is the number 12.0 (a float), `1_000` is 1000, `0X1F` is 31, and
+  `.inf` and `.nan` are the text `".inf"` and `".nan"`. Write `"012"` to keep the text. A Policy
+  still refuses `.inf` and `.nan`. `true`, `false` and `null` are read in any letter case
+  (`tRUE`, `nULL`); they used to be text unless written all lower case, capitalised or all upper
+  case.
+- Mappings and sequences may nest 64 levels, down from 128. A file that uses 100 or more
+  aliases (`*name`) at more than 10 per anchor (`&name`) is refused, and so is one whose aliases
+  repeat more text than four times the file's size (at least 1 MiB). Use fewer aliases or write
   the values out.
-- A tagged number written into a text field is refused: `name: !!int "5"` becomes `name: "5"`.
+- A tag other than `!!str` on a value written into a text field is refused:
+  `name: !!int "5"` becomes `name: "5"`.
 - Error messages change wording. They still name the field and the line, as in
   `steps[0].env: unexpected event: expected sequence start at line 8, column 10`.
 

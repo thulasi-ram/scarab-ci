@@ -857,7 +857,10 @@ pub struct Requires {
 /// `x` needs Scarab >=0.15.0; this Scarab is 0.14.0").
 ///
 /// `None` when the file has no `requires:`, when it is in range, or when the
-/// file is not YAML at all (the strict parse reports that). The version is
+/// file is not YAML at all (the strict parse reports that). Not YAML at all
+/// includes what the YAML reader refuses anywhere in the file, such as a key
+/// written twice: a later Scarab refuses those too, so the parse error is
+/// the right message. The version is
 /// checked before the other keys under `requires:`, so a library that adds
 /// a key a later Scarab knows still gets the version message here.
 pub(crate) fn requires_refusal(src: &str) -> Option<String> {
