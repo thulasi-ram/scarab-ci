@@ -2,9 +2,11 @@
 #
 # WHY A FILE: GitHub keeps required status checks in branch protection or a
 # ruleset, and a ruleset can only require checks that run on every PR. The
-# `Main` ruleset requires the two `required` lines below (`changes`, `scan`)
-# and blocks creating, deleting and force-pushing main. The `required-if-run`
-# lines can't go in a ruleset: a PR that correctly skips them would wait
+# `Main` ruleset requires checks named `changes` and `scan`, which are the
+# `required` lines below: a ruleset matches a check by its name alone, so
+# `changes` is both `ci/changes` and `image/changes`. It also blocks
+# creating, deleting and force-pushing main. The `required-if-run` lines
+# can't go in a ruleset: a PR that correctly skips them would wait
 # forever. So this file plus `just pr <n>` (scripts/pr_gate.py) is the full
 # gate: run it before merging. When a line becomes or stops being `required`,
 # change the ruleset to match.
@@ -37,6 +39,11 @@
 # filter expression would report green. The `ci:skip` label skips it too, which
 # is what keeps a labelled PR red here.
 required         ci/changes             # the path-filter decision itself
+
+# `image.yml`'s `changes` job runs on every PR too (no workflow-level `paths:`):
+# it picks the images to build and checks that the release version is
+# consistent. The ruleset's `changes` matches it as well as `ci/changes`.
+required         image/changes          # the per-image filter and the version check
 
 # Security scanners (`just check sec`, docs/security-scanning.md). Runs on every
 # PR. Fails only on a secret in the PR's commits, a license or crate source
