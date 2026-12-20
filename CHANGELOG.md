@@ -29,9 +29,9 @@ release.yml uses that version's section as the GitHub Release text. See
   (`true`, `yes` and `on` work too; in the Helm chart, under `scarab.extraEnv`); each such
   provider is then listed in a boot warning.
 - Upgrade the servers and the Data Depot together. During the rollout, a Step that started
-  before the upgrade drains with the 0.24.0 helper, whose uploads do not declare their length:
-  each one takes the Depot's whole 1 GiB upload room while it runs, and other uploads wait, get
-  503 and retry. A 0.24.0 server does not retry that 503 when it stores a Run's file input, so
+  before the upgrade drains with the 0.24.0 helper, whose copy of a blob into durable storage
+  does not declare its length: each such copy takes the Depot's whole 1 GiB upload room while it
+  runs, and other uploads wait, get 503 and retry. A 0.24.0 server does not retry that 503 when it stores a Run's file input, so
   starting a Run with a file input can fail once during the rollout; start it again.
 - An HTML report whose scripts must run (a Playwright, Allure or coverage report) no longer
   works when you open its artifact URL in a browser tab: the page shows, but its scripts do not
@@ -62,9 +62,10 @@ release.yml uses that version's section as the GitHub Release text. See
   2 GiB per blob upload without a token.
 - The Data Depot holds at most 1 GiB of blob upload bodies at once; a single larger blob, or one
   that does not declare its length, is accepted on its own. An upload waits up to 5 seconds for
-  room, then gets 503 with `Retry-After`. A Step's drain waits as `Retry-After` says and sends
-  that upload again, for as long as the upload's own time limit allows, and the Run file store
-  retries it too. An
+  room, then gets 503 with `Retry-After`, and the Depot reads the rest of that upload and throws
+  it away so the client gets the 503 and not a reset connection. A Step's drain waits as
+  `Retry-After` says and sends that upload again until the upload's own time limit has passed
+  since its first try, and the Run file store retries it too. An
   upload that stops sending for 30 seconds is dropped (408) and frees its room. A durable blob
   upload is no longer copied whole in memory.
 - An artifact is sent with `Content-Security-Policy: sandbox allow-same-origin` and
@@ -107,10 +108,12 @@ release.yml uses that version's section as the GitHub Release text. See
   A plugin's pass of a wait whose chosen connection was removed after the wait opened answers
   409 `connection_unbound`, and the wait stays open.
 - A Data Depot blob upload cut off while the Depot was writing it to object storage (the client
-  timed out, or its connection closed) could leave the drain's pack with a missing part. The
-  client's retry was then written into the same pack, and once the warm copy was gone, reads of
-  that Step's outputs failed their hash check. The Depot now starts a new pack after a cut-off
-  upload, and refuses to complete a pack whose size does not match its members.
+  timed out, or its connection closed) left the drain's pack with a missing part, and the
+  client's retry was written into the same pack. On S3 and other object stores the pack then
+  failed to complete and the drain ran again. On a local directory store the pack completed
+  with wrong offsets, and once the warm copy was gone, reads of that Step's outputs failed their
+  hash check. The Depot now starts a new pack after a cut-off upload, and refuses to complete a
+  pack whose size does not match its members.
 
 ## [0.24.0] - 2026-12-20
 
