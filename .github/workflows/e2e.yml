@@ -96,7 +96,7 @@ jobs:
         with:
           tool: cargo-nextest,just,cargo-zigbuild@0.24.0
       # kind, kubectl, Helm 4 and zig, pinned (see the action's header).
-      - uses: ./.github/actions/kind-tools
+      - uses: $/.github/actions/kind-tools
       - name: just test e2e
         env:
           # A SHA this event guarantees exists on the forge: the PR head, or
