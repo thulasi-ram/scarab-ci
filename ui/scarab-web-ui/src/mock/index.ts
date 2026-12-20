@@ -213,8 +213,9 @@ export function installMock() {
 
 /** The upload endpoint, which the app calls with XMLHttpRequest for its
  * progress events: a stand-in that reports the bytes going out over about a
- * second, then answers from `mockUpload`. `?upload=drop` loses the
- * connection halfway, `?upload=slow` holds at a third. Any other request
+ * second, then answers from `mockUpload` (`?upload=` picks a scene there).
+ * `?upload=drop` loses the connection halfway, `?upload=slow` holds at a
+ * third. Any other request
  * goes to the real XMLHttpRequest. */
 function installUploads() {
   const RealXhr = window.XMLHttpRequest;
@@ -226,12 +227,16 @@ function installUploads() {
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
     onabort: (() => void) | null = null;
+    private headers: Record<string, string> = {};
     private search = "";
     private timers: ReturnType<typeof setTimeout>[] = [];
     open(_method: string, url: string) {
       this.search = new URL(url, window.location.origin).search;
     }
     setRequestHeader() {}
+    getResponseHeader(name: string): string | null {
+      return this.headers[name.toLowerCase()] ?? null;
+    }
     send(body: Blob) {
       const size = body?.size ?? 0;
       const scene = uploadScene();
@@ -250,6 +255,7 @@ function installUploads() {
           const a = mockUpload(this.search, size);
           this.status = a.status;
           this.responseText = a.body;
+          this.headers = a.headers ?? {};
           this.onload?.();
         }, (stopAt + 1) * 120),
       );

@@ -6,12 +6,14 @@
 // folded, with the run it came from; an expired one asks for the file again.
 //
 // The state and what each button does live in ../file-upload, which the
-// no-DOM tests drive; this component draws them.
-import { createEffect, createSignal, on, Show } from "solid-js";
-import { uploadFile } from "../api/client";
+// no-DOM tests drive; this component draws them. The dialog passes its
+// upload queue (`upload`), so its files go one at a time; closing the
+// dialog stops this field's upload, or drops it from the queue.
+import { createEffect, createSignal, on, onCleanup, Show } from "solid-js";
 import { dayMonth, relTime } from "../fmt";
 import { formatDeclaredSize, formatSize } from "../format";
 import {
+  busyLabel,
   cardTitle,
   expiredText,
   fileField,
@@ -20,9 +22,12 @@ import {
   stageOf,
   tooLarge,
   tooLargeText,
+  waitText,
   type FieldState,
+  type Uploader,
 } from "../file-upload";
 import type { FileValue, ParamSpec, PrefillFrom } from "../params";
+import type { UploadOutcome } from "../api/runs";
 import BusyButton from "./BusyButton";
 import { Field } from "./Field";
 import Icon from "./Icon";
@@ -38,6 +43,8 @@ export default function FileParamField(props: {
   error: string | undefined;
   /** The run a reused file comes from, for its expiry. */
   from?: PrefillFrom;
+  /** The dialog's upload queue. */
+  upload: (file: Blob, opts: Parameters<Uploader>[1] & { maxSize?: number }) => Promise<UploadOutcome>;
   onChange: (v: FileValue) => void;
 }) {
   const maxSize = () => props.spec.max_size ?? FILE_PARAM_MAX_BYTES;
@@ -58,13 +65,14 @@ export default function FileParamField(props: {
     get maxSize() {
       return maxSize();
     },
-    upload: (file, o) => uploadFile(props.org, props.repo, file, { ...o, maxSize: maxSize() }),
+    upload: (file, o) => props.upload(file, { ...o, maxSize: maxSize() }),
     get: st,
     set: (s) => {
       setSt(s);
       if (s.value !== props.value) props.onChange(s.value);
     },
   });
+  onCleanup(() => field.dispose());
 
   let input: HTMLInputElement | undefined;
   const choose = () => input?.click();
@@ -175,6 +183,14 @@ export default function FileParamField(props: {
                   <i style={{ width: `${pct()}%` }} />
                 </div>
               </Show>
+              <Show when={waitText(st())}>
+                {(w) => (
+                  <p class="fp-cf-wait" role="status">
+                    <Icon icon="clock" size={13} />
+                    <span>{w()}</span>
+                  </p>
+                )}
+              </Show>
               <Show when={!st().error && !big()}>
                 <div class="fp-cf-warn">
                   <Icon icon="eye" size={14} />
@@ -207,7 +223,7 @@ export default function FileParamField(props: {
                 type="button"
                 class="btn btn-primary btn-sm"
                 busy={st().uploading}
-                busyLabel={`Uploading… ${pct()}%`}
+                busyLabel={busyLabel(st(), pct())}
                 disabled={big()}
                 onClick={() => void field.upload()}
               >

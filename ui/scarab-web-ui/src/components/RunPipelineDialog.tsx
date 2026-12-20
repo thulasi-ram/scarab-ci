@@ -21,7 +21,15 @@
 // their section. The reason is not a pipeline input, so it sits last, apart.
 import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
-import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError, DISPATCH_REF_MOVED } from "../api/client";
+import {
+  pipelineInterface,
+  dispatchRun,
+  listRefs,
+  uploadFile,
+  PipelineCompileError,
+  DISPATCH_REF_MOVED,
+} from "../api/client";
+import { uploadQueue } from "../file-upload";
 import {
   canRunForm,
   fileFooterNote,
@@ -80,6 +88,9 @@ export default function RunPipelineDialog(props: {
   onClose: () => void;
 }) {
   const nav = useNavigate();
+  // The dialog's uploads go one at a time, across its file inputs: the
+  // server takes one upload per person at once.
+  const upload = uploadQueue((file, o) => uploadFile(props.org, props.repo, file, o));
   // The ref the form reads. A branch that no longer exists is replaced by the
   // default branch, and `gone` names it for the notice. When the refs call
   // fails, the branch is tried as given and `unchecked` says why it was not
@@ -233,6 +244,7 @@ export default function RunPipelineDialog(props: {
         org={props.org}
         repo={props.repo}
         from={props.prefillFrom}
+        upload={upload}
       />
     );
     // On/off inputs read as a group on their own rows after the others.
@@ -445,6 +457,7 @@ function ParamField(props: {
   org: string;
   repo: string;
   from: PrefillFrom | undefined;
+  upload: ReturnType<typeof uploadQueue>;
 }) {
   const spec = props.spec;
   const str = () => (typeof props.value === "string" ? props.value : "");
@@ -467,6 +480,7 @@ function ParamField(props: {
         value={isFileValue(props.value) ? props.value : { kind: "none" }}
         error={props.error}
         from={props.from}
+        upload={props.upload}
         onChange={(v) => props.onChange(v)}
       />
     );

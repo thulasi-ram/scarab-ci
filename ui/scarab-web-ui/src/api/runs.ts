@@ -623,11 +623,20 @@ export type Uploaded = { id: string; filename: string; size: number; sha256: str
 
 /** How an upload ended: the Upload, or why not. `network` when no answer
  * came (the connection was lost), `aborted` when the caller stopped it;
- * otherwise the status, the server's text and its JSON `code` when it sent
- * one (`upload_too_large`, `upload_timed_out`). */
+ * otherwise the status, the server's text, its JSON `code` when it sent
+ * one (`upload_too_large`, `upload_timed_out`), and its `Retry-After` header
+ * when it named a wait (a 429 or 503 while it is busy with other files). */
 export type UploadOutcome =
   | { ok: true; upload: Uploaded }
-  | { ok: false; status: number; message: string; code?: string; network?: boolean; aborted?: boolean };
+  | {
+      ok: false;
+      status: number;
+      message: string;
+      code?: string;
+      retryAfter?: string;
+      network?: boolean;
+      aborted?: boolean;
+    };
 
 /** Upload a file for a run's file input (`POST /v1/repos/{org}/{repo}/uploads`)
  * with `XMLHttpRequest`, which reports the bytes sent as they go. The body is
@@ -675,11 +684,13 @@ export function uploadFile(
         }
       }
       if (xhr.status === 401) setUnauthenticated(true);
+      const retryAfter = xhr.getResponseHeader("retry-after");
       done({
         ok: false,
         status: xhr.status,
         message: (body !== null ? errorText(body) : text).trim() || `The upload failed (${xhr.status}).`,
         code: codeOf(body),
+        ...(retryAfter !== null ? { retryAfter } : {}),
       });
     };
     xhr.onerror = () => done({ ok: false, status: 0, message: "", network: true });

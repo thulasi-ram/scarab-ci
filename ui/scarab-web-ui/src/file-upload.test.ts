@@ -2,7 +2,20 @@
 // buttons of the confirm card and the folded line, over a fake upload (the
 // server is the external).
 import { describe, expect, it } from "vitest";
-import { cardTitle, expiredText, fileField, initialState, stageOf, uploadErrorText, type FieldState } from "./file-upload";
+import {
+  busyLabel,
+  cardTitle,
+  expiredText,
+  fileField,
+  initialState,
+  retryWait,
+  stageOf,
+  uploadErrorText,
+  uploadQueue,
+  waitText,
+  type FieldState,
+  type Send,
+} from "./file-upload";
 import type { UploadOutcome } from "./api/runs";
 import type { FileValue, RunFileParam } from "./params";
 
@@ -132,14 +145,185 @@ describe("the upload field", () => {
   });
 });
 
+/** A fake server for the queue: each try waits until the test answers it. */
+function server() {
+  const tries: { name: string; signal: AbortSignal; answer: (o: UploadOutcome) => void }[] = [];
+  const send: Send = (file, o) =>
+    new Promise<UploadOutcome>((answer) => {
+      tries.push({ name: o.filename, signal: o.signal, answer });
+      o.signal.addEventListener("abort", () => answer({ ok: false, status: 0, message: "", aborted: true }));
+    });
+  return { send, tries };
+}
+const uploaded = (id: string): UploadOutcome => ({ ok: true, upload: { id, filename: id, size: 5, sha256: SHA } });
+const slotBusy: UploadOutcome = {
+  ok: false,
+  status: 429,
+  message: "you have 1 files in progress on this server; wait for one to finish",
+  retryAfter: "2",
+};
+
+/** Two fields of one dialog over one queue. */
+function dialog(send: Send, sleep?: (ms: number, signal: AbortSignal) => Promise<void>) {
+  const queue = uploadQueue(send, sleep);
+  const make = () => {
+    let state: FieldState = initialState({ kind: "none" });
+    const field = fileField({ maxSize: 1024, upload: queue, get: () => state, set: (s) => (state = s) });
+    return { field, state: () => state };
+  };
+  return { a: make(), b: make() };
+}
+
+describe("the dialog's upload queue", () => {
+  it("sends a second file only once the first one ends, and says it waits", async () => {
+    const srv = server();
+    const { a, b } = dialog(srv.send);
+    a.field.pick(blob(5), { name: "a.md", size: 5 });
+    b.field.pick(blob(5), { name: "b.md", size: 5 });
+    const da = a.field.upload();
+    const db = b.field.upload();
+    await tick();
+    expect(srv.tries.map((t) => t.name)).toEqual(["a.md"]);
+    expect(b.state().phase).toBe("queued");
+    expect(cardTitle(b.state(), 1024)).toBe("Waiting to upload b.md");
+    expect(waitText(b.state())).toBe("Starts when the other upload ends.");
+    expect(busyLabel(b.state(), 0)).toBe("Queued");
+    srv.tries[0]!.answer(uploaded("u1"));
+    await da;
+    await tick();
+    expect(srv.tries.map((t) => t.name)).toEqual(["a.md", "b.md"]);
+    expect(b.state().phase).toBe("sending");
+    srv.tries[1]!.answer(uploaded("u2"));
+    await db;
+    expect(a.state().value).toMatchObject({ kind: "uploaded", id: "u1" });
+    expect(b.state().value).toMatchObject({ kind: "uploaded", id: "u2" });
+  });
+
+  it("waits the seconds a busy server names and sends again, without a refusal", async () => {
+    const srv = server();
+    const waits: number[] = [];
+    const { a } = dialog(srv.send, async (ms) => {
+      waits.push(ms);
+    });
+    a.field.pick(blob(5), { name: "a.md", size: 5 });
+    const done = a.field.upload();
+    await tick();
+    srv.tries[0]!.answer(slotBusy);
+    await tick();
+    expect(waits).toEqual([2000]);
+    expect(srv.tries).toHaveLength(2);
+    expect(a.state().error).toBeNull();
+    srv.tries[1]!.answer(uploaded("u1"));
+    await done;
+    expect(a.state().value).toMatchObject({ kind: "uploaded", id: "u1" });
+  });
+
+  it("shows the wait while it lasts", async () => {
+    const srv = server();
+    let release = () => {};
+    const { a } = dialog(srv.send, () => new Promise<void>((r) => (release = r)));
+    a.field.pick(blob(5), { name: "a.md", size: 5 });
+    const done = a.field.upload();
+    await tick();
+    srv.tries[0]!.answer(slotBusy);
+    await tick();
+    expect(a.state().phase).toBe("waiting");
+    expect(waitText(a.state())).toBe(
+      "The server is busy with another file of yours. Sending again in 2 seconds.",
+    );
+    expect(busyLabel(a.state(), 0)).toBe("Waiting…");
+    release();
+    await tick();
+    srv.tries[1]!.answer(uploaded("u1"));
+    await done;
+  });
+
+  it("stops after five tries and shows the server's text", async () => {
+    const srv = server();
+    const { a } = dialog(srv.send, async () => {});
+    a.field.pick(blob(5), { name: "a.md", size: 5 });
+    const done = a.field.upload();
+    for (let i = 0; i < 5; i++) {
+      await tick();
+      srv.tries[i]!.answer(slotBusy);
+    }
+    await done;
+    expect(srv.tries).toHaveLength(5);
+    expect(a.state().error).toBe(
+      "You have 1 files in progress on this server; wait for one to finish. Try again in 2 seconds.",
+    );
+  });
+
+  it("does not send again a refusal that names no wait", async () => {
+    const srv = server();
+    const { a } = dialog(srv.send, async () => {});
+    a.field.pick(blob(5), { name: "a.md", size: 5 });
+    const done = a.field.upload();
+    await tick();
+    srv.tries[0]!.answer({ ok: false, status: 429, message: "you hold as many files no Run has taken as allowed" });
+    await done;
+    expect(srv.tries).toHaveLength(1);
+    expect(a.state().error).toBe("You hold as many files no Run has taken as allowed.");
+  });
+
+  it("closing the dialog stops the upload and never sends the queued one", async () => {
+    const srv = server();
+    const { a, b } = dialog(srv.send);
+    a.field.pick(blob(5), { name: "a.md", size: 5 });
+    b.field.pick(blob(5), { name: "b.md", size: 5 });
+    const da = a.field.upload();
+    const db = b.field.upload();
+    await tick();
+    a.field.dispose();
+    b.field.dispose();
+    await da;
+    await db;
+    expect(srv.tries[0]!.signal.aborted).toBe(true);
+    expect(srv.tries.map((t) => t.name)).toEqual(["a.md"]);
+  });
+});
+
+describe("the wait before sending again", () => {
+  it("follows the CLI: 429 or 503 with seconds, clamped to 1-10 s, five tries, 30 s in all", () => {
+    expect(retryWait(429, "2", 1, 0)).toBe(2000);
+    expect(retryWait(503, " 3 ", 1, 0)).toBe(3000);
+    expect(retryWait(429, undefined, 1, 0)).toBeNull();
+    expect(retryWait(429, "Wed, 21 Oct 2026 07:28:00 GMT", 1, 0)).toBeNull();
+    expect(retryWait(413, "2", 1, 0)).toBeNull();
+    expect(retryWait(429, "0", 1, 0)).toBe(1000);
+    expect(retryWait(429, "120", 1, 0)).toBe(10_000);
+    expect(retryWait(429, "1", 4, 0)).toBe(1000);
+    expect(retryWait(429, "1", 5, 0)).toBeNull();
+    expect(retryWait(429, "10", 2, 25_000)).toBeNull();
+    expect(retryWait(429, "5", 2, 25_000)).toBe(5000);
+  });
+});
+
 describe("the field's text", () => {
   it("says why an upload was refused", () => {
-    expect(uploadErrorText({ ok: false, status: 429, message: "slow down" })).toBe(
-      "The server is taking too many uploads at once. Try again in a minute.",
+    // The server's text, and "try again" only when it named a wait.
+    expect(
+      uploadErrorText({
+        ok: false,
+        status: 429,
+        message:
+          "you hold as many files no Run has taken as allowed (16 files, 67108864 bytes together); they are deleted 24 hours after upload",
+      }),
+    ).toBe(
+      "You hold as many files no Run has taken as allowed (16 files, 67108864 bytes together); they are deleted 24 hours after upload.",
     );
-    expect(uploadErrorText({ ok: false, status: 503, message: "" })).toBe(
-      "The server can't take uploads right now (503 Service Unavailable).",
-    );
+    expect(
+      uploadErrorText({
+        ok: false,
+        status: 503,
+        message: "this server is handling as many files as it allows; try again shortly",
+        retryAfter: "2",
+      }),
+    ).toBe("This server is handling as many files as it allows; try again shortly.");
+    expect(
+      uploadErrorText({ ok: false, status: 503, message: "this server has no object storage, so it cannot store a file" }),
+    ).toBe("This server has no object storage, so it cannot store a file.");
+    expect(uploadErrorText({ ok: false, status: 503, message: "" })).toBe("The server refused the upload (503).");
     expect(uploadErrorText({ ok: false, status: 413, message: "the file is larger than 4 bytes" })).toBe(
       "the file is larger than 4 bytes",
     );
