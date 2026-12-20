@@ -83,7 +83,7 @@ async fn a_body_route_without_a_token_answers_401_without_reading_the_body() {
 
 /// With the replica's blob PUT budget held in full, a PUT waits
 /// [`BLOB_PUT_BUDGET_WAIT`] and is refused with 503 and `Retry-After`, its
-/// body unread. The clock is paused, so the wait passes as soon as nothing
+/// body unread when the answer is given. The clock is paused, so the wait passes as soon as nothing
 /// else can run.
 #[tokio::test(start_paused = true)]
 async fn a_blob_put_over_a_full_budget_answers_503_without_reading_the_body() {
@@ -123,6 +123,53 @@ async fn a_blob_put_over_a_full_budget_answers_503_without_reading_the_body() {
         !polled.load(Ordering::SeqCst),
         "the body was read before its share of the budget was granted"
     );
+}
+
+/// Over a real connection, a large blob PUT refused for a full budget gets
+/// its 503, not a reset connection. The client has sent part of its 32 MiB
+/// body by the time the Depot answers; closing with those bytes unread made
+/// the kernel reset the connection, which can discard the 503 before the
+/// client reads it, and then the drain restarts its whole leg (flow audit
+/// 0.25.0 M2). Takes [`BLOB_PUT_BUDGET_WAIT`] of real time.
+///
+/// Mutation killed: drop `discard_body` from `read_blob_body`; the PUT then
+/// ends in a transport error (connection reset or broken pipe).
+#[tokio::test]
+async fn a_large_blob_put_over_a_full_budget_gets_its_503_over_a_real_connection() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = bare_state(tmp.path());
+    let _held = state
+        .blob_put_budget
+        .clone()
+        .try_acquire_many_owned(BLOB_PUT_BUDGET_BYTES)
+        .expect("the budget starts full");
+    let token = workspace_token::mint(
+        b"export-secret",
+        &workspace_token::browse_claims(i64::MAX / 2),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let router = build_router(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let body = vec![7u8; 32 * 1024 * 1024];
+    let response = reqwest::Client::new()
+        .put(format!("http://{addr}/v1/cas/blobs/{}", hash_hex(&body)))
+        .header(WORKSPACE_TOKEN_HEADER, token)
+        .body(body)
+        .send()
+        .await
+        .expect("the client reads an answer, not a reset connection");
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER),
+        "a 503 for a full budget says when to retry"
+    );
+    server.abort();
 }
 
 /// A blob PUT with no length (no exact body size, no `Content-Length`) is

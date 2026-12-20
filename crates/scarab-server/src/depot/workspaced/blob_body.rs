@@ -41,7 +41,9 @@ pub(super) struct BlobPutShare {
 ///    the no-length case can be refused with 411. A request waits up to
 ///    [`BLOB_PUT_BUDGET_WAIT`], then 503 with `Retry-After`. The wait holds a
 ///    connection and no body bytes, and only a caller with a valid token
-///    reaches it: the handler's `Authenticated` extractor runs first.
+///    reaches it: the handler's `Authenticated` extractor runs first. After
+///    a 503 the body is read and thrown away ([`discard_body`]), so the
+///    client reads the 503 instead of a reset connection.
 /// 3. **A read that keeps moving**: 408 when no bytes arrive for
 ///    [`BLOB_BODY_IDLE`], or when the whole body takes longer than the
 ///    client's own bound for it (`put_timeout` of its length, or of
@@ -55,7 +57,13 @@ pub(super) async fn read_blob_body(
     body: Body,
 ) -> Result<(Vec<u8>, BlobPutShare), WsError> {
     let len = declared_len(headers, &body)?;
-    let share = take_share(state, len).await?;
+    let share = match take_share(state, len).await {
+        Ok(share) => share,
+        Err(e) => {
+            discard_body(body, len);
+            return Err(e);
+        }
+    };
     let bytes = read_within_deadlines(body, len).await?;
     Ok((bytes, share))
 }
@@ -97,6 +105,39 @@ async fn take_share(state: &WorkspaceState, len: Option<u64>) -> Result<BlobPutS
             Err(WsError::Busy)
         }
     }
+}
+
+/// Read a refused PUT's body and throw it away, in a task of its own, within
+/// the same deadlines as a body that is kept, and at most its length (or
+/// `MAX_BLOB_BYTES`). Nothing is held: each chunk is dropped as it comes.
+///
+/// A client sends its body while the PUT waits for a share. A server that
+/// answers and closes with those bytes unread makes the kernel reset the
+/// connection, and the reset can discard the 503 before the client reads
+/// it: the client then sees a transport error, and the drain restarts its
+/// whole leg instead of waiting out the 503 on that PUT (flow audit 0.25.0
+/// M2). Reading the body to its end lets the connection close cleanly or be
+/// used again.
+fn discard_body(body: Body, len: Option<u64>) {
+    tokio::spawn(async move {
+        let started = tokio::time::Instant::now();
+        let limit = len.unwrap_or(MAX_BLOB_BYTES as u64);
+        let total = scarab_workspace_client::put_timeout(limit);
+        let mut chunks = body.into_data_stream();
+        let mut read = 0u64;
+        loop {
+            let deadline = (tokio::time::Instant::now() + BLOB_BODY_IDLE).min(started + total);
+            match tokio::time::timeout_at(deadline, chunks.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    read += chunk.len() as u64;
+                    if read > limit {
+                        return;
+                    }
+                }
+                Ok(None) | Ok(Some(Err(_))) | Err(_) => return,
+            }
+        }
+    });
 }
 
 async fn read_within_deadlines(body: Body, len: Option<u64>) -> Result<Vec<u8>, WsError> {
