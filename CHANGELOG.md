@@ -18,6 +18,59 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+Scarab now reads YAML with serde-saphyr instead of serde_yaml (see Dependency). This applies to
+Pipeline and library files, Policies, plugin manifests, and the server's YAML config
+(`SCARAB_CONNECTIONS`, `SCARAB_OAUTH_PROVIDERS`, the placement and retention files). A few
+files mean something different or are refused. Check yours with `scarab validate` before you
+upgrade:
+
+- An empty value, `~` or `null` where text is expected is refused. It used to be read as the
+  text `""`, `"~"` or `"null"`. Quote the value you mean:
+  `with: { tag: }` becomes `with: { tag: "" }`, and `command: [sh, ~]` becomes
+  `command: [sh, "~"]`.
+- `~` or `null` where a list, a map or a block of settings is expected now reads as empty
+  instead of being refused: `env: ~` is the same as leaving `env` out.
+- A quoted number or `true`/`false` is accepted where a number or a boolean is expected:
+  `timeout: "300"` is 300 and `privileged: "true"` is true. Both were refused.
+- A key written twice in one mapping is refused, at any depth. The last one used to win without
+  a word for maps such as `with:`, `on:`, a matrix or a `nodeSelector`:
+  ```yaml
+  with:
+    tag: v1
+    tag: v2   # refused now: "duplicate mapping key: tag"
+  ```
+  Delete the one you do not mean.
+- Where a value has no fixed type (an interface input's `default:`, the placement `baseline`,
+  any value in a Policy), `012` is the number 12, `1_000` is 1000, and `.inf` and `.nan` are the
+  text `".inf"` and `".nan"`. Write `"012"` to keep the text. A Policy still refuses `.inf` and
+  `.nan`.
+- Mappings and sequences may nest 64 levels, down from 128, and a file that uses 100 or more
+  aliases (`*name`) at more than 10 per anchor (`&name`) is refused. Use fewer aliases or write
+  the values out.
+- A tagged number written into a text field is refused: `name: !!int "5"` becomes `name: "5"`.
+- Error messages change wording. They still name the field and the line, as in
+  `steps[0].env: unexpected event: expected sequence start at line 8, column 10`.
+
+### Security
+
+- `unsafe-libyaml` is no longer in the tree (RUSTSEC-2024-0449: archived, no maintained
+  release). It parsed every Pipeline, library and Policy file, which repositories and org
+  admins write. Its `deny.toml` exception is removed. The Policy reader's check for anchors,
+  tags, directives and nesting now walks serde-saphyr's parser events, in safe Rust.
+
+### Dependency
+
+- serde-saphyr 0.0.29 replaces serde_yaml 0.9 (deprecated) and unsafe-libyaml. It is the
+  version kube already uses, so the tree holds one copy and gains no crate. All YAML goes
+  through one reader (`scarab_pipeline::yaml`) with fixed options: only `true` and `false` are
+  booleans (`yes`, `no`, `on` and `off` stay text), merge keys (`<<:`) are refused, `!!binary`
+  on a text field keeps the text, and errors never quote source lines (a config file can hold
+  secrets). `serde_path_to_error`, already in the tree through axum, puts the field path in
+  error messages. ADR-0031 lists the pure crates' dependencies as having no clock and no random
+  numbers; serde-saphyr seeds an `ahash` random state for its key sets. No result depends on it.
+
 ## [0.25.0] - 2026-12-20
 
 ### Breaking changes
