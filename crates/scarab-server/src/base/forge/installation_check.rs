@@ -9,7 +9,7 @@
 //! per row.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use scarab_forge::ForgeConnection;
 use scarab_forge_github::{AppCallError, GithubAppClient};
@@ -175,13 +175,30 @@ pub(crate) async fn check(
     })
 }
 
-/// The last check per connection id, on this replica.
+/// The last check per connection id, on this replica, and one lock per
+/// connection id so a burst of requests asks GitHub once.
 #[derive(Default)]
-pub(crate) struct InstallationChecks(Mutex<HashMap<String, InstallationCheck>>);
+pub(crate) struct InstallationChecks {
+    last: Mutex<HashMap<String, InstallationCheck>>,
+    flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
 
 impl InstallationChecks {
+    /// The lock a check of `connection_id` holds while it asks GitHub: the
+    /// requests that wait on it then find the answer through
+    /// [`recent`](Self::recent). One entry per connection id ever checked
+    /// on this replica.
+    pub(crate) fn flight(&self, connection_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(connection_id.to_string())
+            .or_default()
+            .clone()
+    }
+
     pub(crate) fn record(&self, connection_id: &str, check: InstallationCheck) {
-        self.0
+        self.last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(connection_id.to_string(), check);
@@ -207,7 +224,7 @@ impl InstallationChecks {
         connection_id: &str,
         now: MintedInstallation,
     ) -> Option<InstallationCheck> {
-        self.0
+        self.last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(connection_id)

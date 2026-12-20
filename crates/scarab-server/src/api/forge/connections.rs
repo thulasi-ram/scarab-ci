@@ -793,6 +793,10 @@ pub(crate) async fn connection_installation(
             "connection `{id}` is not a GitHub App installation"
         ))
     })?;
+    // One GitHub call per connection at a time: a request that waited here
+    // finds the answer the one before it recorded.
+    let flight = st.installation_checks.flight(&conn.id);
+    let _one_at_a_time = flight.lock().await;
     let now = st.clock.now().await.0;
     if let Some(recent) = st.installation_checks.recent(&conn.id, asked, now) {
         return Ok(Json(ConnectionInstallationDto::from(&recent)));
