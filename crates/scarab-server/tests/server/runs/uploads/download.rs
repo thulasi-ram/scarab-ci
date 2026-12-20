@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use scarab_engine::ports::RunFileRoot;
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, Timestamp};
-use scarab_identity::{Role, Scope};
+use scarab_identity::{PrincipalTokenKind, Role, Scope};
 use scarab_server::state::DownloadLimits;
 use scarab_storage::tiered::{TieredCas, WarmReadErrors};
 use scarab_storage::{
@@ -272,8 +272,7 @@ async fn a_reader_downloads_the_runs_file_as_an_attachment() {
 
 /// A signed-in person who may not read the Run is refused with 403, as
 /// every Run read answers; nothing of the file is sent.
-/// Kills: a download route that skips the Run's tenant check, or one
-/// registered outside `run.read`.
+/// Kills: a download route that skips the Run's tenant check.
 #[tokio::test]
 async fn a_non_reader_is_refused() {
     let w = world().await;
@@ -432,4 +431,61 @@ async fn a_store_error_is_503_without_the_depot_address() {
     for leak in ["scarab-workspace", "8080", "connection refused"] {
         assert!(!text.contains(leak), "{leak} in {text:?}");
     }
+}
+
+/// A token limited to `run.read` may follow the Run but not download its
+/// file: 403 `operation_not_granted`, and none of the bytes. Naming
+/// `run.files.read` downloads it. A token with `run.read` and no
+/// `run.files.read` still reuses a Run's file (`reuse.rs`, the
+/// "dispatch-and-read" token). Kills: the route on `run.read`; a download
+/// that reads the token's role and not its list.
+#[tokio::test]
+async fn a_token_downloads_a_file_only_with_run_files_read() {
+    let w = world().await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+    let get = |token: String| {
+        let uri = format!("/v1/runs/{}/params/notes/file", run.0);
+        let app = w.h.app.clone();
+        async move {
+            app.oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let reads = super::token(
+        &w.h,
+        "wes",
+        "follows-runs",
+        PrincipalTokenKind::Issued,
+        Some(&["run.read"]),
+    )
+    .await;
+    let resp = get(reads).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let refused = body(resp).await;
+    assert!(!refused.windows(BYTES.len()).any(|b| b == BYTES));
+    assert!(
+        String::from_utf8_lossy(&refused).contains("operation_not_granted"),
+        "{}",
+        String::from_utf8_lossy(&refused)
+    );
+
+    let files = super::token(
+        &w.h,
+        "wes",
+        "reads-files",
+        PrincipalTokenKind::Issued,
+        Some(&["run.files.read"]),
+    )
+    .await;
+    let resp = get(files).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body(resp).await, BYTES);
 }

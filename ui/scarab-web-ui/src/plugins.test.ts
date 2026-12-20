@@ -14,7 +14,6 @@ import {
   ruleLabel,
   isInsecureHttp,
   toConnectionBody,
-  isPassthroughSlot,
   installNameError,
   gateFieldLabel,
   manifestReview,
@@ -42,6 +41,7 @@ import {
   upgradeStepUpLine,
   imageChangesTheAnswer,
   upgradeDrops,
+  linkIsSet,
   upgradeKeepsLine,
 } from "./plugins";
 
@@ -322,8 +322,6 @@ describe("connection binding", () => {
   });
 
   it("binds a passthrough slot with no credential", () => {
-    expect(isPassthroughSlot({ auth_schemes: ["none"] })).toBe(true);
-    expect(isPassthroughSlot({ auth_schemes: ["bearer"] })).toBe(false);
     expect(toConnectionBody({ ...form, credential: "" }, true)).toEqual({
       body: { base_url: "https://argocd.acme.example" },
     });
@@ -655,10 +653,31 @@ describe("the upgrade dialog", () => {
       "the base URL of link docs, if set",
       "the base URL of link status, if set",
     ]);
+    // The server's list of deleted connections is counted, not listed: the
+    // dialog lists them once, in its own box.
+    expect(
+      upgradeDrops(
+        { ...upgrade, deleted_connections: ["argocd/qa", "github/default"] },
+        { config: {}, boundConnections: null, setLinks: [] },
+      ),
+    ).toEqual(["2 connections and their credentials"]);
+    expect(
+      upgradeDrops({ ...upgrade, deleted_connections: [] }, { config: {}, boundConnections: null, setLinks: [] }),
+    ).toEqual([]);
     expect(upgradeKeepsLine([]).label).toBe("Kept");
     // Before the new manifest is read, nothing is claimed as kept that it
     // may delete.
     expect(upgradeKeepsLine(null).value).toMatch(/is deleted/);
+  });
+  // A link slot bound only per connection (qa, prod) has no `default`
+  // binding: the review counted it as not set, while the upgrade that drops
+  // the slot deletes its base URLs.
+  it("counts a link slot as set when any of its connections has a base URL", () => {
+    const b = { base_url: "https://argocd.acme.example", set_at: 1 };
+    expect(linkIsSet({ binding: b, connections: [] })).toBe(true);
+    expect(linkIsSet({ binding: null, connections: [{ binding: null }, { binding: b }] })).toBe(true);
+    expect(linkIsSet({ binding: null, connections: [{ binding: null }] })).toBe(false);
+    expect(linkIsSet({ connections: [] })).toBe(false);
   });
   it("gives a changed link slot's old and new description and form connection together", () => {
     expect(

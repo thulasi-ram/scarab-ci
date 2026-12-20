@@ -323,32 +323,112 @@ export async function listPluginConnections(org: string, name: string): Promise<
   return data;
 }
 
-/** Bind a slot's destination and credential, replacing the previous binding
- *  whole (`PUT …/connections/{slot}`). The credential is write-only. */
-export async function putPluginConnection(
+/** One named connection bound in a slot — never its credential. */
+export type PluginSlotConnection = components["schemas"]["PluginSlotConnectionDto"];
+
+/** An open wait of one of an installation's gates, and the connection it
+ *  chose in each slot. */
+export type PluginOpenWait = components["schemas"]["PluginOpenWaitDto"];
+
+/** Bind connection `connection` of `slot`, replacing its previous binding
+ *  whole (`PUT …/slots/{slot}/connections/{connection}`). A new name adds it
+ *  to the slot; the server refuses (409) a slot that holds the most it may.
+ *  The credential is write-only. */
+export async function putPluginSlotConnection(
   org: string,
   name: string,
   slot: string,
+  connection: string,
   body: components["schemas"]["PutPluginConnectionRequest"],
-): Promise<PluginConnection> {
-  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/connections/{slot}", {
-    params: { path: { org, name, slot } },
+): Promise<PluginSlotConnection> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}", {
+    params: { path: { org, name, slot, connection } },
     body,
   });
   if (error || !data) {
-    throw new Error(errorText(error) || `could not bind ${slot} (${response.status})`);
+    throw new Error(errorText(error) || `could not bind ${slot} / ${connection} (${response.status})`);
   }
   return data;
 }
 
-/** Unbind a slot and delete its credential (`DELETE …/connections/{slot}`). */
-export async function deletePluginConnection(org: string, name: string, slot: string): Promise<void> {
-  const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/connections/{slot}", {
-    params: { path: { org, name, slot } },
-  });
-  if (error || !response.ok) {
-    throw new Error(errorText(error) || `could not unbind ${slot} (${response.status})`);
+/** A removal the server refused because open waits chose the connection
+ *  (409 `connection_chosen_by_open_waits`): nothing was removed. */
+export class ConnectionChosenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConnectionChosenError";
   }
+}
+
+/** Remove connection `connection` of `slot` and delete its credential
+ *  (`DELETE …/slots/{slot}/connections/{connection}`). Throws
+ *  [`ConnectionChosenError`] while an open wait chose it. */
+export async function deletePluginSlotConnection(
+  org: string,
+  name: string,
+  slot: string,
+  connection: string,
+): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}", {
+    params: { path: { org, name, slot, connection } },
+  });
+  if (response.status === 409) {
+    throw new ConnectionChosenError(errorText(error) || `open waits chose ${slot} / ${connection}`);
+  }
+  if (error || !response.ok) {
+    throw new Error(errorText(error) || `could not remove ${slot} / ${connection} (${response.status})`);
+  }
+}
+
+/** Suspend connection `connection` of `slot`: the broker refuses the
+ *  plugin's calls on it until it is resumed; its binding is kept
+ *  (`POST …/suspend`). */
+export async function suspendPluginConnection(
+  org: string,
+  name: string,
+  slot: string,
+  connection: string,
+): Promise<PluginSlotConnection> {
+  const { data, error, response } = await api.POST(
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/suspend",
+    { params: { path: { org, name, slot, connection } } },
+  );
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not suspend ${slot} / ${connection} (${response.status})`);
+  }
+  return data;
+}
+
+/** Resume a suspended connection (`POST …/resume`); it asks for a step-up. */
+export async function resumePluginConnection(
+  org: string,
+  name: string,
+  slot: string,
+  connection: string,
+): Promise<PluginSlotConnection> {
+  const { data, error, response } = await api.POST(
+    "/v1/orgs/{org}/plugins/{name}/slots/{slot}/connections/{connection}/resume",
+    { params: { path: { org, name, slot, connection } } },
+  );
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not resume ${slot} / ${connection} (${response.status})`);
+  }
+  return data;
+}
+
+/** An installation's open gate waits, by Run id then step, at most 100
+ *  (`GET …/plugins/{name}/open-waits`). */
+export async function listPluginOpenWaits(
+  org: string,
+  name: string,
+): Promise<components["schemas"]["PluginOpenWaitsDto"]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugins/{name}/open-waits", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `failed to load ${name}'s open waits (${response.status})`);
+  }
+  return data;
 }
 
 /** A link slot of an installation's manifest and the base URL an org admin
@@ -415,6 +495,48 @@ export async function deletePluginLink(org: string, name: string, slot: string):
   return true;
 }
 
+/** Bind link slot `slot` to a base URL for one connection of the slot it
+ *  is set per connection of (`PUT …/links/{slot}/connections/{connection}`).
+ *  Throws [`LinkChangedError`] on a 409. */
+export async function putPluginLinkConnection(
+  org: string,
+  name: string,
+  slot: string,
+  connection: string,
+  body: components["schemas"]["PutPluginLinkRequest"],
+): Promise<components["schemas"]["PluginLinkConnectionDto"]> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}", {
+    params: { path: { org, name, slot, connection } },
+    body,
+  });
+  if (response.status === 409) {
+    throw new LinkChangedError(errorText(error) || `the ${slot} link for ${connection} changed while you saved it`);
+  }
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not set the ${slot} link for ${connection} (${response.status})`);
+  }
+  return data;
+}
+
+/** Clear link slot `slot`'s base URL for one connection (`DELETE
+ *  …/links/{slot}/connections/{connection}`). `false` when it had none
+ *  (`link_not_set`), which the caller treats as cleared. */
+export async function deletePluginLinkConnection(
+  org: string,
+  name: string,
+  slot: string,
+  connection: string,
+): Promise<boolean> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/links/{slot}/connections/{connection}", {
+    params: { path: { org, name, slot, connection } },
+  });
+  if (response.status === 404 && (error as { code?: unknown } | undefined)?.code === "link_not_set") return false;
+  if (error || !response.ok) {
+    throw new Error(errorText(error) || `could not clear the ${slot} link for ${connection} (${response.status})`);
+  }
+  return true;
+}
+
 export type BrokerJournalEntry = components["schemas"]["BrokerJournalEntryDto"];
 export type BrokerJournalPage = components["schemas"]["BrokerJournalPage"];
 
@@ -428,6 +550,8 @@ export async function getPluginBrokerJournal(
     before?: number;
     phase?: components["schemas"]["BrokerJournalPhaseDto"];
     denied?: boolean;
+    slot?: string;
+    connection?: string;
   },
 ): Promise<BrokerJournalPage> {
   const { data, error, response } = await api.GET("/v1/orgs/{org}/plugins/{name}/broker-journal", {

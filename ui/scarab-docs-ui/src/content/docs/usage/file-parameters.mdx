@@ -251,8 +251,9 @@ curl -s -OJ "$SCARAB_ADDR/v1/runs/$RUN_ID/params/notes/file" \
 `GET /v1/runs/{id}` lists the same in `file_params`: `name`, `filename`, `size`, `sha256`, `path`,
 `uploader`, `uploaded_at` and, for a reused file, `from_run` (`{id, number}`).
 
-Anyone who can read the Run (`run.read`) can download its file. Scarab reads it from the Run's own
-copy and checks it against the SHA-256 and size the Run recorded. It is always sent as an
+Anyone who can read the Run can download its file. An API token with an operation list needs
+`run.files.read` for the download; `run.read` shows only the file's name, size and SHA-256. Scarab
+reads it from the Run's own copy and checks it against the SHA-256 and size the Run recorded. It is always sent as an
 attachment (`application/octet-stream`, with the uploaded file's name), with
 `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so a browser never shows
 it inline.

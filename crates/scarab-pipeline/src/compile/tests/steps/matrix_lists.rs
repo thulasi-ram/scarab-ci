@@ -7,8 +7,12 @@
 use super::super::{compile, compile_with, errors, errors_with, libs, step_by_id};
 use super::conditions::{decide, decide_skip};
 use crate::ir::{PipelineIr, IR_VERSION_MATRIX_LISTS};
-use crate::render::condition::SkipDecision;
+use crate::render::condition::{
+    decide_condition, decide_skip_when, skip_when_scope, ConditionDecision, SkipDecision,
+};
+use crate::render::{Results, StepStatuses};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 /// `plan`, a matrix Step with legs `plan[phase=base]` and
 /// `plan[phase=app]` that declares `changes` (an allowed failure on exit
@@ -512,6 +516,142 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
             "steps:\n  - { id: build, image: busybox, matrix: { dimensions: { arch: [linux/amd64] } } }\n  - { id: approve, needs: [build], gate: { kind: manual, approve_when: \"size(outputs.build.filter(i, i.matrix.arch == 'linux/arm64')) == 0 && !outputs.build.exists(i, i.matrix.arch == 'linux/arm64')\" } }\n",
         )]),
     );
+}
+
+/// A `filter` that compares a coordinate with a value only the Run knows,
+/// an input or a plain need's Result, is decided when the Run decides the
+/// condition. When the value matches no leg, the filter keeps none, and
+/// `all` over no leg would be true whatever the legs did: the condition is
+/// not met, so the gate waits for a person and the Step it guards runs.
+/// However the condition is written: `all`, `size(...) == 0`, `!exists`.
+#[test]
+fn a_filter_on_a_run_value_that_keeps_no_leg_neither_approves_nor_skips() {
+    let forms = [
+        "outputs.plan.filter(i, i.matrix.phase == VALUE).all(i, i.results.changes == 0)",
+        "size(outputs.plan.filter(i, i.matrix.phase == VALUE && i.results.changes > 0)) == 0",
+        "!outputs.plan.filter(i, i.matrix.phase == VALUE).exists(i, i.results.changes != 0)",
+    ];
+    for (value, form) in ["inputs.phase", "outputs.choose.phase"]
+        .into_iter()
+        .flat_map(|value| forms.map(|form| (value, form)))
+    {
+        let condition = form.replace("VALUE", value);
+        let ir = compile(&format!(
+            "interface:\n  inputs:\n    - {{ name: phase, type: string }}\n{}",
+            plan_then(&format!(
+                "{{ id: choose, image: busybox, results: [phase] }}\n  \
+                 - {{ id: approve, needs: [plan, choose], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n  \
+                 - {{ id: apply, needs: [plan, choose], image: busybox, skip_when: \"{condition}\" }}"
+            ))
+        ));
+        let (gate, apply) = (step_by_id(&ir, "approve"), step_by_id(&ir, "apply"));
+        // `base` reports no change, `app` reports 3; the input and `choose`
+        // name the same phase.
+        let results = |phase: &str| -> Results {
+            let mut results = changes(0, 3);
+            results["choose"] = json!({ "phase": phase });
+            serde_json::from_value(results).unwrap()
+        };
+        let mut statuses = both_succeeded();
+        statuses["choose"] = json!("succeeded");
+        let statuses: StepStatuses = serde_json::from_value(statuses).unwrap();
+        let params = |phase: &str| BTreeMap::from([("phase".to_string(), json!(phase))]);
+        let approve = |phase: &str| -> ConditionDecision {
+            decide_condition(
+                gate.gate
+                    .as_ref()
+                    .and_then(|g| g.approve_when.as_deref())
+                    .unwrap(),
+                gate.scope.as_ref(),
+                &gate.matrix_values,
+                &params(phase),
+                &results(phase),
+                &statuses,
+                &serde_json::Map::new(),
+                ir.ir_version,
+            )
+        };
+        let skip = |phase: &str| -> SkipDecision {
+            decide_skip_when(
+                apply.skip_when.as_deref().unwrap(),
+                skip_when_scope(
+                    apply.skip_scope.as_ref(),
+                    apply.scope.as_ref(),
+                    apply.plugin_gate.is_some(),
+                ),
+                &apply.matrix_values,
+                &params(phase),
+                &results(phase),
+                &statuses,
+                &serde_json::Map::new(),
+            )
+        };
+        let not_met = "a `filter` over `outputs.plan` keeps no leg, so the condition is not met";
+        // No leg has `phase=hed`.
+        let d = approve("hed");
+        assert!(!d.approved, "{condition}: {d:?}");
+        assert_eq!(d.reason.as_deref(), Some(not_met), "{condition}");
+        match skip("hed") {
+            SkipDecision::NoSkip { reason, .. } => assert_eq!(reason, not_met, "{condition}"),
+            other => panic!("{condition}: {other:?}"),
+        }
+        // A leg the filter keeps decides as it reads.
+        assert!(approve("base").approved, "{condition}");
+        assert!(skip("base").skips(), "{condition}");
+        let d = approve("app");
+        assert!(!d.approved && d.reason.is_none(), "{condition}: {d:?}");
+        assert!(!skip("app").skips(), "{condition}");
+    }
+}
+
+/// A coordinate compared with a value that is not a literal, an input or
+/// another Step's Result, in `all`, `exists`, `exists_one` or `map` over
+/// the legs, is refused in `approve_when` and `skip_when`: when the value
+/// matches no leg, `all` holds whatever the legs did. Inside `filter(...)`
+/// it compiles, and the Run decides a filter that keeps no leg.
+#[test]
+fn a_coordinate_compared_with_a_run_value_outside_a_filter_is_refused() {
+    let pipeline = |condition: &str| {
+        format!(
+            "interface:\n  inputs:\n    - {{ name: phase, type: string }}\n{}",
+            plan_then(&format!(
+                "{{ id: choose, image: busybox, results: [phase] }}\n  \
+                 - {{ id: approve, needs: [plan, choose], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n  \
+                 - {{ id: apply, needs: [plan, choose], image: busybox, skip_when: \"{condition}\" }}"
+            ))
+        )
+    };
+    for value in ["inputs.phase", "outputs.choose.phase"] {
+        for form in [
+            "outputs.plan.all(i, i.matrix.phase != VALUE || i.results.changes == 0)",
+            "!outputs.plan.exists(i, i.matrix.phase == VALUE && i.results.changes != 0)",
+            "outputs.plan.exists_one(i, VALUE == i.matrix.phase)",
+            "size(outputs.plan.map(i, i.matrix.phase in [VALUE, 'base'])) > 0",
+        ] {
+            let condition = form.replace("VALUE", value);
+            let e = errors(&pipeline(&condition));
+            for step in ["approve", "apply"] {
+                let want = format!(
+                    "step `{step}`: compares `i.matrix.phase` of `outputs.plan` with a value \
+                     that is not a literal, outside a `filter`; compare a matrix coordinate \
+                     with a non-literal value inside `filter(...)`; a leg it drops is then not \
+                     counted"
+                );
+                assert!(e.contains(&want), "{condition}: {e:?}");
+            }
+        }
+        // The same inside `filter(...)` compiles.
+        compile(&pipeline(&format!(
+            "outputs.plan.filter(i, i.matrix.phase == {value}).all(i, i.results.changes == 0)"
+        )));
+    }
+    // A literal, or another leg's coordinate, compiles as before.
+    compile(&pipeline(
+        "outputs.plan.all(i, i.matrix.phase != 'app' || i.results.changes == 0)",
+    ));
+    compile(&pipeline(
+        "outputs.plan.all(i, outputs.plan.exists(j, j.matrix.phase == i.matrix.phase))",
+    ));
 }
 
 /// A `with:` template reads a matrix need as the list of its legs too, so a

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::{condition_context, Results, StepStatuses};
 use crate::cel;
+use crate::cel::list_forms;
 use crate::scope::{condition_exprs, Scope};
 
 /// What a gate's `approve_when` decided when the gate was reached (ADR-0091
@@ -86,7 +87,7 @@ pub fn decide_condition(
             values,
             reason: None,
         },
-        Err(reason) => ConditionDecision {
+        Err(Undecided::NotMet(reason) | Undecided::NoValue(reason)) => ConditionDecision {
             approved: false,
             values,
             reason: Some(reason),
@@ -102,9 +103,10 @@ pub fn decide_condition(
 pub enum SkipDecision {
     /// The condition is `true`: the Step is **Skipped by condition**.
     Skip { values: BTreeMap<String, Value> },
-    /// The condition is `false`: a container Step runs, and a gate is
-    /// decided as it would be without the key. `reason` says so, for the
-    /// gate to show.
+    /// The condition is `false`, or it reads a list of matrix legs that is
+    /// empty or a `filter` of one that keeps no leg, and so says nothing of
+    /// any leg: a container Step runs, and a gate is decided as it would be
+    /// without the key. `reason` says which, for the gate to show.
     NoSkip {
         values: BTreeMap<String, Value>,
         reason: String,
@@ -188,7 +190,8 @@ pub fn decide_skip_when(
             values,
             reason: "`skip_when` is false".to_string(),
         },
-        Err(reason) => SkipDecision::Error { values, reason },
+        Err(Undecided::NotMet(reason)) => SkipDecision::NoSkip { values, reason },
+        Err(Undecided::NoValue(reason)) => SkipDecision::Error { values, reason },
     }
 }
 
@@ -265,9 +268,22 @@ enum Unpublished {
     NoValue,
 }
 
+/// Why a condition decided when its Step is reached has no `true` or
+/// `false`.
+enum Undecided {
+    /// It reads a list of matrix legs that is empty, or a `filter` of one
+    /// that keeps no leg (ADR-0095 §2): `[].all(...)` is true whatever the
+    /// legs did, so the condition is not met. An `approve_when` does not
+    /// approve, a `skip_when` does not skip: the Step runs.
+    NotMet(String),
+    /// A read with no value, a value that is not `true` or `false`, or an
+    /// error.
+    NoValue(String),
+}
+
 /// Evaluate a condition decided when its Step is reached (`approve_when`,
-/// `skip_when`): its value, or why it has none (a read with no value, a
-/// value that is not `true` or `false`, an error), and the values it read.
+/// `skip_when`): its value, or why it has none ([`Undecided`]), and the
+/// values it read.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_condition(
     expr: &str,
@@ -278,11 +294,11 @@ fn evaluate_condition(
     statuses: &StepStatuses,
     event: &Map<String, Value>,
     unpublished: Unpublished,
-) -> (Result<bool, String>, BTreeMap<String, Value>) {
+) -> (Result<bool, Undecided>, BTreeMap<String, Value>) {
     let mut ctx =
         match condition_context(expr, scope, matrix_values, params, results, statuses, event) {
             Ok(ctx) => ctx,
-            Err(e) => return (Err(e), BTreeMap::new()),
+            Err(e) => return (Err(Undecided::NoValue(e)), BTreeMap::new()),
         };
     let reads = cel::reads(expr).unwrap_or_default();
     // A need that published no Result reads as `{}` ([`Unpublished`]). The
@@ -305,18 +321,33 @@ fn evaluate_condition(
     let (values, missing) = condition_reads(expr, &ctx);
     // A matrix need whose `exclude` removed every combination lists nothing,
     // and `[].all(...)` is true: the compiler refuses such a need, and a Run
-    // compiled before it did decides no value (ADR-0095 §2).
+    // compiled before it did is not met (ADR-0095 §2).
     if let Some(path) = empty_list_read(&reads, &ctx) {
         return (
-            Err(format!(
+            Err(Undecided::NotMet(format!(
                 "`{path}` lists no legs: its matrix keeps no combination"
-            )),
+            ))),
+            values,
+        );
+    }
+    // A `filter` whose test on coordinates keeps no leg returns `[]` too.
+    // The compiler refuses one it can decide; one that compares a
+    // coordinate with `inputs`, `event` or `matrix` is decided here. One
+    // that keeps no leg because of the legs' Results or statuses is not.
+    if let Some(path) = list_forms::empty_filter_at_run(expr, &ctx) {
+        return (
+            Err(Undecided::NotMet(format!(
+                "a `filter` over `{path}` keeps no leg, so the condition is not met"
+            ))),
             values,
         );
     }
     if unpublished == Unpublished::NoValue {
         if let Some(path) = unread_output(&reads, &ctx) {
-            return (Err(format!("`{path}` has no value")), values);
+            return (
+                Err(Undecided::NoValue(format!("`{path}` has no value"))),
+                values,
+            );
         }
         // Any other read that reaches a Step which published nothing: the
         // whole of `outputs` (`size(outputs) == 0`), a computed name, a list
@@ -327,16 +358,21 @@ fn evaluate_condition(
             .into_iter()
             .find(|id| !results.contains_key(id))
         {
-            return (Err(format!("`{id}` published no Result")), values);
+            return (
+                Err(Undecided::NoValue(format!("`{id}` published no Result"))),
+                values,
+            );
         }
     }
     let value = match cel::eval(expr, &ctx) {
         Ok(Value::Bool(b)) => Ok(b),
-        Ok(other) => Err(format!("the condition is `{other}`, not `true` or `false`")),
-        Err(e) => match missing {
-            Some(path) => Err(format!("`{path}` has no value")),
-            None => Err(e.to_string()),
-        },
+        Ok(other) => Err(Undecided::NoValue(format!(
+            "the condition is `{other}`, not `true` or `false`"
+        ))),
+        Err(e) => Err(Undecided::NoValue(match missing {
+            Some(path) => format!("`{path}` has no value"),
+            None => e.to_string(),
+        })),
     };
     (value, values)
 }

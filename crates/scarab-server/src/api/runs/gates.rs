@@ -705,7 +705,7 @@ fn attempt_missing(run: &RunId) -> ApiError {
         (status = 400, description = "no body, malformed body, a body without `passed` or `attempt` (`null` included) or with another key (the message names it), or a fail without a 1..1024-byte reason"),
         (status = 401, description = "bad or missing token (checked before the step is looked up and before the body is read)"),
         (status = 404, description = "no such external gate, or token release disabled"),
-        (status = 409, description = "the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project")
+        (status = 409, description = "the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project, or (a plugin's pass) a connection the wait chose is suspended (`connection_suspended`)")
     )
 )]
 pub(crate) async fn release_gate_external(

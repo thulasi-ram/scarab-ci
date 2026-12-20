@@ -37,6 +37,11 @@ release.yml uses that version's section as the GitHub Release text. See
   `outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)`, waited for a person on
   every Run, because the list had no value there. It is now decided, and can approve the gate.
   Read your Pipelines' `approve_when` conditions before you upgrade.
+- A condition over a matrix list whose `filter` keeps no leg at Run time, such as
+  `outputs.plan.filter(i, i.matrix.env == inputs.env).all(i, i.results.changes == 0)` with an
+  `inputs.env` no leg has, is not met: a `gate.approve_when` waits for a person, and a
+  `skip_when` runs the step. A `skip_when` over a matrix need with no legs now runs the step too;
+  before, the step failed.
 - A condition's recorded values can hold a whole list: in the Run's events, on the Run page and
   in the `gate.resolve` Policy input (`condition`). A Policy that reads those values should
   expect a list.
@@ -56,6 +61,9 @@ release.yml uses that version's section as the GitHub Release text. See
     test on coordinates alone that is false for every leg, such as
     `i.matrix.phase.startsWith('hed')`; in any file, a coordinate compared with a number or a
     bool, such as `i.matrix.node == 18`;
+  - a coordinate compared with a value that is not a literal, such as `inputs.env` or another
+    step's result, in `all`, `exists`, `exists_one` or `map` over a matrix list; compare it inside
+    `filter(...)`;
   - in a `gate.approve_when`, what `map` or `filter` over a matrix list returns, read other than
     with `size`, `all`, `exists`, `exists_one`, `filter`, `map` or `in`: an index
     (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`; and, inside a condition over a
@@ -96,13 +104,19 @@ release.yml uses that version's section as the GitHub Release text. See
   while a manifest names `per_connection_of`, and deletes link base URLs of connections other
   than `default`. `0151_revert.sql` refuses while a plugin gate of a Run that has not ended chose
   a connection other than `default`; after it, do not rerun an ended Run whose plugin gate chose
-  one, since its plugin would then call `default`. `0150_revert.sql` refuses while a connection
-  is suspended.
+  one, since its plugin would then call `default`; it prints those Runs' ids. `0150_revert.sql`
+  refuses while a connection is suspended.
 - Plugins need these versions for the features above. Named connections in Argo CD need
   plugin-argocd 0.3.0 or later. The MCP plugin's `trigger_run` reuse of a Run's file needs the
   plugin manifest that adds `repo.read` and `run.read`; an org admin upgrades the installation
   (**Upgrade**, with a passkey) before agents use it. A plugin that read the old `whoami` keeps
   working: `connections` is a new field beside the old ones.
+- A plugin's pass of a gate is refused (409 `connection_suspended`) while a connection the gate
+  chose is suspended; resume the connection, then pass again.
+- Downloading a Run's file input needs the `run.files.read` permission. A token that should
+  download file inputs needs it; add it to the token's role.
+- `0146_revert.sql` refuses while later migrations are recorded; run the later reverts first, in
+  the order above.
 - The plugin broker's `whoami` reads the database now. Each call spends one request of the
   installation's per-minute broker budget (429 once it is spent), and it answers 503 when the
   database does not answer.
@@ -121,9 +135,13 @@ release.yml uses that version's section as the GitHub Release text. See
   dispatch answers 409 and starts no Run; run the command again. A token without `repo.read` can
   still run `--param` alone: the CLI then skips the check and sends the dispatch as before;
   `--file` needs `repo.read`.
-- This release adds migration 0145 (`run_file_inputs`, and two indexes on `uploads`). To go back,
-  scale the servers to zero and run `rollback/0145_revert.sql`; it forgets where each Run's file is
-  stored, and the files stay in the Data Depot until they expire with the Run's other data.
+- This release adds migrations 0144 (`uploads`) and 0145 (`run_file_inputs`, and two indexes on
+  `uploads`). To roll back to 0.23.3, scale the servers to zero and run the scripts in `rollback/`
+  in this order: 0152, 0151, 0150, 0148, 0147, 0146, 0145, 0144 (`<n>_revert.sql`; there is no
+  migration 0149). `0146_revert.sql` refuses while a later migration is still recorded.
+  `0145_revert.sql` forgets where each Run's file is stored, and the files stay in the Data Depot
+  until they expire with the Run's other data. `0144_revert.sql` deletes the Upload rows, and
+  their files stay in the bucket until its lifecycle rule removes them.
 
 ### Features
 
@@ -182,7 +200,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **An org admin can suspend one plugin connection.** `POST …/plugins/{name}/slots/{slot}/connections/{connection}/suspend`
   (no passkey) and `…/resume` (passkey). The broker refuses a suspended connection's requests and
   step credential exchanges with 403 `suspended`, journaled, and cuts its open streams within
-  about 5 seconds; the binding and its open waits stay, and carry on after a resume. Each
+  about 5 seconds; the binding and its open waits stay, and carry on after a resume. While a
+  connection is suspended, a plugin's pass of a wait that chose it answers 409
+  `connection_suspended` and the wait stays open; a fail goes through. Each
   connection has its own broker budget of 16 requests in flight and 600 a minute per server
   replica; `whoami`, requests that name no bound connection, and a connection's first request
   after a minute unused use the installation's (600 a minute, 16 in flight). See
@@ -204,7 +224,9 @@ release.yml uses that version's section as the GitHub Release text. See
   may hold it. The path must be relative, under neither `.git` nor `.scarab`, and must not
   overlap another file input, or a cache dir or an output of a Step that receives the file. A
   Pipeline with a file input may start only on `manual` or `api`. The file is not secret: anyone
-  who can read the Run can download it. An inline `POST /v1/runs` cannot declare a file input.
+  who can read the Run can download it. The download is its own operation, `run.files.read`, so a
+  token or a plugin given `run.read` to follow Runs cannot download files unless it also names
+  `run.files.read`. An inline `POST /v1/runs` cannot declare a file input.
   See [File parameters](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/).
 - **`scarab run --file` gives a file input.** `--file notes=./release.md` uploads the file, checks
   the size and SHA-256 the server stored, and starts the Run with it; `--file notes=run:<run id>`
@@ -287,6 +309,14 @@ release.yml uses that version's section as the GitHub Release text. See
   shows a long value a gate's condition read on several lines, in a box that scrolls. A Run
   stored before keeps the reading it was compiled with. See
   [Reading every instance](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#reading-every-instance).
+- **The plugin page manages named connections.** Its Connections section shows a table per
+  slot and a row per connection, with its destination, credential, last call, open waits,
+  suspended state and its per-connection links, and adds, rebinds, suspends, resumes and removes
+  connections in dialogs. A removal refused by open waits lists them. The last call links to the
+  broker journal filtered to that connection, and the journal gains a Connection column and
+  filter. The uninstall confirmation lists the open waits and the connection each chose, and the
+  upgrade review lists the connections it deletes. See
+  [Several connections in one slot](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot).
 
 ### Bug Fixes
 
@@ -294,6 +324,8 @@ release.yml uses that version's section as the GitHub Release text. See
   when a step needs both. Before, that step was never Skipped and the Run stayed Suspended on
   the waiting gate. Now the step is Skipped, the waiting gate is
   settled as no longer needed and the Run ends Failed.
+- The `scarab` CLI follows no redirect. Before, a 307 or 308 from the API host made it send the
+  request body again to the address the answer named; now it prints the status and exits.
 
 ### Documentation
 

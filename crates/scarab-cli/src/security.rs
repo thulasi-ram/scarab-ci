@@ -94,6 +94,8 @@ impl Api {
         Self {
             client: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
+                // As `api_client` in main.rs: no redirect resends a body.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             base: server.trim_end_matches('/').to_string(),

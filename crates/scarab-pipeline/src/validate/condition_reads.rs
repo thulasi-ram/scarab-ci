@@ -14,12 +14,12 @@
 //! map: a Step that declares nothing publishes any name.
 
 use crate::cel;
+use crate::cel::list_forms;
 use crate::ir::PipelineIr;
 use crate::scope::{condition_exprs, OutputSource, ScopeInputs};
 use crate::step::StepSpec;
 use crate::validate::approve_when::condition_of;
 use crate::validate::checks::declared_results;
-use crate::validate::list_forms;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each read an `approve_when` makes through `outputs`, its own and through

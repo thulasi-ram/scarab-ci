@@ -1,8 +1,8 @@
 //! An installation's open waits and its connections (ADR 0097 §5, §10): a
 //! connection an open wait chose is not removed (409, naming the Run and
-//! the step), a wait from before choices were stored chose `default`, and
-//! the open-waits read lists every wait while an uninstall still goes
-//! through.
+//! the step), a wait from before choices were stored chose `default`, the
+//! open-waits read lists every wait while an uninstall still goes through,
+//! and a wait passes only while no connection it chose is suspended.
 //!
 //! On [`super::gate_connections::multi_world`]: real admission with
 //! Postgres as the run store, so the 409 reads the waits Run creation
@@ -12,7 +12,9 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use scarab_engine::RunId;
-use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
+use scarab_plugin::{
+    ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme, PluginStore,
+};
 use scarab_server::test_support::manifest_sha256;
 
 use super::connections::{multi_at, multi_manifest};
@@ -241,6 +243,15 @@ async fn open_waits_list_and_uninstall_still_succeeds() {
     assert_eq!(waits[0]["run_id"], json!(run.0));
     assert_eq!(waits[0]["step"], json!("live"));
     assert!(waits[0]["waiting_since"].is_i64(), "{body}");
+    // The Run's project, which a link to the Run's page names.
+    let project: Option<String> =
+        sqlx::query_scalar("SELECT tenant_project FROM runs WHERE id = $1")
+            .bind(&run.0)
+            .fetch_one(&w.tdb.pool)
+            .await
+            .unwrap();
+    let project = project.expect("the Run has a project");
+    assert_eq!(waits[0]["project"], json!(project));
     assert_eq!(
         waits[0]["connections"],
         json!({ "argocd": "qa", "grafana": "default" })
@@ -248,5 +259,70 @@ async fn open_waits_list_and_uninstall_still_succeeds() {
 
     let (status, body) = remove(&w, "").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    w.tdb.cleanup().await;
+}
+
+/// Suspend (`true`) or resume `argocd/<name>` of `argo`, as the store does
+/// for the admin routes.
+async fn set_suspended(w: &MultiWorld, name: &str, suspend: bool) {
+    let suspension = ConnectionSuspension {
+        by: "admin".into(),
+        at: 1,
+    };
+    let now =
+        w.pg.set_connection_suspended(&w.id, "argocd", name, suspend.then_some(&suspension))
+            .await
+            .unwrap();
+    assert!(now.is_some(), "argocd/{name} is bound");
+}
+
+/// A plugin's pass of a wait that chose `argocd/qa` is 409
+/// `connection_suspended` while `qa` is suspended, and the wait stays open;
+/// after a resume the same Attempt passes. `default`, which the wait did not
+/// choose in `argocd`, being suspended does not stop it (flow audit 0.24.0
+/// L1). Kills: no check; a check of every connection of the installation;
+/// a refusal that ends the wait.
+#[tokio::test]
+async fn a_wait_does_not_pass_while_a_connection_it_chose_is_suspended() {
+    let Some((w, run)) = super::gate_connections::run_choosing_qa().await else {
+        return;
+    };
+    set_suspended(&w, "qa", true).await;
+    set_suspended(&w, "default", true).await;
+    let attempt = attempt_of(&w.pending().await, "live");
+    let pass = json!({ "attempt": attempt, "passed": true, "outputs": { "revision": "abc123" } });
+
+    let (status, body) = release(&w.broker, &run, "live", &w.token, pass.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], json!("connection_suspended"), "{body}");
+    assert!(body["message"].as_str().unwrap().contains("`qa`"), "{body}");
+    // Still open, on the same Attempt.
+    assert_eq!(attempt_of(&w.pending().await, "live"), attempt);
+
+    set_suspended(&w, "qa", false).await;
+    let (status, body) = release(&w.broker, &run, "live", &w.token, pass).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    w.tdb.cleanup().await;
+}
+
+/// A fail verdict goes through while the chosen connection is suspended: it
+/// only stops the Run (flow audit 0.24.0 L1). Kills: the suspension check
+/// made before the verdict is read.
+#[tokio::test]
+async fn a_wait_fails_while_a_connection_it_chose_is_suspended() {
+    let Some((w, run)) = super::gate_connections::run_choosing_qa().await else {
+        return;
+    };
+    set_suspended(&w, "qa", true).await;
+    let attempt = attempt_of(&w.pending().await, "live");
+    let (status, body) = release(
+        &w.broker,
+        &run,
+        "live",
+        &w.token,
+        json!({ "attempt": attempt, "passed": false, "reason": "argocd/qa is suspended" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     w.tdb.cleanup().await;
 }

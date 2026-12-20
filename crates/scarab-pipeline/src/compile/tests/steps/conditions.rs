@@ -370,9 +370,10 @@ steps:
 }
 
 #[test]
-fn a_condition_over_a_matrix_need_with_no_instances_decides_no_value() {
+fn a_condition_over_a_matrix_need_with_no_instances_is_not_met() {
     // A Run compiled before the compiler refused such a need (ADR-0095 §2):
-    // its scope lists no instance, and `[].all(...)` is true.
+    // its scope lists no instance, and `[].all(...)` is true. The gate
+    // waits for a person, and the Step runs.
     let scope = crate::scope::Scope {
         outputs: BTreeMap::from([("plan".to_string(), OutputSource::Instances(vec![]))]),
         ..crate::scope::Scope::run()
@@ -402,7 +403,7 @@ fn a_condition_over_a_matrix_need_with_no_instances_decides_no_value() {
     );
     assert_eq!(
         skip,
-        SkipDecision::Error {
+        SkipDecision::NoSkip {
             values: BTreeMap::from([("outputs.plan".to_string(), json!([]))]),
             reason: why.to_string(),
         }

@@ -12,7 +12,8 @@
 // palette (used for deterministic capture); otherwise the stored choices apply.
 // The caller administers acme and globex, so the settings org dropdown has a
 // choice; `?admin_orgs=acme` (any comma-separated list) makes them an admin of
-// those orgs instead. `?gates=` picks the dashboard inbox's state (mock/gates.ts).
+// those orgs instead. `?gates=` picks the dashboard inbox's state (mock/gates.ts),
+// and `?connections=` a plugin page's Connections section (mock/plugins.ts).
 //
 // The fixtures live in the files beside this one, one per domain; router.ts
 // maps a request to them. This file installs the fetch and EventSource patch.
@@ -21,6 +22,7 @@ import { mockUpload, uploadScene } from "./runs";
 import { mockLogEvents } from "./rich-runs";
 import { me } from "./identity";
 import { setGateScene } from "./gates";
+import { setConnectionScene } from "./plugins";
 
 function urlOf(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
@@ -82,6 +84,8 @@ export function installMock() {
   if (adminOrgs) me.admin_orgs = adminOrgs.split(",").filter(Boolean);
   // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut`.
   setGateScene(new URLSearchParams(window.location.search).get("gates"));
+  // A plugin page's Connections section: `?connections=cap|error|loading`.
+  setConnectionScene(new URLSearchParams(window.location.search).get("connections"));
 
   const realFetch = window.fetch.bind(window);
   // The last log stream the mock opened failed (see `__scarabMockLogs`
@@ -209,8 +213,9 @@ export function installMock() {
 
 /** The upload endpoint, which the app calls with XMLHttpRequest for its
  * progress events: a stand-in that reports the bytes going out over about a
- * second, then answers from `mockUpload`. `?upload=drop` loses the
- * connection halfway, `?upload=slow` holds at a third. Any other request
+ * second, then answers from `mockUpload` (`?upload=` picks a scene there).
+ * `?upload=drop` loses the connection halfway, `?upload=slow` holds at a
+ * third. Any other request
  * goes to the real XMLHttpRequest. */
 function installUploads() {
   const RealXhr = window.XMLHttpRequest;
@@ -222,12 +227,16 @@ function installUploads() {
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
     onabort: (() => void) | null = null;
+    private headers: Record<string, string> = {};
     private search = "";
     private timers: ReturnType<typeof setTimeout>[] = [];
     open(_method: string, url: string) {
       this.search = new URL(url, window.location.origin).search;
     }
     setRequestHeader() {}
+    getResponseHeader(name: string): string | null {
+      return this.headers[name.toLowerCase()] ?? null;
+    }
     send(body: Blob) {
       const size = body?.size ?? 0;
       const scene = uploadScene();
@@ -246,6 +255,7 @@ function installUploads() {
           const a = mockUpload(this.search, size);
           this.status = a.status;
           this.responseText = a.body;
+          this.headers = a.headers ?? {};
           this.onload?.();
         }, (stopAt + 1) * 120),
       );

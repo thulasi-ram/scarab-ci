@@ -23,6 +23,8 @@ use cel::{Context, Deadline, Env, ExecutionError, Program, RuntimeOptions};
 
 use crate::PipelineError;
 
+pub(crate) mod list_forms;
+
 /// The longest CEL expression accepted, in bytes. The same cap ADR-0075 sets
 /// for policy rules. Applies to each `when:`, each matrix `exclude`, each
 /// parameter `validate`, and each `${{ … }}` on its own.

@@ -430,3 +430,117 @@ async fn a_busy_upload_is_tried_again_after_the_wait_the_server_asks_for() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A stand-in server whose interface names `max_size` for `notes`, and
+/// whose upload route is `upload`; `/v1/elsewhere` counts what reaches it.
+async fn stand_in(
+    max_size: u64,
+    upload: axum::routing::MethodRouter,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::routing::{get, post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let elsewhere = Arc::new(AtomicUsize::new(0));
+    let e = elsewhere.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/repos/acme/web/pipelines/release/interface",
+            get(move || async move {
+                axum::Json(serde_json::json!({
+                    "sha": SHA,
+                    "manual": true,
+                    "api": false,
+                    "inputs": [{"name": "notes", "type": "file", "required": true, "path": "notes/release.md", "max_size": max_size}]
+                }))
+            }),
+        )
+        .route("/v1/repos/acme/web/uploads", upload)
+        .route(
+            "/v1/elsewhere",
+            post(move |_: axum::body::Bytes| {
+                let e = e.clone();
+                async move {
+                    e.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::CREATED
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, elsewhere)
+}
+
+/// `scarab run acme/web release --file <file>` against `base`, in `dir`.
+async fn run_at(base: &str, dir: &std::path::Path, file: &str) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_scarab"));
+    c.args([
+        "run", "acme/web", "release", "--file", file, "--server", base,
+    ])
+    .env_remove("SCARAB_SERVER")
+    .env_remove("SCARAB_TOKEN")
+    .current_dir(dir)
+    .stdin(Stdio::null());
+    tokio::task::spawn_blocking(move || c.output().expect("run scarab"))
+        .await
+        .unwrap()
+}
+
+/// A server that names a `max_size` above the fixed 10 MiB ceiling does not
+/// make the CLI read a larger file: it is refused before any upload (flow
+/// audit 0.24.0 L5). The file is sparse, so the case writes no 10 MiB.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_s_max_size_never_raises_the_ceiling() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let u = uploads.clone();
+    let upload = axum::routing::post(move |_: axum::body::Bytes| {
+        let u = u.clone();
+        async move {
+            u.fetch_add(1, Ordering::SeqCst);
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
+    });
+    let (base, _) = stand_in(u64::MAX, upload).await;
+    let dir = workdir("ceiling");
+    let big = std::fs::File::create(dir.join("big")).unwrap();
+    big.set_len(scarab_pipeline::FILE_PARAM_MAX_BYTES + 1)
+        .unwrap();
+    drop(big);
+
+    let out = run_at(&base, &dir, "notes=./big").await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("more than the 10 MiB this input takes"),
+        "{stderr}"
+    );
+    assert_eq!(uploads.load(Ordering::SeqCst), 0, "the file was sent");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An upload answered 307 is not sent again to where the answer points: the
+/// CLI follows no redirect and fails on the status (flow audit 0.24.0 L6).
+/// Kills: reqwest's default policy, which resends the file's bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_is_never_resent_to_a_redirect() {
+    let upload = axum::routing::post(|_: axum::body::Bytes| async {
+        (
+            axum::http::StatusCode::TEMPORARY_REDIRECT,
+            [("location", "/v1/elsewhere")],
+        )
+    });
+    let (base, elsewhere) = stand_in(4, upload).await;
+    let dir = workdir("redirect");
+
+    let out = run_at(&base, &dir, "notes=./abcd.md").await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        elsewhere.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the file's bytes followed the redirect"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

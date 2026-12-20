@@ -147,6 +147,7 @@ export const TOKEN_OPERATION_CHOICES = [
   { op: "step.logs.read", what: "read Step logs" },
   { op: "step.workspace.read", what: "read a Step's workspace files" },
   { op: "run.artifacts.read", what: "read a Run's artifacts" },
+  { op: "run.files.read", what: "download the files a Run took as inputs" },
   { op: "repo.read", what: "read repositories, refs and Pipelines" },
   { op: "account.read", what: "read your account, and the confirmations it asks you for" },
   { op: "repo.dispatch", what: "start a Pipeline" },

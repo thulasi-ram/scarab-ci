@@ -28,6 +28,14 @@ an ADR page counts) or `README.md#<anchor>`. Write the entries the way
 [WRITING.md](WRITING.md) asks, and claim only what
 [positioning.md](positioning.md) allows.
 
+A release that adds migrations says under Breaking changes how to roll back
+to the release before it: every revert script in
+`crates/scarab-db-postgres/rollback/` it needs, newest first, on one line. A
+version the line leaves out stays recorded, and the older server refuses to
+start on a database with a migration it does not know. For 0.24.0 back to
+0.23.3 the line is 0152, 0151, 0150, 0148, 0147, 0146, 0145, 0144; there is
+no migration 0149.
+
 ## 2. Prepare the release pull request
 
 On a branch from main:
@@ -87,6 +95,7 @@ Name the audit, its date and its findings in the release pull request.
 | 2026-12-16 | 0.21.0 | 0 high, 0 medium, 3 low, scoped to the flows and to the changes since 0.20.0 (plugin OAuth loopback redirects, the org visitors list): L1 org-visit throttle growth from unknown org names, L2 external gate verdicts not tied to a wait (optional `attempt`), L3 no way for a Policy to refuse self-approval (`run.started_by`, `run.restarted_by`); all fixed in the release pull request. A review of the fixes found 2 medium and 5 low, fixed there too |
 | 2026-12-16 | 0.22.0 | 0 high, 1 medium, 6 low, scoped to the flows and to the changes since 0.21.1 (per-org loopback switch, org-scoped person search, link-time org memberships, guarded-off Steps per ADR 0093, required external gate `attempt`); the medium (no released deprecation window for `attempt`) shipped as decided by the owner, with the CHANGELOG naming the extra API token a tool needs; the lows (rerun preview, org-name exactness and authorizing the canonical org on people endpoints, rolling-upgrade note, an unrecorded loopback switch-off, stale comments) fixed in the release batch |
 | 2026-12-17 | 0.23.0 | 0 high, 0 medium, 4 low, scoped to the flows and to the changes since 0.22.0 (`skip_when` per ADR 0094, `approve_when` rules per ADR 0095): L1 an Ask anyway lost when the scheduler brought back a gate it had skipped as no longer needed, L2 a Retry after a person rejected the gate decided `skip_when` again and turned the Run green (built as "a person's rejection holds for the rest of the Run"), L3 no rolling-upgrade note for `skip_when`, L4 Ask anyway had no confirm step; all fixed in the release pull request. A review of the fixes found 1 high, 2 medium and 2 low, fixed there too |
+| 2026-12-20 | 0.24.0 | 0 high, 4 medium, 14 low, scoped to the flows and to the changes since 0.23.0 (matrix lists per ADR 0095 §1, file parameters per ADR 0096, plugin connections per ADR 0097): M1 0146 revert order, M2 an empty matrix filter approving or skipping, M3 upload error text, M4 parallel uploads; three lows decided by the owner (L1 suspended connection refuses a pass, L2 name is the identity, follow-up git-bug 5a5a191, L3 run.files.read); all fixed in pull request #337 |
 
 ## 3. Tag
 

@@ -7113,6 +7113,11 @@ export interface components {
             connections: {
                 [key: string]: string;
             };
+            /**
+             * @description The Run's project (its repository in the org), which the Run's page
+             *     is under; absent for a Run stored without one.
+             */
+            project?: string | null;
             run_id: string;
             /** @description The gate step's id. */
             step: string;
@@ -18204,7 +18209,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project */
+            /** @description the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project, or (a plugin's pass) a connection the wait chose is suspended (`connection_suspended`) */
             409: {
                 headers: {
                     [name: string]: unknown;
