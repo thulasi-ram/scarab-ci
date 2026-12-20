@@ -255,7 +255,7 @@ impl DownloadSlot {
         self,
         read: ChunkedRead,
     ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
-        download_body::send(read, Deadline::Total(self.send_timeout), Some(self.slot))
+        download_body::send(read, Deadline::Total(self.send_timeout), self.slot)
     }
 }
 

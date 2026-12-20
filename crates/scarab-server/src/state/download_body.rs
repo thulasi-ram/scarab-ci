@@ -2,6 +2,10 @@
 //! by chunk, with a deadline that lets go of the read (and of the download's
 //! slot, when it has one) when the client stops reading.
 //!
+//! The body knows nothing of slots: a caller that holds one (a file
+//! input's download slot) passes it as the `guard`, which the body drops
+//! with the read.
+//!
 //! Two kinds of deadline:
 //!
 //! - [`Deadline::Total`]: the whole body must be read by then. A file
@@ -24,8 +28,6 @@ use axum::body::{Body, Bytes};
 use scarab_storage::ChunkedRead;
 use tokio::time::Instant;
 
-use super::upload_slots::UploadSlot;
-
 /// How long an artifact or workspace file download may wait for the client
 /// to take its next chunk.
 pub(crate) const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -42,19 +44,18 @@ pub(super) enum Deadline {
 /// `read` as a response body that lets go of the read when the client has
 /// not taken its next chunk within [`DOWNLOAD_IDLE_TIMEOUT`].
 pub(crate) fn idle_limited(read: ChunkedRead) -> Body {
-    Body::from_stream(send(read, Deadline::Idle(DOWNLOAD_IDLE_TIMEOUT), None))
+    Body::from_stream(send(read, Deadline::Idle(DOWNLOAD_IDLE_TIMEOUT), ()))
 }
 
-/// `read` as a stream of body chunks that holds `slot` (when given) and the
-/// read until the read ends (its last chunk is taken, or as many bytes as
+/// `read` as a stream of body chunks that holds `guard` and the read until the read ends (its last chunk is taken, or as many bytes as
 /// its size are sent), the client goes away (the stream is dropped), or the
 /// deadline passes: then both are dropped, and the stream ends with an
 /// error. The first deadline is fixed here, when the response is built, not
 /// when the timer task or the body is first polled.
-pub(super) fn send(
+pub(super) fn send<G: Send + 'static>(
     read: ChunkedRead,
     deadline: Deadline,
-    slot: Option<UploadSlot>,
+    guard: G,
 ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
     let (first, idle) = match deadline {
         Deadline::Total(d) => (d, None),
@@ -64,7 +65,7 @@ pub(super) fn send(
     let held = Arc::new(Mutex::new(Some(Held {
         read: Some(read),
         deadline: Instant::now() + first,
-        _slot: slot,
+        _guard: guard,
     })));
     let timer = Arc::downgrade(&held);
     tokio::spawn(async move {
@@ -114,29 +115,29 @@ pub(super) fn send(
 }
 
 /// What a download body holds until it is sent: the read, when the body
-/// lets go of it, and the slot. The read is out of it while a chunk is
-/// being read.
-struct Held {
+/// lets go of it, and the caller's guard. The read is out of it while a
+/// chunk is being read.
+struct Held<G> {
     read: Option<ChunkedRead>,
     deadline: Instant,
-    _slot: Option<UploadSlot>,
+    _guard: G,
 }
 
-fn lock(held: &Mutex<Option<Held>>) -> std::sync::MutexGuard<'_, Option<Held>> {
+fn lock<G>(held: &Mutex<Option<Held<G>>>) -> std::sync::MutexGuard<'_, Option<Held<G>>> {
     held.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A download body being sent.
-struct Sending {
-    held: Arc<Mutex<Option<Held>>>,
+struct Sending<G> {
+    held: Arc<Mutex<Option<Held<G>>>>,
     sent: u64,
     len: Option<u64>,
     /// `Some` for [`Deadline::Idle`]: each chunk sent moves the deadline.
     idle: Option<Duration>,
 }
 
-impl Sending {
-    /// Drop the read and the slot.
+impl<G> Sending<G> {
+    /// Drop the read and the guard.
     fn release(&self) {
         lock(&self.held).take();
     }
@@ -214,7 +215,7 @@ mod tests {
     /// disguise); an idle body that never times out.
     #[tokio::test(start_paused = true)]
     async fn an_idle_deadline_moves_with_each_chunk() {
-        let body = send(chunks(3), Deadline::Idle(IDLE), None);
+        let body = send(chunks(3), Deadline::Idle(IDLE), ());
         let mut body = std::pin::pin!(body);
         for _ in 0..3 {
             assert!(body.next().await.unwrap().is_ok());
@@ -222,7 +223,7 @@ mod tests {
         }
         assert!(body.next().await.is_none());
 
-        let body = send(chunks(3), Deadline::Idle(IDLE), None);
+        let body = send(chunks(3), Deadline::Idle(IDLE), ());
         let mut body = std::pin::pin!(body);
         assert!(body.next().await.unwrap().is_ok());
         tokio::time::advance(IDLE).await;
