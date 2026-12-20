@@ -149,6 +149,11 @@ pub fn connections_from_env(
             None => format!("{source}: not valid YAML or JSON"),
         })
     })?;
+    // An empty document, or one with every line commented out, declares no
+    // connections: an install that mounts an empty placeholder file boots.
+    if shape.is_null() {
+        return Ok(Vec::new());
+    }
     if !shape.is_mapping() {
         return Err(ConfigError::InvalidConnections(format!(
             "{source}: want a mapping with a `connections:` list, found {}",

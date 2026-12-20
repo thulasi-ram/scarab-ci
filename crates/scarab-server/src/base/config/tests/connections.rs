@@ -566,6 +566,39 @@ connections:
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// An empty placeholder file, a file with every entry commented out, and an
+/// inline value of comments only declare no connections; the boot goes on.
+#[test]
+fn an_empty_or_comment_only_document_declares_no_connections() {
+    let dir = std::env::temp_dir().join(format!("scarab-conn-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [
+        ("empty.yaml", ""),
+        (
+            "comments.yaml",
+            "# connections:\n#   - id: forgejo-main\n#     kind: forgejo\n",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        let path = path.to_string_lossy().to_string();
+        let specs = connections_from_env(&move |k: &str| match k {
+            "SCARAB_CONNECTIONS_FILE" => Some(path.clone()),
+            _ => None,
+        })
+        .unwrap();
+        assert!(specs.is_empty(), "{name}: {specs:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+
+    let specs = connections_from_env(&|k: &str| match k {
+        "SCARAB_CONNECTIONS" => Some("# connections: []\n".to_string()),
+        _ => None,
+    })
+    .unwrap();
+    assert!(specs.is_empty(), "{specs:?}");
+}
+
 #[test]
 fn an_unreadable_connections_file_refuses_to_boot() {
     // Mirrors SCARAB_GITHUB_APP_PEM_FILE: a path that
