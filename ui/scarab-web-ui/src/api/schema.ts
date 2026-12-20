@@ -7113,6 +7113,11 @@ export interface components {
             connections: {
                 [key: string]: string;
             };
+            /**
+             * @description The Run's project (its repository in the org), which the Run's page
+             *     is under; absent for a Run stored without one.
+             */
+            project?: string | null;
             run_id: string;
             /** @description The gate step's id. */
             step: string;

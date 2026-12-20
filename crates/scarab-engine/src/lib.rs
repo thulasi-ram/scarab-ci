@@ -677,6 +677,10 @@ pub enum GateReach {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingGateWait {
     pub run: RunId,
+    /// The Run's project (its repository slug in the org), which a link to
+    /// the Run names; `None` for a Run stored without one.
+    #[serde(default)]
+    pub project: Option<String>,
     pub step: StepId,
     pub attempt: AttemptId,
     pub started_at: Timestamp,

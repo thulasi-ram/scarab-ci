@@ -1272,8 +1272,19 @@ slot `multiple`:
   [cloud identities](/scarab-ci/usage/cloud-identities/)).
 - An upgrade that adds `multiple` to a slot asks for your passkey.
 
-The installation's page binds and shows `default` only. Bind and remove a named connection with
-the API, which asks for your passkey as binding `default` does:
+The installation's page (Organization settings › Plugins › **Manage**) has a **Connections**
+section with a table for each slot and a row for each connection: its destination, whether its
+credential is set, when the plugin last called through it, how many open waits chose it and, for
+a link slot set once per connection, the address that link opens under. **Add connection**,
+**Rebind**, **Suspend** or **Resume**, and **Remove** each open a dialog. Adding, rebinding and
+resuming ask for your passkey; suspending and removing do not. A removal that open waits refuse
+lists those waits and offers to suspend the connection instead. The last call links to the
+**Broker journal** below, filtered to that connection; the journal's **Connection** filter picks
+any connection. On a narrow screen each row folds onto two lines and its actions move into a menu.
+
+![The Connections section of a plugin's page in the Scarab UI](../../../assets/plugin-connections.jpg)
+
+The API does the same, and asks for your passkey as the page does:
 
 ```sh
 curl -X PUT "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connections/qa" \

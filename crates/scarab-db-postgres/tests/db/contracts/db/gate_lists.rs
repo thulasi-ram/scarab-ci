@@ -475,6 +475,11 @@ async fn gate_connections_round_trip(db: &dyn Db) {
         .map(|w| (w.step.0.as_str(), w.connections.as_ref()))
         .collect();
     assert_eq!(listed, [("live", Some(&chosen)), ("old", None)]);
+    // Each wait names its Run's project, for a link to the Run.
+    assert!(
+        waits.iter().all(|w| w.project.as_deref() == Some("web")),
+        "{waits:?}"
+    );
     assert_eq!(
         db.gate_connections(&run, &StepId("nope".into()))
             .await

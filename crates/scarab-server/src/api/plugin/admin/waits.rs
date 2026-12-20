@@ -39,6 +39,10 @@ const MAX_WAITS_NAMED: usize = 10;
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PluginOpenWaitDto {
     pub run_id: String,
+    /// The Run's project (its repository in the org), which the Run's page
+    /// is under; absent for a Run stored without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The gate step's id.
     pub step: String,
     /// When the wait opened (Unix ms).
@@ -71,6 +75,7 @@ impl OpenWait {
     pub(super) fn dto(&self, installation: &PluginInstallation) -> PluginOpenWaitDto {
         PluginOpenWaitDto {
             run_id: self.0.run.0.clone(),
+            project: self.0.project.clone(),
             step: self.0.step.0.clone(),
             waiting_since: self.0.started_at.0,
             connections: chosen_connections(&installation.manifest, self.0.connections.as_ref()),

@@ -47,9 +47,8 @@
 // does, as an install does, and so does a manifest that asks for more; only
 // a narrower manifest on the installed image needs none.
 import { createEffect, createMemo, createResource, createSignal, For, on, Show, type Resource } from "solid-js";
-import { A, useNavigate, useParams } from "@solidjs/router";
+import { A, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import {
-  deletePluginConnection,
   deletePluginLink,
   deletePluginStorage,
   enablePlugin,
@@ -59,8 +58,8 @@ import {
   killPlugin,
   listPluginConnections,
   listPluginLinks,
+  listPluginOpenWaits,
   LinkChangedError,
-  putPluginConnection,
   putPluginLink,
   putPluginStorage,
   uninstallPlugin,
@@ -74,21 +73,14 @@ import {
 import {
   appendJournalPage,
   connectionBaseUrlError,
-  credentialBadge,
   journalEmptyText,
   journalEntryView,
   journalParams,
   type JournalFilter,
   type JournalPhaseFilter,
-  INSECURE_HTTP_WARNING,
-  isInsecureHttp,
   pluginChips,
-  toConnectionBody,
-  isPassthroughSlot,
-  type ConnectionForm,
   runtimeBadge,
   shortDigest,
-  ruleLabel,
   DEFAULT_STORAGE_MOUNT_PATH,
   STORAGE_NOTE,
   toStorageBody,
@@ -114,6 +106,14 @@ import {
   type UpgradeFetchForm,
 } from "../plugins";
 import { absTime, relTime } from "../fmt";
+import {
+  JOURNAL_CONNECTION_PARAM,
+  JOURNAL_SECTION_ID,
+  connectionLabel,
+  journalConnectionKey,
+  parseJournalConnectionKey,
+} from "../plugin-connections";
+import PluginConnections, { OpenWaitList, settled, useScrollToJournal } from "../components/PluginConnections";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { Section } from "./LibraryManage";
@@ -238,6 +238,9 @@ function Installation(props: {
         : false,
     (k) => listPluginLinks(k.org, k.name),
   );
+
+  const connectionCount = () =>
+    (settled(connections) ?? []).reduce((n, s) => n + s.connections.length, 0);
 
   const enabling = useAction(async () => {
     try {
@@ -391,11 +394,13 @@ function Installation(props: {
 
       <Show when={p().manifest.connections.length > 0}>
         <Section title="Connections">
-          <Connections
+          <PluginConnections
             org={props.org}
             installation={p().name}
             connections={connections}
-            onChanged={() => setConnectionsEpoch((e) => e + 1)}
+            onReload={() => setConnectionsEpoch((e) => e + 1)}
+            links={links}
+            onLinksChanged={() => setLinksEpoch((e) => e + 1)}
           />
         </Section>
       </Show>
@@ -412,9 +417,15 @@ function Installation(props: {
         </Section>
       </Show>
 
-      <Section title="Broker journal">
-        <BrokerJournal org={props.org} installation={p().name} />
-      </Section>
+      <div id={JOURNAL_SECTION_ID} class="pc-anchor">
+        <Section title="Broker journal">
+          <BrokerJournal
+            org={props.org}
+            installation={p().name}
+            connections={() => settled(connections) ?? []}
+          />
+        </Section>
+      </div>
 
       <Section
         title="Uninstall"
@@ -465,7 +476,7 @@ function Installation(props: {
         <ConfirmDestructive
           eyebrow={`${props.org} · plugins`}
           title={`Uninstall ${p().name}?`}
-          purpose={`The name ${p().name} is retired forever: it can never be installed again.`}
+          purpose="Its Pod stops."
           name={p().name}
           confirmLabel="Uninstall plugin"
           busyLabel="Uninstalling plugin…"
@@ -474,9 +485,41 @@ function Installation(props: {
             props.onUninstalled();
           }}
           onClose={() => setUninstalling(false)}
-        />
+        >
+          <UninstallWaits org={props.org} name={p().name} />
+          <p>
+            <Show when={connectionCount() > 0}>
+              Its {connectionCount() === 1 ? "connection and its credential are" : `${connectionCount()} connections and their credentials are`}{" "}
+              deleted.{" "}
+            </Show>
+            The name {p().name} is retired: it can never be installed again in this org.
+          </p>
+        </ConfirmDestructive>
       </Show>
     </>
+  );
+}
+
+/** The uninstall confirm's list of open waits on the installation's gates,
+ *  each with the connection it chose. Uninstalling does not refuse them. */
+function UninstallWaits(props: { org: string; name: string }) {
+  const [waits] = createResource(() => ({ org: props.org, name: props.name }), (k) => listPluginOpenWaits(k.org, k.name));
+  return (
+    <Show when={!waits.loading} fallback={<p class="subtle">Reading the open waits…</p>}>
+      <Show when={!waits.error} fallback={<p class="plg-warn">Could not read the open waits on {props.name}'s gates.</p>}>
+        <Show when={(waits()?.waits.length ?? 0) > 0}>
+          <div class="pc-warnbox">
+            <b>
+              {waits()!.waits.length}
+              {waits()!.truncated ? " or more" : ""} {waits()!.waits.length === 1 ? "wait is" : "waits are"} open on{" "}
+              {props.name}'s gates.
+            </b>{" "}
+            Uninstalling does not stop them: each waits until it expires or someone rejects it.
+          </div>
+          <OpenWaitList org={props.org} waits={waits()!.waits} showChoices truncated={waits()!.truncated} />
+        </Show>
+      </Show>
+    </Show>
   );
 }
 
@@ -634,8 +677,56 @@ function StorageEditor(props: {
 
 /** An installation's broker journal: the requests its plugin sent to the
  *  broker, newest first, a page at a time. */
-function BrokerJournal(props: { org: string; installation: string }) {
-  const [filter, setFilter] = createSignal<JournalFilter>({ phase: "", deniedOnly: false });
+function BrokerJournal(props: {
+  org: string;
+  installation: string;
+  /** The connection slots, for the Connection filter's choices. */
+  connections: () => readonly PluginConnection[];
+}) {
+  // The connection filter lives in the address, so a connection's Last call
+  // links here; the other filters are local.
+  const [search, setSearch] = useSearchParams();
+  const connectionKey = () => {
+    const v = search[JOURNAL_CONNECTION_PARAM];
+    const k = Array.isArray(v) ? v[0] : v;
+    return parseJournalConnectionKey(k) ? k! : "";
+  };
+  const [local, setLocal] = createSignal<{ phase: JournalPhaseFilter; deniedOnly: boolean }>({
+    phase: "",
+    deniedOnly: false,
+  });
+  const filter = createMemo<JournalFilter>(() => ({ ...local(), connection: connectionKey() }), local(), {
+    equals: (a, b) => a.phase === b.phase && a.deniedOnly === b.deniedOnly && a.connection === b.connection,
+  });
+  // A connection picked here does not scroll the page; one picked by
+  // following a Last call link does.
+  let pickedHere = false;
+  const setFilter = (f: (old: JournalFilter) => JournalFilter) => {
+    const next = f(filter());
+    setLocal({ phase: next.phase, deniedOnly: next.deniedOnly });
+    if ((next.connection ?? "") !== connectionKey()) {
+      pickedHere = true;
+      setSearch({ [JOURNAL_CONNECTION_PARAM]: next.connection || undefined }, { replace: true, scroll: false });
+    }
+  };
+  useScrollToJournal(() => {
+    const k = connectionKey();
+    if (pickedHere) {
+      pickedHere = false;
+      return null;
+    }
+    return k || null;
+  }, JOURNAL_SECTION_ID);
+  // Every connection bound now, and the filtered one even when it is not
+  // (removed, or named by an old link).
+  const choices = () => {
+    const keys = props.connections().flatMap((s) =>
+      s.connections.map((c) => ({ key: journalConnectionKey(s.slot, c.name), label: connectionLabel(s.slot, c.name) })),
+    );
+    const k = connectionKey();
+    const at = parseJournalConnectionKey(k);
+    return at && !keys.some((x) => x.key === k) ? [...keys, { key: k, label: connectionLabel(at.slot, at.connection) }] : keys;
+  };
   const [entries, setEntries] = createSignal<BrokerJournalEntry[]>([]);
   const [nextBefore, setNextBefore] = createSignal<number | null>(null);
   const [loading, setLoading] = createSignal(false);
@@ -673,6 +764,12 @@ function BrokerJournal(props: { org: string; installation: string }) {
   return (
     <div class="plg-body">
       <div class="secrets-actions sec-filter evlog-filter">
+        <Field label="Connection">
+          <Select value={filter().connection ?? ""} onValue={(v) => setFilter((f) => ({ ...f, connection: v }))}>
+            <option value="">All connections</option>
+            <For each={choices()}>{(c) => <option value={c.key}>{c.label}</option>}</For>
+          </Select>
+        </Field>
         <Field label="Phase">
           <Select
             value={filter().phase}
@@ -700,6 +797,7 @@ function BrokerJournal(props: { org: string; installation: string }) {
             <thead>
               <tr>
                 <th>Time</th>
+                <th>Connection</th>
                 <th>Phase</th>
                 <th>Method</th>
                 <th>Path</th>
@@ -719,6 +817,7 @@ function BrokerJournal(props: { org: string; installation: string }) {
                       <td class="mono" title={absTime(e.started_at)}>
                         {relTime(e.started_at)}
                       </td>
+                      <td class="mono">{e.slot ? connectionLabel(e.slot, e.connection || "default") : ""}</td>
                       <td>
                         <Pill tone={v.tone} look="solid">{v.phase}</Pill>
                       </td>
@@ -757,231 +856,6 @@ function BrokerJournal(props: { org: string; installation: string }) {
           Kept for 14 days. Query values are not shown, only the parameter names.
         </small>
       </p>
-    </div>
-  );
-}
-
-/** An installation's connection slots: where the broker sends each one's
- *  reads, and whether its credential is set. */
-function Connections(props: {
-  org: string;
-  installation: string;
-  /** The installation's connections, read by the page. */
-  connections: Resource<PluginConnection[] | undefined>;
-  /** A slot was bound or unbound: read them again. */
-  onChanged: () => void;
-}) {
-  const connections = props.connections;
-  const [error, setError] = createSignal<string | null>(null);
-  const [notice, setNotice] = createSignal<string | null>(null);
-  const changed = (msg: string) => {
-    setError(null);
-    setNotice(msg);
-    props.onChanged();
-  };
-
-  return (
-    <div class="plg-body">
-      <Show when={error()}>
-        <p class="error">{error()}</p>
-      </Show>
-      <Show when={notice()}>
-        <p class="notice-ok">{notice()}</p>
-      </Show>
-      <Show when={!connections.loading} fallback={<p class="empty">loading…</p>}>
-        <Show when={!connections.error} fallback={<p class="error">Could not load the connections.</p>}>
-          <For each={connections() ?? []} fallback={<p class="empty">This plugin declares no connections.</p>}>
-            {(c) => (
-              <ConnectionRow
-                org={props.org}
-                installation={props.installation}
-                connection={c}
-                onChanged={changed}
-                onError={(msg) => {
-                  setNotice(null);
-                  setError(msg);
-                }}
-              />
-            )}
-          </For>
-          <p class="subtle">
-            <small>
-              <Icon icon="shield-check" size={12} /> The plugin never holds the credential: the
-              broker adds it to the plugin's reads and sends them to this destination only — the
-              plugin cannot choose another host.
-            </small>
-          </p>
-        </Show>
-      </Show>
-    </div>
-  );
-}
-
-/** One connection slot: its binding, and the form that replaces it. */
-function ConnectionRow(props: {
-  org: string;
-  installation: string;
-  connection: PluginConnection;
-  onChanged: (msg: string) => void;
-  onError: (msg: string) => void;
-}) {
-  const c = () => props.connection;
-  const badge = () => credentialBadge(c());
-  const [editing, setEditing] = createSignal(false);
-  // The credential is never prefilled: the server cannot give it back.
-  const blank = (): ConnectionForm => ({ base_url: c().base_url ?? "", credential: "", ca_pem: c().ca_pem ?? "" });
-  const [form, setForm] = createSignal<ConnectionForm>(blank());
-  const set = (k: keyof ConnectionForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
-  const passthrough = () => isPassthroughSlot(c());
-  const built = () => toConnectionBody(form(), passthrough());
-  const urlProblem = () => connectionBaseUrlError(form().base_url);
-
-  const saving = useAction(async () => {
-    const body = built().body;
-    if (!body) return;
-    try {
-      const bound = await putPluginConnection(props.org, props.installation, c().slot, body);
-      setEditing(false);
-      props.onChanged(`${c().slot} now goes to ${bound.base_url}.`);
-    } catch (e) {
-      props.onError(e instanceof Error ? e.message : `Could not bind ${c().slot}.`);
-    }
-  });
-
-  // Unbinding asks first; a refusal shows in that dialog.
-  const [unbinding, setUnbinding] = createSignal(false);
-  const unbind = async () => {
-    await deletePluginConnection(props.org, props.installation, c().slot);
-    props.onChanged(`${c().slot} is unbound; its credential is deleted.`);
-  };
-
-  return (
-    <div class="plg-conn-row">
-      <span class="mono plg-slot">{c().slot}</span>
-      <span class="mono" title="Every request the plugin sends on this connection goes here, and nowhere else.">
-        {c().base_url ?? "no destination"}
-      </span>
-      <Pill tone={badge().tone} look="solid" title={badge().title}>
-        {badge().label}
-      </Pill>
-      <Show when={c().ca_pem}>
-        <span class="subtle" title="These CA certificates are the only trust anchors for this destination.">
-          <Icon icon="shield-check" size={12} /> custom CA
-        </span>
-      </Show>
-      <Show when={c().insecure_http}>
-        <span class="plg-killed" title={INSECURE_HTTP_WARNING}>
-          <Icon icon="alert-triangle" size={12} /> plain http
-        </span>
-      </Show>
-      <span class="oenv-actions">
-        <button
-          class="btn btn-ghost btn-sm"
-          onClick={() => {
-            setForm(blank());
-            setEditing((e) => !e);
-          }}
-        >
-          {c().configured ? "rebind" : "bind"}
-        </button>
-        <Show when={c().configured}>
-          <button class="btn btn-ghost btn-sm" onClick={() => setUnbinding(true)}>
-            unbind
-          </button>
-        </Show>
-      </span>
-      <span class="subtle">
-        <small>
-          <Show
-            when={!passthrough()}
-            fallback={<>step credential exchange requests only, as the manifest declares</>}
-          >
-            reads only: <span class="mono">{c().read_rules.map(ruleLabel).join(", ")}</span>
-          </Show>
-        </small>
-      </span>
-
-      <Show when={editing()}>
-        <div class="token-form">
-          <Field label="Base URL" error={urlProblem()}>
-            <Input
-              mono
-              placeholder="https://argocd.example.com"
-              value={form().base_url}
-              onValue={(v) => set("base_url", v)}
-            />
-          </Field>
-          <Show when={!urlProblem() && isInsecureHttp(form().base_url)}>
-            <p class="plg-killed">
-              <Icon icon="alert-triangle" size={12} /> {INSECURE_HTTP_WARNING}
-            </p>
-          </Show>
-          <Show when={!passthrough()}>
-            <Field
-              label="Credential"
-              help={
-                <>
-                  Sent upstream as <span class="mono">Authorization: Bearer …</span>. Write-only: it
-                  is never shown again, and every save needs it — a new destination never keeps a
-                  credential entered for another.
-                </>
-              }
-            >
-              <Input
-                mono
-                type="password"
-                autocomplete="new-password"
-                placeholder={c().credential_set ? "set — enter it again to save" : "bearer token"}
-                value={form().credential}
-                onValue={(v) => set("credential", v)}
-              />
-            </Field>
-          </Show>
-          <Field
-            label="CA (optional)"
-            help="For an internal CA: these certificates replace the platform's roots for this destination. https only; there is no way to skip verification."
-          >
-            <Textarea
-              mono
-              rows={3}
-              placeholder="-----BEGIN CERTIFICATE-----"
-              value={form().ca_pem}
-              onValue={(v) => set("ca_pem", v)}
-            />
-          </Field>
-          <Show when={built().error && form().base_url.trim() !== ""}>
-            <p class="error">{built().error}</p>
-          </Show>
-          <div class="modal-actions">
-            <BusyButton
-              class="btn btn-primary btn-sm"
-              busy={saving.busy()}
-              busyLabel="Saving…"
-              disabled={!built().body}
-              onClick={() => void saving.run()}
-            >
-              Save
-            </BusyButton>
-            <button class="btn btn-ghost btn-sm" disabled={saving.busy()} onClick={() => setEditing(false)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      </Show>
-      <Show when={unbinding()}>
-        <ConfirmDestructive
-          eyebrow={`${props.org} · ${props.installation}`}
-          title={`Unbind ${c().slot}?`}
-          purpose="Its credential is deleted, and the plugin's requests on it are refused from now on."
-          name={c().slot}
-          confirmLabel="Unbind connection"
-          busyLabel="Unbinding connection…"
-          onConfirm={unbind}
-          onClose={() => setUnbinding(false)}
-        >
-          <p>A stream it has open is cut within seconds.</p>
-        </ConfirmDestructive>
-      </Show>
     </div>
   );
 }
@@ -1033,6 +907,23 @@ function Links(props: {
         <Show when={!links.error} fallback={<p class="error">Could not load the links.</p>}>
           <For each={links() ?? []} fallback={<p class="empty">This plugin declares no links.</p>}>
             {(l) => (
+              <Show
+                when={!l.per_connection_of}
+                fallback={
+                  <div class="plg-link-row">
+                    <div class="plg-link-head">
+                      <span class="plg-link-name">{l.slot}</span>
+                    </div>
+                    <p class="plg-link-text">{l.description}</p>
+                    <p class="plg-link-text subtle">
+                      <span class="mono">{l.slot}</span> is set once per connection of{" "}
+                      <span class="mono">{l.per_connection_of}</span>, in the Link column of the{" "}
+                      <span class="mono">{l.per_connection_of}</span> table under Connections. The Run page opens a
+                      step's link with the connection that step chose.
+                    </p>
+                  </div>
+                }
+              >
               <LinkRow
                 org={props.org}
                 installation={props.installation}
@@ -1045,6 +936,7 @@ function Links(props: {
                   setError(msg);
                 }}
               />
+              </Show>
             )}
           </For>
           <p class="subtle">
@@ -1407,6 +1299,23 @@ function UpgradeDialog(props: {
               </dd>
             </dl>
             <UpgradeDiff groups={groups()} />
+            <Show when={f().deleted_connections.length > 0}>
+              <div class="pc-dangerbox" data-testid="upgrade-deleted-connections">
+                <p>The upgrade deletes these connections and their credentials:</p>
+                <ul class="plg-diff-list">
+                  <For each={f().deleted_connections}>{(c) => <li>{c.replace("/", " / ")}</li>}</For>
+                </ul>
+              </div>
+              <Show when={f().open_waits_on_deleted_connections.length > 0}>
+                <p class="dlg-text">
+                  {f().open_waits_on_deleted_connections.length === 1
+                    ? "1 open wait chose one of them. It keeps waiting"
+                    : `${f().open_waits_on_deleted_connections.length} open waits chose them. They keep waiting`}
+                  , and the plugin's calls on those connections are refused once the upgrade is saved.
+                </p>
+                <OpenWaitList org={props.org} waits={f().open_waits_on_deleted_connections} showChoices />
+              </Show>
+            </Show>
             <PluginChosenValues lines={f().manifest.step_credential_plugin_chosen} />
             <div classList={{ "f-help": true, "plg-warn": f().needs_step_up }} data-testid="upgrade-step-up">
               <p>

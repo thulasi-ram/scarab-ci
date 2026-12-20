@@ -241,6 +241,15 @@ async fn open_waits_list_and_uninstall_still_succeeds() {
     assert_eq!(waits[0]["run_id"], json!(run.0));
     assert_eq!(waits[0]["step"], json!("live"));
     assert!(waits[0]["waiting_since"].is_i64(), "{body}");
+    // The Run's project, which a link to the Run's page names.
+    let project: Option<String> =
+        sqlx::query_scalar("SELECT tenant_project FROM runs WHERE id = $1")
+            .bind(&run.0)
+            .fetch_one(&w.tdb.pool)
+            .await
+            .unwrap();
+    let project = project.expect("the Run has a project");
+    assert_eq!(waits[0]["project"], json!(project));
     assert_eq!(
         waits[0]["connections"],
         json!({ "argocd": "qa", "grafana": "default" })
