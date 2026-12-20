@@ -165,7 +165,7 @@ async fn put_file_tree(
         .pop()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| StorageError::Backend(format!("`{path}` names no file")))?;
-    let blob = client.put_blob(bytes).await?;
+    let blob = put_blob_when_room(client, bytes).await?;
     let mut entry = TreeEntry {
         mode: Some(FILE_MODE),
         ..TreeEntry::new(leaf, TreeTarget::Blob(blob))
@@ -181,6 +181,28 @@ async fn put_file_tree(
                 identity_entry = TreeEntry::new(segment, TreeTarget::Tree(identity));
             }
             None => return Ok((tree, identity)),
+        }
+    }
+}
+
+/// Put the file's blob, retrying while the Depot answers 503 or 429: a
+/// replica whose blob PUT budget is full answers 503 after a few seconds'
+/// wait, and that is load, not a failure of this Run. The caller's time bound
+/// ([`STORE_BUDGET`]) ends the retries. Tree PUTs are not budgeted and go
+/// once.
+async fn put_blob_when_room(
+    client: &WorkspaceClient,
+    bytes: &[u8],
+) -> Result<BlobHash, StorageError> {
+    let mut pause = Duration::from_millis(500);
+    loop {
+        match client.put_blob(bytes).await {
+            Err(StorageError::Status { status, body }) if status == 503 || status == 429 => {
+                tracing::debug!(status, %body, "run file: the Data Depot is busy, retrying");
+                tokio::time::sleep(pause).await;
+                pause = std::cmp::min(pause * 2, Duration::from_secs(4));
+            }
+            other => return other,
         }
     }
 }
@@ -271,5 +293,54 @@ async fn run_file_blob(cas: &dyn Cas, root: TreeHash, path: &str) -> Result<Blob
     match cursor {
         TreeTarget::Blob(blob) => Ok(blob),
         TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use axum::http::StatusCode;
+    use axum::routing::put;
+
+    use super::*;
+
+    /// A Depot whose blob PUT budget is full answers 503; the Run file store
+    /// waits and puts again instead of failing the Run's creation. The stand-in
+    /// Depot answers 503 to the first PUT and 201 to the next.
+    #[tokio::test]
+    async fn a_busy_depot_is_retried_until_it_takes_the_blob() {
+        let puts = Arc::new(AtomicU32::new(0));
+        let counter = puts.clone();
+        let app = axum::Router::new().route(
+            "/v1/cas/blobs/{hash}",
+            put(move || {
+                let counter = counter.clone();
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::CREATED
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let client = WorkspaceClient::new(format!("http://{addr}"), "token");
+        let blob = put_blob_when_room(&client, b"file bytes")
+            .await
+            .expect("stored after the 503");
+        assert_eq!(blob.0, scarab_storage::sha256_hex(b"file bytes"));
+        assert_eq!(
+            puts.load(Ordering::SeqCst),
+            2,
+            "one 503, then the PUT that landed"
+        );
     }
 }

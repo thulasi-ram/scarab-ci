@@ -124,3 +124,65 @@ async fn a_blob_put_over_a_full_budget_answers_503_without_reading_the_body() {
         "the body was read before its share of the budget was granted"
     );
 }
+
+/// A blob PUT whose length is unknown (no exact body size, no
+/// `Content-Length`) is refused with 411, its body unread: it cannot be
+/// budgeted, and every first-party client sends a length.
+#[tokio::test]
+async fn a_blob_put_without_a_length_answers_411_without_reading_the_body() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = bare_state(tmp.path());
+    let token = workspace_token::mint(
+        b"export-secret",
+        &workspace_token::browse_claims(i64::MAX / 2),
+    );
+
+    let polled = Arc::new(AtomicBool::new(false));
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/cas/blobs/{}", hash_hex(b"{}")))
+        .header(WORKSPACE_TOKEN_HEADER, token)
+        .body(watched_body(&polled))
+        .expect("request");
+    let response = build_router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::LENGTH_REQUIRED);
+    assert!(!polled.load(Ordering::SeqCst), "the body was read");
+}
+
+/// A blob PUT whose body stops arriving is dropped with 408 after
+/// [`BLOB_BODY_IDLE`], and its share of the budget is free again: a caller
+/// that sends headers and no bytes cannot hold the budget. The clock is
+/// paused, so the idle bound passes as soon as nothing else can run.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_blob_put_answers_408_and_frees_its_share() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = bare_state(tmp.path());
+    let token = workspace_token::mint(
+        b"export-secret",
+        &workspace_token::browse_claims(i64::MAX / 2),
+    );
+
+    let never = futures::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/cas/blobs/{}", hash_hex(b"{}")))
+        .header(WORKSPACE_TOKEN_HEADER, token)
+        .header(axum::http::header::CONTENT_LENGTH, "2")
+        .body(Body::from_stream(never))
+        .expect("request");
+    let response = build_router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(
+        state.blob_put_budget.available_permits(),
+        BLOB_PUT_BUDGET_BYTES as usize,
+        "the stalled request's share went back to the budget"
+    );
+}

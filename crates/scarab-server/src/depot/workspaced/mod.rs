@@ -114,6 +114,7 @@
 
 mod auth;
 mod blob_authz;
+mod blob_body;
 mod blobs;
 mod drain;
 mod have;
@@ -205,10 +206,12 @@ const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// replica allocate several GiB per request.
 const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Bytes of blob PUT bodies one replica holds at once: each `PUT /v1/cas/blobs/{hash}` takes its
-/// `Content-Length`, capped at this, before its body is read
-/// ([`blobs::BlobPutPermit`]). Before it, nothing limited how many 2 GiB
-/// bodies a token holder could send in parallel.
+/// Bytes of blob PUT bodies one replica holds at once: each
+/// `PUT /v1/cas/blobs/{hash}` takes its `Content-Length`, capped at this,
+/// before its body is read ([`blob_body::read_blob_body`]). Before it,
+/// nothing limited how many 2 GiB bodies a token holder could send in
+/// parallel. A body is held once: the warm write takes the handler's buffer,
+/// and the pack append copies one 8 MiB part at a time.
 ///
 /// 1 GiB is half the chart's default Depot memory limit (2Gi), which leaves
 /// the other half for what the replica holds besides PUT bodies: the open
@@ -225,9 +228,18 @@ const BLOB_PUT_BUDGET_BYTES: u32 = 1024 * 1024 * 1024;
 /// How long a blob PUT waits for its share of [`BLOB_PUT_BUDGET_BYTES`]
 /// before it is refused with 503. Long enough that a burst of parallel
 /// uploads from one drain queues instead of failing (an in-cluster PUT of a
-/// few hundred MiB takes seconds), and well inside the client's smallest PUT
-/// timeout (60 s, `scarab_workspace_client::put_timeout`).
-const BLOB_PUT_BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// few hundred MiB takes seconds), and shorter than the smallest time a
+/// client waits for response headers: 10 s for the control plane's Run file
+/// store (`depot::run_files::fail_fast`, which retries a 503), 30 s for the
+/// in-Pod helpers (`HttpTuning`'s default `read_idle`). reqwest's
+/// `read_timeout` runs from the request's start to the response headers, so
+/// the wait, the body read and the write all count against it.
+const BLOB_PUT_BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a blob PUT body may send no bytes before the request is dropped
+/// with 408 and its share of the budget released ([`blob_body`]). The
+/// in-Pod client's own idle bound is 30 s.
+const BLOB_BODY_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Ceiling on a `POST /v1/cas/have` body. [`HAVE_MAX_HASHES`] addresses of
 /// at most 71 bytes (`sha256:` and 64 hex digits) plus quotes and commas
@@ -483,7 +495,7 @@ struct WorkspaceState {
     /// correctness state — see [`BlobAllowlist`].
     blob_allow: Arc<BlobAllowlist>,
     /// The blob PUT body budget, one permit per byte
-    /// ([`BLOB_PUT_BUDGET_BYTES`], [`blobs::BlobPutPermit`]). Replica-local,
+    /// ([`BLOB_PUT_BUDGET_BYTES`], [`blob_body::read_blob_body`]). Replica-local,
     /// like the memory it bounds.
     blob_put_budget: Arc<tokio::sync::Semaphore>,
 }
@@ -863,15 +875,14 @@ fn open_state(
 
 fn build_router(state: WorkspaceState) -> Router {
     let cas = Router::new()
-        // A blob body is a whole file (ADR-0029), so the default 2 MB limit is
-        // far too small; the warm volume is the real bound. Trees and `/have`
-        // get their own, much smaller limits: see their constants.
+        // A blob body is a whole file (ADR-0029), up to `MAX_BLOB_BYTES`. The
+        // PUT handler reads its raw body itself and enforces that limit
+        // (`blob_body`), so the route has no `DefaultBodyLimit`: that layer
+        // binds only the `Bytes`/`Json` extractors. Trees and `/have` get
+        // their own, much smaller limits: see their constants.
         .route(
             "/v1/cas/blobs/{hash}",
-            get(get_blob)
-                .head(head_blob)
-                .put(put_blob)
-                .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES)),
+            get(get_blob).head(head_blob).put(put_blob),
         )
         .route(
             "/v1/cas/trees/{hash}",
@@ -965,8 +976,15 @@ enum WsError {
     /// drain can tell the Step's Attempt that the Depot is full.
     WarmFull,
     /// A blob PUT waited [`BLOB_PUT_BUDGET_WAIT`] and the replica's PUT body
-    /// budget stayed full. 503 with `Retry-After`: the client retries 5xx.
+    /// budget stayed full. 503 with `Retry-After`: the clients retry it.
     Busy,
+    /// A blob PUT with no `Content-Length`: its body cannot be budgeted.
+    LengthRequired,
+    /// A blob PUT whose length is over `MAX_BLOB_BYTES`.
+    PayloadTooLarge,
+    /// A blob PUT body that stopped arriving ([`BLOB_BODY_IDLE`]) or took
+    /// longer than its length allows.
+    BodyTimeout,
     Backend(String),
 }
 
@@ -1002,6 +1020,21 @@ impl IntoResponse for WsError {
                 [(axum::http::header::RETRY_AFTER, "5")],
                 "the Data Depot is holding as many upload bodies as its memory budget \
                  allows; retry shortly",
+            )
+                .into_response(),
+            WsError::LengthRequired => (
+                StatusCode::LENGTH_REQUIRED,
+                "a blob PUT must declare its Content-Length",
+            )
+                .into_response(),
+            WsError::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("a blob body may hold at most {MAX_BLOB_BYTES} bytes"),
+            )
+                .into_response(),
+            WsError::BodyTimeout => (
+                StatusCode::REQUEST_TIMEOUT,
+                "the blob body stopped arriving or arrived too slowly",
             )
                 .into_response(),
             WsError::Backend(m) => {
