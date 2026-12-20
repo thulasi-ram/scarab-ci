@@ -58,29 +58,29 @@ fn several_login_providers_and_what_refuses_boot() {
     const BARE_EMAIL_TWO_PROVIDERS: &[(&str, &str)] = &[
         (
             "SCARAB_OAUTH_PROVIDERS",
-            r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"},
-                    {"id":"b","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"}]"#,
+            r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"},
+                    {"id":"b","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}]"#,
         ),
         ("SCARAB_OAUTH_OWNERS", "ada@example.com"),
     ];
     const TWO_UNQUALIFIED: &[(&str, &str)] = &[(
         "SCARAB_OAUTH_PROVIDERS",
-        r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u","unqualified_ids":true},
-                {"id":"b","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u","unqualified_ids":true}]"#,
+        r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u","unqualified_ids":true},
+                {"id":"b","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u","unqualified_ids":true}]"#,
     )];
     const ONE_FORGE_TWICE: &[(&str, &str)] = &[(
         "SCARAB_OAUTH_PROVIDERS",
-        r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u","forge_url":"https://git.example"},
-                {"id":"b","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u","forge_url":"https://git.example/"}]"#,
+        r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u","forge_url":"https://git.example"},
+                {"id":"b","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u","forge_url":"https://git.example/"}]"#,
     )];
     const DUP_ID: &[(&str, &str)] = &[(
         "SCARAB_OAUTH_PROVIDERS",
-        r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"},
-                {"id":"a","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"}]"#,
+        r#"[{"id":"a","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"},
+                {"id":"a","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}]"#,
     )];
     const BAD_ID: &[(&str, &str)] = &[(
         "SCARAB_OAUTH_PROVIDERS",
-        r#"[{"id":"Git:Hub","client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"}]"#,
+        r#"[{"id":"Git:Hub","client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}]"#,
     )];
     for (env, needle) in [
         (BARE_EMAIL_TWO_PROVIDERS, "bare email"),
@@ -116,26 +116,26 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
         ),
         (
             format!(
-                r#"[{{"id":"okta","client_id":"o","client_secret":["{SECRET}"],"authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+                r#"[{{"id":"okta","client_id":"o","client_secret":["{SECRET}"],"authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}}]"#
             ),
             "provider 1 field `client_secret` is a list, want a string",
         ),
         (
             format!(
-                r#"[{{"id":"okta","client_id":"o","client_secret":"x","authorize_url":"u","token_url":"u","userinfo_url":"u","{SECRET}":"x"}}]"#
+                r#"[{{"id":"okta","client_id":"o","client_secret":"x","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u","{SECRET}":"x"}}]"#
             ),
             "provider 1 has a field that is not one of id, name,",
         ),
         (
             format!(
-                r#"[{{"id":"okta","client_secret":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+                r#"[{{"id":"okta","client_secret":"{SECRET}","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}}]"#
             ),
             "provider 1 is missing field `client_id`",
         ),
         (
             // The secret pasted where the variable's name belongs.
             format!(
-                r#"[{{"id":"okta","client_id":"o","client_secret_env":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+                r#"[{{"id":"okta","client_id":"o","client_secret_env":"{SECRET}","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}}]"#
             ),
             "client_secret_env names a variable that is unset",
         ),
@@ -155,7 +155,7 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
     // string field (Helm's `toJson` of a numeric client id) boots as before.
     const NUMERIC_CLIENT_ID: &[(&str, &str)] = &[(
         "SCARAB_OAUTH_PROVIDERS",
-        r#"[{"id":"okta","client_id":12345,"client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"}]"#,
+        r#"[{"id":"okta","client_id":12345,"client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}]"#,
     )];
     let cfg = Config::resolve_from(
         &cli(Some("postgres://l/scarab")),
@@ -173,7 +173,7 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
 /// `unqualified_ids` with `login: false`.
 #[test]
 fn link_only_providers_and_what_refuses_boot() {
-    const ENTRY: &str = r#""client_id":"x","client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u""#;
+    const ENTRY: &str = r#""client_id":"x","client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u""#;
     let providers = |list: &str| -> Vec<(&'static str, String)> {
         vec![("SCARAB_OAUTH_PROVIDERS", list.to_string())]
     };
@@ -547,4 +547,167 @@ fn no_warnings_without_the_dev_flag_path() {
     let warnings = cfg.boot_warnings().join("\n");
     assert!(warnings.contains("AUTH DISABLED"), "{warnings}");
     assert!(!warnings.contains("EPHEMERAL SECRET KEY"), "{warnings}");
+}
+
+/// A login provider's endpoints carry the client secret, the authorization
+/// code and people's access tokens. Plain http refuses the boot on a host
+/// that is not loopback unless `SCARAB_OAUTH_ALLOW_HTTP` is set, and the
+/// refusal names the provider and the field, never the URL.
+#[test]
+fn plain_http_login_endpoints_refuse_boot_off_loopback() {
+    fn boot(extra: &'static [(&'static str, &'static str)]) -> Result<Config, ConfigError> {
+        Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(extra))
+    }
+    const LISTED_HTTP: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"corp","client_id":"c","client_secret":"s",
+            "authorize_url":"https://idp.internal/authorize",
+            "token_url":"http://idp.internal:8080/token",
+            "userinfo_url":"https://idp.internal/userinfo"}]"#,
+    )];
+    let err = boot(LISTED_HTTP).unwrap_err();
+    assert_eq!(
+        err,
+        ConfigError::OAuthEndpointNotHttps {
+            provider: "corp".into(),
+            field: "token_url",
+        }
+    );
+    assert!(!err.to_string().contains("idp.internal"), "{err}");
+
+    // The single provider names its env var; an issuer counts too.
+    const LEGACY_HTTP_ISSUER: &[(&str, &str)] = &[
+        ("SCARAB_OAUTH_CLIENT_ID", "cid"),
+        ("SCARAB_OAUTH_CLIENT_SECRET", "sekret"),
+        (
+            "SCARAB_OAUTH_AUTHORIZE_URL",
+            "https://sso.example/authorize",
+        ),
+        ("SCARAB_OAUTH_TOKEN_URL", "https://sso.example/token"),
+        ("SCARAB_OAUTH_USERINFO_URL", "https://sso.example/userinfo"),
+        ("SCARAB_OAUTH_ISSUER", "HTTP://sso.example"),
+    ];
+    assert_eq!(
+        boot(LEGACY_HTTP_ISSUER).unwrap_err(),
+        ConfigError::OAuthEndpointNotHttps {
+            provider: "default".into(),
+            field: "SCARAB_OAUTH_ISSUER",
+        }
+    );
+
+    // The forge_url gets the person's access token at sign-in.
+    const HTTP_FORGE: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"forgejo","client_id":"c","client_secret":"s",
+            "authorize_url":"https://git.internal/login/oauth/authorize",
+            "token_url":"https://git.internal/login/oauth/access_token",
+            "userinfo_url":"https://git.internal/api/v1/user",
+            "forge_url":"http://git.internal:3000"}]"#,
+    )];
+    assert_eq!(
+        boot(HTTP_FORGE).unwrap_err(),
+        ConfigError::OAuthEndpointNotHttps {
+            provider: "forgejo".into(),
+            field: "forge_url",
+        }
+    );
+
+    // A relative authorize URL would resolve against Scarab's own origin.
+    const RELATIVE: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"corp","client_id":"c","client_secret":"s",
+            "authorize_url":"//idp.internal/authorize",
+            "token_url":"https://idp.internal/token",
+            "userinfo_url":"https://idp.internal/userinfo"}]"#,
+    )];
+    let err = boot(RELATIVE).unwrap_err();
+    assert_eq!(
+        err,
+        ConfigError::OAuthEndpointNotUrl {
+            provider: "corp".into(),
+            field: "authorize_url",
+        }
+    );
+    assert!(!err.to_string().contains("idp.internal"), "{err}");
+
+    // Loopback is this machine: plain http needs no opt-out.
+    const LOOPBACK: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"local","client_id":"c","client_secret":"s",
+            "authorize_url":"http://localhost:3000/login/oauth/authorize",
+            "token_url":"http://127.0.0.2:3000/login/oauth/access_token",
+            "userinfo_url":"http://[::1]:3000/api/v1/user"}]"#,
+    )];
+    let cfg = boot(LOOPBACK).unwrap();
+    assert!(cfg.oauth_plain_http.is_empty());
+    assert!(!cfg.boot_warnings().join("\n").contains("PLAIN-HTTP"));
+
+    // The opt-out lets it boot, with a warning naming the provider.
+    const OPTED_OUT: &[(&str, &str)] = &[
+        (
+            "SCARAB_OAUTH_PROVIDERS",
+            r#"[{"id":"corp","client_id":"c","client_secret":"s",
+                "authorize_url":"https://idp.internal/authorize",
+                "token_url":"http://idp.internal:8080/token",
+                "userinfo_url":"https://idp.internal/userinfo"}]"#,
+        ),
+        ("SCARAB_OAUTH_ALLOW_HTTP", "1"),
+    ];
+    let cfg = boot(OPTED_OUT).unwrap();
+    assert_eq!(cfg.oauth_plain_http, ["corp"]);
+    let warnings = cfg.boot_warnings().join("\n");
+    assert!(warnings.contains("PLAIN-HTTP LOGIN") && warnings.contains("corp"));
+
+    const BAD_OPT_OUT: &[(&str, &str)] = &[
+        (
+            "SCARAB_OAUTH_PROVIDERS",
+            r#"[{"id":"corp","client_id":"c","client_secret":"s","authorize_url":"https://a","token_url":"https://a","userinfo_url":"https://a"}]"#,
+        ),
+        ("SCARAB_OAUTH_ALLOW_HTTP", "yes"),
+    ];
+    assert!(matches!(
+        boot(BAD_OPT_OUT).unwrap_err(),
+        ConfigError::InvalidOAuthProviders(_)
+    ));
+
+    // https everywhere: nothing to warn about.
+    const HTTPS: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"corp","client_id":"c","client_secret":"s",
+            "authorize_url":"https://idp.internal/authorize",
+            "token_url":"https://idp.internal/token",
+            "userinfo_url":"https://idp.internal/userinfo","issuer":"https://idp.internal"}]"#,
+    )];
+    assert!(boot(HTTPS).unwrap().oauth_plain_http.is_empty());
+}
+
+/// What counts as plain http off loopback: the URL parser decides the scheme
+/// and the host, so a spelling the HTTP client would send as plain http is
+/// caught however it is written.
+#[test]
+fn plain_http_off_loopback_reads_the_url_as_the_client_would() {
+    for off in [
+        "http://idp.example/token",
+        "HTTP://idp.example/token",
+        " http://idp.example/token",
+        "http:\\\\idp.example\\token",
+        "http://localhost.evil.example/token",
+        "http://128.0.0.1/token",
+        "http://[::2]/token",
+        "http://10.0.0.5/token",
+    ] {
+        assert!(is_plain_http_off_loopback(off), "{off}");
+    }
+    for ok in [
+        "https://idp.example/token",
+        "http://localhost/token",
+        "http://LOCALHOST:3000/token",
+        "http://127.0.0.1:9/token",
+        "http://127.255.0.1/token",
+        "http://[::1]:8080/token",
+        "u",
+        "",
+    ] {
+        assert!(!is_plain_http_off_loopback(ok), "{ok}");
+    }
 }

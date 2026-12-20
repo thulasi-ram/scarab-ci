@@ -44,6 +44,15 @@ shallow-module scarab_db_postgres::identity
 # of them is called from outside by construction.
 shallow-module scarab_storage
 
+# The step vocabulary: StepSpec and the blocks it carries (gates, security,
+# credentials, services, matrix, retry, profiles, resources). Inside the
+# crate the compiler, validator and renderer read these types and their
+# accessors; outside it the executors, the engine, the policy crate and the
+# server do. So most of what the module defines is called from outside, as
+# in the port crates above. Its files split the types by block to keep each
+# file short; that does not change what the module shows.
+shallow-module scarab_pipeline::step
+
 # Authentication: every handler authenticates and authorizes through it
 # (authenticate, authorize_scoped, the Caller and what it may do), and the
 # login, token and identity handlers read the session, token-use and role

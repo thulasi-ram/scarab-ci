@@ -79,6 +79,121 @@ pub(crate) fn is_email_owner_entry(entry: &str) -> bool {
     owner_entry_email(entry).1.contains('@')
 }
 
+/// Whether `url` is plain `http` to a host that is not loopback
+/// (`localhost`, 127.0.0.0/8, `::1`). A login provider's endpoints carry the
+/// client secret, the authorization code and people's access tokens, so they
+/// must be `https` unless the host is this machine or the operator opted out
+/// with `SCARAB_OAUTH_ALLOW_HTTP`. A value that does not parse as a URL, or
+/// has another scheme, is not plain http: no request can be sent to it.
+pub(crate) fn is_plain_http_off_loopback(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => !ip.is_loopback(),
+        Err(_) => true,
+    }
+}
+
+/// Whether `url` is an absolute `http` or `https` URL with a host. The
+/// authorize URL is sent to the browser as a redirect, where a relative one
+/// would resolve against Scarab's own origin, and the others are fetched.
+fn is_absolute_http_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
+/// `SCARAB_OAUTH_ALLOW_HTTP`: `1`/`true` accepts plain `http` login
+/// endpoints off loopback; unset, empty, `0` or `false` refuses them.
+fn allow_plain_http(env: &impl Fn(&str) -> Option<String>) -> Result<bool, ConfigError> {
+    match env("SCARAB_OAUTH_ALLOW_HTTP")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("0") | Some("false") => Ok(false),
+        Some("1") | Some("true") => Ok(true),
+        Some(_) => Err(ConfigError::InvalidOAuthProviders(
+            "SCARAB_OAUTH_ALLOW_HTTP must be `1`, `true`, `0` or `false`".into(),
+        )),
+    }
+}
+
+/// Check each provider's URLs and return the ids of the providers with a
+/// plain `http` URL off loopback, in order. The authorize, token, userinfo
+/// and issuer URLs must be absolute http(s) URLs. Without `allow_http` the
+/// first plain-http URL off loopback refuses the boot. `forge_url` counts
+/// too: the person's access token is sent to it at sign-in. Errors name the
+/// provider and the field (`fields` gives each URL's name as the operator
+/// wrote it) but never the URL.
+fn check_endpoints(
+    providers: &[(&OAuthConfig, [&'static str; 5])],
+    allow_http: bool,
+) -> Result<Vec<String>, ConfigError> {
+    let mut out = Vec::new();
+    for (p, fields) in providers {
+        let endpoints = [
+            Some(p.authorize_url.as_str()),
+            Some(p.token_url.as_str()),
+            Some(p.userinfo_url.as_str()),
+            p.oidc_issuer.as_deref(),
+        ];
+        if let Some((_, field)) = endpoints
+            .iter()
+            .zip(fields)
+            .find(|(url, _)| url.is_some_and(|u| !is_absolute_http_url(u)))
+        {
+            return Err(ConfigError::OAuthEndpointNotUrl {
+                provider: p.provider_id.clone(),
+                field,
+            });
+        }
+        let Some(field) = endpoints
+            .iter()
+            .chain([&p.forge_url.as_deref()])
+            .zip(fields)
+            .find(|(url, _)| url.is_some_and(is_plain_http_off_loopback))
+            .map(|(_, field)| *field)
+        else {
+            continue;
+        };
+        if !allow_http {
+            return Err(ConfigError::OAuthEndpointNotHttps {
+                provider: p.provider_id.clone(),
+                field,
+            });
+        }
+        out.push(p.provider_id.clone());
+    }
+    Ok(out)
+}
+
+/// The URL names of the single provider set by `SCARAB_OAUTH_*`.
+const LEGACY_ENDPOINT_FIELDS: [&str; 5] = [
+    "SCARAB_OAUTH_AUTHORIZE_URL",
+    "SCARAB_OAUTH_TOKEN_URL",
+    "SCARAB_OAUTH_USERINFO_URL",
+    "SCARAB_OAUTH_ISSUER",
+    "SCARAB_OAUTH_FORGE_URL",
+];
+/// The URL names of a `SCARAB_OAUTH_PROVIDERS` entry.
+const LISTED_ENDPOINT_FIELDS: [&str; 5] = [
+    "authorize_url",
+    "token_url",
+    "userinfo_url",
+    "issuer",
+    "forge_url",
+];
+
 /// One entry of `SCARAB_OAUTH_PROVIDERS[_FILE]` (ADR-0069 §4), as written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,13 +336,18 @@ fn describe_entry(entry: &serde_yaml::Value) -> Option<String> {
 /// providers, two providers claiming one forge, or a bare-email owner entry
 /// that more than one provider could satisfy. Refuses, too, what nobody
 /// could sign in under: no provider people sign in with, or an email owner
-/// entry only a link-only provider could match.
+/// entry only a link-only provider could match, an authorize, token,
+/// userinfo or issuer value that is not an absolute http(s) URL, and a plain
+/// `http` URL off loopback unless `SCARAB_OAUTH_ALLOW_HTTP` is set.
+///
+/// Returns the providers and the ids of those the opt-out let through.
 pub(super) fn oauth_providers(
     legacy: Option<OAuthConfig>,
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<Vec<OAuthConfig>, ConfigError> {
+) -> Result<(Vec<OAuthConfig>, Vec<String>), ConfigError> {
     let bad = |m: String| ConfigError::InvalidOAuthProviders(m);
     let mut out: Vec<OAuthConfig> = legacy.into_iter().collect();
+    let legacy_count = out.len();
 
     let raw = match env("SCARAB_OAUTH_PROVIDERS").filter(|v| !v.trim().is_empty()) {
         Some(inline) => Some((inline, "SCARAB_OAUTH_PROVIDERS".to_string())),
@@ -291,6 +411,20 @@ pub(super) fn oauth_providers(
             });
         }
     }
+
+    let endpoints: Vec<_> = out
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let fields = if i < legacy_count {
+                LEGACY_ENDPOINT_FIELDS
+            } else {
+                LISTED_ENDPOINT_FIELDS
+            };
+            (p, fields)
+        })
+        .collect();
+    let plain_http = check_endpoints(&endpoints, allow_plain_http(env)?)?;
 
     for (i, p) in out.iter().enumerate() {
         for q in &out[..i] {
@@ -369,7 +503,7 @@ pub(super) fn oauth_providers(
     for p in &mut out {
         p.owners = owners.clone();
     }
-    Ok(out)
+    Ok((out, plain_http))
 }
 
 /// The OAuth authorization server's settings (ADR-0086 §7).

@@ -37,7 +37,7 @@ use scarab_identity::{
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::base::config::{owner_entry_email, OAuthConfig};
+use crate::base::config::{is_plain_http_off_loopback, owner_entry_email, OAuthConfig};
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
 /// The forge account a Forgejo connection serves, by its immutable id.
@@ -341,6 +341,55 @@ impl std::fmt::Debug for ProvenIdentity {
     }
 }
 
+/// The redirect policy of every client that carries sign-in secrets: at
+/// most 10 redirects, as reqwest's default, and none that
+/// [`redirect_allowed`] refuses.
+pub(crate) fn no_redirect_to_plain_http() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        // reqwest lists the request's own URL first.
+        let first = attempt.previous().first().map(|u| u.as_str());
+        if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else if !redirect_allowed(first.unwrap_or_default(), attempt.url().as_str()) {
+            attempt.error("redirect to plain http off loopback")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// Whether a request that started at `first` may follow a redirect to
+/// `next`: not to plain http off loopback unless `first` was already that
+/// (which boot allows only under `SCARAB_OAUTH_ALLOW_HTTP`). A token endpoint
+/// answering 307 or 308 makes reqwest send the same body again, client secret
+/// included, to wherever it points.
+fn redirect_allowed(first: &str, next: &str) -> bool {
+    !is_plain_http_off_loopback(next) || is_plain_http_off_loopback(first)
+}
+
+/// Whether the key set at `jwks_uri` may be fetched for `issuer`: not over
+/// plain http off loopback unless the issuer is too. The issuer passed the
+/// boot check; a key set read in the clear can be swapped, and every
+/// id_token it verifies forged.
+fn jwks_uri_allowed(issuer: &str, jwks_uri: &str) -> bool {
+    !is_plain_http_off_loopback(jwks_uri) || is_plain_http_off_loopback(issuer)
+}
+
+/// `url` for an error or a log line: no user name, password, query or
+/// fragment, which can carry credentials.
+fn url_shown(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(mut u) => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.set_query(None);
+            u.set_fragment(None);
+            u.to_string()
+        }
+        Err(_) => "a URL that does not parse".to_string(),
+    }
+}
+
 /// [`Authenticator`] over a configured OAuth/OIDC provider.
 pub struct OAuthAuthenticator {
     cfg: OAuthConfig,
@@ -370,6 +419,7 @@ impl OAuthAuthenticator {
             http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .timeout(std::time::Duration::from_secs(30))
+                .redirect(no_redirect_to_plain_http())
                 .build()
                 .expect("build the sign-in HTTP client"),
             jwks: RwLock::new(HashMap::new()),
@@ -596,7 +646,7 @@ impl OAuthAuthenticator {
             .body(form)
             .send()
             .await
-            .map_err(|e| IdentityError::Issuance(format!("token endpoint: {e}")))?;
+            .map_err(|e| IdentityError::Issuance(format!("token endpoint: {}", e.without_url())))?;
         if !token_resp.status().is_success() {
             let status = token_resp.status();
             let why = oauth_error(token_resp).await;
@@ -641,7 +691,9 @@ impl OAuthAuthenticator {
             .bearer_auth(bearer)
             .send()
             .await
-            .map_err(|e| IdentityError::Issuance(format!("userinfo endpoint: {e}")))?;
+            .map_err(|e| {
+                IdentityError::Issuance(format!("userinfo endpoint: {}", e.without_url()))
+            })?;
         if !user_resp.status().is_success() {
             let status = user_resp.status();
             let why = oauth_error(user_resp).await;
@@ -913,8 +965,16 @@ impl OAuthAuthenticator {
         let jwks_uri = discovery
             .get("jwks_uri")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| IdentityError::Issuance(format!("{discovery_url}: no jwks_uri")))?
+            .ok_or_else(|| {
+                IdentityError::Issuance(format!("{}: no jwks_uri", url_shown(&discovery_url)))
+            })?
             .to_string();
+        if !jwks_uri_allowed(issuer, &jwks_uri) {
+            return Err(IdentityError::Issuance(format!(
+                "{}: jwks_uri is plain http off loopback, the issuer is not",
+                url_shown(&discovery_url)
+            )));
+        }
         let jwks: serde_json::Value = self.fetch_json(&jwks_uri).await?;
         let mut keys = HashMap::new();
         for k in jwks
@@ -942,7 +1002,8 @@ impl OAuthAuthenticator {
         }
         if keys.is_empty() {
             return Err(IdentityError::Issuance(format!(
-                "{jwks_uri}: no RSA signing keys"
+                "{}: no RSA signing keys",
+                url_shown(&jwks_uri)
             )));
         }
         *self.jwks.write().await = keys;
@@ -957,16 +1018,19 @@ impl OAuthAuthenticator {
             .header(reqwest::header::USER_AGENT, "scarab")
             .send()
             .await
-            .map_err(|e| IdentityError::Issuance(format!("{url}: {e}")))?;
+            .map_err(|e| {
+                IdentityError::Issuance(format!("{}: {}", url_shown(url), e.without_url()))
+            })?;
         if !resp.status().is_success() {
             return Err(IdentityError::Issuance(format!(
-                "{url}: HTTP {}",
+                "{}: HTTP {}",
+                url_shown(url),
                 resp.status()
             )));
         }
         read_json(resp)
             .await
-            .map_err(|e| IdentityError::Issuance(format!("{url}: {e}")))
+            .map_err(|e| IdentityError::Issuance(format!("{}: {e}", url_shown(url))))
     }
 }
 
@@ -1040,6 +1104,50 @@ mod tests {
             flow.challenge(),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    /// A request that started on https or loopback never follows a
+    /// redirect to plain http off loopback; one the operator pointed at
+    /// plain http (SCARAB_OAUTH_ALLOW_HTTP) may stay there.
+    #[test]
+    fn redirects_never_downgrade_to_plain_http_off_loopback() {
+        let https = "https://idp.example/token";
+        let off = "http://idp.example/token";
+        let local = "http://127.0.0.1:9/token";
+        assert!(redirect_allowed(https, "https://other.example/token"));
+        assert!(redirect_allowed(https, local));
+        assert!(!redirect_allowed(https, off));
+        assert!(!redirect_allowed(local, off));
+        assert!(redirect_allowed(off, "http://other.example/token"));
+    }
+
+    #[test]
+    fn a_key_set_is_read_in_the_clear_only_for_a_plain_http_issuer() {
+        assert!(jwks_uri_allowed(
+            "https://idp.example",
+            "https://idp.example/keys"
+        ));
+        assert!(!jwks_uri_allowed(
+            "https://idp.example",
+            "http://idp.example/keys"
+        ));
+        assert!(!jwks_uri_allowed(
+            "http://localhost:5556",
+            "http://idp.example/keys"
+        ));
+        assert!(jwks_uri_allowed(
+            "http://idp.example",
+            "http://idp.example/keys"
+        ));
+    }
+
+    #[test]
+    fn urls_in_errors_carry_no_credentials() {
+        assert_eq!(
+            url_shown("https://user:pw@idp.example/keys?token=t#f"),
+            "https://idp.example/keys"
+        );
+        assert_eq!(url_shown("not a url"), "a URL that does not parse");
     }
 
     #[test]

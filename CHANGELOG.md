@@ -18,7 +18,24 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- A login provider whose `authorize_url`, `token_url`, `userinfo_url`, `issuer` or `forge_url`
+  (or `SCARAB_OAUTH_AUTHORIZE_URL`, `_TOKEN_URL`, `_USERINFO_URL`, `_ISSUER`, `_FORGE_URL`) is
+  plain `http://` on a host other than `localhost`, `127.0.0.0/8` or `::1` now refuses boot, and
+  so does an authorize, token, userinfo or issuer value that is not an absolute `http(s)` URL.
+  The error names the provider and the field. Before you upgrade, move those URLs to `https://`. For a test install on
+  a network you trust, set `SCARAB_OAUTH_ALLOW_HTTP=1` instead (in the Helm chart, under
+  `scarab.extraEnv`); each such provider is then listed in a boot warning.
+
 ### Security
+
+- Login provider URLs must be `https://` off loopback (see Breaking changes). Sign-in no longer
+  follows a redirect from an `https://` URL to a plain `http://` one off loopback, which for a
+  token endpoint answering `307` or `308` would have sent the client secret again in the clear,
+  and an OIDC key set (`jwks_uri`) is not fetched over plain `http://` off loopback unless the
+  issuer is too. Sign-in errors and the startup report no longer print provider URLs with their
+  user name, password or query.
 
 - A Data Depot tree upload (`PUT /v1/cas/trees/{hash}`) is refused over 64 MiB, and a
   `POST /v1/cas/have` over 2 MiB. Both shared the 2 GiB blob limit, so anyone holding a Depot

@@ -55,7 +55,7 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
      Dev/eval only; never run production like this.
 {{- else if include "scarab.oauthConfigured" . }}
 
-  Auth:     OAuth/OIDC login (ADR-0049) via {{ .Values.scarab.oauth.authorizeUrl }}
+  Auth:     OAuth/OIDC login (ADR-0049)
   {{- if .Values.scarab.oauth.owners }}
   Owners:   {{ join ", " .Values.scarab.oauth.owners }}  (everyone else logs in as Viewer)
   {{- else }}

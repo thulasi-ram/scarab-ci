@@ -115,6 +115,27 @@ pub enum ConfigError {
     InvalidOAuthProviders(String),
 
     #[error(
+        "login provider `{provider}`: {field} is a plain http:// URL on a host that is not \
+         loopback. What sign-in sends through it (the client secret, the authorization code \
+         or people's access tokens) would cross the network unencrypted. Use https, or set \
+         SCARAB_OAUTH_ALLOW_HTTP=1 for a test install on a network you trust. Plain http is accepted without it on \
+         localhost, 127.0.0.0/8 and ::1."
+    )]
+    OAuthEndpointNotHttps {
+        provider: String,
+        field: &'static str,
+    },
+
+    #[error(
+        "login provider `{provider}`: {field} is not an absolute http(s) URL with a host, \
+         e.g. https://idp.example/oauth/token."
+    )]
+    OAuthEndpointNotUrl {
+        provider: String,
+        field: &'static str,
+    },
+
+    #[error(
         "SCARAB_STEP_UP=`{0}` is not a mode (ADR-0073). Step-up confirmation is always \
          enforced in production: unset it, or set it to `enforce`. There is no `off` or \
          `log` mode — only SCARAB_DEV_INSECURE=1 (dev only) turns it off."

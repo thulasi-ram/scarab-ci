@@ -156,6 +156,7 @@ impl ForgeOrgMemberships {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(10))
+                .redirect(super::no_redirect_to_plain_http())
                 .build()
                 .expect("build the forge org HTTP client"),
             unproven: std::sync::Mutex::new(BTreeMap::new()),
@@ -528,7 +529,7 @@ impl ForgeOrgMemberships {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|e| format!("request: {e}"))?;
+                .map_err(|e| format!("request: {}", e.without_url()))?;
             let status = resp.status();
             if !status.is_success() {
                 return Err(format!("the forge answered {status}"));
