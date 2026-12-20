@@ -58,6 +58,9 @@ on:
     - cron: "23 6 * * *"
   workflow_dispatch:
 
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
 # One at a time, and never cancel a running one: the point is that the run
 # actually happens, not that the newest one wins.
 concurrency:
@@ -69,15 +72,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      # The only permission needed: push one empty commit.
-      contents: write
+      contents: write # the only permission needed: push one empty commit
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           # A shallow clone is enough — the commit is empty and the branch is
           # rebuilt from main's tip every time.
           fetch-depth: 1
+          # A later step pushes with these credentials.
+          persist-credentials: true
 
       - name: Push an empty commit to the keepalive branch
         run: |

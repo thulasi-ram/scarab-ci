@@ -28,7 +28,10 @@ runs:
         HELM_SHA256: 5d4c7623283e6dfb1971957f4b755468ab64917066a8567dd50464af298f4031
         ZIG_VERSION: 0.17.0
         ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
-      run: |
+      # The two GITHUB_PATH entries are fixed directories under RUNNER_TEMP
+      # that hold binaries checked against the sha256 values above; nothing
+      # from the event or the repository reaches them.
+      run: | # zizmor: ignore[github-env] fixed RUNNER_TEMP paths, sha256-checked binaries
         set -euo pipefail
         [ "$(uname -m)" = x86_64 ] || { echo "::error::pinned for x86_64 runners only"; exit 1; }
         bin="$RUNNER_TEMP/bin"; dl="$RUNNER_TEMP/dl"

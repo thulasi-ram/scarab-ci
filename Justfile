@@ -127,9 +127,9 @@ release version:
     bash scripts/release_check.sh {{quote(version)}}
 
 # Merge gate: are PR <n>'s REQUIRED checks green? Run this before merging.
-# Branch protection and rulesets are both unavailable on this repo (private,
-# free plan → 403), so this is the enforcement, not a convenience: the required
-# set lives in .github/required-checks.txt. Exits 8 while checks still run.
+# The Main ruleset requires only the checks that run on every PR; this is the
+# full gate, including the path-filtered checks: the required set lives in
+# .github/required-checks.txt. Exits 8 while checks still run.
 # Fails while the PR has the ci:skip label (README: "CI labels on pull requests").
 [doc("Merge gate: are PR <n>'s required checks green?")]
 pr n:
