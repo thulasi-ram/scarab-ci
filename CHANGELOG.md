@@ -26,13 +26,18 @@ release.yml uses that version's section as the GitHub Release text. See
 - When `SCARAB_OAUTH_PROVIDERS` does not parse, the boot error names the provider, the field and
   the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
   the Pod log, with any inline `client_secret` in it.
+- An artifact is sent with `Content-Security-Policy: sandbox` and `X-Content-Type-Options:
+  nosniff`. A Step could publish an HTML or SVG file whose scripts ran on the server's origin,
+  as the person who opened it; the file still shows in the browser, and its scripts no longer
+  run. A file from a Step's workspace is sent with `nosniff` too.
 
 ### Enhancement
 
 - Downloading a Run's artifact, a file input's file or a file from a Step's workspace sends the
   file from storage in chunks instead of reading it whole into memory first. If storage fails
   partway, the download ends early and the client sees an incomplete file, never one that looks
-  complete. A workspace file is shown as text when its first 64 KiB are UTF-8.
+  complete. An artifact or workspace file download ends when the client takes no data for 60
+  seconds. A workspace file is shown as text when its first 64 KiB are UTF-8.
 
 ### Bug Fixes
 

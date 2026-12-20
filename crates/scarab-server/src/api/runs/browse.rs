@@ -145,6 +145,19 @@ pub(crate) async fn download_artifact(
     );
     let h = resp.headers_mut();
     h.insert(axum::http::header::CONTENT_TYPE, content_type);
+    // A Step writes the artifact, and its type comes from the file name, so
+    // an HTML or SVG report is shown in the browser on this server's
+    // origin. `sandbox` keeps its scripts from running there (the page
+    // still renders), and `nosniff` keeps a browser from reading another
+    // type into the bytes.
+    h.insert(
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static("sandbox"),
+    );
+    h.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
     Ok(resp)
 }
 
@@ -730,6 +743,12 @@ pub(crate) async fn get_workspace_file(
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static(content_type),
+    );
+    // The type is picked from the bytes above; a browser must not pick
+    // another (HTML) from them.
+    resp.headers_mut().insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
     );
     // A symlink's blob is the link TARGET PATH, not the target's content
     // (ADR-0061 s7). Streaming it is honest — that IS everything the snapshot

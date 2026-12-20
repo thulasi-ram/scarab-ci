@@ -124,6 +124,21 @@ async fn artifacts_are_listed_and_downloadable() {
             .and_then(|v| v.to_str().ok()),
         Some("text/html")
     );
+    // A Step wrote this HTML: it renders, but its scripts never run on the
+    // server's origin, and no other type is read into it.
+    // Kills: an artifact served inline with no sandbox (stored XSS).
+    assert_eq!(
+        resp.headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("sandbox")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
     assert_eq!(body_bytes(resp).await, b"<h1>ok</h1>");
 
     // Unknown artifact / unknown run.
