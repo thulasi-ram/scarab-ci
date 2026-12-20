@@ -353,6 +353,12 @@ pub enum RerunError {
     /// condition now. Mapped to 409.
     #[error("gate `{}` was not skipped by its `skip_when`; there is nothing to ask anyway", .0 .0)]
     NotSkippedByCondition(StepId),
+    /// Rerun, Retry, ask anyway or their preview refused (ADR 0096 §7): the
+    /// file the Run took for its file input `param` is no longer stored, so
+    /// a Step would run without it. A Rerun reuses the Run's own file and
+    /// never asks for another. Mapped to 409.
+    #[error("the file has expired; start a new Run")]
+    FileExpired { param: String },
     /// Retry refused: the Run ended and tore down its shared services, and
     /// `step`, which the Retry would run again, uses `services`. A Retry
     /// stays in its Take, whose services are gone, so `step` would wait for

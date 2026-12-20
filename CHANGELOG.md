@@ -107,6 +107,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - Run the `scarab-wsfetch` image from this release (`workspace.fetcherImage` empty follows the
   server's tag). A Step that receives a file passes its drain `--inherited-path`, and an older
   image exits on that flag, so the Step fails instead of publishing the file.
+- `scarab run` with `--param` or `--file` reads the Pipeline's interface first and, when `--sha`
+  is not given, pins the dispatch to the commit it read. If the ref moves between the two, the
+  dispatch answers 409 and starts no Run; run the command again. A token without `repo.read` can
+  still run `--param` alone: the CLI then skips the check and sends the dispatch as before;
+  `--file` needs `repo.read`.
 - This release adds migration 0145 (`run_file_inputs`, and two indexes on `uploads`). To go back,
   scale the servers to zero and run `rollback/0145_revert.sql`; it forgets where each Run's file is
   stored, and the files stay in the Data Depot until they expire with the Run's other data.
@@ -180,24 +185,63 @@ release.yml uses that version's section as the GitHub Release text. See
   `scarab:open-link`. Base URLs set before are the slot's `default`. See
   [A link per connection](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/#a-link-per-connection).
 - **A Run takes a file.** An input of `type: file` names the `path` the file lands at in the
-  Workspace and a `max_size` (1 byte to 10 MiB, `5MiB` or a number of bytes). Upload the file,
-  then dispatch with `{"upload": "<id>"}` for the input: Scarab copies the file into the Data
-  Depot for the Run before the Run starts, and every Step written in the Pipeline file finds it at
-  `path`. Library Steps never get it, and neither a Step's snapshot nor a Cache ever holds it.
+  Workspace and a `max_size` (1 byte to 10 MiB, `5MiB` or a number of bytes). Give the file in the
+  Run form, with `scarab run --file`, or through the API: upload it, then dispatch with
+  `{"upload": "<id>"}` for the input. Scarab copies the file into the Data Depot for the Run before
+  the Run starts, and every Step written in the Pipeline file finds it at `path`. A library Step
+  gets it only through `with:`, and neither a Step's snapshot nor a Cache ever holds it.
   `${{ inputs.<name> }}`, `SCARAB_PARAM_<NAME>`, `when:`, `skip_when`, a plugin gate's `with:` and
   the `concurrency.group` read the declared path, never the uploaded file's name, and a `command`
   may hold it. The path must be relative, under neither `.git` nor `.scarab`, and must not
-  overlap another file input, a cache dir or an output of a Step in the Pipeline file. A Pipeline
-  with a file input may start only on `manual` or `api`, and a library cannot declare one. The
-  file is not secret: anyone who can read the Run can download it. The web UI's Run form and
-  `scarab run` cannot start a Run with a file yet (the form shows the input with its path and
-  limit; `scarab run --describe` prints them); use the API. An inline `POST /v1/runs` cannot
-  declare a file input, and reusing another Run's file (`from_run`) is refused for now. See
-  [File parameters](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/).
+  overlap another file input, or a cache dir or an output of a Step that receives the file. A
+  Pipeline with a file input may start only on `manual` or `api`. The file is not secret: anyone
+  who can read the Run can download it. An inline `POST /v1/runs` cannot declare a file input.
+  See [File parameters](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/).
+- **`scarab run --file` gives a file input.** `--file notes=./release.md` uploads the file, checks
+  the size and SHA-256 the server stored, and starts the Run with it; `--file notes=run:<run id>`
+  reuses that Run's file for the same input. A value that does not start with `run:` is a path,
+  so a local file named `run:x` is `--file notes=./run:x`. `--param` refuses a file input and
+  says to use `--file`. Before it uploads or dispatches, `scarab run` reads the Pipeline's
+  interface and refuses an undeclared input, a text input given with `--file`, an unreadable file
+  and one over `max_size` (exit code 2). With `--param` or `--file` and no `--sha`, it now sends
+  the commit that interface was read at, so a ref that moves in between gets a 409 instead of a
+  Run on another commit. See [With the CLI](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#with-the-cli).
+- **The Run form uploads a file, and New run with these inputs reuses it.** A file input has
+  **Choose file**, a card that says who will be able to download the file, an upload with
+  progress and **Cancel**, and **Replace**. **New run with these inputs** reuses the viewed Run's
+  file; when that file has expired, the form asks for it again. The Run page lists the Run's
+  files under **Files**, with who uploaded each and a **Download** link. See
+  [In the web UI](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#in-the-web-ui).
+- **A dispatch reuses a Run's file.** `{"from_run": "<run id>", "param": "<input>"}` for a file
+  input copies that Run's file, from any Pipeline of the same Project, into the new Run. Scarab
+  checks it against the SHA-256 and size the source Run recorded and against the new input's
+  `max_size`; the new Run records `from_run` and keeps the original uploader. It answers 400,
+  with one message for a Run that is not in this Project, does not exist or has no such file, and
+  others for an expired, too large or changed file; 403 for a token without `run.read`; 503 when
+  the source Run's file cannot be read now. `GET /v1/runs/{id}` lists the Run's files in
+  `file_params` (`name`, `filename`, `size`, `sha256`, `path`, `uploader`, `uploaded_at`, and
+  `from_run` as `{id, number}`). See [With the API](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#with-the-api).
+- **A library takes a file input.** A library declares `type: file` with its own `path:`, and a
+  caller binds it only as `${{ inputs.<name> }}` of one of its own file inputs, through nested
+  invokes. The library's Steps find the Run's file at the library's path, and
+  `${{ inputs.<name> }}` there is that path. The caller's input must not allow a larger file than
+  the library's `max_size`, and a Run stores its files at 16 places at most. An installed (`lib:`)
+  library with a file input installs. See [Library Steps](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#library-steps).
+- **A Rerun or Retry of a Run whose file has expired is refused.** The Rerun, Retry, ask-anyway
+  and preview routes answer 409 `{"code": "file_expired", "message": "the file has expired;
+  start a new Run"}`, and the web UI offers a new Run. Before the file expires, a Rerun or Retry
+  uses the Run's file and stores nothing new. See [Rerun and Retry](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#rerun-and-retry).
+- **An agent can start a Run with a Run's file.** The MCP plugin's `trigger_run` takes
+  `run:<run id>` for a file input and refuses anything else; it cannot upload. An app (a Plugin
+  acting for someone) may reuse a file only from a Run of the same Pipeline file, for the same
+  input (403 otherwise). `trigger_run` now also needs `repo.read` and `run.read`: org admins
+  upgrade the MCP plugin installation to the plugin commit that adds them (**Upgrade**, with a
+  passkey; connected apps stay connected). `trigger_run` with any parameters reads the interface,
+  so it needs `repo.read` ticked as well as `repo.dispatch`. See [Agents](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#agents).
 - **What a dispatch with a file answers when it does not start the Run.** 400 when the upload is
   not one of your unexpired uploads in this Project (one message for each of these cases), is
   larger than the input takes, or no longer matches its record; 403 for an app (an OAuth token or
-  a Plugin); 409 when another Run already uses the upload, naming that Run; 409
+  a Plugin) that names an upload; 409 when another Run already uses the upload, naming that Run; 409
   `upload_not_claimed` when the created Run could not take the upload (another Run took it, it
   expired, or the creation ended), naming the Run, which is Failed; 503 with no object storage or
   no Data Depot, or `file_not_stored` when the Data Depot did not store the file, naming the
@@ -210,9 +254,10 @@ release.yml uses that version's section as the GitHub Release text. See
   at a time in all; after the Run's copy expires, 14 days after the Run ends, it answers 410. See
   [File parameters](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#downloading-a-runs-file).
 - **A `run.create` Policy reads a Run's files.** `file_inputs` lists each file input's `name`,
-  `path`, `filename`, `size`, `sha256` and `uploader`. It is always a list, empty for a Run with no
-  file input and for an input recorded before the field existed, so a rule needs no `has()`;
-  `size` is unsigned, so write `f.size > 1048576u`. The Policy dry run sends an empty list. See
+  `path`, `filename`, `size`, `sha256` and `uploader`, and `from_run` for a reused file. It is
+  always a list, empty for a Run with no file input and for an input recorded before the field
+  existed, so a rule needs no `has()` except for `from_run`; `size` is unsigned, so write
+  `f.size > 1048576u`. The Policy dry run sends an empty list. See
   [Policies over files](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/#policies-over-files).
 - **`POST /v1/repos/{org}/{repo}/uploads` stores a file for a later Run.** The body is the
   file's bytes, `?filename=` names it, and the answer is `{id, filename, size, sha256,

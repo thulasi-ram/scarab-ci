@@ -12,6 +12,10 @@
 // static only (required, type, options); the pipeline's `validate:` rules run
 // on the server at dispatch and come back as a field error.
 //
+// A file input uploads its file before the run starts (FileParamField); the
+// Run button waits until every file input has one. Opened from a run's page,
+// a file input starts with that run's file, sent as a reference to it.
+//
 // Layout: required inputs first, then the optional ones, both in a two-column
 // grid so short controls sit side by side; on/off inputs gather at the end of
 // their section. The reason is not a pipeline input, so it sits last, apart.
@@ -20,13 +24,17 @@ import { useNavigate } from "@solidjs/router";
 import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError, DISPATCH_REF_MOVED } from "../api/client";
 import {
   canRunForm,
+  fileFooterNote,
+  formValuesToKeep,
   initialValues,
+  isFileValue,
   reconcilePrefill,
   validateForm,
   toRequestParams,
   mapServerError,
   type FieldValue,
   type ParamSpec,
+  type PrefillFrom,
 } from "../params";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import CompileErrors from "./CompileErrors";
@@ -34,7 +42,7 @@ import { Checkbox, Field, Input } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
-import { formatDeclaredSize } from "../format";
+import FileParamField from "./FileParamField";
 import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
@@ -66,6 +74,9 @@ export default function RunPipelineDialog(props: {
   /** A prior run's inputs: the form starts from them, not the defaults. An
    * input whose value no longer passes starts from its default. */
   prefill?: Record<string, unknown>;
+  /** The run `prefill` was read from, and its files: a file input starts
+   * with that run's file. */
+  prefillFrom?: PrefillFrom;
   onClose: () => void;
 }) {
   const nav = useNavigate();
@@ -127,7 +138,7 @@ export default function RunPipelineDialog(props: {
     if (!i) return;
     const prior = reread()?.values ?? props.prefill;
     if (prior) {
-      const r = reconcilePrefill(i.inputs, prior);
+      const r = reconcilePrefill(i.inputs, prior, props.prefillFrom);
       setValues(r.values);
       setDropped(r.dropped);
       setReset(r.reset);
@@ -154,7 +165,9 @@ export default function RunPipelineDialog(props: {
 
   const required = () => (ifaceValue()?.inputs ?? []).filter((s) => s.required);
   const optional = () => (ifaceValue()?.inputs ?? []).filter((s) => !s.required);
-  const canRun = () => canRunForm(ifaceValue());
+  // A file input with no file yet, or one still uploading, holds the run back.
+  const fileNote = () => fileFooterNote(ifaceValue()?.inputs ?? [], values());
+  const canRun = () => canRunForm(ifaceValue()) && !fileNote();
 
   async function submit() {
     const i = ifaceValue();
@@ -217,6 +230,9 @@ export default function RunPipelineDialog(props: {
         value={values()[spec.name]}
         error={fieldErrors()[spec.name]}
         onChange={(v) => setField(spec.name, v)}
+        org={props.org}
+        repo={props.repo}
+        from={props.prefillFrom}
       />
     );
     // On/off inputs read as a group on their own rows after the others.
@@ -246,7 +262,9 @@ export default function RunPipelineDialog(props: {
       title={`Run ${props.label ?? props.pipeline}`}
       purpose={
         props.prefill
-          ? `Filled in with the inputs of the run you came from${
+          ? `Filled in with the inputs of ${
+              props.prefillFrom?.number !== undefined ? `Run #${props.prefillFrom.number}` : "the run you came from"
+            }${
               target()?.name ? `, at the latest commit on ${target()!.name}` : ""
             }.`
           : undefined
@@ -256,6 +274,20 @@ export default function RunPipelineDialog(props: {
       footer={
         <>
           <Show when={formError()}>{(e) => <ModalMessage>{e()}</ModalMessage>}</Show>
+          <Show when={!formError() && fileNote()}>
+            {(n) => {
+              const note = n();
+              return note.kind === "waiting" ? (
+                <span class="rpd-file-note">
+                  <span class="btn-spin" aria-hidden="true" /> Waiting for {note.filename} to finish uploading.
+                </span>
+              ) : (
+                <span class="rpd-file-note">
+                  Upload <span class="mono">{note.names.join(", ")}</span> to start the run.
+                </span>
+              );
+            }}
+          </Show>
           <span class="sp" />
           <Show when={moved()}>
             {(ref) => (
@@ -265,7 +297,7 @@ export default function RunPipelineDialog(props: {
                 disabled={submitting()}
                 onClick={() => {
                   const i = ifaceValue();
-                  setReread({ ref: ref(), values: i ? toRequestParams(i.inputs, values()) : {} });
+                  setReread({ ref: ref(), values: i ? formValuesToKeep(i.inputs, values()) : {} });
                 }}
               >
                 Read the form again
@@ -410,6 +442,9 @@ function ParamField(props: {
   value: FieldValue | undefined;
   error: string | undefined;
   onChange: (v: FieldValue) => void;
+  org: string;
+  repo: string;
+  from: PrefillFrom | undefined;
 }) {
   const spec = props.spec;
   const str = () => (typeof props.value === "string" ? props.value : "");
@@ -425,20 +460,15 @@ function ParamField(props: {
 
   if (spec.type === "file") {
     return (
-      <Field class="rpd-cell" label={label} required={spec.required} help={spec.description}>
-        <p class="dlg-ctx">
-          A file
-          <Show when={spec.path}>
-            {(p) => (
-              <>
-                {" "}placed at <span class="mono">{p()}</span>
-              </>
-            )}
-          </Show>
-          <Show when={spec.max_size}>{(m) => <>, up to {formatDeclaredSize(m())}</>}</Show>. A run with a file
-          input cannot be started yet.
-        </p>
-      </Field>
+      <FileParamField
+        org={props.org}
+        repo={props.repo}
+        spec={spec}
+        value={isFileValue(props.value) ? props.value : { kind: "none" }}
+        error={props.error}
+        from={props.from}
+        onChange={(v) => props.onChange(v)}
+      />
     );
   }
 

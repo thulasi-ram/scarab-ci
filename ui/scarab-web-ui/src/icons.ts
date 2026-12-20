@@ -59,6 +59,9 @@ import {
   List,
   Maximize2,
   Plug,
+  Eye,
+  Upload,
+  FileX,
 } from "lucide";
 
 // IconNode = Array<[tagName, attributes]>.
@@ -131,6 +134,11 @@ const ICONS: Record<string, IconNode> = {
   filter: ListFilter as IconNode,
   // A connection's credential among the matches of a leaked-value check.
   plug: Plug as IconNode,
+  // A file input in the Run dialog: who can download the file, the upload,
+  // and a file that has expired.
+  eye: Eye as IconNode,
+  upload: Upload as IconNode,
+  "file-x": FileX as IconNode,
   // An exclamation mark with no outline, to sit inside a round status mark.
   exclamation: [
     ["path", { d: "M12 7v6" }],

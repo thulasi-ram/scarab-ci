@@ -480,29 +480,29 @@ impl<'a> Scheduler<'a> {
                         }
                     }
 
-                    // The Run's file inputs (ADR 0096 §4): a Step written in
-                    // the Pipeline file receives each one at its declared
-                    // path, as a Run-level root the executor fetches after
-                    // `workspace_inputs`. A Library Step never does: the
-                    // drain's no-graft-with-`outputs:` rule and the overlap
-                    // check that skips Library Steps hold only under that
-                    // rule. Re-read on every launch, so a re-drive, an
-                    // adoption and a Retry get the same roots.
-                    if scarab_pipeline::reads_run_inputs(spec.scope.as_ref()) {
-                        match self.run_file_roots_of(&run).await? {
-                            Ok(roots) => spec.run_file_roots = roots,
-                            Err(reason) => {
-                                self.finalize_step(
-                                    &run,
-                                    &step,
-                                    &attempt,
-                                    StepStatus::Failed,
-                                    Some(AttemptFailure::new(FailureKind::Config, Some(reason))),
-                                )
-                                .await?;
-                                self.db.mark_dispatched(msg.id).await?;
-                                return Ok(NextPoll::AfterWindow);
-                            }
+                    // The Run's file inputs (ADR 0096 §4), as Run-level
+                    // roots the executor fetches after `workspace_inputs`: a
+                    // Step written in the Pipeline file receives each one at
+                    // its declared path; a Library Step receives only the
+                    // ones its own `with:` binds, at the Library's paths.
+                    // The compiler keeps each Step's Cache and `outputs:`
+                    // clear of the paths it receives, which the drain's
+                    // no-graft-with-`outputs:` rule relies on. Re-read on
+                    // every launch, so a re-drive, an adoption and a Retry
+                    // get the same roots.
+                    match self.run_file_roots_of(&run, spec.scope.as_ref()).await? {
+                        Ok(roots) => spec.run_file_roots = roots,
+                        Err(reason) => {
+                            self.finalize_step(
+                                &run,
+                                &step,
+                                &attempt,
+                                StepStatus::Failed,
+                                Some(AttemptFailure::new(FailureKind::Config, Some(reason))),
+                            )
+                            .await?;
+                            self.db.mark_dispatched(msg.id).await?;
+                            return Ok(NextPoll::AfterWindow);
                         }
                     }
 
@@ -1461,56 +1461,71 @@ impl<'a> Scheduler<'a> {
             .await;
     }
 
-    /// The Run-level roots a Step written in the Pipeline file receives
-    /// (ADR 0096 §4): one per file input the Run's Pipeline declares, the
-    /// stored row for that input at its declared path, ordered by path.
-    /// Rows for any other path (a Library's) are left out.
+    /// The Run-level roots a Step with `scope` receives (ADR 0096 §4),
+    /// ordered by path: for a Step written in the Pipeline file, the stored
+    /// row of each file input the Run's Pipeline declares, at its declared
+    /// path; for a Library Step, the row of each file its own `with:` binds,
+    /// at the Library's path ([`scarab_pipeline::file_placements`]). A Step
+    /// that receives none reads no rows.
     ///
-    /// `Ok(Err(reason))` fails the Step as `Config`: a declared file input
-    /// with no stored row, or rows the Run's declared inputs cannot be read
-    /// against. Running the Step without the file would give a wrong answer,
-    /// not an error.
+    /// `Ok(Err(reason))` fails the Step as `Config`: a placement with no
+    /// stored row, or, for a Step written in the Pipeline file, rows the
+    /// Run's declared inputs cannot be read against. Running the Step
+    /// without the file would give a wrong answer, not an error.
     async fn run_file_roots_of(
         &self,
         run: &RunId,
+        scope: Option<&scarab_pipeline::Scope>,
     ) -> Result<Result<Vec<crate::FileInputRoot>, String>, SchedulerError> {
-        let rows = self.db.run_file_roots(run).await?;
-        let ir = self.db.run_ir(run).await?;
-        let declared: Option<Vec<scarab_pipeline::ParamSpec>> = match ir
-            .as_ref()
-            .and_then(|ir| ir.get("interface")?.get("inputs").cloned())
-        {
-            None => Some(Vec::new()),
-            Some(inputs) => serde_json::from_value(inputs).ok(),
-        };
-        let Some(declared) = declared else {
-            if rows.is_empty() {
-                return Ok(Ok(Vec::new()));
-            }
-            return Ok(Err(
-                "the Run's declared inputs could not be read, so its file inputs cannot be \
-                 placed; start a new Run"
-                    .to_string(),
-            ));
-        };
-        let mut roots = Vec::new();
-        for input in declared
-            .iter()
-            .filter(|p| p.r#type == scarab_pipeline::ParamType::File)
-        {
-            let Some(path) = input.path.as_deref() else {
+        // Only a Step written in the Pipeline file reads the declared
+        // inputs; a Library Step's placements are all in its scope.
+        let declared = if scarab_pipeline::reads_run_inputs(scope) {
+            let ir = self.db.run_ir(run).await?;
+            let declared: Option<Vec<scarab_pipeline::ParamSpec>> = match ir
+                .as_ref()
+                .and_then(|ir| ir.get("interface")?.get("inputs").cloned())
+            {
+                None => Some(Vec::new()),
+                Some(inputs) => serde_json::from_value(inputs).ok(),
+            };
+            let Some(declared) = declared else {
+                if self.db.run_file_roots(run).await?.is_empty() {
+                    return Ok(Ok(Vec::new()));
+                }
+                return Ok(Err(
+                    "the Run's declared inputs could not be read, so its file inputs cannot \
+                     be placed; start a new Run"
+                        .to_string(),
+                ));
+            };
+            if let Some(input) = declared
+                .iter()
+                .find(|p| p.r#type == scarab_pipeline::ParamType::File && p.path.is_none())
+            {
                 return Ok(Err(format!(
                     "the Run's file input `{}` declares no path",
                     input.name
                 )));
-            };
+            }
+            declared
+        } else {
+            Vec::new()
+        };
+        let wanted = scarab_pipeline::file_placements(scope, &declared);
+        if wanted.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let rows = self.db.run_file_roots(run).await?;
+        let mut roots = Vec::with_capacity(wanted.len());
+        for w in &wanted {
             let Some(row) = rows
                 .iter()
-                .find(|r| r.param == input.name && r.path == path)
+                .find(|r| r.param == w.input() && r.path == w.path())
             else {
                 return Ok(Err(format!(
-                    "the Run's file input `{}` was not stored",
-                    input.name
+                    "the Run's file input `{}` was not stored at `{}`",
+                    w.input(),
+                    w.path()
                 )));
             };
             roots.push(crate::FileInputRoot {

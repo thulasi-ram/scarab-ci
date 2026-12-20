@@ -82,10 +82,10 @@ pub struct Scope {
 
 /// Whether a Step with this scope reads the Run's launch parameters: a Step
 /// written in the Pipeline file (no scope, or a scope whose `inputs` are the
-/// Run's). Only such a Step gets a file input's file (ADR 0096); a library
-/// Step never does, even one with no `with:` binding. Never test
-/// `scope.is_none()` alone: a Pipeline-file Step that reads a matrix list
-/// has a scope too.
+/// Run's). Such a Step gets every file input's file at its declared path
+/// (ADR 0096); a library Step gets only the files its own `with:` binds
+/// ([`file_placements`]). Never test `scope.is_none()` alone: a
+/// Pipeline-file Step that reads a matrix list has a scope too.
 pub fn reads_run_inputs(scope: Option<&Scope>) -> bool {
     scope.is_none_or(|s| s.inputs == ScopeInputs::Run)
 }
@@ -177,6 +177,14 @@ impl Binding {
             value: BoundValue::Template(template),
         }
     }
+
+    /// A library `type: file` input bound to one of the Run's file inputs.
+    pub fn file(placement: FilePlacement) -> Self {
+        Binding {
+            param: None,
+            value: BoundValue::File(placement),
+        }
+    }
 }
 
 /// The value of a [`Binding`].
@@ -190,6 +198,96 @@ pub enum BoundValue {
     /// launches. An exact `${{ e }}` gives `e`'s typed value; any other
     /// template gives text.
     Template(String),
+    /// A library `type: file` input bound to the caller's file input,
+    /// followed through every caller to the Run's file input (ADR 0096 §4).
+    /// It is never CEL: its value is the library's `path`, and the Step
+    /// receives the Run's file at that path. Since
+    /// [`crate::IR_VERSION_FILE_PARAMS`].
+    File(FilePlacement),
+}
+
+/// Where one of the Run's file inputs lands for a Step (ADR 0096 §4): the
+/// Run's file input `input`, at `path` in the Workspace. A Step written in
+/// the Pipeline file gets each file input at the path the interface
+/// declares; a library Step gets the file at the path its own input
+/// declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilePlacement {
+    input: String,
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_size: Option<u64>,
+}
+
+impl FilePlacement {
+    /// The Run's file input `input` at `path`. `max_size` is the smallest
+    /// limit a library input on the way sets, if any sets one.
+    pub fn new(input: impl Into<String>, path: impl Into<String>, max_size: Option<u64>) -> Self {
+        FilePlacement {
+            input: input.into(),
+            path: path.into(),
+            max_size,
+        }
+    }
+
+    /// The name of the Run's file input, as the Pipeline declares it.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// Where the file lands, relative to the Workspace root.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The most bytes a library input on the way takes, when one sets
+    /// `max_size:`. `None` for the Pipeline's own placement.
+    pub fn max_size(&self) -> Option<u64> {
+        self.max_size
+    }
+}
+
+/// The Run-level files a Step with `scope` receives, ordered by path, then
+/// input. A Step written in the Pipeline file gets every file input in
+/// `declared` (the interface's inputs) at its declared path. A library Step
+/// gets each of its own inputs bound to a file, in its own scope only, never
+/// a caller's.
+pub fn file_placements(scope: Option<&Scope>, declared: &[ParamSpec]) -> Vec<FilePlacement> {
+    let mut out: Vec<FilePlacement> = if reads_run_inputs(scope) {
+        declared
+            .iter()
+            .filter(|p| p.r#type == ParamType::File)
+            .filter_map(|p| Some(FilePlacement::new(&p.name, p.path.as_deref()?, None)))
+            .collect()
+    } else {
+        scope
+            .map(|s| {
+                file_bindings(s)
+                    .into_iter()
+                    .map(|(_, p)| p.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    out.sort_by(|a, b| (&a.path, &a.input).cmp(&(&b.path, &b.input)));
+    out.dedup_by(|a, b| a.path == b.path && a.input == b.input);
+    out
+}
+
+/// A library scope's own inputs bound to a file, by the library's own input
+/// name. Empty for a scope whose `inputs` are the Run's.
+pub(crate) fn file_bindings(scope: &Scope) -> Vec<(&str, &FilePlacement)> {
+    match &scope.inputs {
+        ScopeInputs::Run => Vec::new(),
+        ScopeInputs::Bound(bindings) => bindings
+            .iter()
+            .filter_map(|(name, b)| match &b.value {
+                BoundValue::File(p) => Some((name.as_str(), p)),
+                _ => None,
+            })
+            .collect(),
+    }
 }
 
 /// A `when:` that decides whether an inlined Step or gate runs, evaluated when
@@ -505,6 +603,17 @@ impl InputSources {
                         .map(|(name, b)| {
                             let read = match &b.value {
                                 BoundValue::Literal(_) => Source::Pipeline,
+                                // The library's declared path, held to the
+                                // path rule: fixed, as a Pipeline file
+                                // input's value is.
+                                BoundValue::File(p) => {
+                                    let input = Input {
+                                        source: Source::Fixed,
+                                        options: None,
+                                        path: Some(p.path.clone()),
+                                    };
+                                    return (name.clone(), input);
+                                }
                                 // A template with no caller scope fails at
                                 // launch; until then it is from outside.
                                 BoundValue::Template(t) => match &caller {

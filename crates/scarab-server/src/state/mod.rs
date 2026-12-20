@@ -674,15 +674,20 @@ impl AppState {
     /// A slot on this replica for one file `person` holds in memory: an
     /// upload being read, or a dispatch whose file inputs are being stored.
     /// 429 when the person holds as many as allowed, 503 when the replica
-    /// does.
+    /// does, each with `Retry-After`.
     pub(crate) fn take_upload_slot(&self, person: &str) -> Result<UploadSlot, ApiError> {
         self.uploads.try_take(person).map_err(|no| match no {
-            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
-                "you have {n} files in progress on this server; wait for one to finish"
-            )),
-            NoSlot::Replica => ApiError::Unavailable(
-                "this server is handling as many files as it allows; try again shortly".into(),
-            ),
+            NoSlot::Person(n) => ApiError::SlotBusy {
+                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                message: format!(
+                    "you have {n} files in progress on this server; wait for one to finish"
+                ),
+            },
+            NoSlot::Replica => ApiError::SlotBusy {
+                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                message: "this server is handling as many files as it allows; try again shortly"
+                    .into(),
+            },
         })
     }
 
@@ -692,24 +697,42 @@ impl AppState {
     /// so downloads never use up uploads' slots.
     pub(crate) fn take_download_slot(&self, person: &str) -> Result<DownloadSlot, ApiError> {
         self.downloads.try_take(person).map_err(|no| match no {
-            NoSlot::Person(n) => ApiError::TooManyRequests(format!(
-                "you have {n} file downloads in progress on this server; wait for one to finish"
-            )),
-            NoSlot::Replica => ApiError::Unavailable(
-                "this server is sending as many files as it allows; try again shortly".into(),
-            ),
+            NoSlot::Person(n) => ApiError::SlotBusy {
+                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                message: format!(
+                    "you have {n} file downloads in progress on this server; wait for one to \
+                     finish"
+                ),
+            },
+            NoSlot::Replica => ApiError::SlotBusy {
+                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                message: "this server is sending as many files as it allows; try again shortly"
+                    .into(),
+            },
         })
     }
 
     /// Where a dispatch's file inputs are read and stored: the object
     /// store Uploads are staged in and the Data Depot. `None` unless both
-    /// are wired.
+    /// are wired. A Run's file is read back through
+    /// [`run_file_reader`](Self::run_file_reader), which only `{"from_run"}`
+    /// needs.
     fn file_storage(&self) -> Option<FileStorage<'_>> {
         Some(FileStorage::new(
             self.artifact_store.as_deref()?,
             self.run_file_depot.as_deref()?,
+            self.run_file_reader(),
             self.uploads.limits.max_bytes,
         ))
+    }
+
+    /// The store a Run's stored file is read from: the widening store when
+    /// one is wired, which reports a Data Depot outage as an error, else
+    /// the workspace store. `None` when neither is.
+    pub(crate) fn run_file_reader(&self) -> Option<&dyn scarab_storage::Cas> {
+        self.widening_cas
+            .as_deref()
+            .or(self.workspace_cas.as_deref())
     }
 
     /// What a launch driver that runs on its own reads ([`LaunchPorts`]):

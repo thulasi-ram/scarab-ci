@@ -1,6 +1,8 @@
 //! Reading Runs: the Run list, one Run's status with its Steps and
 //! attempts, and its event log.
 
+/// The files a Run took for its file inputs.
+pub(crate) mod file_params;
 /// The Run page's gate resolution per step.
 pub(crate) mod gate_view;
 /// How each Step's `skip_when` decided its current reach.
@@ -49,6 +51,11 @@ pub struct RunStatusResponse {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The files the Run took for its `type: file` inputs, one per input,
+    /// in declaration order. Omitted when it took none. A file expires
+    /// with the Run's other fences: read `snapshot_retention`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_params: Vec<file_params::RunFileParamDto>,
     /// The pipeline this run executed: its file's `name:`, else the file name
     /// without `.scarab/` and the extension. Not a selection a dispatch can
     /// find the file by when the file has a `name:`; the Run's manifest
@@ -944,6 +951,11 @@ pub(crate) async fn get_run(
         snapshot_retention_dto(&retention, st.snapshot_retention_days, st.clock.now().await),
     )
     .await;
+    let file_params = people::shown(
+        st.identities.as_deref(),
+        file_params::file_params_of(st.db.as_ref(), &run, &params).await?,
+    )
+    .await;
     // Enrich each step with its sidecar services + shared-service opt-ins (ADR-
     // 0058) from the stored spec, so the FE can render sidecar nodes and `uses`
     // edges and address per-sidecar logs by index. A step with no stored spec
@@ -1211,6 +1223,7 @@ pub(crate) async fn get_run(
         run_number,
         steps: step_dtos,
         params,
+        file_params,
         pipeline,
         trigger_title,
         origin_pr_base,

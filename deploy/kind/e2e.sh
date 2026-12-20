@@ -6,21 +6,25 @@
 # host at.
 #
 # Passes, in order (each nextest pass takes the optional nextest filter):
-#   1. crates/scarab-e2e, all but crash_resume and the Forgejo cases
-#   2. the Forgejo adapter against the real Forgejo (scarab-forge-forgejo live)
-#   3. Forgejo onboarding through the server (one test at a time: each one
+#   1. crates/scarab-e2e, all but crash_resume, file_inputs and the Forgejo
+#      cases
+#   2. file_inputs, one test at a time: every case runs as the one
+#      dev-insecure person, who may hold one file upload or file dispatch on
+#      the server at a time, so two cases at once refuse each other
+#   3. the Forgejo adapter against the real Forgejo (scarab-forge-forgejo live)
+#   4. Forgejo onboarding through the server (one test at a time: each one
 #      reclaims the Forgejo connection first)
-#   4. the forge_token cases through the tunnel
-#   5. the executor's and the plugin runtime's live cluster suites, in
+#   5. the forge_token cases through the tunnel
+#   6. the executor's and the plugin runtime's live cluster suites, in
 #      namespace scarab-kube-tests (the test process stands in for the
 #      control plane, so it gets the Depot, its bucket and its token secret)
-#   6. the published Argo CD plugin, pinned by digest, against a fake Argo
+#   7. the published Argo CD plugin, pinned by digest, against a fake Argo
 #      CD in the cluster (plugin-verify.sh, ADR-0072). Not nextest: it runs
 #      when there is no filter or the filter is part of its name,
 #      `plugin-argocd`. It is a child process with its own EXIT trap, which
 #      deletes the fake Argo CD and stops its port-forwards however the pass
 #      ends.
-#   7. crash_resume, alone and last, one test at a time in name order: it
+#   8. crash_resume, alone and last, one test at a time in name order: it
 #      kills the server every case talks to, and restarts the kubelet and
 #      containerd on the node
 #
@@ -200,7 +204,10 @@ pass() { # $1 name, rest: cargo nextest run args
   echo "==> pass: $name"
   cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || { rc=$?; echo "==> pass FAILED: $name"; }
 }
-pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(forgejo_onboarding) | binary(forgejo_tunnel))'
+pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_tunnel))'
+# --test-threads 1: the cases are one person, who may hold one file slot on
+# the server at a time (the upload endpoint's per-person limit).
+pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
 # --test-threads 1: the hook test and the compare test both commit to main of
 # SCARAB_TEST_FORGEJO_HOOK_REPO, and Forgejo rejects the second of two
 # concurrent commits ("incorrect old value provided").

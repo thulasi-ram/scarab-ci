@@ -2842,9 +2842,11 @@ dependencies = [
  "scarab-policy",
  "scarab-secrets-postgres",
  "scarab-server",
+ "scarab-storage",
  "scarab-testkit",
  "scarab-webauthn",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
 ]

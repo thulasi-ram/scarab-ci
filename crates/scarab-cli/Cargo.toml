@@ -17,6 +17,8 @@ scarab-pipeline = { workspace = true }
 # server's own definition.
 scarab-policy = { workspace = true }
 serde_json = { workspace = true }
+# `run --file` checks the server's sha256 of an upload against the bytes sent.
+sha2 = { workspace = true }
 
 [dev-dependencies]
 # ADR-0073 C8: `tests/security.rs` drives the real `scarab` binary against
@@ -25,6 +27,8 @@ serde_json = { workspace = true }
 # composition root), hence the path, as in scarab-workspace-client.
 scarab-server = { path = "../scarab-server" }
 scarab-testkit = { workspace = true }
+# `tests/file_flag.rs` reads the staged upload's bytes back.
+scarab-storage = { workspace = true }
 # `tests/logs.rs` seeds a Run, its attempts and their log index directly.
 scarab-engine = { workspace = true }
 scarab-identity = { workspace = true }

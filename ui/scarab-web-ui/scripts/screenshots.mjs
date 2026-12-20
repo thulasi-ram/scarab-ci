@@ -37,6 +37,9 @@ const PALETTE = "mono";
 
 // The run the README's run view shows (RUN_ID in src/mock/runs.ts).
 const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
+// The run that reused an earlier run's file (FILE_REUSED_RUN_ID in
+// src/mock/runs.ts).
+const FILE_REUSED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d42";
 
 const SHOTS = [
   {
@@ -75,7 +78,78 @@ const SHOTS = [
       await page.getByPlaceholder("value (write-only)").fill("x".repeat(24));
     },
   },
+  {
+    // usage/file-parameters.mdx: a picked file in the Run dialog, waiting
+    // for Upload, with the download warning.
+    name: "file-input-confirm",
+    path: "/acme/scarab/run",
+    size: [1485, 812],
+    files: ["ui/scarab-docs-ui/src/assets/file-input-confirm.jpg"],
+    async act(page) {
+      // The catalog row's name ends with its API pill ("release-notes API").
+      await page.getByRole("button", { name: /^release-notes\b/ }).click();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: "Choose file" }).click();
+      await (await chooser).setFiles({
+        name: "release-notes-0.8.2.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# 0.8.2\n\n".repeat(200)),
+      });
+      await page.getByRole("textbox", { name: "version" }).fill("0.8.2");
+    },
+  },
+  {
+    // usage/file-parameters.mdx: "New run with these inputs" on a run with a
+    // file: the file comes along from that run.
+    name: "file-input-run-again",
+    path: `/acme/scarab/runs/${FILE_REUSED_RUN_ID}`,
+    size: [1485, 812],
+    files: ["ui/scarab-docs-ui/src/assets/file-input-run-again.jpg"],
+    async act(page) {
+      // The Inputs tab's bar holds the button; the header's is "New run".
+      await page.getByRole("tab", { name: /^Inputs/ }).click();
+      await page.locator(".ri-bar").getByRole("button", { name: "New run with these inputs" }).click();
+      const dialog = page.getByRole("dialog", { name: "Run release-notes" });
+      await dialog.waitFor();
+      // The file field folds to the earlier run's file, linking that run.
+      await dumpOnTimeout(dialog, () =>
+        dialog.locator(".fp-done").getByRole("link", { name: "Run #126" }).waitFor(),
+      );
+    },
+  },
+  {
+    // usage/file-parameters.mdx: the Run page's Files table with Download.
+    name: "file-input-run-page",
+    path: `/acme/scarab/runs/${FILE_REUSED_RUN_ID}`,
+    size: [1485, 812],
+    files: ["ui/scarab-docs-ui/src/assets/file-input-run-page.jpg"],
+    async act(page) {
+      await page.getByRole("tab", { name: /^Inputs/ }).click();
+      await page.locator(".ri-files").getByRole("link", { name: "Download" }).waitFor();
+    },
+  },
 ];
+
+/** Where a file-input capture writes the dialog's HTML when a wait in it
+ * times out, so the next run shows what rendered. */
+const DIALOG_DUMP = process.env.SCREENSHOT_DIALOG_DUMP ?? join(repo, "target", "screenshot-dialog.html");
+
+/** Run `wait`; on a failure, write `dialog`'s outerHTML to DIALOG_DUMP, then
+ * rethrow. */
+async function dumpOnTimeout(dialog, wait) {
+  try {
+    await wait();
+  } catch (e) {
+    try {
+      mkdirSync(dirname(DIALOG_DUMP), { recursive: true });
+      writeFileSync(DIALOG_DUMP, await dialog.evaluate((el) => el.outerHTML));
+      console.error(`wrote the dialog's HTML to ${DIALOG_DUMP}`);
+    } catch {
+      /* no dialog to dump */
+    }
+    throw e;
+  }
+}
 
 function startServer() {
   const child = spawn("npm", ["run", "dev:mock", "--", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {

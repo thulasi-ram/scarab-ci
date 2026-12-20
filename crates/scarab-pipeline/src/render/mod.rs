@@ -692,7 +692,7 @@ fn bind_inputs(
                 .iter()
                 .filter_map(|(_, b)| match &b.value {
                     BoundValue::Template(t) => Some(t.as_str()),
-                    BoundValue::Literal(_) => None,
+                    BoundValue::Literal(_) | BoundValue::File(_) => None,
                 })
                 .collect();
             // The caller's inputs these templates read, when only some are
@@ -735,6 +735,12 @@ fn bind_inputs(
                 let template = match &binding.value {
                     BoundValue::Literal(v) => {
                         values.insert(name.clone(), v.clone());
+                        continue;
+                    }
+                    // The library's own path: where the Step finds the
+                    // Run's file, in `inputs` and `SCARAB_PARAM_<NAME>`.
+                    BoundValue::File(p) => {
+                        values.insert(name.clone(), Value::String(p.path().to_string()));
                         continue;
                     }
                     BoundValue::Template(t) => t,
@@ -1051,6 +1057,7 @@ mod tests {
                             match value {
                                 BoundValue::Literal(v) => Binding::literal(v),
                                 BoundValue::Template(t) => Binding::template(t, &param(n, ty)),
+                                BoundValue::File(p) => Binding::file(p),
                             },
                         )
                     })
@@ -1743,5 +1750,42 @@ mod tests {
             let m: crate::Matrix = serde_json::from_str(text).unwrap();
             assert_eq!(serde_json::to_string(&m).unwrap(), text);
         }
+    }
+
+    /// A library file input bound to the Run's file input renders as the
+    /// library's own path, in `inputs` and in `SCARAB_PARAM_<NAME>`, and
+    /// passes the command rule. Nothing is evaluated: the Run's stored
+    /// value for `notes` is never read.
+    /// Kills: the `File` arm inserting the Pipeline's path or the input's
+    /// name, or rendering the binding as a template.
+    #[test]
+    fn a_file_binding_renders_as_the_library_path() {
+        let placement = crate::scope::FilePlacement::new("notes", "docs/in.md", None);
+        let scope = library(vec![("doc", ParamType::File, BoundValue::File(placement))]);
+        let mut notes = param("notes", ParamType::File);
+        notes.path = Some("notes/release.md".into());
+        let params = map(json!({ "notes": "notes/release.md" }));
+        let r = launch_declared(
+            &[notes],
+            &["cat", "${{ inputs.doc }}"],
+            Some(&scope),
+            &BTreeMap::new(),
+            &params,
+            &Results::default(),
+        )
+        .unwrap();
+        assert_eq!(r.command, ["cat", "docs/in.md"]);
+        assert_eq!(
+            r.env,
+            [("SCARAB_PARAM_DOC".to_string(), "docs/in.md".to_string())]
+        );
+        // A file binding is stored as `{"file": …}`, and loads back.
+        let text = serde_json::to_string(&scope.inputs).unwrap();
+        assert!(
+            text.contains(r#""doc":{"value":{"file":{"input":"notes","path":"docs/in.md"}}}"#),
+            "{text}"
+        );
+        let back: ScopeInputs = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, scope.inputs);
     }
 }

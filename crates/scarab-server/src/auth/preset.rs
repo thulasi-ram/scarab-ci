@@ -61,6 +61,23 @@ pub(crate) async fn with_route_operation<F: Future>(
 }
 
 impl Caller {
+    /// Whether this caller may use `op` beyond its route's own operation: the
+    /// token's list admits it, and on a PluginApi call the DelegatedCallerHandle's
+    /// operations name it too. A Plugin caller with no delegated call in scope is
+    /// refused (fail closed).
+    pub(crate) fn admits_operation(&self, op: &str) -> bool {
+        let token_ok = self
+            .grant
+            .as_ref()
+            .is_none_or(|t| t.admits_operation(Some(op)));
+        let handle_ok = match (&self.plugin_installation, delegated_call()) {
+            (None, _) => true,
+            (Some(_), Some(call)) => call.operations.iter().any(|o| o == op),
+            (Some(_), None) => false,
+        };
+        token_ok && handle_ok
+    }
+
     /// Refuse a token that carries an ApiOperation list (ADR-0086 §5, §6)
     /// on a request whose route's operation is not in it, or whose route
     /// names no operation at all: fail-closed, so a route the guard did not

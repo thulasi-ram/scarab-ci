@@ -1,12 +1,14 @@
 ---
 title: File parameters
-description: Start a Run with a small file, such as release notes or a values file. Declare a type file input with the path it lands at, upload the file, then dispatch. Who can read it, size limits, and what to do with large files.
+description: Start a Run with a small file, such as release notes or a values file. Declare a type file input with the path it lands at, then pick the file in the Run form, pass it to scarab run --file, or upload it through the API. Reuse a Run's file, pass it to a library, who can read it, size limits, and what to do with large files.
 ---
 
 A Pipeline can take a file when it starts: this week's values file for a deploy, or the notes for
-a release. You declare an input of `type: file` with the path the file lands at, upload the file,
-and dispatch the Pipeline with the upload's id. Scarab stores a copy of the file for the Run
-before the Run starts, and every Step written in the Pipeline file finds it at that path.
+a release. You declare an input of `type: file` with the path the file lands at, then give the
+file when you start the Run: in the Run form, with `scarab run --file`, or through the API. Scarab
+stores a copy of the file for the Run before the Run starts, and every Step written in the
+Pipeline file finds it at that path. A library's Steps get it only when the Pipeline passes it in
+`with:`.
 
 The file is not secret: anyone who can see the Run can download it. Secrets belong in
 [Secrets](/scarab-ci/usage/secrets/).
@@ -37,7 +39,7 @@ steps:
 - A Pipeline with a file input may start only on `manual` or `api`. Any other key under `on:` is
   a compile error.
 - A Pipeline may declare at most 8 file inputs.
-- A library cannot declare a file input.
+- A library may declare file inputs too; see [Library Steps](#library-steps).
 
 ### The path rule
 
@@ -48,10 +50,11 @@ Each part of the path (the text between `/`) may hold only letters, digits, `.`,
 - has no leading `/`, no empty, `.` or `..` part, and no `*`;
 - has no `.git` part anywhere and does not start with `.scarab`;
 - is not the path of another file input, or inside or around one;
-- does not overlap a cache dir or an `outputs:` entry of a Step in the Pipeline file.
+- does not overlap a cache dir or an `outputs:` entry of a Step that receives the file.
 
 The rule keeps the path safe to put in a command. A shell reads spaces, `;`, `$`, quotes and
-backticks, and a program reads a word that starts with `-` as an option.
+backticks, and a program reads a word that starts with `-` as an option. A library's file inputs
+follow the same rule.
 
 ### What `${{ inputs.<name> }}` gives
 
@@ -64,8 +67,9 @@ Because the path follows the rule above, a file input may be written into a `com
 
 ## Which Steps get the file
 
-Every Step written in the Pipeline file finds the file at the declared path, whatever its
-`needs:`. A Library Step (a Step of a library the Pipeline runs with `invoke`) never gets it.
+Every Step written in the Pipeline file finds each file input at its declared path, whatever its
+`needs:`. A Library Step (a Step of a library the Pipeline runs with `invoke`) gets a file only
+when the Pipeline passes it in `with:`, and then at the library's own path.
 
 - The file is placed after the Step's upstream snapshots, so a file the repository tracks at the
   same path is replaced by the uploaded one for these Steps.
@@ -79,11 +83,107 @@ Every Step written in the Pipeline file finds the file at the declared path, wha
 
 File inputs need the Kubernetes executor. The local executor refuses a Step that receives a file.
 
+### Library Steps
+
+A library declares a file input with its own `path:`, the place its Steps read the file from:
+
+```yaml
+# .scarab/lib/changelog.yaml
+kind: library
+interface:
+  inputs:
+    - name: doc
+      type: file
+      path: docs/in.md
+      max_size: 1MiB
+
+steps:
+  - id: lint
+    image: alpine
+    command: ["wc", "-l", "${{ inputs.doc }}"]
+```
+
+The Pipeline passes one of its own file inputs, by name:
+
+```yaml
+interface:
+  inputs:
+    - { name: notes, type: file, path: notes/release.md, max_size: 1MiB }
+
+steps:
+  - id: check
+    invoke: file:.scarab/lib/changelog.yaml
+    with: { doc: "${{ inputs.notes }}" }
+```
+
+The `lint` Step finds the uploaded file at `docs/in.md`, and `${{ inputs.doc }}` and
+`SCARAB_PARAM_DOC` are `docs/in.md`. Steps written in the Pipeline file still find it at
+`notes/release.md`. Each place the file lands is stored once for the Run.
+
+- `with:` for a file input must be exactly `${{ inputs.<name> }}` of a file input. A literal, a
+  digest, text around the expression, a `matrix` value, a Step's results or a text input does not
+  compile.
+- A library that invokes another library passes its own file input the same way, and the inner
+  library's Steps get the Run's file at the inner library's path.
+- A library Step that is not passed a file gets none.
+- A library's `max_size` must not be smaller than what the Pipeline's input allows. With
+  `max_size: 1MiB` in the library and none in the Pipeline (10 MiB), the Pipeline does not
+  compile; the message names the input whose `max_size` to lower.
+- A Run stores its files at 16 places at most: each file input at its declared path, and each
+  library file input at the library's path.
+- An installed library (`lib:`) may declare file inputs. Installing it checks it with a stand-in
+  file input for each.
+- A plugin gate takes no file.
+
 ## Starting a Run with a file
 
-Upload the file to the Project first, then dispatch the Pipeline with the upload's id. The web UI's
-Run form shows a file input with its path and size limit, but cannot start a Run with one yet,
-and the CLI has no `--file` flag yet. Use the API:
+### In the web UI
+
+The Run form shows a file input with its path and size limit. **Choose file** opens the file
+picker. The picked file shows in a card that names it and says who will be able to download it;
+**Upload** sends it, with a progress bar
+and a **Cancel** button. When it finishes the input shows the file's name, size and the start of
+its SHA-256, and **Run** starts the Run.
+
+![The Run form with a picked file, waiting for Upload](../../../assets/file-input-confirm.jpg)
+
+**New run with these inputs** on a Run's page reuses that Run's file. The input shows
+`from Run #<n>` and who uploaded the file; **Replace** picks another file. When the Run's file has
+expired, the form asks for the file again.
+
+![New run with these inputs: the file comes from the earlier Run](../../../assets/file-input-run-again.jpg)
+
+### With the CLI
+
+```bash
+scarab run acme/web release --ref main --file notes=./release.md
+```
+
+`--file <name>=<path>` uploads the file, then starts the Run with it. `--file <name>=run:<run id>`
+reuses that Run's file for the same input instead:
+
+```bash
+scarab run acme/web release --ref main --file notes=run:8f1c2a…
+```
+
+- A value that does not start with `run:` is a path. For a local file named `run:x`, write
+  `--file notes=./run:x`.
+- `--param` refuses a file input, and says to use `--file`. A file input's value is a file, and
+  `--param` sends text.
+- Before it uploads or starts anything, `scarab run` reads the Pipeline's interface. It refuses an
+  input the Pipeline does not declare, a text input given with `--file`, a file it cannot read,
+  and a file larger than the input's `max_size`, and exits with code 2.
+- It checks the size and SHA-256 the server stored against the local file, and prints
+  `uploaded notes: release.md, 2 KiB, sha256 …` to stderr. stdout holds only the Run's id.
+- When it read the interface and `--sha` is not given, it sends the commit the interface was read
+  at, so the Run uses the inputs it checked.
+- An API token needs `repo.read`, `repo.upload` and `repo.dispatch`, and `run.read` for
+  `--file <name>=run:<run id>`. With only `repo.dispatch`, `--param` still starts a Run: the CLI
+  cannot read the interface, so the server checks the parameters and refuses a file input.
+
+### With the API
+
+Upload the file to the Project first, then dispatch the Pipeline with the upload's id:
 
 ```bash
 # 1. Upload. The body is the file's bytes; `filename` is the name shown with the Run.
@@ -100,36 +200,56 @@ curl -s -X POST "$SCARAB_ADDR/v1/repos/acme/web/dispatch" \
   -d '{"ref": "main", "pipeline": "release", "params": {"notes": {"upload": "8f1c…"}}}'
 ```
 
-A file input takes exactly `{"upload": "<id>"}`. A text value, or a digest, is refused. An
-upload needs Write on the Project; an API token with an operation list needs `repo.upload` for
-the upload and `repo.dispatch` for the dispatch. Only a person may upload a file or put one into a
-Run: an app (an OAuth token or a Plugin acting for someone) gets 403 for both.
+To reuse a Run's file, give the Run's id and the input it had the file in:
+
+```json
+{"ref": "main", "pipeline": "release", "params": {"notes": {"from_run": "<run id>", "param": "notes"}}}
+```
+
+A file input takes exactly `{"upload": "<id>"}` or `{"from_run": "<run id>", "param": "<input>"}`.
+A text value, or a digest, is refused. An upload needs Write on the Project; an API token with an
+operation list needs `repo.upload` for the upload, `repo.dispatch` for the dispatch, and `run.read`
+to reuse a Run's file.
 
 An upload belongs to the person who sent it and to the Project it was sent to. One Run takes it,
 and an upload no Run took is deleted after 24 hours. Before the Run starts, Scarab reads the
 uploaded bytes, checks them against the upload's SHA-256, and stores a copy for the Run in the
 Data Depot. If that fails, the Run ends Failed before any Step runs.
 
+A reused file comes from a Run of the same Project, any Pipeline. Scarab reads the source Run's
+copy, checks it against the SHA-256 and size that Run recorded and against the new input's
+`max_size`, and stores a copy for the new Run. The new Run records the Run it reused the file
+from, and keeps the original uploader. Its copy expires with the new Run, not the source Run.
+
 What the dispatch answers when it does not start the Run:
 
 | Answer | When | Is a Run created? |
 |--------|------|-------------------|
 | 400 | the upload is not one of your unexpired uploads in this Project (one message for each of these, so it does not tell you whether someone else's id exists), is larger than the input's `max_size`, or no longer matches its record (upload it again) | no |
-| 403 | an app named an upload | no |
+| 400 | the Run named in `from_run` is not in this Project, does not exist, or has no file in that input (one message for each of these); its file has expired; it is larger than the input's `max_size`; or it no longer matches its record | no |
+| 403 | an app named an upload, or reused a file it may not (see [Agents](#agents)); or a token without `run.read` reused a Run's file | no |
 | 409 | the upload is already used by another Run; the message names that Run | no |
 | 409, `{"code": "upload_not_claimed"}` | the Run was created but could not take the upload: another Run took it, it expired, or the Run's creation ended | yes, Failed; the message names it |
 | 429 | you have as many files in progress on this server as it allows (uploads and file dispatches count together) | no |
-| 503 | the server has no object storage or no Data Depot, could not read the upload, or is handling as many files as it allows | no |
+| 503 | the server has no object storage or no Data Depot, could not read the upload or the source Run's file, or is handling as many files as it allows | no |
 | 503, `{"code": "file_not_stored"}` | the Data Depot did not store the file | yes, Failed; the message names it |
 
 An inline Run (`POST /v1/runs`) cannot declare a file input.
 
 ## Downloading a Run's file
 
+![The Run page's Files table with Download](../../../assets/file-input-run-page.jpg)
+
+The Run page lists the Run's files under **Files**: each input's file name, who uploaded it and
+when, or the Run it was reused from, and a **Download** link. The API:
+
 ```bash
 curl -s -OJ "$SCARAB_ADDR/v1/runs/$RUN_ID/params/notes/file" \
   -H "Authorization: Bearer $SCARAB_TOKEN"
 ```
+
+`GET /v1/runs/{id}` lists the same in `file_params`: `name`, `filename`, `size`, `sha256`, `path`,
+`uploader`, `uploaded_at` and, for a reused file, `from_run` (`{id, number}`).
 
 Anyone who can read the Run (`run.read`) can download its file. Scarab reads it from the Run's own
 copy and checks it against the SHA-256 and size the Run recorded. It is always sent as an
@@ -150,11 +270,26 @@ logs.
 
 ## Rerun and Retry
 
-A Retry or a Rerun uses the file the Run took. There is no way to give a Run a new file: start a
-new Run. A Rerun never takes a new file because an approved Environment approval gate stays
-approved through a Rerun, and a new file there would run without the approval.
+A Retry or a Rerun uses the file the Run took, and stores nothing new. There is no way to give a
+Run a new file: start a new Run. A Rerun never takes a new file because an approved Environment
+approval gate stays approved through a Rerun, and a new file there would run without the approval.
 
-Starting a new Run with another Run's file is not built yet: upload the file again.
+Once the Run's copy of the file has expired, a Rerun, a Retry and the Rerun preview are refused
+with 409 and `{"code": "file_expired", "message": "the file has expired; start a new Run"}`. The
+web UI says so and offers a new Run, where you give the file again.
+
+## Agents
+
+An agent connected through the [MCP plugin](/scarab-ci/usage/mcp-plugin/) can start a Run with a
+file only by reusing one: `trigger_run` takes `run:<run id>` for a file input. An agent, or any
+app acting for a person, may reuse a file only from a Run of the same Pipeline file and only for
+the same input; anything else is refused with 403 and a message that says which. The Pipeline
+file is compared by its path at whatever ref the Run uses: a Run of `.scarab/release.yaml` on
+`main` can give its file to a Run of `.scarab/release.yaml` on another branch. An app cannot
+upload a file.
+
+For a file an agent chooses, have it commit the file to the repository through a pull request and
+pass the file's path as a text input. The pull request's review then approves the file.
 
 ## Size limits and large files
 
@@ -192,14 +327,22 @@ steps:
 The digest makes the Run use the object you named, even if someone replaces it in the bucket
 later.
 
+## For operators
+
+Uploads are stored at `uploads/<id>` in the server's bucket until a Run takes them. The bucket
+needs a lifecycle rule that expires objects under `uploads/` after 2 days, and the ingress or proxy
+in front of Scarab must let request bodies up to `scarab.fileParams.maxBytes` through. See
+[Uploads](/scarab-ci/get-started/deploy-helm/#uploads).
+
 ## Policies over files
 
 A `run.create` [Policy](/scarab-ci/usage/policies/) reads the Run's files in `file_inputs`, a
 list with one entry per file input: `name`, `path`, `filename` (the uploaded file's name, text
-from outside), `size` in bytes, `sha256` and `uploader` (the id of the person who uploaded it).
-It is always a list: empty for a Run with no file input, for an input recorded before the field
-existed, and in a Policy dry run. A rule reads it without `has()`. `size` is an unsigned number,
-so compare it with a `u` literal:
+from outside), `size` in bytes, `sha256`, `uploader` (the id of the person who uploaded it) and,
+for a reused file, `from_run` (the id of the Run it came from). It is always a list: empty for a
+Run with no file input, for an input recorded before the field existed, and in a Policy dry run.
+A rule reads it without `has()`, except `from_run`, which only a reused file has. `size` is an
+unsigned number, so compare it with a `u` literal:
 
 ```yaml
 kind: policy
@@ -210,13 +353,13 @@ rules:
   - when: file_inputs.exists(f, f.size > 1048576u)
     effect: deny
     message: "Release notes may be at most 1 MiB."
+  - when: file_inputs.exists(f, has(f.from_run))
+    effect: deny
+    message: "Upload the release notes again for each release."
 ```
 
 ## Not built yet
 
-- The `--file` flag of `scarab run`, and starting a Run with a file from the web UI.
-- Reusing another Run's file in a new Run (`{"from_run": …}` is refused).
-- File inputs in a library.
-- A file from an agent. An agent that needs a file can have it committed to the repository
-  through a pull request and pass its path as a text input, so the pull request's review approves
-  the file.
+- An agent uploading a file, with a person confirming it.
+- Reads from the Data Depot checked against a signed credential, and enforced by the object store
+  as well.

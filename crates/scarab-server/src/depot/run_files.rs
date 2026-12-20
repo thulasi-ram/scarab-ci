@@ -201,3 +201,49 @@ async fn post_record(client: &WorkspaceClient, record: &DrainRecord) -> Result<(
         }
     }
 }
+
+/// Why [`read_run_file`] read no file.
+#[derive(Debug)]
+pub(crate) enum ReadFailed {
+    /// No entry at the path.
+    NoEntry,
+    /// The tree or the blob is gone: the store answered NotFound (the
+    /// Run's fences expired).
+    Expired,
+    /// The store did not answer. Its text may name the Data Depot's
+    /// address, so it is logged, never sent.
+    Store(StorageError),
+}
+
+/// The blob at `path` under `root`, read through `cas`. Read a Run's file
+/// through a store that reports a Data Depot outage as an error, not as
+/// NotFound (the server's widening store, else its workspace store), so an
+/// outage is never taken for an expired file.
+pub(crate) async fn read_run_file(
+    cas: &dyn Cas,
+    root: TreeHash,
+    path: &str,
+) -> Result<Vec<u8>, ReadFailed> {
+    let read_err = |e: StorageError| match e {
+        StorageError::NotFound => ReadFailed::Expired,
+        other => ReadFailed::Store(other),
+    };
+    let mut cursor = TreeTarget::Tree(root);
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        let TreeTarget::Tree(tree) = cursor else {
+            return Err(ReadFailed::NoEntry);
+        };
+        cursor = cas
+            .tree_entries(&tree)
+            .await
+            .map_err(read_err)?
+            .into_iter()
+            .find(|e| e.name == seg)
+            .ok_or(ReadFailed::NoEntry)?
+            .target;
+    }
+    match cursor {
+        TreeTarget::Blob(blob) => cas.get_blob(&blob).await.map_err(read_err),
+        TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
+    }
+}

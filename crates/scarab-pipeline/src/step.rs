@@ -541,12 +541,6 @@ impl StepSpec {
         self.gate.is_some()
     }
 
-    /// Was this Step written in the Pipeline file, rather than inlined from
-    /// a library? Its scope's `inputs` are then the Run's launch parameters.
-    pub fn written_in_pipeline_file(&self) -> bool {
-        crate::scope::reads_run_inputs(self.scope.as_ref())
-    }
-
     /// The kind of a gate Step (`manual`, `timer`, `external`, `plugin`).
     pub fn gate_kind(&self) -> Option<&str> {
         self.gate.as_ref().and_then(Gate::kind)

@@ -321,7 +321,8 @@ policy_struct! {
 
 policy_struct! {
     /// A file the Run takes as a `type: file` input (ADR 0096 §1): the
-    /// Upload the dispatch named, checked before the Run's first row.
+    /// Upload the dispatch named, or the file of an earlier Run it reuses,
+    /// checked before the Run's first row.
     pub struct FileInput {
         /// The input's name.
         pub name: String,
@@ -334,8 +335,13 @@ policy_struct! {
         pub size: u64,
         /// Its sha256, lowercase hex.
         pub sha256: String,
-        /// The id of the person who uploaded it.
+        /// The id of the person who uploaded it. For a reused file, the
+        /// person who uploaded it first, not the one who reused it.
         pub uploader: String,
+        /// The id of the Run whose file this Run reuses; absent for a file
+        /// uploaded for this Run, and from inputs recorded before reuse
+        /// existed, so a rule reads it as `has(f.from_run)`.
+        pub from_run: Option<String>,
     }
 }
 

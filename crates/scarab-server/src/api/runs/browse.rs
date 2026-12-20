@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
+use super::read::file_params::declared_file_path;
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
+use crate::depot::run_files::{read_run_file, ReadFailed};
+use crate::launch::file_inputs::PinnedFile;
 use crate::state::AppState;
 
 /// One artifact **version** in a run's list (immutable per attempt).
@@ -144,16 +147,6 @@ pub(crate) async fn download_artifact(
     Ok(resp)
 }
 
-/// A file input's value as the Run stores it (`runs.params`): what the
-/// file was, never where it is. Read here only; the request type is
-/// another.
-#[derive(Debug, Deserialize)]
-struct StoredFileParam {
-    filename: String,
-    size: u64,
-    sha256: String,
-}
-
 /// Download the file a Run took for its file input `name`. The bytes are
 /// read from the Run's own copy in the Data Depot (the tree root stored
 /// while the Run was created), never from the upload, and checked against
@@ -172,9 +165,9 @@ struct StoredFileParam {
         (status = 403, description = "the caller may not read the Run"),
         (status = 404, description = "no such Run, or the Run has no file input `name`"),
         (status = 410, description = "the file has expired; it is kept 14 days after the Run ends"),
-        (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again later"),
+        (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After`"),
         (status = 500, description = "the stored file does not match the SHA-256 or size the Run recorded"),
-        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take")
+        (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows (with `Retry-After`). A download's own slots: downloads never use up the slots uploads and dispatches take")
     )
 )]
 pub(crate) async fn download_file_input(
@@ -192,13 +185,7 @@ pub(crate) async fn download_file_input(
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
     }
-    let stored: StoredFileParam = st
-        .db
-        .run_params(&run)
-        .await?
-        .remove(&name)
-        .and_then(|v| serde_json::from_value(v).ok())
-        .ok_or(ApiError::NotFound)?;
+    let stored = PinnedFile::of(&st.db.run_params(&run).await?, &name).ok_or(ApiError::NotFound)?;
     let path = declared_file_path(st.db.run_ir(&run).await?, &name).ok_or(ApiError::NotFound)?;
     let root = st
         .db
@@ -208,7 +195,7 @@ pub(crate) async fn download_file_input(
         .find(|r| r.param == name && r.path == path)
         .ok_or(ApiError::NotFound)?
         .root;
-    let cas = st.workspace_cas.as_ref().ok_or_else(|| {
+    let cas = st.run_file_reader().ok_or_else(|| {
         ApiError::Unavailable("this server has no Data Depot to read the file from".into())
     })?;
     let bytes = read_run_file(cas, scarab_storage::TreeHash(root), &path)
@@ -219,39 +206,12 @@ pub(crate) async fn download_file_input(
             }
         })
         .map_err(ApiError::from)?;
-    let sha256 = {
-        use sha2::Digest;
-        format!("{:x}", sha2::Sha256::digest(&bytes))
-    };
-    if bytes.len() as u64 != stored.size || sha256 != stored.sha256 {
+    if !stored.matches(&bytes) {
         return Err(ApiError::Internal(
             "the stored file does not match the SHA-256 and size the Run recorded".into(),
         ));
     }
-    attachment(slot.into_body(bytes), stored.size, &stored.filename)
-}
-
-/// The `path:` the Run's Pipeline declares for its `type: file` input
-/// `name`, from the IR stored on the Run; `None` when it declares no such
-/// file input.
-fn declared_file_path(ir: Option<serde_json::Value>, name: &str) -> Option<String> {
-    let inputs = ir?.get("interface")?.get("inputs")?.clone();
-    let specs: Vec<scarab_pipeline::params::ParamSpec> = serde_json::from_value(inputs).ok()?;
-    specs
-        .into_iter()
-        .find(|p| p.name == name && p.r#type == scarab_pipeline::params::ParamType::File)?
-        .path
-}
-
-/// Why [`read_run_file`] read no file.
-enum ReadFailed {
-    /// No entry at the path: 404.
-    NoEntry,
-    /// The tree or the blob is gone (the Run's fences expired): 410.
-    Expired,
-    /// The store did not answer. Its text may name the Data Depot's
-    /// address, so it is logged, never sent: 503 with a fixed text.
-    Store(scarab_storage::StorageError),
+    attachment(slot.into_body(bytes), stored.size(), stored.filename())
 }
 
 impl From<ReadFailed> for ApiError {
@@ -265,37 +225,6 @@ impl From<ReadFailed> for ApiError {
                 ApiError::Unavailable("the file could not be read now; try again later".into())
             }
         }
-    }
-}
-
-/// The blob at `path` under `root`.
-async fn read_run_file(
-    cas: &Arc<dyn scarab_storage::Cas>,
-    root: scarab_storage::TreeHash,
-    path: &str,
-) -> Result<Vec<u8>, ReadFailed> {
-    use scarab_storage::{StorageError, TreeTarget};
-    let read_err = |e: StorageError| match e {
-        StorageError::NotFound => ReadFailed::Expired,
-        other => ReadFailed::Store(other),
-    };
-    let mut cursor = TreeTarget::Tree(root);
-    for seg in path.split('/').filter(|s| !s.is_empty()) {
-        let TreeTarget::Tree(tree) = cursor else {
-            return Err(ReadFailed::NoEntry);
-        };
-        cursor = cas
-            .tree_entries(&tree)
-            .await
-            .map_err(read_err)?
-            .into_iter()
-            .find(|e| e.name == seg)
-            .ok_or(ReadFailed::NoEntry)?
-            .target;
-    }
-    match cursor {
-        TreeTarget::Blob(blob) => cas.get_blob(&blob).await.map_err(read_err),
-        TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
     }
 }
 

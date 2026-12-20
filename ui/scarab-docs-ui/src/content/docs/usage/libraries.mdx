@@ -428,6 +428,34 @@ retry or rerun runs without the credential. A fork pull request's push step gets
 credential and pushes nothing. Settings › Libraries shows this trust on the library's page under
 **Registry credential**.
 
+## File inputs
+
+For library authors. A library may declare a `type: file` input with its own `path:`, and its
+Steps find the Run's file there. A caller passes one of its own file inputs, written exactly
+`${{ inputs.<name> }}`; a literal, an expression or a text input does not compile:
+
+```yaml
+kind: library
+interface:
+  inputs:
+    - { name: doc, type: file, path: docs/in.md, max_size: 1MiB }
+steps:
+  - id: lint
+    image: alpine
+    command: ["wc", "-l", "${{ inputs.doc }}"]
+```
+
+```yaml
+steps:
+  - id: check
+    invoke: lib:acme::scarab-libs::changelog
+    with: { doc: "${{ inputs.notes }}" }
+```
+
+The path follows the same rule as a Pipeline's, and the caller's input must not allow a larger
+file than the library's `max_size`. Installing the library checks it with a stand-in file input.
+See [Library Steps](/scarab-ci/usage/file-parameters/#library-steps).
+
 ## A matrix from an input
 
 For library authors. A library step's matrix dimension may be one input instead of a literal

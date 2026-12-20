@@ -147,7 +147,36 @@ pub async fn plan_rerun(
         return Err(RerunError::StepNotFound(target.clone()));
     };
     refuse_kept_skipped(db, run, target_step, &steps).await?;
+    refuse_expired_files(db, snapshots, run).await?;
     plan_rerun_over(db, snapshots, run, target, &steps, true).await
+}
+
+/// ADR 0096 §7: a Rerun or Retry of a Run whose file input's file is no
+/// longer stored is refused ([`RerunError::FileExpired`]), whichever Steps
+/// it would run: a Step would get no file. Each distinct root the Run
+/// stored is asked of `snapshots` once; only a definite absence refuses (an
+/// error counts as present). With no oracle (the local executor, which
+/// keeps no Workspace Snapshots) nothing is refused. Reads only. A Step's
+/// automatic retry needs no check: it runs while the Run is not terminal,
+/// and the fences of such a Run never expire.
+async fn refuse_expired_files(
+    db: &dyn Db,
+    snapshots: Option<&dyn WorkspaceSnapshots>,
+    run: &RunId,
+) -> Result<(), RerunError> {
+    let Some(oracle) = snapshots else {
+        return Ok(());
+    };
+    let mut asked = std::collections::BTreeSet::new();
+    for row in db.run_file_roots(run).await? {
+        if !asked.insert(row.root.clone()) {
+            continue;
+        }
+        if !oracle.snapshot_present(&row.root).await {
+            return Err(RerunError::FileExpired { param: row.param });
+        }
+    }
+    Ok(())
 }
 
 /// ADR 0093: a Rerun of a guarded-off Step is refused, since it is not
@@ -746,6 +775,8 @@ impl Intervention<'_> {
     async fn plan_rerun(&self) -> Result<(RerunPlan, RunIntervention), RerunError> {
         let (db, run, target) = (self.db, self.run, self.target);
         let (guard, steps) = self.read().await?;
+        // Ask anyway comes through here too.
+        refuse_expired_files(db, self.snapshots, run).await?;
         let target_step = steps
             .iter()
             .find(|s| &s.step == target)
@@ -861,6 +892,7 @@ impl Intervention<'_> {
     async fn plan_retry(&self) -> Result<(RerunPlan, RunIntervention), RerunError> {
         let (db, run, target) = (self.db, self.run, self.target);
         let (guard, steps) = self.read().await?;
+        refuse_expired_files(db, self.snapshots, run).await?;
         let target_step = steps
             .iter()
             .find(|s| &s.step == target)
