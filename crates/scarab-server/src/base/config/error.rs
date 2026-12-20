@@ -389,17 +389,6 @@ pub(crate) fn env_var_name_shown(name: &str) -> String {
     }
 }
 
-/// `path` after a space when it reads like a path (it starts with `/`),
-/// otherwise nothing: a field that should hold a path sometimes gets the
-/// secret pasted into it.
-pub(crate) fn path_shown(path: &str) -> String {
-    if path.starts_with('/') {
-        format!(" {path}")
-    } else {
-        String::new()
-    }
-}
-
 /// A serde_yaml message without the value it quotes. serde's "invalid
 /// type: string \"…\", expected …", "invalid value: …, expected …",
 /// "unknown variant `…`, expected …" and "unknown field `…`, expected …"

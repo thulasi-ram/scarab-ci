@@ -5,7 +5,7 @@
 use serde::Deserialize;
 
 use crate::base::config::error::{
-    env_var_name_shown, path_shown, serde_message_without_values, yaml_kind, ConfigError,
+    env_var_name_shown, serde_message_without_values, yaml_kind, ConfigError,
 };
 use crate::base::config::Redacted;
 
@@ -263,9 +263,9 @@ fn resolve_connection(
         (None, Some(path), _) => {
             let path = path.trim().to_string();
             let material = std::fs::read_to_string(&path)
-                .map_err(|e| format!("cannot read credential file{}: {e}", path_shown(&path)))?;
+                .map_err(|e| format!("cannot read credential file: {e}"))?;
             if material.trim().is_empty() {
-                return Err(format!("credential file{} is empty", path_shown(&path)));
+                return Err("credential file is empty".into());
             }
             (
                 id.clone(),
@@ -326,9 +326,10 @@ fn resolve_connection(
         }
     };
     // The API's rule for an org name, so config cannot make an Org the API
-    // would refuse.
+    // would refuse. The API's message quotes the name, and what was written
+    // here can be a pasted secret, so the field is named instead.
     if let Some(problem) = crate::base::orgs::org_name_problem(&org) {
-        return Err(problem);
+        return Err(problem.replace(&format!("`{org}`"), "`org`"));
     }
     if let Some(m) = repos.iter().position(|r| r.owner != org) {
         return Err(format!(

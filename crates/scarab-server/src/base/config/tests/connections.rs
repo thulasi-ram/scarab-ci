@@ -726,6 +726,24 @@ fn a_misplaced_value_is_not_repeated_in_the_refusal() {
              base_url: https://b.example.com\n    credential: { secret_ref: t }\n",
             "connections 1 and 2 have the same `id`",
         ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: tok-9a1f/x\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n",
+            "`org` is not an org name",
+        ),
+        (
+            // No `org`: the repos' owner is the org, and it is reserved.
+            "connections:\n  - id: c\n    kind: forgejo\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             repos: [ _tok-9a1f/web ]\n",
+            "`org` is a reserved org name",
+        ),
+        (
+            // A path that starts with `/`, as a base64 secret can.
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { file: /tok-9a1f }\n",
+            "cannot read credential file:",
+        ),
     ] {
         let err = connections_from_env(&move |k: &str| match k {
             "SCARAB_CONNECTIONS" => Some(block.to_string()),
