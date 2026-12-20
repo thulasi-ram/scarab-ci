@@ -474,11 +474,13 @@ async fn stand_in(
 /// `scarab run acme/web release --file <file>` against `base`, in `dir`.
 async fn run_at(base: &str, dir: &std::path::Path, file: &str) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_scarab"));
-    c.args(["run", "acme/web", "release", "--file", file, "--server", base])
-        .env_remove("SCARAB_SERVER")
-        .env_remove("SCARAB_TOKEN")
-        .current_dir(dir)
-        .stdin(Stdio::null());
+    c.args([
+        "run", "acme/web", "release", "--file", file, "--server", base,
+    ])
+    .env_remove("SCARAB_SERVER")
+    .env_remove("SCARAB_TOKEN")
+    .current_dir(dir)
+    .stdin(Stdio::null());
     tokio::task::spawn_blocking(move || c.output().expect("run scarab"))
         .await
         .unwrap()
@@ -503,7 +505,8 @@ async fn a_server_s_max_size_never_raises_the_ceiling() {
     let (base, _) = stand_in(u64::MAX, upload).await;
     let dir = workdir("ceiling");
     let big = std::fs::File::create(dir.join("big")).unwrap();
-    big.set_len(scarab_pipeline::FILE_PARAM_MAX_BYTES + 1).unwrap();
+    big.set_len(scarab_pipeline::FILE_PARAM_MAX_BYTES + 1)
+        .unwrap();
     drop(big);
 
     let out = run_at(&base, &dir, "notes=./big").await;

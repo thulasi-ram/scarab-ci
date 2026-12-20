@@ -96,7 +96,9 @@ async fn seed_run(
     let db = &w.h.db;
     let run = RunId(id.into());
     if creating {
-        db.begin_run_creation(&run, 1, 1, Timestamp(1)).await.unwrap();
+        db.begin_run_creation(&run, 1, 1, Timestamp(1))
+            .await
+            .unwrap();
     } else {
         db.create_run(&run, 1, 1, Timestamp(1)).await.unwrap();
     }

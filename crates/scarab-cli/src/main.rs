@@ -608,10 +608,7 @@ async fn api(args: ApiArgs) -> i32 {
     };
     let api = security::Api::new(&args.conn.server, &args.conn.token);
     let url = api.url(&path);
-    let mut req = with_auth(
-        api_client().request(method.clone(), &url),
-        &args.conn.token,
-    );
+    let mut req = with_auth(api_client().request(method.clone(), &url), &args.conn.token);
     if let Some(b) = body {
         req = req.header("content-type", "application/json").body(b);
     }
