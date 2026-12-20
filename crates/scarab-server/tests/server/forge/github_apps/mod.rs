@@ -1005,18 +1005,29 @@ async fn the_installation_check_tells_another_apps_installation_from_a_failed_ca
     let asked = s.github.seen("GET /app/installations/5");
     assert_eq!(jwt_issuer(&asked.last().unwrap().auth), APP.to_string());
 
+    // Within a minute the answer is reused: GitHub is not asked again.
     s.github.script(
         "GET /app/installations/5",
         404,
         r#"{"message":"Not Found"}"#,
     );
+    assert_eq!(check().await["status"], "reachable");
+    assert_eq!(s.github.seen("GET /app/installations/5").len(), 1);
+
+    s.clock.advance(60_000);
     assert_eq!(check().await["status"], "not_found");
 
+    // A failure says what kind it was, never GitHub's text.
+    s.clock.advance(60_000);
     s.github
-        .script("GET /app/installations/5", 502, "bad gateway");
+        .script("GET /app/installations/5", 502, "upstream body text");
     let failed = check().await;
     assert_eq!(failed["status"], "unknown", "{failed}");
-    assert!(failed["detail"].as_str().is_some_and(|d| !d.is_empty()));
+    let detail = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        !detail.is_empty() && !detail.contains("upstream"),
+        "{detail}"
+    );
 
     let asked_before = s.github.seen("GET /app/installations/5").len();
     let resp = app
@@ -1030,6 +1041,44 @@ async fn the_installation_check_tells_another_apps_installation_from_a_failed_ca
         s.github.seen("GET /app/installations/5").len(),
         asked_before,
         "the list does not ask GitHub"
+    );
+}
+
+/// A server App key in the secret store that is not text cannot be a PEM
+/// key: moving a connection to the server's App is refused with 400, the
+/// admin's to fix, not a server error.
+#[tokio::test]
+async fn a_move_to_the_server_app_with_a_key_that_is_not_text_is_400() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    s.register(&app).await;
+    s.app_connection().await;
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            scarab_secrets::Secret {
+                key: "github-app".into(),
+                value: vec![0xff, 0xfe, 0x00],
+            },
+        )
+        .await
+        .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(api(
+            "PUT",
+            "/v1/connections/github-install-5/github-app",
+            Some(serde_json::json!({ "app_id": null })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "{}",
+        text(resp).await
     );
 }
 

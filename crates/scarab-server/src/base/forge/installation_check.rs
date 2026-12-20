@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use scarab_forge::ForgeConnection;
-use scarab_forge_github::GithubAppClient;
+use scarab_forge_github::{AppCallError, GithubAppClient};
 use scarab_secrets::{SecretError, SecretProvider};
 
 use super::connections_config::{resolve_connection_credential, CredentialOverrides};
@@ -60,36 +60,60 @@ pub(crate) async fn server_app_client(
     conn: &ForgeConnection,
     api_base: &str,
     app_id: u64,
-) -> Result<GithubAppClient, SecretError> {
+) -> Result<GithubAppClient, ServerKeyError> {
     let server_conn = ForgeConnection {
         credential_ref: crate::base::orgs::GITHUB_APP_CREDENTIAL_REF.into(),
         ..conn.clone()
     };
-    let pem = resolve_connection_credential(overrides, secrets, &server_conn).await?;
-    let pem = String::from_utf8(pem)
-        .map_err(|_| SecretError::Backend("the server App's key is not UTF-8".into()))?;
+    let pem = resolve_connection_credential(overrides, secrets, &server_conn)
+        .await
+        .map_err(ServerKeyError::Secret)?;
+    let pem = String::from_utf8(pem).map_err(|_| ServerKeyError::NotUtf8)?;
     Ok(app_client(api_base, app_id, pem))
 }
 
-/// A client acting as the App `asked` names, or why its key could not be
-/// read.
-pub(crate) async fn minting_client(
+/// Why the server App's key could not be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServerKeyError {
+    #[error("{0}")]
+    Secret(SecretError),
+    /// The stored key is not text, so it cannot be a PEM key.
+    #[error("the server App's key is not UTF-8")]
+    NotUtf8,
+}
+
+/// A client acting as the App `asked` names. A key that cannot be read is
+/// logged in full; the caller gets a fixed sentence, since an org admin is
+/// not the operator of the server's secret store.
+async fn minting_client(
     asked: MintedInstallation,
     conn: &ForgeConnection,
     overrides: &CredentialOverrides,
     secrets: Option<&dyn SecretProvider>,
     api_base: &str,
-) -> Result<GithubAppClient, String> {
-    if asked.server_app {
-        return server_app_client(overrides, secrets, conn, api_base, asked.app_id)
+) -> Result<GithubAppClient, &'static str> {
+    let client = if asked.server_app {
+        server_app_client(overrides, secrets, conn, api_base, asked.app_id)
             .await
-            .map_err(|e| format!("the server App's key could not be read: {e}"));
-    }
-    let secrets = secrets.ok_or("no secret store holds the App's key")?;
-    AppSecrets::of(secrets, asked.app_id)
-        .client(api_base)
-        .await
-        .map_err(|e| format!("GitHub App {}'s key could not be read: {e}", asked.app_id))
+            .map_err(|e| e.to_string())
+    } else {
+        match secrets {
+            Some(secrets) => AppSecrets::of(secrets, asked.app_id)
+                .client(api_base)
+                .await
+                .map_err(|e| e.to_string()),
+            None => Err("no secret store is configured".to_string()),
+        }
+    };
+    client.map_err(|e| {
+        tracing::warn!(
+            connection = %conn.id,
+            app = asked.app_id,
+            error = %e,
+            "installation check: the GitHub App's private key could not be read"
+        );
+        "could not read the App's private key"
+    })
 }
 
 /// What GitHub answered.
@@ -112,21 +136,43 @@ pub(crate) struct InstallationCheck {
     pub checked_at: i64,
 }
 
-/// Ask GitHub, as the App `client` acts as, about `installation`. `client`
-/// is `Err` with the reason when the App's key could not be read.
-pub(crate) async fn ask(
-    client: Result<GithubAppClient, String>,
-    installation: u64,
+/// How long a check's answer is reused before GitHub is asked again: a page
+/// reloaded in a loop costs one call a minute, not one per load, on an App
+/// quota every org's token requests share.
+pub(crate) const REUSE_MS: i64 = 60_000;
+
+/// Ask GitHub, with the key of the App `asked` names, about its
+/// installation. Error text from the secret store or from GitHub goes to
+/// the server log; [`InstallationReach::Unknown`] carries a fixed sentence
+/// per kind of failure.
+pub(crate) async fn check(
+    asked: MintedInstallation,
+    conn: &ForgeConnection,
+    overrides: &CredentialOverrides,
+    secrets: Option<&dyn SecretProvider>,
+    api_base: &str,
 ) -> InstallationReach {
-    let client = match client {
+    let client = match minting_client(asked, conn, overrides, secrets, api_base).await {
         Ok(client) => client,
-        Err(why) => return InstallationReach::Unknown(why),
+        Err(why) => return InstallationReach::Unknown(why.into()),
     };
-    match client.installation(installation).await {
-        Ok(Some(_)) => InstallationReach::Reachable,
-        Ok(None) => InstallationReach::NotFound,
-        Err(e) => InstallationReach::Unknown(e.to_string()),
-    }
+    let e = match client.installation(asked.installation_id).await {
+        Ok(Some(_)) => return InstallationReach::Reachable,
+        Ok(None) => return InstallationReach::NotFound,
+        Err(e) => e,
+    };
+    tracing::warn!(
+        connection = %conn.id,
+        app = asked.app_id,
+        installation = asked.installation_id,
+        error = %e,
+        "installation check: GitHub could not be asked"
+    );
+    InstallationReach::Unknown(match e {
+        AppCallError::Refused { status, .. } => format!("GitHub answered {status}"),
+        AppCallError::Unknown(_) => "GitHub did not answer, or answered with a server error".into(),
+        AppCallError::Key(_) => "the App's private key is not a valid RSA key".into(),
+    })
 }
 
 /// The last check per connection id, on this replica.
@@ -139,6 +185,18 @@ impl InstallationChecks {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(connection_id.to_string(), check);
+    }
+
+    /// The last check of `connection_id` for `asked`, when it is younger
+    /// than [`REUSE_MS`] at `now` (unix ms).
+    pub(crate) fn recent(
+        &self,
+        connection_id: &str,
+        asked: MintedInstallation,
+        now: i64,
+    ) -> Option<InstallationCheck> {
+        self.last(connection_id, asked)
+            .filter(|c| now.saturating_sub(c.checked_at) < REUSE_MS)
     }
 
     /// The last check of `connection_id`, when it asked about the same

@@ -125,7 +125,7 @@ describe("a connection's list row", () => {
     ]);
     expect(installationLine(notFound)).toContain("another GitHub App");
     expect(connectionChips({ ...healthy, installation_check: failed }).map((c) => [c.label, c.tone])).toEqual([
-      ["installation not checked", "muted"],
+      ["installation check failed", "muted"],
     ]);
     expect(installationLine(failed)).not.toContain("another GitHub App");
     expect(connectionChips({ ...healthy, installation_check: { ...check, status: "reachable" } })).toEqual([]);

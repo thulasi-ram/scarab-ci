@@ -176,7 +176,7 @@ export function connectionChips(c: ConnectionSummaryLike): Chip[] {
     });
   } else if (check != null && check.status === "unknown") {
     out.push({
-      label: "installation not checked",
+      label: "installation check failed",
       tone: "muted",
       title: `The last check of installation ${check.installation_id} could not ask GitHub${check.detail ? `: ${check.detail}` : "."}`,
     });

@@ -22,7 +22,7 @@ use crate::base::forge::connections_config::{
     connection_adapter, remove_connection_secrets, resolve_connection_credential,
 };
 use crate::base::forge::installation_check::{
-    self, minted_installation, minting_client, InstallationCheck, InstallationReach,
+    self, minted_installation, InstallationCheck, InstallationReach,
 };
 use crate::base::forge::webhook_secrets;
 use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
@@ -733,7 +733,9 @@ pub struct ConnectionInstallationDto {
     pub app_id: u64,
     /// The App is the server's own, not one the org registered.
     pub server_app: bool,
-    /// Why the status is `unknown`.
+    /// Why the status is `unknown`, as a fixed sentence per kind of failure
+    /// (the private key could not be read, GitHub answered with a status,
+    /// GitHub did not answer). The full error is in the server log.
     pub detail: Option<String>,
     /// When GitHub was asked (unix ms).
     pub checked_at: i64,
@@ -764,8 +766,10 @@ impl From<&InstallationCheck> for ConnectionInstallationDto {
 /// request fails; this is the check that shows it. The answer is kept on
 /// this replica, and the connection list shows the last one.
 ///
-/// A live GitHub call each time. A failed call is `unknown`, not
-/// `not_found`.
+/// A live GitHub call, except that an answer younger than a minute for the
+/// same App and installation is returned again. A failed call is `unknown`,
+/// not `not_found`, and its `detail` is a fixed sentence; the error text is
+/// in the server log.
 #[utoipa::path(
     get,
     path = "/v1/connections/{id}/installation",
@@ -789,18 +793,21 @@ pub(crate) async fn connection_installation(
             "connection `{id}` is not a GitHub App installation"
         ))
     })?;
-    let client = minting_client(
-        asked,
-        &conn,
-        &st.credential_overrides,
-        st.secrets.as_deref(),
-        &st.github_api_base,
-    )
-    .await;
+    let now = st.clock.now().await.0;
+    if let Some(recent) = st.installation_checks.recent(&conn.id, asked, now) {
+        return Ok(Json(ConnectionInstallationDto::from(&recent)));
+    }
     let check = InstallationCheck {
         asked,
-        reach: installation_check::ask(client, asked.installation_id).await,
-        checked_at: st.clock.now().await.0,
+        reach: installation_check::check(
+            asked,
+            &conn,
+            &st.credential_overrides,
+            st.secrets.as_deref(),
+            &st.github_api_base,
+        )
+        .await,
+        checked_at: now,
     };
     st.installation_checks.record(&conn.id, check.clone());
     Ok(Json(ConnectionInstallationDto::from(&check)))

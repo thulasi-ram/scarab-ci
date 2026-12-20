@@ -268,7 +268,7 @@ function InstallationStatus(props: { id: string }) {
   const [check] = createResource(() => props.id, connectionInstallation);
   return (
     <Show
-      when={check()}
+      when={!check.error && check()}
       fallback={
         <dd class="subtle">
           {check.error

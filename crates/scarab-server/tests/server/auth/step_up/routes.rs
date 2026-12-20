@@ -828,6 +828,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "settings.read",
         "READ",
     ),
+    (
+        "GET",
+        "/v1/connections/{id}/installation",
+        "settings.read",
+        "READ",
+    ),
     ("GET", "/v1/forges/github/app", "settings.read", "READ"),
     ("GET", "/v1/orgs/{org}/github-apps", "settings.read", "READ"),
     ("GET", "/v1/orgs/{org}/diagnoses", "settings.read", "READ"),
