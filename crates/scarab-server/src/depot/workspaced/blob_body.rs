@@ -38,8 +38,9 @@ pub(super) struct BlobPutShare {
 ///    [`BLOB_PUT_BUDGET_WAIT`], then 503 with `Retry-After`. The wait holds a
 ///    connection and no body bytes, and only a caller with a valid token
 ///    reaches it: the handler's `Authenticated` extractor runs first. After
-///    a 411 or a 503 the body is read and thrown away ([`discard_body`]), so
-///    the client reads the answer instead of a reset connection.
+///    a 503 the body is read and thrown away ([`discard_body`]), so the
+///    client reads the answer instead of a reset connection. After a 411 only
+///    its first MiB is, and the answer closes the connection.
 /// 3. **A read that keeps moving**: 408 when no bytes arrive for
 ///    [`BLOB_BODY_IDLE`], or when the whole body takes longer than the
 ///    client's own bound for it (`put_timeout` of its length: at least 60 s,
@@ -54,7 +55,11 @@ pub(super) async fn read_blob_body(
     let len = match declared_len(headers, &body) {
         Ok(len) => len,
         Err(e @ WsError::LengthRequired) => {
-            discard_body(body, MAX_BLOB_BYTES as u64);
+            // Read a little, so a small body's client reads the 411; the
+            // answer closes the connection, so a large body is cut, not read.
+            // A length-less PUT takes no share, so its discard is bounded
+            // here instead of by its length.
+            discard_body(body, LENGTHLESS_DISCARD_BYTES, LENGTHLESS_DISCARD_TIME);
             return Err(e);
         }
         Err(e) => return Err(e),
@@ -62,7 +67,7 @@ pub(super) async fn read_blob_body(
     let share = match take_share(state, len).await {
         Ok(share) => share,
         Err(e) => {
-            discard_body(body, len);
+            discard_body(body, len, scarab_workspace_client::put_timeout(len));
             return Err(e);
         }
     };
@@ -111,10 +116,12 @@ async fn take_share(state: &WorkspaceState, len: u64) -> Result<BlobPutShare, Ws
     }
 }
 
-/// Read a refused PUT's body and throw it away, in a task of its own, within
-/// the same deadlines as a body that is kept, and at most `limit` bytes (its
-/// length, or `MAX_BLOB_BYTES` when it has none). Nothing is held: each chunk
-/// is dropped as it comes.
+/// Read a refused PUT's body and throw it away, in a task of its own: at most
+/// `limit` bytes, for at most `total`, and no longer than [`BLOB_BODY_IDLE`]
+/// between chunks. A 503 passes its length and the client's own bound for
+/// it, as for a body that is kept; a 411 passes
+/// [`LENGTHLESS_DISCARD_BYTES`] and [`LENGTHLESS_DISCARD_TIME`]. Nothing is
+/// held: each chunk is dropped as it comes.
 ///
 /// A client sends its body while the PUT waits for a share. A server that
 /// answers and closes with those bytes unread makes the kernel reset the
@@ -123,10 +130,9 @@ async fn take_share(state: &WorkspaceState, len: u64) -> Result<BlobPutShare, Ws
 /// whole leg instead of waiting out the 503 on that PUT (flow audit 0.25.0
 /// M2). Reading the body to its end lets the connection close cleanly or be
 /// used again.
-fn discard_body(body: Body, limit: u64) {
+fn discard_body(body: Body, limit: u64, total: std::time::Duration) {
     tokio::spawn(async move {
         let started = tokio::time::Instant::now();
-        let total = scarab_workspace_client::put_timeout(limit);
         let mut chunks = body.into_data_stream();
         let mut read = 0u64;
         loop {
@@ -189,6 +195,12 @@ async fn read_within_deadlines(body: Body, len: u64) -> Result<Vec<u8>, WsError>
     }
     Ok(bytes)
 }
+
+/// How much of a length-less PUT's body is read and dropped before its 411
+/// closes the connection, and for how long at most. A length-less PUT takes no
+/// share of the budget, so this, not its length, bounds what each one costs.
+const LENGTHLESS_DISCARD_BYTES: u64 = 1024 * 1024;
+const LENGTHLESS_DISCARD_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// When the last "blob PUT budget full" warning was logged (unix seconds),
 /// for [`rate_limited`].

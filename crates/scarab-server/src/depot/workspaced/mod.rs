@@ -1022,8 +1022,11 @@ impl IntoResponse for WsError {
                  allows; retry shortly",
             )
                 .into_response(),
+            // The body is not read to its end (see `blob_body`), so the
+            // connection closes after the answer rather than being reused.
             WsError::LengthRequired => (
                 StatusCode::LENGTH_REQUIRED,
+                [(axum::http::header::CONNECTION, "close")],
                 "a blob PUT must carry a Content-Length; a scarab-wsfetch image older \
                  than 0.25.0 sends none on one of its PUTs: use the wsfetch image that \
                  matches the server",

@@ -173,8 +173,9 @@ async fn a_large_blob_put_over_a_full_budget_gets_its_503_over_a_real_connection
 }
 
 /// A blob PUT with no length (no exact body size, no `Content-Length`) is
-/// refused with 411 and none of the budget is taken: a body of unknown length
-/// could only be paid for with all of it. Every `scarab-wsfetch` from 0.25.0
+/// refused with 411, none of the budget is taken, and the answer closes the
+/// connection: a body of unknown length could only be paid for with all of
+/// the budget, and only its first MiB is read. Every `scarab-wsfetch` from 0.25.0
 /// sends the length.
 #[tokio::test]
 async fn a_blob_put_without_a_length_answers_411() {
@@ -198,6 +199,11 @@ async fn a_blob_put_without_a_length_answers_411() {
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::LENGTH_REQUIRED);
+    assert_eq!(
+        response.headers().get(axum::http::header::CONNECTION),
+        Some(&axum::http::HeaderValue::from_static("close")),
+        "the body is not read to its end, so the connection is not reused"
+    );
     assert_eq!(
         state.blob_put_budget.available_permits(),
         BLOB_PUT_BUDGET_BYTES as usize,
