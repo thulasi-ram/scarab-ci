@@ -504,9 +504,16 @@ fn placement_profiles_round_trip_in_both_forms() {
 #[test]
 fn the_build_library_refuses_inputs_that_leave_the_workspace_or_add_options() {
     let refused = |input: &str, value: &str| {
+        // `image` is required; the input under test replaces it rather than
+        // repeating the key (a duplicate key is a parse error).
+        let base = if input == "image" {
+            String::new()
+        } else {
+            "image: registry.example/app:1\n      ".to_string()
+        };
         let yaml = format!(
             "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      \
-             image: registry.example/app:1\n      {input}: {}\n",
+             {base}{input}: {}\n",
             serde_json::to_string(value).unwrap()
         );
         let errs = library_errors(&yaml, &with_build_library());
