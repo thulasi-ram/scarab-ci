@@ -25,7 +25,17 @@ release.yml uses that version's section as the GitHub Release text. See
   token could make a replica hold several GiB in memory with one request.
 - When `SCARAB_OAUTH_PROVIDERS` does not parse, the boot error names the provider, the field and
   the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
-  the Pod log, with any inline `client_secret` in it.
+  the Pod log, with any inline `client_secret` in it. Boot errors also stop repeating a
+  `SCARAB_CONNECTIONS` block quoted by mistake, a `client_secret_env` or credential `env` that
+  does not read like a variable name (where a pasted secret would land), and a refused
+  `SCARAB_PLUGIN_FRAME_ORIGIN`.
+- The Data Depot checks the workspace token before it reads a request body. Before, any client
+  that could reach the Depot Service, which includes every Step Pod, could make it hold up to
+  2 GiB per blob upload without a token.
+- The Data Depot holds at most 1 GiB of blob upload bodies at once; a single larger blob is
+  accepted on its own. An upload waits up to 10 seconds for room, then gets 503 with
+  `Retry-After`, and the drain retries it. A blob upload is no longer copied before it is
+  written to the warm tier.
 - An artifact is sent with `Content-Security-Policy: sandbox` and `X-Content-Type-Options:
   nosniff`. A Step could publish an HTML or SVG file whose scripts ran on the server's origin,
   as the person who opened it; the file still shows in the browser, and its scripts no longer
