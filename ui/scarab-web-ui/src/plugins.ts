@@ -594,6 +594,16 @@ export function upgradeDrops(
   return [...config, ...connections, ...links];
 }
 
+/** Whether a link slot holds a base URL: its own (the `default`
+ *  connection's) or one set for a connection of a slot it is bound once per
+ *  connection of. An upgrade that drops the slot deletes them all. */
+export function linkIsSet(l: {
+  binding?: unknown;
+  connections: readonly { binding?: unknown }[];
+}): boolean {
+  return !!l.binding || l.connections.some((c) => !!c.binding);
+}
+
 /** The upgrade dialog's line on what the installation keeps and what the
  *  upgrade deletes: before a manifest is read it can only say what is
  *  always kept. */

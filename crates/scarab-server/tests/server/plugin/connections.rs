@@ -563,3 +563,32 @@ async fn whoami_lists_each_slot_s_names_and_nothing_else() {
     assert!(!body.contains("pc-"), "{body}");
     h.finish().await;
 }
+
+/// A re-bind keeps a connection's suspension, and the PUT's answer says so:
+/// it is the stored row, not the request's (flow audit 0.24.0 L14). Kills:
+/// an API client that rebinds a suspended connection reading it as active.
+#[tokio::test]
+async fn a_rebind_answers_the_suspension_it_keeps() {
+    let Some(h) = multi_harness().await else {
+        return;
+    };
+    install_multi(&h).await;
+    let (status, body) = bind_named(&h, "argocd", "qa", "https://argo.qa.test", "t-qa").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = admin(
+        &h.public,
+        "POST",
+        "/v1/orgs/acme/plugins/argo/slots/argocd/connections/qa/suspend",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = bind_named(&h, "argocd", "qa", "https://argo.qa2.test", "t-qa2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let put: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(put["base_url"], "https://argo.qa2.test", "{body}");
+    assert!(put["suspended_at"].is_i64(), "{body}");
+    assert!(put["suspended_by"].is_string(), "{body}");
+    h.finish().await;
+}

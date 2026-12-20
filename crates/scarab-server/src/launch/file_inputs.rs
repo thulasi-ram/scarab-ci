@@ -556,6 +556,16 @@ impl ReuseContext<'_, '_> {
         if !self.in_owners_project(&run).await? {
             return Err(not_reusable(name, &run, &param));
         }
+        // A Run still being created, or whose creation failed, wrote its
+        // file rows before its own and may never start: its file is not
+        // reused (flow audit 0.24.0 L4).
+        if db
+            .run_creation_unfinished(&run)
+            .await
+            .map_err(FileRefusal::Db)?
+        {
+            return Err(not_reusable(name, &run, &param));
+        }
         let number = db.run_number(&run).await.map_err(FileRefusal::Db)?;
         let label = run_label(&run, number);
         if !self.claimant.may_claim {
@@ -594,7 +604,8 @@ impl ReuseContext<'_, '_> {
             return Err(not_reusable(name, &run, &param));
         };
         // A claimed Upload row is never deleted: a source with none is a Run
-        // whose creation failed after its copy, and its file is not reused.
+        // whose creation failed after its copy and whose claim was released
+        // and swept, and its file is not reused.
         let uploader = match &row.upload_id {
             Some(id) => db
                 .upload(id)

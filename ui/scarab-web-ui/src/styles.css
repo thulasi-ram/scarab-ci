@@ -5277,6 +5277,8 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .fp-cf-warn svg { margin-top: 3px; color: var(--warn); flex: none; }
 .fp-cf-err { display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--danger); }
 .fp-cf-err svg { margin-top: 3px; flex: none; }
+.fp-cf-wait { display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--muted-sage); }
+.fp-cf-wait svg { margin-top: 3px; flex: none; }
 .fp-cf-bar { height: 3px; border-radius: 2px; background: var(--pine-deep); overflow: hidden; }
 .fp-cf-bar i { display: block; height: 100%; background: var(--running); }
 .fp-cf-bar.stopped i { background: var(--danger); }

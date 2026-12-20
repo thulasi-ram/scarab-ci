@@ -1105,17 +1105,41 @@ export const scheduleRefused: RefusedRunDto[] = [
 
 // ── File inputs ──────────────────────────────────────────────────────────
 // The upload endpoint (`POST …/uploads`): the mock's fake XMLHttpRequest
-// (index.ts) answers with this. `?upload=busy|unavailable|drop` in the page
-// URL picks a refusal: 429, 503, or a connection lost halfway; `slow`
-// holds the upload at a third of the file, to see it running.
+// (index.ts) answers with this, in the server's words. `?upload=` in the
+// page URL picks a scene: `busy` answers every other try with 429 and
+// `Retry-After: 2` (another upload of the person's in progress), so the card
+// waits and sends again; `full` is the 429 for too many files held (no
+// `Retry-After`); `unavailable` the 503 of a server with no object storage;
+// `drop` loses the connection halfway; `slow` holds the upload at a third
+// of the file, to see it running.
 export function uploadScene(): string {
   return new URLSearchParams(window.location.search).get("upload") ?? "ok";
 }
 let uploads = 0;
-export function mockUpload(search: string, size: number): { status: number; body: string } {
+let busyTries = 0;
+export function mockUpload(
+  search: string,
+  size: number,
+): { status: number; body: string; headers?: Record<string, string> } {
   const scene = uploadScene();
-  if (scene === "busy") return { status: 429, body: JSON.stringify({ code: "upload_slots_full", message: "too many uploads" }) };
-  if (scene === "unavailable") return { status: 503, body: "uploads are not available" };
+  if (scene === "busy" && busyTries++ % 2 === 0) {
+    return {
+      status: 429,
+      body: "you have 1 files in progress on this server; wait for one to finish",
+      headers: { "retry-after": "2" },
+    };
+  }
+  if (scene === "full") {
+    return {
+      status: 429,
+      body:
+        "you hold as many files no Run has taken as allowed (16 files, 67108864 bytes together); " +
+        "they are deleted 24 hours after upload",
+    };
+  }
+  if (scene === "unavailable") {
+    return { status: 503, body: "this server has no object storage, so it cannot store a file" };
+  }
   const q = new URLSearchParams(search);
   const max = Number(q.get("max_size") ?? Infinity);
   if (size > max) {

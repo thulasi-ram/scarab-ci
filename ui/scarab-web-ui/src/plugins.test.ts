@@ -41,6 +41,7 @@ import {
   upgradeStepUpLine,
   imageChangesTheAnswer,
   upgradeDrops,
+  linkIsSet,
   upgradeKeepsLine,
 } from "./plugins";
 
@@ -667,6 +668,16 @@ describe("the upgrade dialog", () => {
     // Before the new manifest is read, nothing is claimed as kept that it
     // may delete.
     expect(upgradeKeepsLine(null).value).toMatch(/is deleted/);
+  });
+  // A link slot bound only per connection (qa, prod) has no `default`
+  // binding: the review counted it as not set, while the upgrade that drops
+  // the slot deletes its base URLs.
+  it("counts a link slot as set when any of its connections has a base URL", () => {
+    const b = { base_url: "https://argocd.acme.example", set_at: 1 };
+    expect(linkIsSet({ binding: b, connections: [] })).toBe(true);
+    expect(linkIsSet({ binding: null, connections: [{ binding: null }, { binding: b }] })).toBe(true);
+    expect(linkIsSet({ binding: null, connections: [{ binding: null }] })).toBe(false);
+    expect(linkIsSet({ connections: [] })).toBe(false);
   });
   it("gives a changed link slot's old and new description and form connection together", () => {
     expect(

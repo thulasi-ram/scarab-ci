@@ -39,6 +39,7 @@ class FakeXhr {
   aborted = false;
   status = 0;
   responseText = "";
+  responseHeaders: Record<string, string> = {};
   upload: { onprogress: ((e: { loaded: number }) => void) | null } = { onprogress: null };
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -60,9 +61,13 @@ class FakeXhr {
     this.aborted = true;
     this.onabort?.();
   }
-  answer(status: number, body: string) {
+  getResponseHeader(name: string): string | null {
+    return this.responseHeaders[name.toLowerCase()] ?? null;
+  }
+  answer(status: number, body: string, headers: Record<string, string> = {}) {
     this.status = status;
     this.responseText = body;
+    this.responseHeaders = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     this.onload?.();
   }
 }
@@ -112,6 +117,20 @@ describe("uploadFile", () => {
     const plain = uploadFile("acme", "web", new Blob(["hello"]), { filename: "a.md" });
     last().answer(400, "`filename` is longer than 255 characters");
     expect(await plain).toMatchObject({ ok: false, status: 400, message: "`filename` is longer than 255 characters" });
+    expect(await plain).not.toHaveProperty("retryAfter");
+  });
+
+  it("passes on the server's Retry-After with its text when it is busy", async () => {
+    const last = xhr();
+    const out = uploadFile("acme", "web", new Blob(["hello"]), { filename: "a.md" });
+    last().answer(429, "you have 1 files in progress on this server; wait for one to finish", { "Retry-After": "3" });
+    expect(await out).toEqual({
+      ok: false,
+      status: 429,
+      message: "you have 1 files in progress on this server; wait for one to finish",
+      code: undefined,
+      retryAfter: "3",
+    });
   });
 
   it("stops when its signal is aborted", async () => {

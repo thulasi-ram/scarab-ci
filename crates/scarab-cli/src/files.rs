@@ -210,9 +210,14 @@ pub fn prepare(
         if ready.iter().any(|r| &r.name == name) {
             return Err(format!("`--file {name}` is given more than once"));
         }
+        // The server's answer never raises the fixed ceiling: a server that
+        // names a larger `max_size` does not make the CLI read a larger file
+        // into memory (flow audit 0.24.0 L5).
         let max_size = p["max_size"]
             .as_u64()
-            .unwrap_or(scarab_pipeline::FILE_PARAM_MAX_BYTES);
+            .map_or(scarab_pipeline::FILE_PARAM_MAX_BYTES, |m| {
+                m.min(scarab_pipeline::FILE_PARAM_MAX_BYTES)
+            });
         let source = match source {
             FileSource::Run(id) => ReadySource::Run(id.clone()),
             FileSource::Path(path) => ReadySource::Local(read_local(name, path, max_size)?),

@@ -1,6 +1,9 @@
 //! The forms a condition reads a matrix Step's legs in, as a list
 //! (ADR-0095 §1): `outputs.<id>` of a matrix need, `run.steps.<id>` of a
-//! matrix Step. The checks in `checks.rs` and `condition_reads.rs` call it.
+//! matrix Step. The compile checks (`validate/checks.rs`,
+//! `validate/condition_reads.rs`) call it, and `render/condition.rs` when a
+//! Run decides a condition. It reads only the CEL tree, so it sits in
+//! `cel`, below both `validate` and `render`.
 //!
 //! - [`list_uses`]: the forms an `approve_when` may read a list in, so no
 //!   form can ask whether a Result is missing or name a leg by its place.
@@ -9,12 +12,16 @@
 //!   against what the matrix Step declares.
 //! - [`empty_filters`]: the `filter`s that keep no leg, decided from the
 //!   compiled legs' coordinates.
+//! - [`empty_filter_at_run`]: the same, decided when a Run decides the
+//!   condition, where a filter may also compare a coordinate with `inputs`.
+//! - [`outside_comparisons`]: a coordinate compared with a value that is not
+//!   a literal outside a `filter`, which `all` over no matching leg hides.
 //!
 //! All of it reads the parser's tree, never the text.
 
 use std::collections::BTreeMap;
 
-use ::cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue};
+use ::cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue, MapExpr, StructExpr};
 
 use crate::cel::{eval_node_bools, member_of, read_walk, with_ast};
 use crate::PipelineError;
@@ -747,6 +754,7 @@ pub(crate) fn empty_filters(
     with_ast(expr, |ast| {
         let mut walk = FilterWalk {
             legs,
+            fixed: &serde_json::Map::new(),
             budget: &mut *budget,
             memo: std::collections::HashMap::new(),
             out: Vec::new(),
@@ -756,9 +764,83 @@ pub(crate) fn empty_filters(
     })
 }
 
-/// The walk of [`empty_filters`].
+/// The path of the first list of matrix legs that a `filter` of `expr`
+/// keeps no leg of when a Run decides the condition (ADR-0095 §1, §2):
+/// `outputs.<name>` or `run.steps.<name>`. `ctx` is the condition's
+/// context, where such a list holds its legs, each with its `matrix`.
+///
+/// A filter is decided as [`empty_filters`] decides it when the Pipeline
+/// compiles, by the parts of its condition that read its entry's coordinate,
+/// and here also any variable of `ctx`, whose values the compile does not
+/// know: `i.matrix.env == inputs.env` or `i.matrix.env ==
+/// outputs.choose.env`, when no leg has that `env`, keeps no leg. A part
+/// that reads its entry's Results or status, or another macro's variable,
+/// is left out, so a filter that keeps no leg because of what the legs did
+/// (`i.results.changes > 0`) is not counted.
+pub(crate) fn empty_filter_at_run(expr: &str, ctx: &serde_json::Value) -> Option<String> {
+    let mut legs: BTreeMap<String, Vec<Coordinate>> = BTreeMap::new();
+    let lists = [
+        ("outputs", ctx.get("outputs")),
+        ("run.steps", ctx.get("run").and_then(|run| run.get("steps"))),
+    ];
+    for (prefix, map) in lists {
+        for (name, list) in map
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            // A list of legs holds a `matrix` in each entry; a plain need's
+            // Results are an object.
+            let Some(entries) = list.as_array() else {
+                continue;
+            };
+            let coordinates: Option<Vec<Coordinate>> = entries
+                .iter()
+                .map(|entry| {
+                    let matrix = entry.get("matrix")?.as_object()?;
+                    Some(
+                        matrix
+                            .iter()
+                            .map(|(k, v)| {
+                                let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                                (k.clone(), v)
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            if let Some(coordinates) = coordinates {
+                legs.insert(format!("{prefix}.{name}"), coordinates);
+            }
+        }
+    }
+    if legs.is_empty() {
+        return None;
+    }
+    let fixed = ctx.as_object()?;
+    let mut budget = MAX_FILTER_LEG_CHECKS;
+    with_ast(expr, |ast| {
+        let mut walk = FilterWalk {
+            legs: &legs,
+            fixed,
+            budget: &mut budget,
+            memo: std::collections::HashMap::new(),
+            out: Vec::new(),
+        };
+        walk.walk(ast);
+        walk.out.first().map(ListName::path)
+    })
+    .ok()
+    .flatten()
+}
+
+/// The walk of [`empty_filters`] and [`empty_filter_at_run`].
 struct FilterWalk<'l, 'b> {
     legs: &'l BTreeMap<String, Vec<Coordinate>>,
+    /// The variables besides its entry's coordinate a part of a filter
+    /// condition may read: none when the Pipeline compiles, the
+    /// condition's context when a Run decides it.
+    fixed: &'l serde_json::Map<String, serde_json::Value>,
     budget: &'b mut usize,
     /// What [`kept`](Self::kept) found for each expression, by its id, so a
     /// chain of filters is decided once per filter.
@@ -837,16 +919,32 @@ impl FilterWalk<'_, '_> {
         };
         let cond = filter_condition(c)?;
         let (list, from) = self.kept(&c.iter_range)?;
-        let parts = coordinate_parts(cond, &c.iter_var);
+        let parts = coordinate_parts(cond, &c.iter_var, self.fixed);
         let cost = from.len().saturating_mul(parts.len());
         if parts.is_empty() || *self.budget < cost {
             return Some((list, from));
         }
         *self.budget -= cost;
         let legs = &self.legs[&list.path()];
+        // A point's variables stay bound until a later point binds them
+        // again, so the fixed ones are bound once, at the first point. The
+        // entry is bound after them, so it hides one of the same name, as
+        // the macro does.
         let points: Vec<Vec<(String, serde_json::Value)>> = from
             .iter()
-            .map(|&i| vec![(c.iter_var.clone(), serde_json::json!({ "matrix": legs[i] }))])
+            .enumerate()
+            .map(|(n, &i)| {
+                let mut point: Vec<(String, serde_json::Value)> = match n {
+                    0 => self
+                        .fixed
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                point.push((c.iter_var.clone(), serde_json::json!({ "matrix": legs[i] })));
+                point
+            })
             .collect();
         // A leg a part is `false` for is dropped; an error keeps it, for the
         // Run to decide.
@@ -1065,6 +1163,170 @@ impl TestWalk<'_, '_> {
     }
 }
 
+/// A comparison of a leg's coordinate, `<var>.matrix.<name>`, with a value
+/// read from outside the list (`inputs.env`, `outputs.choose.env`,
+/// `event`, the reader's own `matrix`), in the body of `all`, `exists`,
+/// `exists_one` or `map` over a list of matrix legs
+/// ([`outside_comparisons`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutsideComparison {
+    /// The list the variable ranges over.
+    pub list: ListName,
+    /// The variable, as written.
+    pub var: String,
+    /// The dimension it reads.
+    pub name: String,
+}
+
+/// Each comparison of `expr` of a leg's coordinate with a value read from
+/// outside the list, in a macro over a list of matrix legs that is not a
+/// `filter`. When the value matches no leg, `all(i, i.matrix.env !=
+/// inputs.env || ...)` holds whatever the legs did, and neither the compile
+/// nor the Run can tell; inside `filter(...)` the Run sees the filter keep
+/// no leg and the condition is not met ([`empty_filter_at_run`]). A
+/// comparison with a literal is checked against the legs by
+/// [`loop_reads`]; one with another macro's variable (`j.matrix.env`, `p`
+/// of `map(v, v.matrix.env).exists(p, ...)`) compares legs with legs.
+pub(crate) fn outside_comparisons(expr: &str) -> Result<Vec<OutsideComparison>, PipelineError> {
+    with_ast(expr, |ast| {
+        let mut out = Vec::new();
+        outside_walk(ast, &BTreeMap::new(), &mut out);
+        out
+    })
+}
+
+/// What a macro's variable is bound to, for [`outside_comparisons`].
+#[derive(Clone)]
+enum MacroVar {
+    /// An entry of a list of legs, and whether the macro is a `filter`.
+    Entry { list: ListName, filter: bool },
+    /// Anything else a macro binds: its accumulator, an element of another
+    /// list.
+    Other,
+}
+
+/// The walk of [`outside_comparisons`].
+fn outside_walk(
+    e: &IdedExpr,
+    bound: &BTreeMap<String, MacroVar>,
+    out: &mut Vec<OutsideComparison>,
+) {
+    match &e.expr {
+        Expr::Comprehension(c) => {
+            outside_walk(&c.iter_range, bound, out);
+            outside_walk(&c.accu_init, bound, out);
+            let mut inner = bound.clone();
+            inner.insert(c.accu_var.clone(), MacroVar::Other);
+            // The parser expands only one-variable `all`, `exists`,
+            // `exists_one`, `filter` and `map`: `all(n, i, ...)` stays a call,
+            // which `list_uses` refuses in an `approve_when`.
+            let var = match list_range(&c.iter_range) {
+                Some(list) => MacroVar::Entry {
+                    list,
+                    filter: filter_condition(c).is_some(),
+                },
+                None => MacroVar::Other,
+            };
+            inner.insert(c.iter_var.clone(), var);
+            for part in [&c.loop_cond, &c.loop_step, &c.result] {
+                outside_walk(part, &inner, out);
+            }
+        }
+        Expr::Call(c) => {
+            if TESTS.contains(&c.func_name.as_str()) {
+                let operands: Vec<&IdedExpr> =
+                    c.target.as_deref().into_iter().chain(&c.args).collect();
+                for (n, a) in operands.iter().enumerate() {
+                    let Some(found) = entry_coordinate(a, bound) else {
+                        continue;
+                    };
+                    let outside = operands
+                        .iter()
+                        .enumerate()
+                        .any(|(m, b)| m != n && reads_outside(b, bound));
+                    if outside && !out.contains(&found) {
+                        out.push(found);
+                    }
+                }
+            }
+            if let Some(t) = &c.target {
+                outside_walk(t, bound, out);
+            }
+            c.args.iter().for_each(|a| outside_walk(a, bound, out));
+        }
+        Expr::Select(s) => outside_walk(&s.operand, bound, out),
+        Expr::List(l) => l.elements.iter().for_each(|x| outside_walk(x, bound, out)),
+        Expr::Map(MapExpr { entries }) | Expr::Struct(StructExpr { entries, .. }) => entries
+            .iter()
+            .flat_map(|x| entry_parts(&x.expr))
+            .for_each(|p| outside_walk(p, bound, out)),
+        Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+    }
+}
+
+/// The coordinate `<var>.matrix.<name>` that operand `e` reads, `var` an
+/// entry of a list in a macro that is not a `filter`.
+fn entry_coordinate(e: &IdedExpr, bound: &BTreeMap<String, MacroVar>) -> Option<OutsideComparison> {
+    let mut reads = Vec::new();
+    read_walk(e, &mut reads);
+    reads.into_iter().find_map(|r| match bound.get(&r.var) {
+        Some(MacroVar::Entry {
+            list,
+            filter: false,
+        }) if r.first.as_deref() == Some("matrix") => Some(OutsideComparison {
+            list: list.clone(),
+            name: r.second?,
+            var: r.var,
+        }),
+        _ => None,
+    })
+}
+
+/// Whether `e` reads a variable no macro binds (`inputs`, `outputs`,
+/// `event`, `run`, `matrix`), other than a list of legs it ranges over
+/// (`run.steps.plan.map(j, j.matrix.env)` is the legs, not a value from
+/// outside them).
+fn reads_outside(e: &IdedExpr, bound: &BTreeMap<String, MacroVar>) -> bool {
+    match &e.expr {
+        Expr::Ident(name) => !bound.contains_key(name.trim_start_matches('.')),
+        Expr::Select(s) => reads_outside(&s.operand, bound),
+        Expr::Comprehension(c) => {
+            let mut inner = bound.clone();
+            let vars = [Some(&c.accu_var), Some(&c.iter_var), c.iter_var2.as_ref()];
+            for v in vars.into_iter().flatten() {
+                inner.insert(v.clone(), MacroVar::Other);
+            }
+            // A list of legs it ranges over is not read from outside them.
+            let range = named_list(&c.iter_range).is_none() && reads_outside(&c.iter_range, bound);
+            range
+                || reads_outside(&c.accu_init, bound)
+                || [&c.loop_cond, &c.loop_step, &c.result]
+                    .into_iter()
+                    .any(|p| reads_outside(p, &inner))
+        }
+        Expr::Call(c) => c
+            .target
+            .as_deref()
+            .into_iter()
+            .chain(&c.args)
+            .any(|x| reads_outside(x, bound)),
+        Expr::List(l) => l.elements.iter().any(|x| reads_outside(x, bound)),
+        Expr::Map(MapExpr { entries }) | Expr::Struct(StructExpr { entries, .. }) => entries
+            .iter()
+            .flat_map(|x| entry_parts(&x.expr))
+            .any(|p| reads_outside(p, bound)),
+        Expr::Literal(_) | Expr::Unspecified => false,
+    }
+}
+
+/// The expressions an entry of a map or message literal holds.
+fn entry_parts(e: &EntryExpr) -> Vec<&IdedExpr> {
+    match e {
+        EntryExpr::StructField(f) => vec![&f.value],
+        EntryExpr::MapEntry(m) => vec![&m.key, &m.value],
+    }
+}
+
 /// Whether `c` compares `<v>.matrix.<name>`, `v` an entry of a list, with
 /// a literal (`==`, `!=`) or is in a list of literals (`in`): the read
 /// checks report a value no leg has, naming it.
@@ -1142,24 +1404,28 @@ fn coordinate_map(e: &IdedExpr) -> Option<(ListName, String)> {
 }
 
 /// The parts of filter condition `cond` that read nothing but
-/// `<var>.matrix.<name>`, so their value for a leg is known from its
-/// coordinate: `cond` itself, or the conjuncts of a top-level `&&` that
-/// do. Empty when no part does.
-fn coordinate_parts<'e>(cond: &'e IdedExpr, var: &str) -> Vec<&'e IdedExpr> {
+/// `<var>.matrix.<name>` and the variables of `fixed`, so their value for
+/// a leg is known from its coordinate: `cond` itself, or the conjuncts of
+/// a top-level `&&` that do. Empty when no part does.
+fn coordinate_parts<'e>(
+    cond: &'e IdedExpr,
+    var: &str,
+    fixed: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<&'e IdedExpr> {
     let mut reads = Vec::new();
     read_walk(cond, &mut reads);
-    if !reads.is_empty()
-        && reads
-            .iter()
-            .all(|r| r.var == var && r.first.as_deref() == Some("matrix") && r.second.is_some())
-    {
+    let known = |r: &crate::cel::Read| {
+        (r.var == var && r.first.as_deref() == Some("matrix") && r.second.is_some())
+            || (r.var != var && fixed.contains_key(&r.var))
+    };
+    if !reads.is_empty() && reads.iter().all(known) {
         return vec![cond];
     }
     match &cond.expr {
         Expr::Call(c) if c.func_name == operators::LOGICAL_AND && c.target.is_none() => c
             .args
             .iter()
-            .flat_map(|a| coordinate_parts(a, var))
+            .flat_map(|a| coordinate_parts(a, var, fixed))
             .collect(),
         _ => Vec::new(),
     }

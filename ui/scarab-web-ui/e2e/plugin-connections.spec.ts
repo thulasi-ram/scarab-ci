@@ -289,7 +289,7 @@ test("adding, resuming and setting a connection's link ask for a passkey; Cancel
 
   await slot.getByRole("button", { name: "Add connection" }).click();
   const add = page.getByRole("dialog", { name: "Add a connection to argocd" });
-  await expect(add).toContainText("Saving asks for your passkey, unless a step-up window is open.");
+  await expect(add).toContainText("Saving asks for your passkey, each time.");
   await add.getByRole("textbox", { name: "Name" }).fill("dev");
   await add.getByRole("textbox", { name: "Base URL" }).fill("https://argocd.dev.acme.example");
   await add.getByLabel("Credential", { exact: true }).fill("token-123");

@@ -10,9 +10,10 @@
 // menu. Every form and confirmation is a dialog with its action at the
 // bottom.
 //
-// Add, Rebind and Resume ask for a passkey unless a step-up window is open;
-// the API layer turns the server's refusal into that prompt. Suspend and
-// Remove need none. Remove is refused while an open wait chose the
+// Add and Rebind ask for a passkey every time, and so does setting a link
+// to a URL other than its last one; Resume asks unless a step-up window is
+// open. The API layer turns the server's refusal into that prompt. Suspend
+// and Remove need none. Remove is refused while an open wait chose the
 // connection: the dialog then lists those waits and offers Suspend instead.
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show, type JSX, type Resource } from "solid-js";
 import { A, useLocation } from "@solidjs/router";
@@ -856,7 +857,7 @@ function ConnectionDialog(props: DialogBase & { connection?: PluginSlotConnectio
           <Show when={saving.failure()}>
             <ModalMessage>{saving.failure()}</ModalMessage>
           </Show>
-          <StepUpLine>Saving asks for your passkey, unless a step-up window is open.</StepUpLine>
+          <StepUpLine>Saving asks for your passkey, each time.</StepUpLine>
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving.busy()}>
             Cancel
           </button>
@@ -1228,7 +1229,7 @@ function LinkDialog(props: {
           <Show when={saving.failure() ?? clearing.failure()}>
             {(m) => <ModalMessage>{m()}</ModalMessage>}
           </Show>
-          <StepUpLine>Saving a new address asks for your passkey, unless a step-up window is open.</StepUpLine>
+          <StepUpLine>Saving a URL other than the last one asks for your passkey, each time.</StepUpLine>
           <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => setUrl(c().base_url)}>
             Use the base URL
           </button>

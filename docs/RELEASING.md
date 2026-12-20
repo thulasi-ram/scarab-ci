@@ -28,6 +28,14 @@ an ADR page counts) or `README.md#<anchor>`. Write the entries the way
 [WRITING.md](WRITING.md) asks, and claim only what
 [positioning.md](positioning.md) allows.
 
+A release that adds migrations says under Breaking changes how to roll back
+to the release before it: every revert script in
+`crates/scarab-db-postgres/rollback/` it needs, newest first, on one line. A
+version the line leaves out stays recorded, and the older server refuses to
+start on a database with a migration it does not know. For 0.24.0 back to
+0.23.3 the line is 0152, 0151, 0150, 0148, 0147, 0146, 0145, 0144; there is
+no migration 0149.
+
 ## 2. Prepare the release pull request
 
 On a branch from main:
