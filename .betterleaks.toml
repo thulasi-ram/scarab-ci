@@ -1,0 +1,44 @@
+# Betterleaks secret-scan config, passed with --config by scripts/sec/scan.sh.
+# On a pull request CI reads this file and .betterleaksignore from the BASE
+# branch and ignores `betterleaks:allow` comments, so a PR cannot exempt the
+# secret it adds. Changes here take effect once merged.
+#
+# Every allowlist below names a class of value that is public on purpose.
+# To silence one line, add `betterleaks:allow` in a comment on it. To silence a
+# finding in a past commit, add its fingerprint (from the report) to
+# .betterleaksignore.
+
+title = "Scarab"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Tests and fixtures build fake passwords, keys and credential URLs on purpose"
+# Only the generic rules, which match on a name like `password = "..."`. A
+# value in a known format (a GitHub token, an AWS key, a private key) is still
+# reported under tests/, because a real one pasted into a test is still leaked.
+targetRules = ["generic-password", "generic-api-key", "generic-credential-uri"]
+paths = [
+    '''(^|/)tests(/|\.rs$)''',
+    '''(^|/)test\.rs$''',
+    '''(^|/)fixtures/''',
+    '''\.env\.example$''',
+]
+
+[[allowlists]]
+description = "Fixed passwords of the local dev stacks (compose, kind, Forgejo) and placeholders in docs and unit tests"
+regexTarget = "line"
+regexes = [
+    # a URL with user:password@ where the password is a dev value (scarab, p, ...)
+    '''://[A-Za-z0-9_-]+:(scarab|postgres|p|pw|t|test|hunter2)@''',
+    # dev/compose.yaml, ci.yml and kind.yml service containers
+    '''(POSTGRES|MINIO_ROOT|FORGEJO_ADMIN)_PASSWORD["']?\s*[:=]\s*["']?(scarab|scarabsecret|minioadmin|scarab-verify-pw-\d+)\b''',
+    # the chart README's example GitHub App client id
+    '''Iv1\.0123456789abcdef''',
+]
+
+[[allowlists]]
+description = "A PEM block whose body is a format! placeholder (oidc.rs unit test)"
+regexTarget = "match"
+regexes = ['''-----BEGIN PRIVATE KEY-----(\s|\\n)*\{[A-Z_]+\}''']

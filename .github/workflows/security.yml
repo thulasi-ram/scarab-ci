@@ -1,0 +1,187 @@
+# Security scanning (docs/security-scanning.md).
+#
+#   scan     scripts/sec/scan.sh, the script `just check sec` runs: Opengrep,
+#            Betterleaks, cargo-deny, Trivy and zizmor. Fails on a secret, a
+#            license or crate source outside deny.toml, or a broken scanner.
+#   codeql   CodeQL over the Rust workspace, the web UI and these workflows.
+#   report   every tool's SARIF in one HTML page: the `security-report`
+#            artifact. The same findings are in the repository's Security tab,
+#            and on a pull request code scanning flags the alerts it adds.
+#
+# Every action is pinned to a commit, and the scanners to a sha256 in
+# scripts/sec/tools.sh: in March 2026 an attacker moved 76 of trivy-action's 77
+# tags to their own code (CVE-2026-33634). A tag can be moved; a hash cannot.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Mondays: new advisories against an unchanged tree.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # upload each tool's SARIF to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Betterleaks reads the history: on a PR the commits after the base,
+          # otherwise all of main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan
+        env:
+          SEC_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SEC_BLOB_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          # cargo-deny only runs `cargo metadata`; the runner's stable cargo
+          # does that without installing the toolchain rust-toolchain.toml pins.
+          RUSTUP_TOOLCHAIN: stable
+        run: scripts/sec/scan.sh
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: cat target/sec/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # One upload per tool: code scanning keeps one set of alerts per category.
+      - name: Upload opengrep to code scanning
+        if: ${{ !cancelled() && hashFiles('target/sec/sarif/opengrep.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: target/sec/sarif/opengrep.sarif
+          category: opengrep
+      - name: Upload betterleaks to code scanning
+        if: ${{ !cancelled() && hashFiles('target/sec/sarif/betterleaks.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: target/sec/sarif/betterleaks.sarif
+          category: betterleaks
+      - name: Upload cargo-deny to code scanning
+        if: ${{ !cancelled() && hashFiles('target/sec/sarif/cargo-deny.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: target/sec/sarif/cargo-deny.sarif
+          category: cargo-deny
+      - name: Upload trivy to code scanning
+        if: ${{ !cancelled() && hashFiles('target/sec/sarif/trivy.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: target/sec/sarif/trivy.sarif
+          category: trivy
+      - name: Upload zizmor to code scanning
+        if: ${{ !cancelled() && hashFiles('target/sec/sarif/zizmor.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: target/sec/sarif/zizmor.sarif
+          category: zizmor
+
+      - name: Keep the SARIF for the report job
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-scan
+          path: target/sec/sarif/*.sarif
+          if-no-files-found: ignore
+          retention-days: 7
+
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # CodeQL uploads its alerts to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          # No build: CodeQL reads the Rust and TypeScript sources directly.
+          build-mode: none
+          queries: security-extended
+          # Test code and test-only crates: on the first run every Rust alert
+          # in them was a fixture (fixed keys, nonces, `danger_*` in the
+          # Opengrep rule tests). Inline `mod tests` in src/ is still scanned.
+          config: |
+            paths-ignore:
+              - .opengrep
+              - "**/tests/**"
+              - "**/tests.rs"
+              - crates/scarab-testkit
+              - crates/scarab-chaos
+              - crates/scarab-e2e
+              - "ui/**/e2e/**"
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          output: target/codeql
+      - name: Name the SARIF after the language
+        env:
+          LANGUAGE: ${{ matrix.language }}
+        run: |
+          shopt -s nullglob
+          files=(target/codeql/*.sarif)
+          if (( ${#files[@]} != 1 )); then
+            echo "::error::expected one SARIF file from CodeQL, found ${#files[@]}"
+            exit 1
+          fi
+          mkdir -p target/codeql-out
+          cp "${files[0]}" "target/codeql-out/codeql-$LANGUAGE.sarif"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-codeql-${{ matrix.language }}
+          path: target/codeql-out/*.sarif
+          retention-days: 7
+
+  report:
+    needs: [scan, codeql]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sarif-*
+          path: target/sec/sarif
+          merge-multiple: true
+      - name: Build the report
+        env:
+          BLOB_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
+          REF: ${{ github.head_ref || github.ref_name }} @ ${{ github.sha }}
+        run: |
+          python3 scripts/sec/report.py target/sec/sarif --root . \
+            --html target/sec/report.html --summary target/sec/summary.md \
+            --blob-url "$BLOB_URL" --ref "$REF" \
+            --expect opengrep --expect betterleaks --expect cargo-deny --expect trivy --expect zizmor \
+            --expect codeql-rust --expect codeql-javascript-typescript --expect codeql-actions \
+            || echo "::warning::a scanner produced no SARIF; the report says which"
+          cat target/sec/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report
+          path: target/sec/report.html
+          retention-days: 30

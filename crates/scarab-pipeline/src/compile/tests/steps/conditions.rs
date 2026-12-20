@@ -110,6 +110,18 @@ fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_valu
     assert!(!low.approved);
     assert_eq!(low.reason, None);
 
+    // A need that did not run, skipped by its `when:`: waits, and says so.
+    let skipped = decide(
+        gate,
+        json!({}),
+        json!({ "coverage": "skipped", "trivy": "succeeded" }),
+    );
+    assert!(!skipped.approved);
+    assert_eq!(
+        skipped.reason.as_deref(),
+        Some("`coverage` is skipped, not succeeded")
+    );
+
     // A Result the Step did not publish: waits, and says which.
     let missing = decide(
         gate,
@@ -1295,6 +1307,8 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
         };
         for ok in [
             "size(outputs.plan.filter(i, has(i.results.changes) && i.results.changes > 0)) == 0",
+            // A map literal holding a condition over the list.
+            "{'ok': outputs.plan.all(i, i.status == 'succeeded')}['ok']",
             "outputs.plan.filter(i, i.matrix.phase == 'app').all(j, j.results.changes == 0)",
             "size(outputs.plan) == 2 && outputs.plan.exists(i, i.matrix.phase == 'app')",
         ] {
@@ -1329,6 +1343,17 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
                 "uses the list `outputs.plan` whole",
             ),
             (
+                declared,
+                "outputs.plan.exists(i, size(i) > 2)",
+                "uses the entry `i` of `outputs.plan` whole",
+            ),
+            // `all(n, i, ...)` is a call, not a macro: it takes the list whole.
+            (
+                declared,
+                "outputs.plan.all(n, i, i.status == 'succeeded')",
+                "uses the list `outputs.plan` whole",
+            ),
+            (
                 "",
                 "outputs.plan.all(i, i.results.changes == 0)",
                 "reads the Results of `outputs.plan`, but step `plan` declares no `results:`",
@@ -1340,6 +1365,31 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
                     |d| d.starts_with(&format!("step `{gate}`: `gate.approve_when` "))
                         && d.contains(why)
                 ),
+                "{gate}: {condition}: {e:?}"
+            );
+        }
+        // `outputs` read whole or with a computed name names no Step. A
+        // library refuses it when it binds the library's names, before the
+        // list forms are checked.
+        for (condition, why) in [
+            (
+                "size(outputs) > 0 && outputs.plan.all(i, i.status == 'succeeded')",
+                "reads `outputs` whole; name the Step you read, `outputs.<id>`",
+            ),
+            (
+                "outputs['pl' + 'an'].all(i, i.status == 'succeeded')",
+                "reads `outputs` with a computed name; name the Step you read",
+            ),
+        ] {
+            let why = if in_library {
+                "reads `outputs` in a form the compiler cannot resolve to a Step"
+            } else {
+                why
+            };
+            let e = refused(declared, condition);
+            assert!(
+                e.iter()
+                    .any(|d| d.contains(&format!("step `approve`: `gate.approve_when` {why}"))),
                 "{gate}: {condition}: {e:?}"
             );
         }

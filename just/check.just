@@ -108,3 +108,15 @@ slop:
     echo "==> ui/scarab-web-ui"
     (cd ui/scarab-web-ui && deslop-please --lang ts --allow .deslop-please.allow) || status=1
     exit $status
+
+# Security scanners: Opengrep (our rules, .opengrep/rules), Betterleaks (secrets
+# in git history), cargo-deny (RustSec, licenses, sources), Trivy (lockfile
+# CVEs, Dockerfiles, the chart) and zizmor (workflows), at the versions and
+# sha256s pinned in scripts/sec/tools.sh. Writes target/sec/report.html, one
+# page with every finding. Fails on a secret, a license or crate source outside
+# deny.toml, or a broken rule; other findings are reported. CI runs the same
+# script plus CodeQL (.github/workflows/security.yml). See
+# docs/security-scanning.md.
+[doc('Security scanners; every finding in target/sec/report.html')]
+sec:
+    scripts/sec/scan.sh
