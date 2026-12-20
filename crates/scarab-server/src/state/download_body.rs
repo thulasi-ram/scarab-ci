@@ -29,8 +29,23 @@ use scarab_storage::ChunkedRead;
 use tokio::time::Instant;
 
 /// How long an artifact or workspace file download may wait for the client
-/// to take its next chunk.
-pub(crate) const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// to take its next chunk (git-bug b2ce2d6). Five minutes, so a paused
+/// browser download or a slow proxy can pick up again: these downloads have
+/// no `Range` support, so a cut body means starting over. A `Range` read
+/// would not be cheap on every store: a blob read is checked against its
+/// SHA-256, which takes every byte from the start, and the Data Depot slices
+/// a range out of a whole-blob read when the blob is not on its warm volume.
+///
+/// What the window still bounds: a stalled body holds one store read (an
+/// S3 connection or a Depot response) and no slot, and only a caller that
+/// signed in gets one (any caller, under `SCARAB_DEV_INSECURE`). A file input's download keeps its shorter total
+/// deadline, because it holds a download slot that other readers wait for
+/// ([`DownloadSlot::into_body`](super::DownloadSlot::into_body)).
+///
+/// The store reads themselves time out only while a read is waiting for
+/// bytes (reqwest's read timeout, as locked), so a client's pause does not
+/// end them.
+pub(crate) const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// When a download body lets go of its read.
 #[derive(Debug, Clone, Copy)]
@@ -230,5 +245,24 @@ mod tests {
         let err = body.next().await.unwrap().unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(body.next().await.is_none());
+    }
+
+    /// An artifact or workspace file download survives a client pause of 4
+    /// minutes (a paused browser download), which the 60 s window cut
+    /// (git-bug b2ce2d6), and still ends once the client takes nothing for
+    /// [`DOWNLOAD_IDLE_TIMEOUT`].
+    /// Kills: the window put back to 60 s; an idle body that never ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_download_survives_a_four_minute_pause() {
+        let mut body = idle_limited(chunks(2)).into_data_stream();
+        assert!(body.next().await.unwrap().is_ok());
+        tokio::time::advance(Duration::from_secs(4 * 60)).await;
+        assert!(body.next().await.unwrap().is_ok());
+        assert!(body.next().await.is_none());
+
+        let mut body = idle_limited(chunks(2)).into_data_stream();
+        assert!(body.next().await.unwrap().is_ok());
+        tokio::time::advance(DOWNLOAD_IDLE_TIMEOUT).await;
+        assert!(body.next().await.unwrap().is_err());
     }
 }

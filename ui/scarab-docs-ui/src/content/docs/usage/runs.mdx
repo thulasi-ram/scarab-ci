@@ -312,3 +312,15 @@ reads them, and so does a plugin acting for you. A pull
 request Run's `origin_pr_head` is the branch name the forge sent; for a pull request from a fork,
 it is the fork's branch name, chosen by whoever opened the pull request. Scarab shows it and
 filters on it, and never uses it to decide what runs.
+
+### Downloading artifacts and workspace files
+
+An artifact (`GET /v1/runs/{id}/artifacts/{name}`) and a file from a Step's workspace
+(`GET /v1/runs/{id}/steps/{step}/workspace/file?path=`) are sent from storage in chunks as you
+read them. A download you stop reading for 5 minutes is cut off: the connection closes before the
+last byte, and you start the download again. Scarab does not answer `Range` requests, so a
+download cannot resume where it stopped.
+
+These calls, and the workspace listing (`GET /v1/runs/{id}/steps/{step}/workspace`), answer 404
+when the file is not there and 503 when Scarab could not read its storage (S3 or the Data Depot).
+Try a 503 again later.
