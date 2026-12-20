@@ -202,3 +202,159 @@ async fn a_member_larger_than_one_part_survives_the_part_boundary() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The local backend, except that the first part handed to a multipart
+/// upload takes its slot (S3 numbers parts as they are handed over) and its
+/// upload never finishes.
+#[derive(Debug)]
+struct FirstPartStalls(std::sync::Arc<object_store::local::LocalFileSystem>);
+
+impl std::fmt::Display for FirstPartStalls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FirstPartStalls({})", self.0)
+    }
+}
+
+#[async_trait::async_trait]
+impl object_store::ObjectStore for FirstPartStalls {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.0.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        Ok(Box::new(StallFirstPart {
+            inner: self.0.put_multipart_opts(location, opts).await?,
+            stalled: false,
+        }))
+    }
+
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.0.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        self.0.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.0.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.0.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &object_store::path::Path,
+        to: &object_store::path::Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.0.copy_opts(from, to, options).await
+    }
+}
+
+#[derive(Debug)]
+struct StallFirstPart {
+    inner: Box<dyn object_store::MultipartUpload>,
+    stalled: bool,
+}
+
+#[async_trait::async_trait]
+impl object_store::MultipartUpload for StallFirstPart {
+    fn put_part(&mut self, data: object_store::PutPayload) -> object_store::UploadPart {
+        let part = self.inner.put_part(data);
+        if std::mem::replace(&mut self.stalled, true) {
+            return part;
+        }
+        drop(part);
+        Box::pin(futures::future::pending())
+    }
+
+    async fn complete(&mut self) -> object_store::Result<object_store::PutResult> {
+        self.inner.complete().await
+    }
+
+    async fn abort(&mut self) -> object_store::Result<()> {
+        self.inner.abort().await
+    }
+}
+
+/// A writer kept after an `append` whose future was dropped mid part
+/// upload has lost that part, and `finish` refuses to complete it: the
+/// bytes handed to the upload no longer add up to the members, footer and
+/// trailer. The caller is meant to discard such a writer; this is the check
+/// behind that rule.
+///
+/// Mutation killed: drop the size check in `finish`, or count a part only
+/// after its await returns. The pack then completes with a hole where the
+/// lost part was, and its footer's offsets point into the wrong bytes.
+#[tokio::test]
+async fn finish_refuses_a_writer_that_lost_a_part() {
+    use futures::FutureExt;
+
+    let dir = temp_dir();
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let local = object_store::local::LocalFileSystem::new_with_prefix(&dir).expect("local");
+    let store = S3Storage::with_backend(
+        "stalls",
+        std::sync::Arc::new(FirstPartStalls(std::sync::Arc::new(local))),
+    );
+
+    let big = vec![3u8; PACK_PART_BYTES + 1];
+    let mut w = store.open_pack("packs/f9/000001.pack").await.expect("open");
+    // One poll reaches the first part's upload, which never finishes; the
+    // future is then dropped, as hyper drops a handler on a closed connection.
+    assert!(
+        w.append(PackMemberKind::Blob, tagged(&big), &big)
+            .now_or_never()
+            .is_none(),
+        "the first part's upload stalls"
+    );
+    w.append(PackMemberKind::Blob, tagged(&big), &big)
+        .await
+        .expect("the retry appends");
+
+    let err = w
+        .finish()
+        .await
+        .expect_err("a writer that lost a part must not complete");
+    assert!(
+        matches!(&err, StorageError::Backend(m) if m.contains("not completed")),
+        "{err:?}"
+    );
+    assert!(
+        matches!(
+            scarab_storage::ObjectStore::get(&store, "packs/f9/000001.pack").await,
+            Err(StorageError::NotFound)
+        ),
+        "nothing is published at the key"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

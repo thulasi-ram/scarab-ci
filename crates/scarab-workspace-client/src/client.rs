@@ -18,7 +18,8 @@ use crate::drain::{
 };
 use crate::labels::{CacheSaveRoute, Label, LabelPlan, DURABILITY_HEADER};
 use crate::limits::{
-    put_timeout, HttpTuning, CONCURRENCY, DEFAULT_TRANSFER_BYTE_BUDGET, HAVE_CHUNK,
+    busy_retry_delay, put_timeout, HttpTuning, CONCURRENCY, DEFAULT_TRANSFER_BYTE_BUDGET,
+    HAVE_CHUNK,
 };
 use crate::local_fs::{
     apply_metadata, io_err, read_blob_source, safe_join, write_entry, BlobSource,
@@ -220,6 +221,9 @@ pub struct WorkspaceClient {
     /// Cap on ingest-upload bytes held in memory at once — see
     /// [`TRANSFER_BYTE_BUDGET_ENV`]. Default [`DEFAULT_TRANSFER_BYTE_BUDGET`].
     transfer_byte_budget: u64,
+    /// Wait out a busy Depot on each PUT — see [`Self::with_busy_wait`].
+    /// Off by default.
+    busy_wait: bool,
 }
 
 #[derive(Serialize)]
@@ -314,6 +318,7 @@ impl WorkspaceClient {
             token,
             cas_cache_only: false,
             transfer_byte_budget: DEFAULT_TRANSFER_BYTE_BUDGET,
+            busy_wait: false,
         }
     }
 
@@ -322,6 +327,26 @@ impl WorkspaceClient {
     /// could admit nothing and would deadlock the first transfer.
     pub fn with_transfer_byte_budget(mut self, bytes: u64) -> Self {
         self.transfer_byte_budget = bytes.max(1);
+        self
+    }
+
+    /// Wait out a busy Depot on each PUT, instead of failing the PUT.
+    ///
+    /// A Depot replica whose blob PUT budget stays full for a few seconds
+    /// answers 503 with `Retry-After`. That is load, not an outage. With this
+    /// on, such a PUT sleeps for the `Retry-After` (held between 0.5 s and
+    /// 10 s) and is sent again, until [`put_timeout`] for its size has passed
+    /// since the first try. Then, and for any other failure, the PUT fails as
+    /// it does without this. The last try keeps its own [`put_timeout`], so
+    /// one PUT takes at most about twice that.
+    ///
+    /// For the in-Pod drain (`scarab-wsfetch drain`), whose only other
+    /// recourse is to restart its whole ingest inside its outage window. Off
+    /// by default: the control plane's callers keep their own policy (its
+    /// `TieredCas` wants a fast failure, its Run file store retries under its
+    /// own time bound).
+    pub fn with_busy_wait(mut self) -> Self {
+        self.busy_wait = true;
         self
     }
 
@@ -341,6 +366,7 @@ impl WorkspaceClient {
             token: self.token.clone(),
             cas_cache_only: true,
             transfer_byte_budget: self.transfer_byte_budget,
+            busy_wait: self.busy_wait,
         }
     }
 
@@ -483,35 +509,89 @@ impl WorkspaceClient {
         let hashes: Vec<String> = blobs.iter().map(|(hash, _)| hash.clone()).collect();
         let missing = self.missing_hashes(&hashes, &[]).await?.durable_blobs;
         for (hash, size) in blobs.iter().filter(|(hash, _)| missing.contains(hash)) {
-            let path = format!("/v1/cas/blobs/{hash}");
-            let got = self
-                .request(reqwest::Method::GET, &path)
-                .send()
-                .await
-                .map_err(Self::transport)?;
-            if !got.status().is_success() {
-                return Err(Self::status_error(got).await);
-            }
-            // The streamed body has no length of its own, and the Depot
-            // budgets a blob PUT by its Content-Length (a PUT with none takes
-            // the whole budget), so the size is sent. hyper then writes a
-            // length-delimited body: a stream that ends short fails the PUT
-            // ("not eof"), one that runs long is cut at the length and the
-            // Depot's hash check refuses it, and `put_timeout` bounds both.
-            let mut put = self
-                .request(reqwest::Method::PUT, &path)
-                .timeout(put_timeout(*size))
-                .header(reqwest::header::CONTENT_LENGTH, *size)
-                .body(reqwest::Body::wrap_stream(got.bytes_stream()));
-            if let Some(label) = self.cas_put_label() {
-                put = put.header(DURABILITY_HEADER, label.as_str());
-            }
-            let resp = put.send().await.map_err(Self::transport)?;
-            if !resp.status().is_success() {
-                return Err(Self::status_error(resp).await);
-            }
+            // A busy Depot's 503 is answered before the body is read, but the
+            // GET's stream is spent with the try, so each try reads it again.
+            self.send_put(*size, move || self.durable_copy_request(hash, *size))
+                .await?;
         }
         Ok(())
+    }
+
+    /// The PUT that copies blob `hash` (`size` bytes) from the Depot back into
+    /// it under this client's fence, its body streamed from a GET of the blob.
+    async fn durable_copy_request(
+        &self,
+        hash: &str,
+        size: u64,
+    ) -> Result<reqwest::RequestBuilder, StorageError> {
+        let path = format!("/v1/cas/blobs/{hash}");
+        let got = self
+            .request(reqwest::Method::GET, &path)
+            .send()
+            .await
+            .map_err(Self::transport)?;
+        if !got.status().is_success() {
+            return Err(Self::status_error(got).await);
+        }
+        // The streamed body has no length of its own, and the Depot
+        // budgets a blob PUT by its Content-Length (a PUT with none takes
+        // the whole budget), so the size is sent. hyper then writes a
+        // length-delimited body: a stream that ends short fails the PUT
+        // ("not eof"), one that runs long is cut at the length and the
+        // Depot's hash check refuses it, and `put_timeout` bounds both.
+        let mut put = self
+            .request(reqwest::Method::PUT, &path)
+            .timeout(put_timeout(size))
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(reqwest::Body::wrap_stream(got.bytes_stream()));
+        if let Some(label) = self.cas_put_label() {
+            put = put.header(DURABILITY_HEADER, label.as_str());
+        }
+        Ok(put)
+    }
+
+    /// Send a PUT of `size` bytes that `request` builds, once per try. A try
+    /// is repeated only for a busy Depot when [`Self::with_busy_wait`] is on
+    /// (the rule is [`busy_retry_delay`]'s); every other answer that is not a
+    /// success is the error, as one try would give it.
+    async fn send_put<F, Fut>(&self, size: u64, mut request: F) -> Result<(), StorageError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<reqwest::RequestBuilder, StorageError>>,
+    {
+        let started = std::time::Instant::now();
+        loop {
+            let resp = request().await?.send().await.map_err(Self::transport)?;
+            if resp.status().is_success() {
+                return Ok(());
+            }
+            let wait = if self.busy_wait {
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok());
+                busy_retry_delay(
+                    resp.status().as_u16(),
+                    retry_after,
+                    started.elapsed(),
+                    put_timeout(size),
+                )
+            } else {
+                None
+            };
+            let Some(wait) = wait else {
+                return Err(Self::status_error(resp).await);
+            };
+            tracing::info!(
+                url = %resp.url(),
+                wait_ms = wait.as_millis() as u64,
+                "the Data Depot is busy, sending the PUT again"
+            );
+            // Not read: the refusal is short, but nothing bounds what a
+            // server sends, and dropping it only costs this connection.
+            drop(resp);
+            tokio::time::sleep(wait).await;
+        }
     }
 
     /// The label this client's [`Cas`] PUTs carry: `Some(CacheOnly)` for a
@@ -538,22 +618,32 @@ impl WorkspaceClient {
         data: Vec<u8>,
         label: Option<Label>,
     ) -> Result<(), StorageError> {
+        let size = data.len() as u64;
         let mut req = self
             .request(reqwest::Method::PUT, &format!("/v1/cas/{kind}/{hash}"))
             // A stalled upload is invisible to `read_timeout` (nothing is
             // being read while the body sends), so every PUT carries a
             // size-derived TOTAL bound (ticket e140121 F4). GETs keep
             // connect + read-idle only — their liveness is the read.
-            .timeout(put_timeout(data.len() as u64))
+            .timeout(put_timeout(size))
             .body(data);
         if let Some(label) = label {
             req = req.header(DURABILITY_HEADER, label.as_str());
         }
-        let resp = req.send().await.map_err(Self::transport)?;
-        if !resp.status().is_success() {
-            return Err(Self::status_error(resp).await);
-        }
-        Ok(())
+        // Each try sends a copy of this request. A byte body copies without
+        // copying the bytes, so a blob is held once however many tries it
+        // takes (the transfer byte budget charges it once).
+        let template = req.build().map_err(Self::transport)?;
+        self.send_put(size, move || {
+            let next = template
+                .try_clone()
+                .map(|r| reqwest::RequestBuilder::from_parts(self.http.clone(), r))
+                .ok_or_else(|| {
+                    StorageError::Backend("a PUT with a byte body could not be copied".into())
+                });
+            async move { next }
+        })
+        .await
     }
 
     /// Publish the in-Pod drain's outcome — `POST /v1/drains` (stage-1 drain).

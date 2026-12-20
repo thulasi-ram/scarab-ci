@@ -457,7 +457,9 @@ scarab:
   # The URLs below (and each provider's under `providers`) must be https: a
   # plain http:// URL on a host other than localhost, 127.0.0.0/8 or ::1
   # refuses boot. For a test install on a network you trust, set
-  # `SCARAB_OAUTH_ALLOW_HTTP: "1"` under scarab.extraEnv.
+  # `SCARAB_OAUTH_ALLOW_HTTP: "1"` under scarab.extraEnv (`1`, `true`, `yes`
+  # or `on` allow it; `0`, `false`, `no`, `off` or empty refuse; any other
+  # value refuses boot, the Depot's included).
   oauth:
     clientId: ""
     authorizeUrl: ""    # e.g. https://github.com/login/oauth/authorize

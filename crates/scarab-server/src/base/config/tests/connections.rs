@@ -110,7 +110,7 @@ fn a_promised_credential_env_var_that_is_unset_refuses_to_boot() {
     let msg = err.to_string();
     assert!(matches!(err, ConfigError::InvalidConnections(_)), "{msg}");
     assert!(msg.contains("FORGEJO_CI_TOKEN"), "{msg}");
-    assert!(msg.contains("forgejo-main"), "{msg}");
+    assert!(msg.contains("connection 1:"), "{msg}");
 }
 
 #[test]
@@ -195,7 +195,7 @@ connections:
 }
 
 #[test]
-fn invalid_entries_refuse_to_boot_with_the_offending_value_named() {
+fn invalid_entries_refuse_to_boot_with_the_entry_and_field_named() {
     // Each case is a misconfiguration that would otherwise become a
     // connection that cannot work, or (for the typo) be silently ignored.
     let cases: [(&str, &str); 4] = [
@@ -207,7 +207,7 @@ connections:
     base_url: https://git.example.com
     credential: { secret_ref: t }
 "#,
-            "gitlob",
+            "connection 1: `kind` must be `github` or `forgejo`",
         ),
         (
             r#"
@@ -230,7 +230,7 @@ connections:
     credential: { secret_ref: t }
     repos: [ widgets ]
 "#,
-            "owner/name",
+            "connection 1: `repos` entry 1 must be written `owner/name`",
         ),
         (
             r#"
@@ -241,7 +241,7 @@ connections:
     base_urls: https://git.example.com
     credential: { secret_ref: t }
 "#,
-            "base_urls",
+            "unknown field (name not shown), expected one of",
         ),
     ];
     for (block, expect) in cases {
@@ -282,7 +282,10 @@ connections:
     )
     .unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("declared twice"), "{msg}");
+    assert!(
+        msg.contains("connections 1 and 2 have the same `id`"),
+        "{msg}"
+    );
 }
 
 /// git-bug 19b0a45: a connection serves one Org. `org:` names it, or
@@ -323,7 +326,7 @@ connections:
     credential: { secret_ref: t }
     repos: [ acme/web, globex/web ]
 "#,
-            "`globex/web` is owned by `globex`",
+            "connection 1: `repos` entry 2 is not owned by `org`",
         ),
         // Several owners and no `org:` to choose between them.
         (
@@ -335,7 +338,7 @@ connections:
     credential: { secret_ref: t }
     repos: [ acme/web, globex/web ]
 "#,
-            "several owners (acme, globex)",
+            "connection 1: `repos` have several owners",
         ),
         // Nothing to take it from.
         (
@@ -495,7 +498,7 @@ connections:
 "#;
     let err = specs(disagree, true).unwrap_err().to_string();
     assert!(
-        err.contains("is not the installation its id names"),
+        err.contains("is not the installation its `id` names"),
         "{err}"
     );
 
@@ -566,6 +569,39 @@ connections:
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// An empty placeholder file, a file with every entry commented out, and an
+/// inline value of comments only declare no connections; the boot goes on.
+#[test]
+fn an_empty_or_comment_only_document_declares_no_connections() {
+    let dir = std::env::temp_dir().join(format!("scarab-conn-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [
+        ("empty.yaml", ""),
+        (
+            "comments.yaml",
+            "# connections:\n#   - id: forgejo-main\n#     kind: forgejo\n",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        let path = path.to_string_lossy().to_string();
+        let specs = connections_from_env(&move |k: &str| match k {
+            "SCARAB_CONNECTIONS_FILE" => Some(path.clone()),
+            _ => None,
+        })
+        .unwrap();
+        assert!(specs.is_empty(), "{name}: {specs:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+
+    let specs = connections_from_env(&|k: &str| match k {
+        "SCARAB_CONNECTIONS" => Some("# connections: []\n".to_string()),
+        _ => None,
+    })
+    .unwrap();
+    assert!(specs.is_empty(), "{specs:?}");
+}
+
 #[test]
 fn an_unreadable_connections_file_refuses_to_boot() {
     // Mirrors SCARAB_GITHUB_APP_PEM_FILE: a path that
@@ -622,15 +658,23 @@ connections:
       file: /nope/token
 "#,
     )]);
-    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap_err();
-    assert!(err.to_string().contains("/nope/token"), "{err}");
+    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), env)
+        .unwrap_err()
+        .to_string();
+    // The error names the entry and the problem, never the path.
+    assert!(
+        err.contains("connection 1: cannot read credential file"),
+        "{err}"
+    );
+    assert!(!err.contains("/nope/token"), "{err}");
 
     std::fs::remove_dir_all(&dir).ok();
 }
 
 /// CodeQL #275 follow-up: a boot error goes to the Pod log, so a block quoted
-/// by mistake (one YAML string) and a token pasted where the credential's
-/// variable name belongs are refused without repeating them.
+/// by mistake (one YAML string), a token pasted where the credential's
+/// variable name belongs, and a token written as an `id`, a `kind`, a `repos`
+/// entry or a key are refused without repeating them.
 #[test]
 fn a_misplaced_value_is_not_repeated_in_the_refusal() {
     for (block, expect) in [
@@ -652,6 +696,59 @@ fn a_misplaced_value_is_not_repeated_in_the_refusal() {
         (
             "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
              base_url: https://git.example.com\n    credential: { file: tok-9a1f }\n",
+            "cannot read credential file:",
+        ),
+        (
+            "connections:\n  - id: \"tok-9a1f x\"\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n",
+            "connection 1: `id` must not contain whitespace",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: tok-9a1f\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n",
+            "connection 1: `kind` must be",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             repos: [ tok-9a1f ]\n",
+            "connection 1: `repos` entry 1 must be written `owner/name`",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             repos: [ tok-9a1f/web ]\n",
+            "connection 1: `repos` entry 1 is not owned by `org`",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             tok-9a1f: x\n",
+            "unknown field (name not shown)",
+        ),
+        (
+            "connections:\n  - id: tok-9a1f\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://a.example.com\n    credential: { secret_ref: t }\n  \
+             - id: tok-9a1f\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://b.example.com\n    credential: { secret_ref: t }\n",
+            "connections 1 and 2 have the same `id`",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: tok-9a1f/x\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n",
+            "`org` is not an org name",
+        ),
+        (
+            // No `org`: the repos' owner is the org, and it is reserved.
+            "connections:\n  - id: c\n    kind: forgejo\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             repos: [ _tok-9a1f/web ]\n",
+            "`org` is a reserved org name",
+        ),
+        (
+            // A path that starts with `/`, as a base64 secret can.
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { file: /tok-9a1f }\n",
             "cannot read credential file:",
         ),
     ] {

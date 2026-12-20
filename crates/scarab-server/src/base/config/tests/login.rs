@@ -658,12 +658,25 @@ fn plain_http_login_endpoints_refuse_boot_off_loopback() {
     let warnings = cfg.boot_warnings().join("\n");
     assert!(warnings.contains("PLAIN-HTTP LOGIN") && warnings.contains("corp"));
 
+    // The spellings the other switches take work here too.
+    const OPTED_OUT_YES: &[(&str, &str)] = &[
+        (
+            "SCARAB_OAUTH_PROVIDERS",
+            r#"[{"id":"corp","client_id":"c","client_secret":"s",
+                "authorize_url":"https://idp.internal/authorize",
+                "token_url":"http://idp.internal:8080/token",
+                "userinfo_url":"https://idp.internal/userinfo"}]"#,
+        ),
+        ("SCARAB_OAUTH_ALLOW_HTTP", "Yes"),
+    ];
+    assert_eq!(boot(OPTED_OUT_YES).unwrap().oauth_plain_http, ["corp"]);
+
     const BAD_OPT_OUT: &[(&str, &str)] = &[
         (
             "SCARAB_OAUTH_PROVIDERS",
             r#"[{"id":"corp","client_id":"c","client_secret":"s","authorize_url":"https://a","token_url":"https://a","userinfo_url":"https://a"}]"#,
         ),
-        ("SCARAB_OAUTH_ALLOW_HTTP", "yes"),
+        ("SCARAB_OAUTH_ALLOW_HTTP", "maybe"),
     ];
     assert!(matches!(
         boot(BAD_OPT_OUT).unwrap_err(),

@@ -73,3 +73,71 @@ impl Default for HttpTuning {
 pub fn put_timeout(size_bytes: u64) -> std::time::Duration {
     std::time::Duration::from_secs((size_bytes / (1024 * 1024)).max(60))
 }
+
+/// The longest one wait for a busy Depot sleeps, whatever its `Retry-After`
+/// asks for: the ceiling the drain leg's own backoff uses.
+const BUSY_SLEEP_CAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The shortest one wait sleeps, so a `Retry-After: 0` cannot turn into a
+/// tight loop. The Run file store's retry starts at the same pause.
+const BUSY_SLEEP_FLOOR: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long to wait before sending a PUT again, or `None` to give up on it
+/// (see [`WorkspaceClient::with_busy_wait`](crate::WorkspaceClient::with_busy_wait)).
+///
+/// Only a 503 with a `Retry-After` in seconds is a busy Depot: a replica whose
+/// blob PUT budget stayed full answers that. A 503 without the header, or with
+/// an HTTP date, is not waited out here. The wait is the header's value held
+/// between [`BUSY_SLEEP_FLOOR`] and [`BUSY_SLEEP_CAP`], and none is started
+/// once `waited` plus the wait reaches `deadline`.
+pub(crate) fn busy_retry_delay(
+    status: u16,
+    retry_after: Option<&str>,
+    waited: std::time::Duration,
+    deadline: std::time::Duration,
+) -> Option<std::time::Duration> {
+    if status != 503 {
+        return None;
+    }
+    let secs: u64 = retry_after?.trim().parse().ok()?;
+    let sleep = std::time::Duration::from_secs(secs).clamp(BUSY_SLEEP_FLOOR, BUSY_SLEEP_CAP);
+    (waited + sleep < deadline).then_some(sleep)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::busy_retry_delay;
+
+    /// The rule the drain's PUTs follow when the Depot is busy, case by case.
+    #[test]
+    fn only_a_503_with_retry_after_seconds_is_waited_out_and_only_until_the_deadline() {
+        let minute = Duration::from_secs(60);
+        let zero = Duration::ZERO;
+        let cases = [
+            (503, Some("5"), zero, Some(Duration::from_secs(5))),
+            (503, Some(" 2 "), zero, Some(Duration::from_secs(2))),
+            (503, Some("0"), zero, Some(Duration::from_millis(500))),
+            (503, Some("120"), zero, Some(Duration::from_secs(10))),
+            (503, None, zero, None),
+            (503, Some("Wed, 21 Oct 2026 07:28:00 GMT"), zero, None),
+            (429, Some("5"), zero, None),
+            (500, Some("5"), zero, None),
+            (
+                503,
+                Some("5"),
+                Duration::from_secs(54),
+                Some(Duration::from_secs(5)),
+            ),
+            (503, Some("5"), Duration::from_secs(55), None),
+        ];
+        for (status, header, waited, want) in cases {
+            assert_eq!(
+                busy_retry_delay(status, header, waited, minute),
+                want,
+                "{status} Retry-After {header:?} after {waited:?}"
+            );
+        }
+    }
+}

@@ -1411,7 +1411,8 @@ This part is for plugin authors.
   A call to a suspended connection answers 403, refused as `suspended`. Leave the waits that
   chose it open and read them again once `whoami` lists it as not suspended: a suspension keeps
   the waits, and their `expires_after` still runs. A pass of such a wait answers 409
-  `connection_suspended` until the connection is resumed; a fail goes through. A connection that is gone answers 404; never
+  `connection_suspended` until the connection is resumed; a fail goes through. A connection that is gone answers 404, and a
+  pass of a wait that chose it answers 409 `connection_unbound` until it is bound again; never
   send that wait's read to another connection instead.
   It reads Scarab's database, so each call spends one request of the installation's broker
   budget (600 a minute per server replica) and is refused with 429 once that is spent. It holds

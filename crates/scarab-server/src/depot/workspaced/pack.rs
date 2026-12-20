@@ -171,6 +171,9 @@ impl PackSession {
     /// On any storage failure the open writer is discarded whole and its
     /// members are forgotten from `packed`, so the client's retried PUTs
     /// re-append them into a fresh pack rather than being deduped into loss.
+    /// The same happens when this future is dropped mid-append (hyper drops
+    /// a handler whose connection closed): the writer is out of `open` while
+    /// it awaits and comes back only when its append returned `Ok`.
     async fn append(
         &mut self,
         cold: &S3Storage,
@@ -204,11 +207,10 @@ impl PackSession {
             let key = self.next_key();
             self.open = Some(cold.open_pack(&key).await?);
         }
-        let writer = self.open.as_mut().expect("opened above");
-        if let Err(e) = writer.append(kind, tagged.clone(), data).await {
-            self.discard_open();
-            return Err(e);
-        }
+        let writer = self.open.take().expect("opened above");
+        let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
+        in_flight.append(kind, tagged.clone(), data).await?;
+        self.open = in_flight.keep();
         self.packed.insert(tagged);
         if oversized {
             self.seal_open().await?;
@@ -239,52 +241,125 @@ impl PackSession {
         let Some(writer) = self.open.take() else {
             return Ok(());
         };
-        let addresses: Vec<String> = writer.members().iter().map(|m| m.address.clone()).collect();
-        match writer.finish().await {
-            Ok(finished) => {
-                if let Err(e) = stage_pack_rows(&self.db, &self.fence_key, &finished).await {
-                    tracing::warn!(
-                        fence_key = %self.fence_key,
-                        pack_key = %finished.key,
-                        error = %e,
-                        "staging a sealed pack's index rows failed — the pack is durable \
-                         in the bucket and stays in this session (its own POST will \
-                         re-insert the rows); its members will re-pack if re-PUT"
-                    );
-                    for address in &addresses {
-                        self.packed.remove(address);
-                    }
-                }
-                self.sealed.push(finished);
-                Ok(())
+        // Armed until the pack is in `sealed` with its rows staged: a seal
+        // that fails, or whose future is dropped before then, forgets the
+        // members so retried PUTs re-pack them. Until the upload completes
+        // the guard holds the writer, so it aborts the upload too.
+        let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
+        let finished = in_flight.finish().await?;
+        // Completed: nothing is left to abort, only the members to forget.
+        drop(in_flight.keep());
+        let in_flight = InFlightWriter::forgetting(
+            &mut self.packed,
+            finished.members.iter().map(|m| m.address.clone()).collect(),
+        );
+        match stage_pack_rows(&self.db, &self.fence_key, &finished).await {
+            Ok(()) => {
+                in_flight.keep();
             }
             Err(e) => {
-                for address in addresses {
-                    self.packed.remove(&address);
-                }
-                Err(e)
+                tracing::warn!(
+                    fence_key = %self.fence_key,
+                    pack_key = %finished.key,
+                    error = %e,
+                    "staging a sealed pack's index rows failed — the pack is durable \
+                     in the bucket and stays in this session (its own POST will \
+                     re-insert the rows); its members will re-pack if re-PUT"
+                );
+                drop(in_flight);
             }
+        }
+        self.sealed.push(finished);
+        Ok(())
+    }
+}
+
+/// A pack writer, or the members of one, while the session awaits on it.
+///
+/// Until [`Self::keep`] runs, dropping this forgets the members from the
+/// session's `packed` set and aborts the writer's upload. That covers an
+/// `Err` and a future dropped mid-await alike: hyper drops a handler when
+/// its connection closes, and a writer whose part upload was cut off has
+/// lost bytes; filing more members into it would seal a pack whose offsets
+/// are wrong. Forgetting the members makes the client's retried PUTs re-pack
+/// them into a fresh writer instead of being deduped into loss.
+struct InFlightWriter<'a> {
+    packed: &'a mut HashSet<String>,
+    /// The writer of an append or a finish in progress.
+    writer: Option<PackWriter>,
+    /// The members of a pack whose upload completed and whose rows are
+    /// being staged.
+    members: Vec<String>,
+}
+
+impl<'a> InFlightWriter<'a> {
+    fn holding(packed: &'a mut HashSet<String>, writer: PackWriter) -> Self {
+        Self {
+            packed,
+            writer: Some(writer),
+            members: Vec::new(),
         }
     }
 
-    /// Drop the open writer and forget its members, so retried PUTs re-pack
-    /// them. The abandoned multipart upload publishes nothing.
-    fn discard_open(&mut self) {
-        if let Some(writer) = self.open.take() {
-            for member in writer.members() {
-                self.packed.remove(&member.address);
-            }
-            // Spawned, not dropped (git-bug ad79c90): a dropped writer never
-            // sends the AbortMultipartUpload, and on real S3 the staged parts
-            // bill until a bucket lifecycle rule collects them. Spawned, not
-            // awaited: this is an error path already holding the session
-            // lock, and abort is best-effort reclamation either way — an
-            // incomplete upload publishes nothing. Deliberately NOTHING more
-            // aggressive than the error paths and shutdown: an in-process
-            // abort sweep could kill a live scattered drain's tail; crashes
-            // and leaks stay the deployment lifecycle rule's job (see the
-            // chart's `scarab.s3` comment).
-            tokio::spawn(writer.abort());
+    fn forgetting(packed: &'a mut HashSet<String>, members: Vec<String>) -> Self {
+        Self {
+            packed,
+            writer: None,
+            members,
+        }
+    }
+
+    /// [`PackWriter::append`] on the held writer.
+    async fn append(
+        &mut self,
+        kind: PackMemberKind,
+        address: String,
+        data: &[u8],
+    ) -> Result<(), StorageError> {
+        self.held().append(kind, address, data).await
+    }
+
+    /// [`PackWriter::finish`] on the held writer.
+    async fn finish(&mut self) -> Result<FinishedPack, StorageError> {
+        self.held().finish().await
+    }
+
+    fn held(&mut self) -> &mut PackWriter {
+        self.writer
+            .as_mut()
+            .expect("a holding guard holds its writer")
+    }
+
+    /// The await returned `Ok`: disarm, and hand back the writer, if any.
+    fn keep(mut self) -> Option<PackWriter> {
+        self.members.clear();
+        self.writer.take()
+    }
+}
+
+impl Drop for InFlightWriter<'_> {
+    fn drop(&mut self) {
+        for address in self.members.drain(..) {
+            self.packed.remove(&address);
+        }
+        let Some(writer) = self.writer.take() else {
+            return;
+        };
+        for member in writer.members() {
+            self.packed.remove(&member.address);
+        }
+        // Spawned, not dropped (git-bug ad79c90): a dropped writer never
+        // sends the AbortMultipartUpload, and on real S3 the staged parts
+        // bill until a bucket lifecycle rule collects them. Spawned, not
+        // awaited: this runs in a destructor holding the session lock, and
+        // abort is best-effort reclamation either way — an incomplete upload
+        // publishes nothing. Deliberately NOTHING more aggressive than the
+        // error paths and shutdown: an in-process abort sweep could kill a
+        // live scattered drain's tail; crashes and leaks stay the deployment
+        // lifecycle rule's job (see the chart's `scarab.s3` comment). No
+        // runtime (shutdown) means no abort; the lifecycle rule covers it.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(writer.abort());
         }
     }
 }

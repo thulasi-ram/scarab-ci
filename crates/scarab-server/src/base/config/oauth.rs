@@ -113,17 +113,22 @@ fn is_absolute_http_url(url: &str) -> bool {
         .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
 }
 
-/// `SCARAB_OAUTH_ALLOW_HTTP`: `1`/`true` accepts plain `http` login
-/// endpoints off loopback; unset, empty, `0` or `false` refuses them.
+/// `SCARAB_OAUTH_ALLOW_HTTP`: `1`, `true`, `yes` or `on` accepts plain
+/// `http` login endpoints off loopback; unset, empty, `0`, `false`, `no` or
+/// `off` refuses them, in any case. That is every spelling the other
+/// `SCARAB_*` switches take, so a value written as for another switch works
+/// here too. Any other value refuses the boot.
 fn allow_plain_http(env: &impl Fn(&str) -> Option<String>) -> Result<bool, ConfigError> {
     match env("SCARAB_OAUTH_ALLOW_HTTP")
         .map(|v| v.trim().to_ascii_lowercase())
         .as_deref()
     {
-        None | Some("") | Some("0") | Some("false") => Ok(false),
-        Some("1") | Some("true") => Ok(true),
+        None | Some("" | "0" | "false" | "no" | "off") => Ok(false),
+        Some("1" | "true" | "yes" | "on") => Ok(true),
         Some(_) => Err(ConfigError::InvalidOAuthProviders(
-            "SCARAB_OAUTH_ALLOW_HTTP must be `1`, `true`, `0` or `false`".into(),
+            "SCARAB_OAUTH_ALLOW_HTTP must be `1`, `true`, `yes` or `on`, or `0`, `false`, \
+             `no` or `off`"
+                .into(),
         )),
     }
 }

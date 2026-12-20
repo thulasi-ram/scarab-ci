@@ -18,15 +18,27 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-20
+
 ### Breaking changes
 
 - A login provider whose `authorize_url`, `token_url`, `userinfo_url`, `issuer` or `forge_url`
   (or `SCARAB_OAUTH_AUTHORIZE_URL`, `_TOKEN_URL`, `_USERINFO_URL`, `_ISSUER`, `_FORGE_URL`) is
   plain `http://` on a host other than `localhost`, `127.0.0.0/8` or `::1` now refuses boot, and
   so does an authorize, token, userinfo or issuer value that is not an absolute `http(s)` URL.
-  The error names the provider and the field. Before you upgrade, move those URLs to `https://`. For a test install on
-  a network you trust, set `SCARAB_OAUTH_ALLOW_HTTP=1` instead (in the Helm chart, under
-  `scarab.extraEnv`); each such provider is then listed in a boot warning.
+  The error names the provider and the field. Before you upgrade, move those URLs to
+  `https://`. For a test install on a network you trust, set `SCARAB_OAUTH_ALLOW_HTTP=1` instead
+  (`true`, `yes` and `on` work too; in the Helm chart, under `scarab.extraEnv`); each such
+  provider is then listed in a boot warning.
+- Upgrade the servers and the Data Depot together. During the rollout, a Step that started
+  before the upgrade drains with the 0.24.0 helper, whose copy of a blob into durable storage
+  does not declare its length: each such copy takes the Depot's whole 1 GiB upload room while it
+  runs, and other uploads wait, get 503 and retry. A 0.24.0 server does not retry that 503 when it stores a Run's file input, so
+  starting a Run with a file input can fail once during the rollout; start it again.
+- An HTML report whose scripts must run (a Playwright, Allure or coverage report) no longer
+  works when you open its artifact URL in a browser tab: the page shows, but its scripts do not
+  run (see Security). Download the artifact and open it from your disk. The web UI already
+  downloads artifacts.
 
 ### Security
 
@@ -42,16 +54,20 @@ release.yml uses that version's section as the GitHub Release text. See
   token could make a replica hold several GiB in memory with one request.
 - When `SCARAB_OAUTH_PROVIDERS` does not parse, the boot error names the provider, the field and
   the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
-  the Pod log, with any inline `client_secret` in it. Boot errors also stop repeating a
-  `SCARAB_CONNECTIONS` block quoted by mistake, a `client_secret_env` or credential `env` that
-  does not read like a variable name (where a pasted secret would land), and a refused
-  `SCARAB_PLUGIN_FRAME_ORIGIN`.
+  the Pod log, with any inline `client_secret` in it. A `SCARAB_CONNECTIONS` error names the
+  entry and the field and no longer repeats an `id`, `kind`, `repos` entry or unknown field
+  name. Boot errors also stop repeating a `SCARAB_CONNECTIONS` block quoted by mistake, a
+  `client_secret_env` or credential `env` that does not read like a variable name (where a
+  pasted secret would land), and a refused `SCARAB_PLUGIN_FRAME_ORIGIN`.
 - The Data Depot checks the workspace token before it reads a request body. Before, any client
   that could reach the Depot Service, which includes every Step Pod, could make it hold up to
   2 GiB per blob upload without a token.
 - The Data Depot holds at most 1 GiB of blob upload bodies at once; a single larger blob, or one
   that does not declare its length, is accepted on its own. An upload waits up to 5 seconds for
-  room, then gets 503 with `Retry-After`, and the drain and the Run file store retry it. An
+  room, then gets 503 with `Retry-After`, and the Depot reads the rest of that upload and throws
+  it away so the client gets the 503 and not a reset connection. A Step's drain waits as
+  `Retry-After` says and sends that upload again until the upload's own time limit has passed
+  since its first try, and the Run file store retries it too. An
   upload that stops sending for 30 seconds is dropped (408) and frees its room. A durable blob
   upload is no longer copied whole in memory.
 - An artifact is sent with `Content-Security-Policy: sandbox allow-same-origin` and
@@ -69,14 +85,6 @@ release.yml uses that version's section as the GitHub Release text. See
   check requires `exp` and does not check `nbf`, so it was not affected. JWT signing now runs in
   aws-lc-rs instead of ring.
 
-### Dependency
-
-- `cargo deny check advisories` passes. Three advisories with no fixed release are listed in
-  `deny.toml` with the reason and a review date: `rsa` (RUSTSEC-2023-0071, used only to generate
-  and parse keys), `unsafe-libyaml` (RUSTSEC-2024-0449, through `serde_yaml`) and `chrono`
-  (RUSTSEC-2026-0543, unmaintained). Yanked `spin`, `pin-project-lite` and `chacha20` versions
-  are replaced.
-
 ### Enhancement
 
 - Downloading a Run's artifact, a file input's file or a file from a Step's workspace sends the
@@ -91,6 +99,23 @@ release.yml uses that version's section as the GitHub Release text. See
   Run page shows which connection and slot. Before, a Rerun or a Retry opened the wait again
   under the removed name: the plugin's calls through the broker got a 404 and the gate waited
   until it expired. The check is made each time the gate is reached, the first time included.
+  A plugin's pass of a wait whose chosen connection was removed after the wait opened answers
+  409 `connection_unbound`, and the wait stays open.
+- A Data Depot blob upload cut off while the Depot was writing it to object storage (the client
+  timed out, or its connection closed) left the drain's pack with a missing part, and the
+  client's retry was written into the same pack. On S3 and other object stores the pack then
+  failed to complete and the drain ran again. On a local directory store the pack completed
+  with wrong offsets, and once the warm copy was gone, reads of that Step's outputs failed their
+  hash check. The Depot now starts a new pack after a cut-off upload, and refuses to complete a
+  pack whose size does not match its members.
+
+### Dependency
+
+- `cargo deny check advisories` passes. Three advisories with no fixed release are listed in
+  `deny.toml` with the reason and a review date: `rsa` (RUSTSEC-2023-0071, used only to generate
+  and parse keys), `unsafe-libyaml` (RUSTSEC-2024-0449, through `serde_yaml`) and `chrono`
+  (RUSTSEC-2026-0543, unmaintained). Yanked `spin`, `pin-project-lite` and `chacha20` versions
+  are replaced.
 
 ## [0.24.0] - 2026-12-20
 
@@ -5165,7 +5190,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...v0.24.0
 [0.23.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...v0.23.3
 [0.23.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...v0.23.2

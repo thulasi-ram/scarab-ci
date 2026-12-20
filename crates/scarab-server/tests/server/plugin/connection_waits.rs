@@ -327,6 +327,32 @@ async fn a_wait_fails_while_a_connection_it_chose_is_suspended() {
     w.tdb.cleanup().await;
 }
 
+/// A plugin's pass of a wait whose chosen `argocd/qa` was unbound after the
+/// wait opened is 409 `connection_unbound`, and the wait stays open (flow
+/// audit 0.25.0 L2). The admin route refuses that unbind while the wait is
+/// open, but the scheduler opens a wait before it checks the choice, so an
+/// unbind can commit in between; the store call stands in for it. Kills: a
+/// pass check that reads only suspensions, which lets the pass through.
+#[tokio::test]
+async fn a_wait_does_not_pass_once_a_connection_it_chose_is_unbound() {
+    let Some((w, run)) = super::gate_connections::run_choosing_qa().await else {
+        return;
+    };
+    let attempt = attempt_of(&w.pending().await, "live");
+    let removed = PluginStore::delete_connection(w.pg.as_ref(), &w.id, "argocd", "qa")
+        .await
+        .unwrap();
+    assert!(removed.is_some(), "argocd/qa was bound");
+
+    let pass = json!({ "attempt": attempt, "passed": true, "outputs": { "revision": "abc123" } });
+    let (status, body) = release(&w.broker, &run, "live", &w.token, pass).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], json!("connection_unbound"), "{body}");
+    assert!(body["message"].as_str().unwrap().contains("`qa`"), "{body}");
+    assert_eq!(attempt_of(&w.pending().await, "live"), attempt);
+    w.tdb.cleanup().await;
+}
+
 /// git-bug 5a5a191: a Rerun reaches a gate again with the name it chose.
 /// When that name is no longer bound, the gate fails at once with the
 /// reason, on the scheduler pass that reaches it, and the plugin never

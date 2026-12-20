@@ -1013,8 +1013,11 @@ fn drain_main(args: &[String]) -> i32 {
             return EXIT_DRAIN_TRANSIENT;
         }
     };
+    // A busy Depot (its blob PUT budget full: 503 with `Retry-After`) is
+    // waited out on the one PUT, so load neither restarts the leg nor
+    // spends its outage window below.
     let client = match apply_transfer_budget(client) {
-        Ok(c) => c,
+        Ok(c) => c.with_busy_wait(),
         Err(e) => {
             eprintln!("scarab-wsfetch: drain: {e}");
             return EXIT_DRAIN_TRANSIENT;
@@ -1030,7 +1033,7 @@ fn drain_main(args: &[String]) -> i32 {
                 .map_err(|e| e.to_string())
                 .and_then(apply_transfer_budget)
             {
-                Ok(c) => Some(c),
+                Ok(c) => Some(c.with_busy_wait()),
                 Err(e) => {
                     eprintln!(
                         "scarab-wsfetch: drain: cache home {url} unusable ({e}) — saving \
@@ -1080,6 +1083,10 @@ async fn run_drain(
     // `drain_ingest_report` from the top inside the same window the fetch leg
     // uses — never per-op retries inside the client lib (the lib is shared
     // with the control plane, whose TieredCas has its own fallback policy).
+    // The one exception is a busy Depot's 503 with `Retry-After`: the drain's
+    // clients opt in to waiting that out on the PUT (`with_busy_wait`), up
+    // to `put_timeout` for the blob's size, and only a PUT still refused
+    // after that reaches this loop.
     // From-scratch is idempotent by construction: the re-scan is local, the
     // batched `/have` keys durable content on the pack index so bytes a Depot
     // restart lost re-upload while surviving packs dedup, a PUT of identical
