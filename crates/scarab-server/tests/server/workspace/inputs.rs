@@ -465,7 +465,7 @@ async fn a_collision_sample_resolves_against_the_launch_time_roots() {
 /// depot-down chaos run of 2026-12-12 found it: `produce` succeeded and
 /// recorded an output identity, then the CAS GC cleared its root mid-Run, and
 /// `consume` launched with an empty `/workspace`. Now `consume` fails before
-/// launch, classified `MissingInputs`, with the Step to rerun from. A need
+/// launch, classified `MissingInputs`, naming the Step a Rerun runs again. A need
 /// that made no workspace at all still launches its consumer
 /// (`a_reported_collision_becomes_an_event_with_step_ids_resolved`, need `a`).
 #[tokio::test]
@@ -549,8 +549,8 @@ async fn a_consumed_snapshot_forgotten_mid_run_fails_the_consumer_before_launch(
     );
     let detail = attempt.failure_detail.as_deref().unwrap_or_default();
     assert!(
-        detail.contains("rerun from `produce`"),
-        "the cause names the Step to rerun from: {detail}"
+        detail.contains("runs `produce` again first"),
+        "the cause names the Step a Rerun runs again: {detail}"
     );
     assert!(
         exec.launched_spec(&FakeExecutor::handle_for(consume))
