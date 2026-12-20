@@ -118,6 +118,18 @@ jobs:
           # No build: CodeQL reads the Rust and TypeScript sources directly.
           build-mode: none
           queries: security-extended
+          # Test code and test-only crates: on the first run every Rust alert
+          # in them was a fixture (fixed keys, nonces, `danger_*` in the
+          # Opengrep rule tests). Inline `mod tests` in src/ is still scanned.
+          config: |
+            paths-ignore:
+              - .opengrep
+              - "**/tests/**"
+              - "**/tests.rs"
+              - crates/scarab-testkit
+              - crates/scarab-chaos
+              - crates/scarab-e2e
+              - "ui/**/e2e/**"
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
