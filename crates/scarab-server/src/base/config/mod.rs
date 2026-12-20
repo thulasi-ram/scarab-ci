@@ -78,6 +78,7 @@
 //! | `SCARAB_OAUTH_OWNERS` | env | comma-separated entries granted `Owner` at login (bootstrap until scoped RBAC, ADR-0049 C2); everyone else logs in as `Viewer`. An entry matches a **Principal id** (`alice` from the legacy provider, `github:alice` from a named one) **or** `<provider>:<email>` when THAT provider asserts `email_verified`. A bare email is accepted only with a single provider (ADR-0069) — unverified/absent verification never grants `Owner` |
 //! | `SCARAB_OAUTH_PROVIDER_ID` / `_PROVIDER_NAME` / `_FORGE_URL` | env | the legacy single provider's id (default `default`; it mints the pre-ADR-0069 bare ids), its login-button label, and the forge it IS (equal to that forge's connection `base_url`, e.g. `https://api.github.com`) so a forge import resolves through it (ADR-0069) |
 //! | `SCARAB_OAUTH_PROVIDERS` / `_FILE` | env | further login providers as a YAML/JSON list (ADR-0069): `{id, name, client_id, client_secret \| client_secret_env, authorize_url, token_url, userinfo_url, issuer?, scopes?, forge_url?, unqualified_ids?, login?}`. Ids are `[a-z0-9-]+` and prefix the Principal ids they mint. `login: false` (default `true`) makes a provider link-only: accounts on it can be linked, nobody signs in with it. Duplicate ids, two `unqualified_ids`, two providers on one `forge_url`, no provider with `login: true`, or an email owners entry qualified by a link-only provider refuse boot. Inline wins over `_FILE` |
+//! | `SCARAB_OAUTH_ALLOW_HTTP` | env | `1` accepts a login provider whose authorize, token, userinfo or issuer URL is plain `http` on a host that is not loopback; each such provider gets a boot warning. Unset (default) refuses the boot, naming the provider and the field. Plain `http` on `localhost`, 127.0.0.0/8 or `::1` is accepted without it |
 //! | `SCARAB_OAUTH_LOGIN` | env | `true` (default) or `false`: whether people sign in with the legacy single provider. `false` makes it link-only. Setting it without the five above is partial config and refuses boot |
 //! | `SCARAB_CONNECTIONS` | env | the declarative `connections:` block inline (YAML/JSON, ADR-0060 part D): config-owned forge connections, provisioned at boot and read-only in the UI. Wins over `_FILE` |
 //! | `SCARAB_CONNECTIONS_FILE` | env | path to a file holding the same `connections:` block (the GitOps shape: a ConfigMap mount). A bad path/parse/validation is a boot failure |
@@ -123,7 +124,7 @@ pub use cloud_identity::{
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
-pub(crate) use oauth::{is_email_owner_entry, owner_entry_email};
+pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
@@ -341,6 +342,10 @@ pub struct Config {
     /// authn wired; empty is only bootable under `SCARAB_DEV_INSECURE=1`. The
     /// legacy single-provider `SCARAB_OAUTH_*` variables, if set, are first.
     pub oauth: Vec<OAuthConfig>,
+    /// The ids of the login providers with a plain `http` endpoint off
+    /// loopback, accepted only because `SCARAB_OAUTH_ALLOW_HTTP` is set.
+    /// Each gets a boot warning.
+    pub oauth_plain_http: Vec<String>,
     /// How long a terminal run's logs are retained, in days (ADR-0050;
     /// ADR-0030 default 30). Run metadata is retained regardless.
     pub retention_log_days: u32,
@@ -659,7 +664,7 @@ impl Config {
         } else {
             None
         };
-        let oauth = oauth_providers(oauth, &env)?;
+        let (oauth, oauth_plain_http) = oauth_providers(oauth, &env)?;
 
         // Auth default-deny (ADR-0048): a boot that can authenticate no one
         // must not pretend to be up — OAuth login (ADR-0049) or the loud
@@ -959,6 +964,7 @@ impl Config {
             clone_image_ignored: env("SCARAB_CLONE_IMAGE").is_some_and(|v| !v.is_empty()),
             placement_config_file: env("SCARAB_PLACEMENT_CONFIG_FILE").filter(|v| !v.is_empty()),
             oauth,
+            oauth_plain_http,
             retention_log_days: match env("SCARAB_RETENTION_LOG_DAYS").filter(|v| !v.is_empty()) {
                 Some(v) => v
                     .parse::<u32>()

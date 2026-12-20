@@ -19,6 +19,14 @@ impl Config {
                 self.removed_oidc_settings.join(", ")
             ));
         }
+        if !self.oauth_plain_http.is_empty() {
+            warnings.push(format!(
+                "⚠ PLAIN-HTTP LOGIN — login provider(s) {} have an http:// endpoint off \
+                 loopback: the client secret and people's tokens cross the network \
+                 unencrypted (SCARAB_OAUTH_ALLOW_HTTP=1)",
+                self.oauth_plain_http.join(", ")
+            ));
+        }
         if !self.plugins.dev_tokens.is_empty() {
             warnings.push(format!(
                 "⚠ DEV PLUGIN TOKENS — {} static broker token(s) stand in for TokenReview; \

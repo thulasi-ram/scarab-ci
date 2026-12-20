@@ -540,6 +540,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         clone_image_ignored: false,
         placement_config_file: None,
         oauth: Vec::new(),
+        oauth_plain_http: Vec::new(),
         retention_log_days: 30,
         retention_artifact_days: 90,
         retention_workspace_days: 14,

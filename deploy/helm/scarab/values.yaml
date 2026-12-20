@@ -453,6 +453,11 @@ scarab:
   #
   # Setting this together with devInsecure is a hard render error, not a
   # fallback: dev-insecure would silently make every caller an Owner again.
+  #
+  # The URLs below (and each provider's under `providers`) must be https: a
+  # plain http:// URL on a host other than localhost, 127.0.0.0/8 or ::1
+  # refuses boot. For a test install on a network you trust, set
+  # `SCARAB_OAUTH_ALLOW_HTTP: "1"` under scarab.extraEnv.
   oauth:
     clientId: ""
     authorizeUrl: ""    # e.g. https://github.com/login/oauth/authorize

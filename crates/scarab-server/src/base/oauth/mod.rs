@@ -37,7 +37,7 @@ use scarab_identity::{
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::base::config::{owner_entry_email, OAuthConfig};
+use crate::base::config::{is_plain_http_off_loopback, owner_entry_email, OAuthConfig};
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
 /// The forge account a Forgejo connection serves, by its immutable id.
@@ -341,6 +341,26 @@ impl std::fmt::Debug for ProvenIdentity {
     }
 }
 
+/// The sign-in client's redirect policy: at most 10 hops, as reqwest's
+/// default, and none from a URL that is not plain http to one that is plain
+/// http off loopback. A token endpoint answering 307 or 308 makes reqwest send
+/// the same body again, client secret included, to wherever it points.
+fn no_redirect_to_plain_http() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let started_plain = attempt
+            .previous()
+            .first()
+            .is_some_and(|u| is_plain_http_off_loopback(u.as_str()));
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if !started_plain && is_plain_http_off_loopback(attempt.url().as_str()) {
+            attempt.error("redirect to plain http off loopback")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 /// [`Authenticator`] over a configured OAuth/OIDC provider.
 pub struct OAuthAuthenticator {
     cfg: OAuthConfig,
@@ -370,6 +390,7 @@ impl OAuthAuthenticator {
             http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .timeout(std::time::Duration::from_secs(30))
+                .redirect(no_redirect_to_plain_http())
                 .build()
                 .expect("build the sign-in HTTP client"),
             jwks: RwLock::new(HashMap::new()),
@@ -915,6 +936,15 @@ impl OAuthAuthenticator {
             .and_then(|v| v.as_str())
             .ok_or_else(|| IdentityError::Issuance(format!("{discovery_url}: no jwks_uri")))?
             .to_string();
+        // The issuer passed the boot check; its key set must not be fetched
+        // over plain http unless the issuer itself is (the operator's
+        // SCARAB_OAUTH_ALLOW_HTTP): a key set read in the clear can be
+        // swapped, and every id_token it verifies forged.
+        if is_plain_http_off_loopback(&jwks_uri) && !is_plain_http_off_loopback(issuer) {
+            return Err(IdentityError::Issuance(format!(
+                "{discovery_url}: jwks_uri is plain http off loopback, the issuer is not"
+            )));
+        }
         let jwks: serde_json::Value = self.fetch_json(&jwks_uri).await?;
         let mut keys = HashMap::new();
         for k in jwks

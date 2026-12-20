@@ -548,3 +548,131 @@ fn no_warnings_without_the_dev_flag_path() {
     assert!(warnings.contains("AUTH DISABLED"), "{warnings}");
     assert!(!warnings.contains("EPHEMERAL SECRET KEY"), "{warnings}");
 }
+
+/// A login provider's endpoints carry the client secret, the authorization
+/// code and people's access tokens. Plain http refuses the boot on a host
+/// that is not loopback unless `SCARAB_OAUTH_ALLOW_HTTP` is set, and the
+/// refusal names the provider and the field, never the URL.
+#[test]
+fn plain_http_login_endpoints_refuse_boot_off_loopback() {
+    fn boot(extra: &'static [(&'static str, &'static str)]) -> Result<Config, ConfigError> {
+        Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(extra))
+    }
+    const LISTED_HTTP: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"corp","client_id":"c","client_secret":"s",
+            "authorize_url":"https://idp.internal/authorize",
+            "token_url":"http://idp.internal:8080/token",
+            "userinfo_url":"https://idp.internal/userinfo"}]"#,
+    )];
+    let err = boot(LISTED_HTTP).unwrap_err();
+    assert_eq!(
+        err,
+        ConfigError::OAuthEndpointNotHttps {
+            provider: "corp".into(),
+            field: "token_url",
+        }
+    );
+    assert!(!err.to_string().contains("idp.internal"), "{err}");
+
+    // The single provider names its env var; an issuer counts too.
+    const LEGACY_HTTP_ISSUER: &[(&str, &str)] = &[
+        ("SCARAB_OAUTH_CLIENT_ID", "cid"),
+        ("SCARAB_OAUTH_CLIENT_SECRET", "sekret"),
+        (
+            "SCARAB_OAUTH_AUTHORIZE_URL",
+            "https://sso.example/authorize",
+        ),
+        ("SCARAB_OAUTH_TOKEN_URL", "https://sso.example/token"),
+        ("SCARAB_OAUTH_USERINFO_URL", "https://sso.example/userinfo"),
+        ("SCARAB_OAUTH_ISSUER", "HTTP://sso.example"),
+    ];
+    assert_eq!(
+        boot(LEGACY_HTTP_ISSUER).unwrap_err(),
+        ConfigError::OAuthEndpointNotHttps {
+            provider: "default".into(),
+            field: "SCARAB_OAUTH_ISSUER",
+        }
+    );
+
+    // Loopback is this machine: plain http needs no opt-out.
+    const LOOPBACK: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"local","client_id":"c","client_secret":"s",
+            "authorize_url":"http://localhost:3000/login/oauth/authorize",
+            "token_url":"http://127.0.0.2:3000/login/oauth/access_token",
+            "userinfo_url":"http://[::1]:3000/api/v1/user"}]"#,
+    )];
+    let cfg = boot(LOOPBACK).unwrap();
+    assert!(cfg.oauth_plain_http.is_empty());
+    assert!(!cfg.boot_warnings().join("\n").contains("PLAIN-HTTP"));
+
+    // The opt-out lets it boot, with a warning naming the provider.
+    const OPTED_OUT: &[(&str, &str)] = &[
+        (
+            "SCARAB_OAUTH_PROVIDERS",
+            r#"[{"id":"corp","client_id":"c","client_secret":"s",
+                "authorize_url":"https://idp.internal/authorize",
+                "token_url":"http://idp.internal:8080/token",
+                "userinfo_url":"https://idp.internal/userinfo"}]"#,
+        ),
+        ("SCARAB_OAUTH_ALLOW_HTTP", "1"),
+    ];
+    let cfg = boot(OPTED_OUT).unwrap();
+    assert_eq!(cfg.oauth_plain_http, ["corp"]);
+    let warnings = cfg.boot_warnings().join("\n");
+    assert!(warnings.contains("PLAIN-HTTP LOGIN") && warnings.contains("corp"));
+
+    const BAD_OPT_OUT: &[(&str, &str)] = &[
+        (
+            "SCARAB_OAUTH_PROVIDERS",
+            r#"[{"id":"corp","client_id":"c","client_secret":"s","authorize_url":"https://a","token_url":"https://a","userinfo_url":"https://a"}]"#,
+        ),
+        ("SCARAB_OAUTH_ALLOW_HTTP", "yes"),
+    ];
+    assert!(matches!(
+        boot(BAD_OPT_OUT).unwrap_err(),
+        ConfigError::InvalidOAuthProviders(_)
+    ));
+
+    // https everywhere: nothing to warn about.
+    const HTTPS: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"corp","client_id":"c","client_secret":"s",
+            "authorize_url":"https://idp.internal/authorize",
+            "token_url":"https://idp.internal/token",
+            "userinfo_url":"https://idp.internal/userinfo","issuer":"https://idp.internal"}]"#,
+    )];
+    assert!(boot(HTTPS).unwrap().oauth_plain_http.is_empty());
+}
+
+/// What counts as plain http off loopback: the URL parser decides the scheme
+/// and the host, so a spelling the HTTP client would send as plain http is
+/// caught however it is written.
+#[test]
+fn plain_http_off_loopback_reads_the_url_as_the_client_would() {
+    for off in [
+        "http://idp.example/token",
+        "HTTP://idp.example/token",
+        " http://idp.example/token",
+        "http:\\\\idp.example\\token",
+        "http://localhost.evil.example/token",
+        "http://128.0.0.1/token",
+        "http://[::2]/token",
+        "http://10.0.0.5/token",
+    ] {
+        assert!(is_plain_http_off_loopback(off), "{off}");
+    }
+    for ok in [
+        "https://idp.example/token",
+        "http://localhost/token",
+        "http://LOCALHOST:3000/token",
+        "http://127.0.0.1:9/token",
+        "http://127.255.0.1/token",
+        "http://[::1]:8080/token",
+        "u",
+        "",
+    ] {
+        assert!(!is_plain_http_off_loopback(ok), "{ok}");
+    }
+}
