@@ -18209,7 +18209,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project */
+            /** @description the gate is not pending or not reached yet, the body's `attempt` is not the gate's open wait, or (a release) the run's Environment no longer exists or no longer admits its project, or (a plugin's pass) a connection the wait chose is suspended (`connection_suspended`) */
             409: {
                 headers: {
                     [name: string]: unknown;

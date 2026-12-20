@@ -19,7 +19,8 @@
 //! Everything else is refused: another org's Run or gate list (404), a gate
 //! of another kind, a manual gate among them (404, the same answer as no
 //! gate), a gate another installation releases (404), a wait that passed its
-//! expiry (409). A plugin never approves a manual gate: the approve route
+//! expiry (409), and a pass while a connection the wait chose is suspended
+//! (409 `connection_suspended`; a fail still goes through). A plugin never approves a manual gate: the approve route
 //! takes a person's session only. This is a machine path, like an external
 //! gate's token: no step-up.
 //!
@@ -322,6 +323,8 @@ pub(crate) async fn release(
         release.environment?;
         // ADR-0076 §6: never one inlined from a yanked library version.
         release.step?;
+        // ADR 0097 §7: never while a connection the wait chose is suspended.
+        refuse_if_a_chosen_connection_is_suspended(st, &installation, &run, &step).await?;
     }
     let resolved = scarab_engine::resolve_plugin_gate(
         st.db.as_ref(),
@@ -351,6 +354,44 @@ pub(crate) async fn release(
         ));
     }
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Refuse a pass (409 `connection_suspended`) while a connection the wait
+/// of gate `step` chose is suspended: its stored choice in each slot of the
+/// manifest, `default` where it holds none, as the admin's open waits read
+/// it. The wait stays open: it can pass after a resume, or expire. A fail
+/// verdict is not checked, since it only stops the Run (flow audit 0.24.0
+/// L1).
+async fn refuse_if_a_chosen_connection_is_suspended(
+    st: &PluginState,
+    installation: &PluginInstallation,
+    run: &RunId,
+    step: &StepId,
+) -> Result<(), ApiError> {
+    let store = st.plugins.as_deref().ok_or(ApiError::NotFound)?;
+    let stored = st
+        .db
+        .gate_connections(run, step)
+        .await
+        .map_err(ApiError::Db)?;
+    let chosen = scarab_plugin::chosen_connections(&installation.manifest, stored.as_ref());
+    for (slot, name) in &chosen {
+        let connection = store
+            .connection(&installation.id, slot, name)
+            .await
+            .map_err(crate::plugin::store::plugin_store_api_error)?;
+        if connection.is_some_and(|c| c.suspended.is_some()) {
+            return Err(ApiError::Coded {
+                status: StatusCode::CONFLICT,
+                code: "connection_suspended",
+                message: format!(
+                    "connection `{name}` of slot `{slot}`, which this wait chose, is suspended; \
+                     the gate passes only after an admin resumes it"
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The most a gate note may hold, as a fail's reason.
