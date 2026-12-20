@@ -209,10 +209,7 @@ impl PackSession {
         }
         let writer = self.open.take().expect("opened above");
         let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
-        in_flight
-            .writer()
-            .append(kind, tagged.clone(), data)
-            .await?;
+        in_flight.append(kind, tagged.clone(), data).await?;
         self.open = in_flight.keep();
         self.packed.insert(tagged);
         if oversized {
@@ -249,7 +246,7 @@ impl PackSession {
         // members so retried PUTs re-pack them. Until the upload completes
         // the guard holds the writer, so it aborts the upload too.
         let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
-        let finished = in_flight.writer().finish().await?;
+        let finished = in_flight.finish().await?;
         // Completed: nothing is left to abort, only the members to forget.
         drop(in_flight.keep());
         let in_flight = InFlightWriter::forgetting(
@@ -312,7 +309,22 @@ impl<'a> InFlightWriter<'a> {
         }
     }
 
-    fn writer(&mut self) -> &mut PackWriter {
+    /// [`PackWriter::append`] on the held writer.
+    async fn append(
+        &mut self,
+        kind: PackMemberKind,
+        address: String,
+        data: &[u8],
+    ) -> Result<(), StorageError> {
+        self.held().append(kind, address, data).await
+    }
+
+    /// [`PackWriter::finish`] on the held writer.
+    async fn finish(&mut self) -> Result<FinishedPack, StorageError> {
+        self.held().finish().await
+    }
+
+    fn held(&mut self) -> &mut PackWriter {
         self.writer
             .as_mut()
             .expect("a holding guard holds its writer")
