@@ -11092,6 +11092,9 @@
           },
           "404": {
             "description": "no such artifact"
+          },
+          "503": {
+            "description": "the artifact store could not be read now"
           }
         },
         "security": [
@@ -12714,6 +12717,9 @@
           },
           "404": {
             "description": "no such run/path or browse disabled"
+          },
+          "503": {
+            "description": "the workspace store could not be read now"
           }
         },
         "security": [
@@ -12777,6 +12783,9 @@
           },
           "404": {
             "description": "no such file or browse disabled"
+          },
+          "503": {
+            "description": "the workspace store could not be read now"
           }
         },
         "security": [

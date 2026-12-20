@@ -17937,6 +17937,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the artifact store could not be read now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     cancel_run: {
@@ -19110,6 +19117,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the workspace store could not be read now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_workspace_file: {
@@ -19140,6 +19154,13 @@ export interface operations {
             };
             /** @description no such file or browse disabled */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the workspace store could not be read now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

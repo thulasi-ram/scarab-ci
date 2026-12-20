@@ -26,6 +26,18 @@ use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
 struct MemCas {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
     trees: Mutex<HashMap<String, Vec<TreeEntry>>>,
+    /// Set: every read fails as an unreachable store does (`Backend`, never
+    /// `NotFound`).
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl MemCas {
+    fn reachable(&self) -> Result<(), StorageError> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StorageError::Backend("store unreachable".into()));
+        }
+        Ok(())
+    }
 }
 
 fn key(bytes: &[u8]) -> String {
@@ -43,6 +55,7 @@ impl Cas for MemCas {
         Ok(BlobHash(k))
     }
     async fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>, StorageError> {
+        self.reachable()?;
         self.blobs
             .lock()
             .unwrap()
@@ -56,6 +69,7 @@ impl Cas for MemCas {
         Ok(TreeHash(k))
     }
     async fn tree_entries(&self, hash: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {
+        self.reachable()?;
         self.trees
             .lock()
             .unwrap()
@@ -709,6 +723,47 @@ async fn workspace_browse_disabled_without_cas_is_404() {
     let app = router(state(db, None)); // no workspace CAS wired
     let resp = app
         .oneshot(get("/v1/runs/r1/steps/build/workspace"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// A store outage is 503, not 404 (git-bug 16d3986): browse mapped every
+/// store error to 404, so an S3 or Data Depot outage read as a missing file.
+/// A blob the store answers NotFound for is still 404.
+#[tokio::test]
+async fn workspace_browse_answers_503_while_the_store_is_down() {
+    let db = Arc::new(InMemoryDb::new());
+    let cas = Arc::new(MemCas::default());
+    let run = RunId("r1".into());
+    let step = StepId("build".into());
+    seed_run_step(&db, &run, &step).await;
+    seed_workspace(&db, &cas, &run, &step).await;
+    let app = router(state(db.clone(), Some(cas.clone())));
+
+    cas.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    for uri in [
+        "/v1/runs/r1/steps/build/workspace",
+        "/v1/runs/r1/steps/build/workspace/file?path=ci.yaml",
+    ] {
+        let resp = app.clone().oneshot(get(uri)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+    }
+
+    // Back up, with a tree entry whose blob the store does not hold.
+    cas.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let root = cas
+        .put_tree(vec![TreeEntry::new(
+            "gone.txt",
+            TreeTarget::Blob(BlobHash("0000000000000000".into())),
+        )])
+        .await
+        .unwrap();
+    db.set_step_output(&run, &step, &AttemptId("a2".into()), &root.0, None)
+        .await
+        .unwrap();
+    let resp = app
+        .oneshot(get("/v1/runs/r1/steps/build/workspace/file?path=gone.txt"))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);

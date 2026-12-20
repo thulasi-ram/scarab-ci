@@ -113,7 +113,11 @@ pub struct ArtifactVersionQuery {
         ("name" = String, Path, description = "artifact name (may contain slashes)"),
         ArtifactVersionQuery
     ),
-    responses((status = 200, description = "the artifact bytes"), (status = 404, description = "no such artifact"))
+    responses(
+        (status = 200, description = "the artifact bytes"),
+        (status = 404, description = "no such artifact"),
+        (status = 503, description = "the artifact store could not be read now")
+    )
 )]
 pub(crate) async fn download_artifact(
     State(st): State<AppState>,
@@ -138,7 +142,7 @@ pub(crate) async fn download_artifact(
     let read = store
         .open(&artifact.meta.object_key)
         .await
-        .map_err(|_| ApiError::NotFound)?;
+        .map_err(browse_read_error)?;
     let mut resp = streamed(read);
     let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type).unwrap_or(
         axum::http::HeaderValue::from_static("application/octet-stream"),
@@ -272,6 +276,22 @@ fn streamed(read: ChunkedRead) -> Response {
             .insert(axum::http::header::CONTENT_LENGTH, len.into());
     }
     resp
+}
+
+/// A store error met while browsing an artifact or a Workspace Snapshot,
+/// before any byte is sent (git-bug 16d3986): NotFound is 404, as the
+/// object is not there. Any other error is the store not answering (an S3
+/// or Data Depot outage), so it is 503 as for a Run's file input
+/// ([`ReadFailed::Store`]), and its text, which may name the store's
+/// address, is logged and never sent.
+fn browse_read_error(e: scarab_storage::StorageError) -> ApiError {
+    match e {
+        scarab_storage::StorageError::NotFound => ApiError::NotFound,
+        other => {
+            tracing::warn!(error = %other, "browse: could not read from the store");
+            ReadFailed::Store(other).into()
+        }
+    }
 }
 
 impl From<ReadFailed> for ApiError {
@@ -561,10 +581,7 @@ async fn workspace_walk(
             // than resolved (the snapshot walk never follows links).
             TreeTarget::Blob(_) => return Err(ApiError::NotFound),
         };
-        let entries = cas
-            .tree_entries(&tree)
-            .await
-            .map_err(|_| ApiError::NotFound)?;
+        let entries = cas.tree_entries(&tree).await.map_err(browse_read_error)?;
         let entry = entries
             .into_iter()
             .find(|e| &e.name == seg)
@@ -608,7 +625,11 @@ async fn step_snapshot_root(
         ("path" = Option<String>, Query, description = "sub-path within the snapshot (default = root)"),
         ("attempt" = Option<String>, Query, description = "attempt id — that attempt's immutable snapshot instead of the latest")
     ),
-    responses((status = 200, body = WorkspaceListing), (status = 404, description = "no such run/path or browse disabled"))
+    responses(
+        (status = 200, body = WorkspaceListing),
+        (status = 404, description = "no such run/path or browse disabled"),
+        (status = 503, description = "the workspace store could not be read now")
+    )
 )]
 pub(crate) async fn list_workspace(
     State(st): State<AppState>,
@@ -644,11 +665,7 @@ pub(crate) async fn list_workspace(
         TreeTarget::Blob(_) => return Err(ApiError::NotFound),
     };
     let mut entries: Vec<WorkspaceEntryDto> = Vec::new();
-    for e in cas
-        .tree_entries(&tree)
-        .await
-        .map_err(|_| ApiError::NotFound)?
-    {
+    for e in cas.tree_entries(&tree).await.map_err(browse_read_error)? {
         // A symlink is a blob whose CONTENT is the link target path, marked by
         // the mode file-type bits (ADR-0061 s7, git-bug 1344d1d) — name it for
         // what the filesystem it represents held, never as a plain file. The
@@ -696,7 +713,8 @@ pub(crate) async fn list_workspace(
         (status = 200, description = "the file bytes. For a symlink the body is the link \
             TARGET PATH (that is all the snapshot stores for it), flagged by the \
             `X-Scarab-Symlink: 1` response header — it is never the target's content"),
-        (status = 404, description = "no such file or browse disabled")
+        (status = 404, description = "no such file or browse disabled"),
+        (status = 503, description = "the workspace store could not be read now")
     )
 )]
 pub(crate) async fn get_workspace_file(
@@ -722,15 +740,16 @@ pub(crate) async fn get_workspace_file(
         (TreeTarget::Blob(h), symlink) => (h, symlink),
         (TreeTarget::Tree(_), _) => return Err(ApiError::NotFound),
     };
-    let mut read = cas.open_blob(&blob).await.map_err(|_| ApiError::NotFound)?;
+    let mut read = cas.open_blob(&blob).await.map_err(browse_read_error)?;
     // Serve text inline where it looks like UTF-8 (logs, source, configs); fall
     // back to octet-stream so a binary triggers a download rather than mojibake.
     // The file streams, so only its first `SNIFF_BYTES` are looked at: a read
-    // error before then is still a 404, as nothing has been sent.
+    // error before then still gets a status (404 or 503), as nothing has been
+    // sent.
     let mut head = Vec::new();
     let mut ended = false;
     while head.len() < SNIFF_BYTES {
-        match read.next_chunk().await.map_err(|_| ApiError::NotFound)? {
+        match read.next_chunk().await.map_err(browse_read_error)? {
             Some(chunk) => head.extend_from_slice(&chunk),
             None => {
                 ended = true;
