@@ -159,7 +159,8 @@ pub fn to_string<T: Serialize>(value: &T) -> Result<String, String> {
 /// allow in a stream: a C0 control character other than tab, line feed and
 /// carriage return, DEL, a C1 control character other than U+0085, and
 /// U+FFFE and U+FFFF. The same set libyaml refused; serde-saphyr's parser
-/// does not check it.
+/// does not check it. Also refuses a carriage return not followed by a line
+/// feed, as Policies did before this reader.
 pub fn check_text(text: &str) -> Result<(), Error> {
     if let Some((at, c)) = text.char_indices().find(|&(_, c)| !allowed(c)) {
         // YAML ends a line at LF, CRLF or a lone CR.
@@ -179,6 +180,24 @@ pub fn check_text(text: &str) -> Result<(), Error> {
                 u32::from(c)
             ),
             location: Some((line, column)),
+        });
+    }
+    // A carriage return not followed by a line feed (old Mac line ends): YAML
+    // reads it as a line break and a text editor or diff does not, so what a
+    // reviewer sees and what Scarab reads can differ. CRLF stays a line end.
+    let bytes = text.as_bytes();
+    if let Some(at) = bytes
+        .iter()
+        .enumerate()
+        .position(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+    {
+        let line = text[..at].matches('\n').count() as u64 + 1;
+        return Err(Error {
+            path: None,
+            message: "the YAML holds a carriage return (CR) not followed by a line feed; \
+                      use LF or CRLF line ends, and write `\\r` inside a double-quoted string"
+                .into(),
+            location: Some((line, 1)),
         });
     }
     if let Some(line) = content_after_document_end(text) {
@@ -303,6 +322,20 @@ mod tests {
         let doc: Doc = from_str("name: \"a\tb\"\r\nwith: {}\r\n").unwrap();
         assert_eq!(doc.name, "a\tb");
         assert!(doc.env.is_empty() && doc.with.is_empty());
+    }
+
+    #[test]
+    fn a_lone_carriage_return_is_refused_and_crlf_is_not() {
+        for text in [
+            "name: a\rwith: {}\n",
+            "name: a\nwith: {}\r",
+            "name: \"a\rb\"\n",
+        ] {
+            let e = from_str::<Doc>(text).unwrap_err();
+            assert!(e.to_string().contains("carriage return"), "{text:?}: {e}");
+        }
+        let doc: Doc = from_str("name: a\r\nwith: {}\r\n").unwrap();
+        assert_eq!(doc.name, "a");
     }
 
     #[test]

@@ -54,6 +54,29 @@ upgrade:
   the values out.
 - A tag other than `!!str` on a value written into a text field is refused:
   `name: !!int "5"` becomes `name: "5"`.
+- More than 32 comment lines in a row between a key and the first entry of the block under it
+  are refused (`too many consecutive comments before resolving collection entry`):
+  ```yaml
+  steps:
+    # ... 33 or more comment lines ...
+    - id: build
+  ```
+  Move the comments above the key, or between two entries. The same comments between two
+  sibling keys, at the top of the file or after a plain value are fine.
+- A tab right after a colon (`image:<tab>alpine`) is refused. Use a space.
+- A `|` or `>` block that ends the file without a final newline now ends with one: `run: |`
+  followed by `echo hi` at the end of the file reads as `"echo hi\n"`, not `"echo hi"`. A
+  Policy saved from the web UI stores its last block text with the newline.
+- A flow list or map that goes on to a line at or left of its key's indentation is refused:
+  ```yaml
+  needs: [build,
+  test]       # refused; indent the second line past `needs`
+  ```
+- A carriage return that is not followed by a line feed (old Mac line endings) is refused in
+  every YAML file. Policies already refused it. Save the file with `\n` or `\r\n` line endings.
+- A raw U+0085 (NEL) or U+2028 (line separator) is text, not a line break. A byte-order mark
+  right after `---` is refused. A plain value at the top of a file that a comment line splits
+  (`a`, `# c`, `b`) keeps only `a`.
 - Error messages change wording. They still name the field and the line, as in
   `steps[0].env: unexpected event: expected sequence start at line 8, column 10`.
 
