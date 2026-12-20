@@ -492,9 +492,16 @@ impl WorkspaceClient {
             if !got.status().is_success() {
                 return Err(Self::status_error(got).await);
             }
+            // The streamed body has no length of its own, and the Depot
+            // budgets a blob PUT by its Content-Length (a PUT with none takes
+            // the whole budget), so the size is sent. hyper then writes a
+            // length-delimited body: a stream that ends short fails the PUT
+            // ("not eof"), one that runs long is cut at the length and the
+            // Depot's hash check refuses it, and `put_timeout` bounds both.
             let mut put = self
                 .request(reqwest::Method::PUT, &path)
                 .timeout(put_timeout(*size))
+                .header(reqwest::header::CONTENT_LENGTH, *size)
                 .body(reqwest::Body::wrap_stream(got.bytes_stream()));
             if let Some(label) = self.cas_put_label() {
                 put = put.header(DURABILITY_HEADER, label.as_str());
